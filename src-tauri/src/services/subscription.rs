@@ -336,10 +336,17 @@ const KNOWN_TIERS: &[&str] = &[
 /// 成功值）；确定性失败（鉴权/非 2xx/响应体非法 JSON）返回 `Ok(success:false)`。
 /// codex/gemini 两个查询函数遵守同一约定。
 async fn query_claude_quota(access_token: &str) -> Result<SubscriptionQuota, String> {
+    query_claude_quota_at(CLAUDE_USAGE_URL, access_token).await
+}
+
+const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
+
+/// [`query_claude_quota`] against `url` (the real endpoint, or a test server).
+async fn query_claude_quota_at(url: &str, access_token: &str) -> Result<SubscriptionQuota, String> {
     let client = crate::proxy::http_client::get();
 
     let resp = client
-        .get("https://api.anthropic.com/api/oauth/usage")
+        .get(url)
         .header("Authorization", format!("Bearer {access_token}"))
         .header("anthropic-beta", "oauth-2025-04-20")
         .header("Accept", "application/json")
@@ -388,6 +395,11 @@ async fn query_claude_quota(access_token: &str) -> Result<SubscriptionQuota, Str
         }
     };
 
+    Ok(parse_claude_usage(&body))
+}
+
+/// Map a Claude OAuth usage response body to a successful quota.
+fn parse_claude_usage(body: &serde_json::Value) -> SubscriptionQuota {
     // 解析已知的 tier 窗口
     let mut tiers = Vec::new();
     for &tier_name in KNOWN_TIERS {
@@ -439,7 +451,7 @@ async fn query_claude_quota(access_token: &str) -> Result<SubscriptionQuota, Str
             })
     });
 
-    Ok(SubscriptionQuota {
+    SubscriptionQuota {
         tool: "claude".to_string(),
         credential_status: CredentialStatus::Valid,
         credential_message: None,
@@ -448,7 +460,7 @@ async fn query_claude_quota(access_token: &str) -> Result<SubscriptionQuota, Str
         extra_usage,
         error: None,
         queried_at: Some(now_millis()),
-    })
+    }
 }
 
 // ── Codex 凭据读取 ──────────────────────────────────────
@@ -675,10 +687,30 @@ pub(crate) async fn query_codex_quota(
     tool_label: &str,
     expired_message: &str,
 ) -> Result<SubscriptionQuota, String> {
+    query_codex_quota_at(
+        CODEX_USAGE_URL,
+        access_token,
+        account_id,
+        tool_label,
+        expired_message,
+    )
+    .await
+}
+
+const CODEX_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
+
+/// [`query_codex_quota`] against `url` (the real endpoint, or a test server).
+async fn query_codex_quota_at(
+    url: &str,
+    access_token: &str,
+    account_id: Option<&str>,
+    tool_label: &str,
+    expired_message: &str,
+) -> Result<SubscriptionQuota, String> {
     let client = crate::proxy::http_client::get();
 
     let mut req = client
-        .get("https://chatgpt.com/backend-api/wham/usage")
+        .get(url)
         .header("Authorization", format!("Bearer {access_token}"))
         .header("User-Agent", "codex-cli")
         .header("Accept", "application/json");
@@ -726,6 +758,11 @@ pub(crate) async fn query_codex_quota(
         }
     };
 
+    Ok(parse_codex_usage(body, tool_label))
+}
+
+/// Map a Codex usage response to a successful quota labelled `tool_label`.
+fn parse_codex_usage(body: CodexUsageResponse, tool_label: &str) -> SubscriptionQuota {
     let mut tiers = Vec::new();
 
     if let Some(rate_limit) = body.rate_limit {
@@ -748,7 +785,7 @@ pub(crate) async fn query_codex_quota(
         }
     }
 
-    Ok(SubscriptionQuota {
+    SubscriptionQuota {
         tool: tool_label.to_string(),
         credential_status: CredentialStatus::Valid,
         credential_message: None,
@@ -757,7 +794,7 @@ pub(crate) async fn query_codex_quota(
         extra_usage: None,
         error: None,
         queried_at: Some(now_millis()),
-    })
+    }
 }
 
 // ── Gemini 凭据读取 ──────────────────────────────────────
@@ -830,7 +867,7 @@ fn read_gemini_credentials_from_keychain() -> Option<GeminiCredentials> {
 /// ```json
 /// { "token": { "accessToken": "...", "refreshToken": "...", "expiresAt": 1234 }, "updatedAt": ... }
 /// ```
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 fn parse_gemini_keychain_json(content: &str) -> GeminiCredentials {
     let parsed: serde_json::Value = match serde_json::from_str(content) {
         Ok(v) => v,
@@ -1052,11 +1089,21 @@ fn classify_gemini_model(model_id: &str) -> &str {
 /// 1. loadCodeAssist → 获取 cloudaicompanionProject
 /// 2. retrieveUserQuota → 获取按模型分桶的配额数据
 async fn query_gemini_quota(access_token: &str) -> Result<SubscriptionQuota, String> {
+    query_gemini_quota_at(GEMINI_CODE_ASSIST_BASE_URL, access_token).await
+}
+
+const GEMINI_CODE_ASSIST_BASE_URL: &str = "https://cloudcode-pa.googleapis.com";
+
+/// [`query_gemini_quota`] against `base_url` (the real host, or a test server).
+async fn query_gemini_quota_at(
+    base_url: &str,
+    access_token: &str,
+) -> Result<SubscriptionQuota, String> {
     let client = crate::proxy::http_client::get();
 
     // ── Step 1: loadCodeAssist 获取项目 ID ──
     let load_resp = client
-        .post("https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist")
+        .post(format!("{base_url}/v1internal:loadCodeAssist"))
         .header("Authorization", format!("Bearer {access_token}"))
         .header("Content-Type", "application/json")
         .json(&serde_json::json!({
@@ -1120,7 +1167,7 @@ async fn query_gemini_quota(access_token: &str) -> Result<SubscriptionQuota, Str
     }
 
     let quota_resp = client
-        .post("https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota")
+        .post(format!("{base_url}/v1internal:retrieveUserQuota"))
         .header("Authorization", format!("Bearer {access_token}"))
         .header("Content-Type", "application/json")
         .json(&quota_body)
@@ -1167,23 +1214,35 @@ async fn query_gemini_quota(access_token: &str) -> Result<SubscriptionQuota, Str
         }
     };
 
-    // ── 按模型分类汇总，每类取最低 remainingFraction ──
+    Ok(SubscriptionQuota {
+        tool: "gemini".to_string(),
+        credential_status: CredentialStatus::Valid,
+        credential_message: None,
+        success: true,
+        tiers: aggregate_gemini_buckets(quota_data.buckets.unwrap_or_default()),
+        extra_usage: None,
+        error: None,
+        queried_at: Some(now_millis()),
+    })
+}
+
+/// 按模型分类汇总 bucket：每类取最低 remainingFraction，按 Pro / Flash /
+/// Flash Lite / 其他排序，转换为已用百分比。
+fn aggregate_gemini_buckets(buckets: Vec<GeminiBucketInfo>) -> Vec<QuotaTier> {
     let mut category_map: HashMap<String, (f64, Option<String>)> = HashMap::new();
 
-    if let Some(buckets) = quota_data.buckets {
-        for bucket in buckets {
-            let model_id = bucket.model_id.as_deref().unwrap_or("unknown");
-            let category = classify_gemini_model(model_id).to_string();
-            let remaining = bucket.remaining_fraction.unwrap_or(1.0).clamp(0.0, 1.0);
+    for bucket in buckets {
+        let model_id = bucket.model_id.as_deref().unwrap_or("unknown");
+        let category = classify_gemini_model(model_id).to_string();
+        let remaining = bucket.remaining_fraction.unwrap_or(1.0).clamp(0.0, 1.0);
 
-            let entry = category_map
-                .entry(category)
-                .or_insert((remaining, bucket.reset_time.clone()));
-            if remaining < entry.0 {
-                entry.0 = remaining;
-                if bucket.reset_time.is_some() {
-                    entry.1.clone_from(&bucket.reset_time);
-                }
+        let entry = category_map
+            .entry(category)
+            .or_insert((remaining, bucket.reset_time.clone()));
+        if remaining < entry.0 {
+            entry.0 = remaining;
+            if bucket.reset_time.is_some() {
+                entry.1.clone_from(&bucket.reset_time);
             }
         }
     }
@@ -1210,17 +1269,7 @@ async fn query_gemini_quota(access_token: &str) -> Result<SubscriptionQuota, Str
         .collect();
 
     tiers.sort_by_key(|t| sort_order(&t.name));
-
-    Ok(SubscriptionQuota {
-        tool: "gemini".to_string(),
-        credential_status: CredentialStatus::Valid,
-        credential_message: None,
-        success: true,
-        tiers,
-        extra_usage: None,
-        error: None,
-        queried_at: Some(now_millis()),
-    })
+    tiers
 }
 
 // ── 入口函数 ──────────────────────────────────────────────
@@ -1368,5 +1417,469 @@ mod tests {
         // 其他窗口按小时/天回退命名
         assert_eq!(window_seconds_to_tier_name(3600), "1_hour");
         assert_eq!(window_seconds_to_tier_name(86400), "1_day");
+    }
+
+    use crate::test_support::loopback::{
+        ensure_no_proxy_for_loopback, http_response, refused_base_url, spawn_once_server,
+    };
+    use serde_json::json;
+
+    const FUTURE_SECS: u64 = 4_102_444_800; // 2100-01-01
+    const PAST_SECS: u64 = 946_684_800; // 2000-01-01
+
+    fn is_parse_error(status: &CredentialStatus) -> bool {
+        matches!(status, CredentialStatus::ParseError)
+    }
+
+    // ── Claude credentials ──
+
+    #[test]
+    fn claude_credentials_invalid_json_is_parse_error() {
+        let (token, status, message) = parse_claude_credentials_json("not json");
+        assert!(token.is_none());
+        assert!(is_parse_error(&status));
+        assert!(message
+            .unwrap()
+            .contains("Failed to parse credentials JSON"));
+    }
+
+    #[test]
+    fn claude_credentials_without_oauth_entry_is_parse_error() {
+        let (token, status, message) = parse_claude_credentials_json(r#"{"other":{}}"#);
+        assert!(token.is_none());
+        assert!(is_parse_error(&status));
+        assert_eq!(
+            message.as_deref(),
+            Some("No OAuth entry found in credentials")
+        );
+    }
+
+    #[test]
+    fn claude_credentials_with_malformed_entry_is_parse_error() {
+        let (token, status, message) =
+            parse_claude_credentials_json(r#"{"claudeAiOauth":{"accessToken":42}}"#);
+        assert!(token.is_none());
+        assert!(is_parse_error(&status));
+        assert!(message.unwrap().contains("Failed to parse OAuth entry"));
+    }
+
+    #[test]
+    fn claude_credentials_with_missing_or_empty_token_is_parse_error() {
+        for content in [
+            r#"{"claudeAiOauth":{"accessToken":""}}"#,
+            r#"{"claudeAiOauth":{"expiresAt":1}}"#,
+        ] {
+            let (token, status, message) = parse_claude_credentials_json(content);
+            assert!(token.is_none(), "{content}");
+            assert!(is_parse_error(&status), "{content}");
+            assert_eq!(message.as_deref(), Some("accessToken is empty or missing"));
+        }
+    }
+
+    #[test]
+    fn claude_credentials_expired_token_is_returned_with_expired_status() {
+        let content = json!({ "claudeAiOauth": { "accessToken": "tok", "expiresAt": PAST_SECS } })
+            .to_string();
+        let (token, status, message) = parse_claude_credentials_json(&content);
+        assert_eq!(token.as_deref(), Some("tok"));
+        assert!(matches!(status, CredentialStatus::Expired));
+        assert_eq!(message.as_deref(), Some("OAuth token has expired"));
+    }
+
+    #[test]
+    fn claude_credentials_valid_with_either_key_and_any_expiry() {
+        for content in [
+            json!({ "claudeAiOauth": { "accessToken": "tok", "expiresAt": FUTURE_SECS * 1000 } }),
+            json!({ "claude.ai_oauth": { "accessToken": "tok" } }),
+            json!({ "claudeAiOauth": { "accessToken": "tok", "expiresAt": "garbage" } }),
+        ] {
+            let (token, status, message) = parse_claude_credentials_json(&content.to_string());
+            assert_eq!(token.as_deref(), Some("tok"), "{content}");
+            assert!(matches!(status, CredentialStatus::Valid), "{content}");
+            assert!(message.is_none());
+        }
+    }
+
+    #[test]
+    fn token_expiry_accepts_seconds_and_milliseconds() {
+        assert!(is_token_expired(&json!(PAST_SECS)));
+        assert!(!is_token_expired(&json!(FUTURE_SECS)));
+        // Values above 1e12 are milliseconds (2020-09-13 here).
+        assert!(is_token_expired(&json!(1_600_000_000_000u64)));
+        assert!(!is_token_expired(&json!(FUTURE_SECS * 1000)));
+        // Negative / fractional numbers are not understood: never expired.
+        assert!(!is_token_expired(&json!(-1)));
+        assert!(!is_token_expired(&json!(1.5)));
+    }
+
+    #[test]
+    fn token_expiry_accepts_rfc3339_and_naive_strings() {
+        assert!(is_token_expired(&json!("2000-01-01T00:00:00Z")));
+        assert!(!is_token_expired(&json!("2100-01-01T00:00:00+08:00")));
+        assert!(is_token_expired(&json!("2000-01-01T00:00:00.123")));
+        assert!(!is_token_expired(&json!("2100-01-01T00:00:00")));
+    }
+
+    #[test]
+    fn token_expiry_unknown_formats_are_not_expired() {
+        assert!(!is_token_expired(&json!("yesterday")));
+        assert!(!is_token_expired(&json!(true)));
+        assert!(!is_token_expired(&json!(null)));
+    }
+
+    // ── Codex credentials ──
+
+    #[test]
+    fn codex_credentials_invalid_json_is_parse_error() {
+        let (token, account, status, message) = parse_codex_credentials_json("{");
+        assert!(token.is_none() && account.is_none());
+        assert!(is_parse_error(&status));
+        assert!(message.unwrap().contains("Failed to parse Codex auth JSON"));
+    }
+
+    #[test]
+    fn codex_api_key_mode_is_not_found() {
+        for content in [
+            r#"{"auth_mode":"apikey","OPENAI_API_KEY":"sk"}"#,
+            r#"{"OPENAI_API_KEY":"sk"}"#,
+        ] {
+            let (token, _, status, message) = parse_codex_credentials_json(content);
+            assert!(token.is_none());
+            assert!(matches!(status, CredentialStatus::NotFound), "{content}");
+            assert_eq!(message.as_deref(), Some("Codex not using OAuth mode"));
+        }
+    }
+
+    #[test]
+    fn codex_oauth_without_tokens_or_access_token_is_parse_error() {
+        let (_, _, status, message) = parse_codex_credentials_json(r#"{"auth_mode":"chatgpt"}"#);
+        assert!(is_parse_error(&status));
+        assert_eq!(message.as_deref(), Some("No tokens in Codex auth"));
+
+        let (token, _, status, message) = parse_codex_credentials_json(
+            r#"{"auth_mode":"chatgpt","tokens":{"access_token":"","account_id":"a"}}"#,
+        );
+        assert!(token.is_none());
+        assert!(is_parse_error(&status));
+        assert_eq!(message.as_deref(), Some("access_token is empty or missing"));
+    }
+
+    #[test]
+    fn codex_stale_token_is_expired_but_kept() {
+        let content = json!({
+            "auth_mode": "chatgpt",
+            "tokens": { "access_token": "tok", "account_id": "acct" },
+            "last_refresh": "2000-01-01T00:00:00Z"
+        })
+        .to_string();
+        let (token, account, status, message) = parse_codex_credentials_json(&content);
+        assert_eq!(token.as_deref(), Some("tok"));
+        assert_eq!(account.as_deref(), Some("acct"));
+        assert!(matches!(status, CredentialStatus::Expired));
+        assert!(message.unwrap().contains("stale"));
+    }
+
+    #[test]
+    fn codex_fresh_or_unknown_refresh_time_is_valid() {
+        let recent = chrono::Utc::now().to_rfc3339();
+        for last_refresh in [Some(recent.as_str()), Some("not a date"), None] {
+            let mut auth = json!({
+                "auth_mode": "chatgpt",
+                "tokens": { "access_token": "tok" }
+            });
+            if let Some(value) = last_refresh {
+                auth["last_refresh"] = json!(value);
+            }
+            let (token, account, status, message) = parse_codex_credentials_json(&auth.to_string());
+            assert_eq!(token.as_deref(), Some("tok"));
+            assert!(account.is_none());
+            assert!(
+                matches!(status, CredentialStatus::Valid),
+                "{last_refresh:?}"
+            );
+            assert!(message.is_none());
+        }
+        assert!(!is_codex_token_stale("garbage"));
+        let seven_days_ago = (chrono::Utc::now() - chrono::Duration::days(7)).to_rfc3339();
+        assert!(!is_codex_token_stale(&seven_days_ago));
+        let nine_days_ago = (chrono::Utc::now() - chrono::Duration::days(9)).to_rfc3339();
+        assert!(is_codex_token_stale(&nine_days_ago));
+    }
+
+    // ── Gemini credentials ──
+
+    #[test]
+    fn gemini_file_credentials_cover_every_status() {
+        let (_, _, status, _) = parse_gemini_file_json("[");
+        assert!(is_parse_error(&status));
+
+        let (token, refresh, status, message) =
+            parse_gemini_file_json(r#"{"access_token":"","refresh_token":"rt"}"#);
+        assert!(token.is_none());
+        assert_eq!(
+            refresh.as_deref(),
+            Some("rt"),
+            "refresh token kept for refresh"
+        );
+        assert!(is_parse_error(&status));
+        assert_eq!(message.as_deref(), Some("access_token is empty or missing"));
+
+        let expired = json!({ "access_token": "at", "refresh_token": "rt", "expiry_date": 1_000 });
+        let (token, refresh, status, _) = parse_gemini_file_json(&expired.to_string());
+        assert_eq!(token.as_deref(), Some("at"));
+        assert_eq!(refresh.as_deref(), Some("rt"));
+        assert!(matches!(status, CredentialStatus::Expired));
+
+        let valid = json!({ "access_token": "at", "expiry_date": FUTURE_SECS * 1000 });
+        let (token, refresh, status, message) = parse_gemini_file_json(&valid.to_string());
+        assert_eq!(token.as_deref(), Some("at"));
+        assert!(refresh.is_none());
+        assert!(matches!(status, CredentialStatus::Valid));
+        assert!(message.is_none());
+    }
+
+    #[test]
+    fn gemini_keychain_credentials_cover_every_status() {
+        let (_, _, status, message) = parse_gemini_keychain_json("nope");
+        assert!(is_parse_error(&status));
+        assert!(message.unwrap().contains("keychain"));
+
+        let valid = json!({ "token": { "accessToken": "at", "refreshToken": "rt", "expiresAt": FUTURE_SECS * 1000 } });
+        let (token, refresh, status, _) = parse_gemini_keychain_json(&valid.to_string());
+        assert_eq!(token.as_deref(), Some("at"));
+        assert_eq!(refresh.as_deref(), Some("rt"));
+        assert!(matches!(status, CredentialStatus::Valid));
+
+        let expired = json!({ "token": { "accessToken": "at", "expiresAt": 1_000 } });
+        let (_, _, status, _) = parse_gemini_keychain_json(&expired.to_string());
+        assert!(matches!(status, CredentialStatus::Expired));
+
+        let missing = json!({ "token": { "refreshToken": "rt" } });
+        let (token, refresh, status, _) = parse_gemini_keychain_json(&missing.to_string());
+        assert!(token.is_none());
+        assert_eq!(refresh.as_deref(), Some("rt"));
+        assert!(is_parse_error(&status));
+
+        // A flat (file-format) keychain entry falls back to the file parser.
+        let flat = json!({ "access_token": "flat", "expiry_date": FUTURE_SECS * 1000 });
+        let (token, _, status, _) = parse_gemini_keychain_json(&flat.to_string());
+        assert_eq!(token.as_deref(), Some("flat"));
+        assert!(matches!(status, CredentialStatus::Valid));
+    }
+
+    // ── Response mapping ──
+
+    #[test]
+    fn gemini_models_are_classified_by_family() {
+        assert_eq!(classify_gemini_model("gemini-2.5-pro"), TIER_GEMINI_PRO);
+        assert_eq!(classify_gemini_model("gemini-2.5-flash"), TIER_GEMINI_FLASH);
+        assert_eq!(
+            classify_gemini_model("gemini-2.5-flash-lite"),
+            TIER_GEMINI_FLASH_LITE
+        );
+        assert_eq!(
+            classify_gemini_model("gemini-embedding"),
+            "gemini-embedding"
+        );
+    }
+
+    #[test]
+    fn gemini_buckets_aggregate_minimum_per_family_in_display_order() {
+        let bucket =
+            |model: Option<&str>, remaining: Option<f64>, reset: Option<&str>| GeminiBucketInfo {
+                remaining_fraction: remaining,
+                reset_time: reset.map(String::from),
+                model_id: model.map(String::from),
+            };
+        let tiers = aggregate_gemini_buckets(vec![
+            bucket(Some("gemini-2.5-flash-lite"), Some(0.9), None),
+            bucket(Some("gemini-2.5-flash"), Some(0.8), Some("f1")),
+            bucket(Some("gemini-2.5-pro"), Some(0.75), Some("p1")),
+            bucket(Some("gemini-2.0-flash"), Some(0.25), Some("f2")),
+            bucket(Some("gemini-3-pro"), Some(0.5), None),
+            bucket(None, Some(2.0), None),
+            bucket(Some("gemini-2.5-flash-lite"), None, None),
+        ]);
+        let names: Vec<&str> = tiers.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                TIER_GEMINI_PRO,
+                TIER_GEMINI_FLASH,
+                TIER_GEMINI_FLASH_LITE,
+                "unknown"
+            ]
+        );
+        // Lowest remaining wins; its reset time replaces the old one only when set.
+        assert_eq!(tiers[0].utilization, 50.0);
+        assert_eq!(tiers[0].resets_at.as_deref(), Some("p1"));
+        assert_eq!(tiers[1].utilization, 75.0);
+        assert_eq!(tiers[1].resets_at.as_deref(), Some("f2"));
+        assert!((tiers[2].utilization - 10.0).abs() < 1e-9);
+        // remainingFraction is clamped to [0, 1].
+        assert_eq!(tiers[3].utilization, 0.0);
+        assert!(aggregate_gemini_buckets(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn gemini_project_id_accepts_string_or_object() {
+        assert_eq!(extract_project_id(&json!("p")).as_deref(), Some("p"));
+        assert_eq!(
+            extract_project_id(&json!({"id": "a"})).as_deref(),
+            Some("a")
+        );
+        assert_eq!(
+            extract_project_id(&json!({"projectId": "b"})).as_deref(),
+            Some("b")
+        );
+        assert_eq!(extract_project_id(&json!({"name": "c"})), None);
+        assert_eq!(extract_project_id(&json!(1)), None);
+    }
+
+    #[test]
+    fn claude_usage_maps_known_unknown_windows_and_extra_usage() {
+        let quota = parse_claude_usage(&json!({
+            "five_hour": { "utilization": 12.5, "resets_at": "r5" },
+            "seven_day": { "utilization": 40.0 },
+            "seven_day_opus": { "resets_at": "no-utilization" },
+            "seven_day_new_window": { "utilization": 3.0, "resets_at": "rn" },
+            "not_a_window": 7,
+            "extra_usage": { "is_enabled": true, "monthly_limit": 100.0, "used_credits": 25.0, "currency": "USD" }
+        }));
+        assert!(quota.success);
+        assert!(matches!(quota.credential_status, CredentialStatus::Valid));
+        let tiers: Vec<(&str, f64)> = quota
+            .tiers
+            .iter()
+            .map(|t| (t.name.as_str(), t.utilization))
+            .collect();
+        assert_eq!(
+            tiers,
+            vec![
+                (TIER_FIVE_HOUR, 12.5),
+                (TIER_SEVEN_DAY, 40.0),
+                ("seven_day_new_window", 3.0)
+            ]
+        );
+        assert_eq!(quota.tiers[0].resets_at.as_deref(), Some("r5"));
+        let extra = quota.extra_usage.expect("extra usage");
+        assert!(extra.is_enabled);
+        assert_eq!(extra.monthly_limit, Some(100.0));
+        assert_eq!(extra.used_credits, Some(25.0));
+        assert_eq!(extra.utilization, None);
+        assert_eq!(extra.currency.as_deref(), Some("USD"));
+
+        let empty = parse_claude_usage(&json!({ "extra_usage": {} }));
+        assert!(empty.tiers.is_empty());
+        assert!(!empty.extra_usage.expect("defaults").is_enabled);
+    }
+
+    #[test]
+    fn codex_usage_maps_windows_by_length() {
+        let body: CodexUsageResponse = serde_json::from_value(json!({
+            "rate_limit": {
+                "primary_window": { "used_percent": 20.0, "limit_window_seconds": 18000, "reset_at": 0 },
+                "secondary_window": { "used_percent": 5.0 }
+            }
+        }))
+        .unwrap();
+        let quota = parse_codex_usage(body, "codex_oauth");
+        assert_eq!(quota.tool, "codex_oauth");
+        assert!(quota.success);
+        assert_eq!(quota.tiers.len(), 2);
+        assert_eq!(quota.tiers[0].name, TIER_FIVE_HOUR);
+        assert_eq!(quota.tiers[0].utilization, 20.0);
+        assert_eq!(
+            quota.tiers[0].resets_at.as_deref(),
+            Some("1970-01-01T00:00:00+00:00")
+        );
+        assert_eq!(quota.tiers[1].name, "unknown");
+        assert!(quota.tiers[1].resets_at.is_none());
+
+        let empty: CodexUsageResponse = serde_json::from_value(json!({})).unwrap();
+        assert!(parse_codex_usage(empty, "codex").tiers.is_empty());
+    }
+
+    // ── Transport contract: refused → Err, 401 → Ok(Expired), 5xx → Ok with status ──
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn claude_quota_transport_contract() {
+        let _no_proxy = ensure_no_proxy_for_loopback();
+        assert!(query_claude_quota_at(&refused_base_url(), "t")
+            .await
+            .is_err());
+
+        let (url, handle) = spawn_once_server(Some(http_response("401 Unauthorized", "{}")));
+        let quota = query_claude_quota_at(&url, "t").await.expect("401 is Ok");
+        handle.join().unwrap();
+        assert!(!quota.success);
+        assert!(matches!(quota.credential_status, CredentialStatus::Expired));
+
+        let (url, handle) =
+            spawn_once_server(Some(http_response("503 Service Unavailable", "down")));
+        let quota = query_claude_quota_at(&url, "t").await.expect("5xx is Ok");
+        handle.join().unwrap();
+        assert!(!quota.success);
+        assert!(quota.error.unwrap().contains("503"));
+
+        let (url, handle) = spawn_once_server(Some(http_response(
+            "200 OK",
+            r#"{"five_hour":{"utilization":1.0}}"#,
+        )));
+        let quota = query_claude_quota_at(&url, "t").await.expect("200 is Ok");
+        handle.join().unwrap();
+        assert!(quota.success);
+        assert_eq!(quota.tiers.len(), 1);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn codex_quota_transport_contract() {
+        let _no_proxy = ensure_no_proxy_for_loopback();
+        let query = |url: String| async move {
+            query_codex_quota_at(&url, "t", Some("acct"), "codex", "re-login").await
+        };
+        assert!(query(refused_base_url()).await.is_err());
+
+        let (url, handle) = spawn_once_server(Some(http_response("401 Unauthorized", "{}")));
+        let quota = query(url).await.expect("401 is Ok");
+        handle.join().unwrap();
+        assert!(!quota.success);
+        assert!(matches!(quota.credential_status, CredentialStatus::Expired));
+        assert!(quota.error.unwrap().starts_with("re-login"));
+
+        let (url, handle) =
+            spawn_once_server(Some(http_response("500 Internal Server Error", "boom")));
+        let quota = query(url).await.expect("5xx is Ok");
+        handle.join().unwrap();
+        assert!(!quota.success);
+        assert!(quota.error.unwrap().contains("500"));
+
+        let (url, handle) = spawn_once_server(Some(http_response("200 OK", "not-json")));
+        let quota = query(url).await.expect("bad JSON is Ok");
+        handle.join().unwrap();
+        assert!(!quota.success);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn gemini_quota_transport_contract() {
+        let _no_proxy = ensure_no_proxy_for_loopback();
+        assert!(query_gemini_quota_at(&refused_base_url(), "t")
+            .await
+            .is_err());
+
+        let (url, handle) = spawn_once_server(Some(http_response("403 Forbidden", "{}")));
+        let quota = query_gemini_quota_at(&url, "t").await.expect("403 is Ok");
+        handle.join().unwrap();
+        assert!(!quota.success);
+        assert!(matches!(quota.credential_status, CredentialStatus::Expired));
+
+        let (url, handle) = spawn_once_server(Some(http_response("502 Bad Gateway", "upstream")));
+        let quota = query_gemini_quota_at(&url, "t").await.expect("5xx is Ok");
+        handle.join().unwrap();
+        assert!(!quota.success);
+        assert!(quota.error.unwrap().contains("502"));
     }
 }

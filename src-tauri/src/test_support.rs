@@ -167,3 +167,59 @@ mod tests {
         );
     }
 }
+
+/// Loopback HTTP helpers for transport-contract tests of the quota / balance
+/// services (connection refused → `Err`, 401 → `Ok(success:false)`, 5xx → `Ok`
+/// with the status in the error).
+pub(crate) mod loopback {
+    use super::EnvVarGuard;
+    use std::io::{Read, Write};
+
+    /// Other tests may temporarily set HTTP_PROXY; NO_PROXY keeps loopback
+    /// requests direct. The guard restores the old values; callers must be
+    /// `#[serial]` tests.
+    #[must_use]
+    pub(crate) fn ensure_no_proxy_for_loopback() -> EnvVarGuard {
+        let mut env = EnvVarGuard::new();
+        env.set("NO_PROXY", "127.0.0.1,localhost")
+            .set("no_proxy", "127.0.0.1,localhost");
+        env
+    }
+
+    /// Serve exactly one connection on 127.0.0.1. `response = None` closes the
+    /// connection after reading the request (connection dropped before a
+    /// response). Returns the server base URL (`http://127.0.0.1:<port>`).
+    pub(crate) fn spawn_once_server(
+        response: Option<String>,
+    ) -> (String, std::thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind local listener");
+        let port = listener.local_addr().expect("local addr").port();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                if let Some(resp) = response {
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.flush();
+                }
+            }
+        });
+        (format!("http://127.0.0.1:{port}"), handle)
+    }
+
+    /// Base URL of a port that was just released, so connecting is refused.
+    pub(crate) fn refused_base_url() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("local addr").port();
+        drop(listener);
+        format!("http://127.0.0.1:{port}")
+    }
+
+    /// A complete HTTP/1.1 response with a JSON content type.
+    pub(crate) fn http_response(status_line: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status_line}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+}

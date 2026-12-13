@@ -1961,40 +1961,13 @@ mod tests {
     use crate::services::subscription::CredentialStatus;
     use std::io::{Read, Write};
 
-    /// 测试进程内可能有其他用例临时 set_var HTTP_PROXY（http_client 的
-    /// loopback 检测测试），NO_PROXY 保证本地回环请求始终直连。
-    /// 返回的 guard 在测试结束时恢复原值；调用方必须是 `#[serial]` 测试。
-    #[must_use]
-    fn ensure_no_proxy_for_loopback() -> crate::test_support::EnvVarGuard {
-        let mut env = crate::test_support::EnvVarGuard::new();
-        env.set("NO_PROXY", "127.0.0.1,localhost")
-            .set("no_proxy", "127.0.0.1,localhost");
-        env
-    }
+    use crate::test_support::loopback::{ensure_no_proxy_for_loopback, http_response};
 
-    /// 起一个只服务一次连接的本地 HTTP server。`response=None` 表示读完请求
-    /// 直接断开（模拟响应前连接中断）。返回可命中 ZenMux 分支的 base_url。
+    /// 起一个只服务一次连接的本地 HTTP server（见 `test_support::loopback`），
+    /// 返回可命中 ZenMux 分支的 base_url。
     fn spawn_once_server(response: Option<String>) -> (String, std::thread::JoinHandle<()>) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind local listener");
-        let port = listener.local_addr().expect("local addr").port();
-        let handle = std::thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
-                let mut buf = [0u8; 2048];
-                let _ = stream.read(&mut buf);
-                if let Some(resp) = response {
-                    let _ = stream.write_all(resp.as_bytes());
-                    let _ = stream.flush();
-                }
-            }
-        });
-        (format!("http://127.0.0.1:{port}/zenmux"), handle)
-    }
-
-    fn http_response(status_line: &str, body: &str) -> String {
-        format!(
-            "HTTP/1.1 {status_line}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-            body.len()
-        )
+        let (base_url, handle) = crate::test_support::loopback::spawn_once_server(response);
+        (format!("{base_url}/zenmux"), handle)
     }
 
     #[tokio::test]

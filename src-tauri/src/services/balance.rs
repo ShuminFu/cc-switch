@@ -67,15 +67,49 @@ fn make_auth_error(status: reqwest::StatusCode) -> UsageResult {
     }
 }
 
-// ── DeepSeek ────────────────────────────────────────────────
-// GET https://api.deepseek.com/user/balance
-// Response: { balance_infos: [{ currency, total_balance, granted_balance, topped_up_balance }], is_available }
+impl BalanceProvider {
+    /// Balance endpoint of the vendor.
+    fn endpoint(&self) -> &'static str {
+        match self {
+            // Response: { balance_infos: [{ currency, total_balance, granted_balance, topped_up_balance }], is_available }
+            BalanceProvider::DeepSeek => "https://api.deepseek.com/user/balance",
+            // Response: { object, type, balance, total_cash_balance, total_voucher_balance }
+            BalanceProvider::StepFun => "https://api.stepfun.com/v1/accounts",
+            // Response: { code, data: { balance, chargeBalance, totalBalance, status } }
+            BalanceProvider::SiliconFlow => "https://api.siliconflow.cn/v1/user/info",
+            BalanceProvider::SiliconFlowEn => "https://api.siliconflow.com/v1/user/info",
+            // Response: { data: { total_credits, total_usage } }
+            BalanceProvider::OpenRouter => "https://openrouter.ai/api/v1/credits",
+            // Response: { availableBalance, cashBalance, creditLimit, outstandingInvoices }
+            BalanceProvider::NovitaAI => "https://api.novita.ai/v3/user/balance",
+        }
+    }
 
-async fn query_deepseek(api_key: &str) -> Result<UsageResult, String> {
+    /// Map a successful (2xx, valid JSON) response body to a [`UsageResult`].
+    fn parse_response(&self, body: &serde_json::Value) -> UsageResult {
+        match self {
+            BalanceProvider::DeepSeek => parse_deepseek(body),
+            BalanceProvider::StepFun => parse_stepfun(body),
+            BalanceProvider::SiliconFlow => parse_siliconflow(body, true),
+            BalanceProvider::SiliconFlowEn => parse_siliconflow(body, false),
+            BalanceProvider::OpenRouter => parse_openrouter(body),
+            BalanceProvider::NovitaAI => parse_novita(body),
+        }
+    }
+}
+
+/// GET `url` with the API key and return the JSON body.
+///
+/// Transient transport failures are `Err`; deterministic failures (auth,
+/// non-2xx, invalid JSON) are `Ok(Err(result))` with the result to return.
+async fn fetch_balance_json(
+    url: &str,
+    api_key: &str,
+) -> Result<Result<serde_json::Value, UsageResult>, String> {
     let client = crate::proxy::http_client::get();
 
     let resp = client
-        .get("https://api.deepseek.com/user/balance")
+        .get(url)
         .header("Authorization", format!("Bearer {api_key}"))
         .header("Accept", "application/json")
         .timeout(Duration::from_secs(15))
@@ -89,11 +123,13 @@ async fn query_deepseek(api_key: &str) -> Result<UsageResult, String> {
 
     let status = resp.status();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-        return Ok(make_auth_error(status));
+        return Ok(Err(make_auth_error(status)));
     }
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
-        return Ok(make_error(format!("API error (HTTP {status}): {body}")));
+        return Ok(Err(make_error(format!(
+            "API error (HTTP {status}): {body}"
+        ))));
     }
 
     // 先 bytes() 再解析：读体失败（超时/连接中断）是瞬时 → Err；拿到完整响应体
@@ -102,11 +138,27 @@ async fn query_deepseek(api_key: &str) -> Result<UsageResult, String> {
         Ok(b) => b,
         Err(e) => return Err(format!("Failed to read response: {e}")),
     };
-    let body: serde_json::Value = match serde_json::from_slice(&raw) {
-        Ok(v) => v,
-        Err(e) => return Ok(make_error(format!("Failed to parse response: {e}"))),
-    };
+    match serde_json::from_slice(&raw) {
+        Ok(v) => Ok(Ok(v)),
+        Err(e) => Ok(Err(make_error(format!("Failed to parse response: {e}")))),
+    }
+}
 
+/// Query `provider`'s balance at `url` (the vendor endpoint, or a test server).
+async fn query_balance_at(
+    provider: &BalanceProvider,
+    url: &str,
+    api_key: &str,
+) -> Result<UsageResult, String> {
+    Ok(match fetch_balance_json(url, api_key).await? {
+        Ok(body) => provider.parse_response(&body),
+        Err(result) => result,
+    })
+}
+
+// ── DeepSeek ────────────────────────────────────────────────
+
+fn parse_deepseek(body: &serde_json::Value) -> UsageResult {
     let is_available = body
         .get("is_available")
         .and_then(|v| v.as_bool())
@@ -138,56 +190,19 @@ async fn query_deepseek(api_key: &str) -> Result<UsageResult, String> {
         }
     }
 
-    Ok(UsageResult {
+    UsageResult {
         success: true,
         data: if data.is_empty() { None } else { Some(data) },
         error: None,
-    })
+    }
 }
 
 // ── StepFun ─────────────────────────────────────────────────
-// GET https://api.stepfun.com/v1/accounts
-// Response: { object, type, balance, total_cash_balance, total_voucher_balance }
 
-async fn query_stepfun(api_key: &str) -> Result<UsageResult, String> {
-    let client = crate::proxy::http_client::get();
+fn parse_stepfun(body: &serde_json::Value) -> UsageResult {
+    let balance = parse_f64_field(body, "balance").unwrap_or(0.0);
 
-    let resp = client
-        .get("https://api.stepfun.com/v1/accounts")
-        .header("Authorization", format!("Bearer {api_key}"))
-        .header("Accept", "application/json")
-        .timeout(Duration::from_secs(15))
-        .send()
-        .await;
-
-    let resp = match resp {
-        Ok(r) => r,
-        Err(e) => return Err(format!("Network error: {e}")),
-    };
-
-    let status = resp.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-        return Ok(make_auth_error(status));
-    }
-    if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        return Ok(make_error(format!("API error (HTTP {status}): {body}")));
-    }
-
-    // 先 bytes() 再解析：读体失败（超时/连接中断）是瞬时 → Err；拿到完整响应体
-    // 后解析失败才是确定性。reqwest 的 json() 把读体错误也包成 decode，无法区分。
-    let raw = match resp.bytes().await {
-        Ok(b) => b,
-        Err(e) => return Err(format!("Failed to read response: {e}")),
-    };
-    let body: serde_json::Value = match serde_json::from_slice(&raw) {
-        Ok(v) => v,
-        Err(e) => return Ok(make_error(format!("Failed to parse response: {e}"))),
-    };
-
-    let balance = parse_f64_field(&body, "balance").unwrap_or(0.0);
-
-    Ok(UsageResult {
+    UsageResult {
         success: true,
         data: Some(vec![UsageData {
             plan_name: Some("StepFun".to_string()),
@@ -200,59 +215,15 @@ async fn query_stepfun(api_key: &str) -> Result<UsageResult, String> {
             extra: None,
         }]),
         error: None,
-    })
+    }
 }
 
 // ── SiliconFlow ─────────────────────────────────────────────
-// GET https://api.siliconflow.cn/v1/user/info (or .com for EN)
-// Response: { code, data: { balance, chargeBalance, totalBalance, status } }
 
-async fn query_siliconflow(api_key: &str, is_cn: bool) -> Result<UsageResult, String> {
-    let client = crate::proxy::http_client::get();
-
-    let domain = if is_cn {
-        "api.siliconflow.cn"
-    } else {
-        "api.siliconflow.com"
-    };
-    let url = format!("https://{domain}/v1/user/info");
-
-    let resp = client
-        .get(&url)
-        .header("Authorization", format!("Bearer {api_key}"))
-        .header("Accept", "application/json")
-        .timeout(Duration::from_secs(15))
-        .send()
-        .await;
-
-    let resp = match resp {
-        Ok(r) => r,
-        Err(e) => return Err(format!("Network error: {e}")),
-    };
-
-    let status = resp.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-        return Ok(make_auth_error(status));
-    }
-    if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        return Ok(make_error(format!("API error (HTTP {status}): {body}")));
-    }
-
-    // 先 bytes() 再解析：读体失败（超时/连接中断）是瞬时 → Err；拿到完整响应体
-    // 后解析失败才是确定性。reqwest 的 json() 把读体错误也包成 decode，无法区分。
-    let raw = match resp.bytes().await {
-        Ok(b) => b,
-        Err(e) => return Err(format!("Failed to read response: {e}")),
-    };
-    let body: serde_json::Value = match serde_json::from_slice(&raw) {
-        Ok(v) => v,
-        Err(e) => return Ok(make_error(format!("Failed to parse response: {e}"))),
-    };
-
+fn parse_siliconflow(body: &serde_json::Value, is_cn: bool) -> UsageResult {
     let data = match body.get("data") {
         Some(d) => d,
-        None => return Ok(make_error("Missing 'data' field in response".to_string())),
+        None => return make_error("Missing 'data' field in response".to_string()),
     };
 
     let total_balance = parse_f64_field(data, "totalBalance").unwrap_or(0.0);
@@ -264,7 +235,7 @@ async fn query_siliconflow(api_key: &str, is_cn: bool) -> Result<UsageResult, St
         "SiliconFlow (EN)"
     };
 
-    Ok(UsageResult {
+    UsageResult {
         success: true,
         data: Some(vec![UsageData {
             plan_name: Some(plan_name.to_string()),
@@ -277,55 +248,18 @@ async fn query_siliconflow(api_key: &str, is_cn: bool) -> Result<UsageResult, St
             extra: None,
         }]),
         error: None,
-    })
+    }
 }
 
 // ── OpenRouter ──────────────────────────────────────────────
-// GET https://openrouter.ai/api/v1/credits
-// Response: { data: { total_credits, total_usage } }
 
-async fn query_openrouter(api_key: &str) -> Result<UsageResult, String> {
-    let client = crate::proxy::http_client::get();
-
-    let resp = client
-        .get("https://openrouter.ai/api/v1/credits")
-        .header("Authorization", format!("Bearer {api_key}"))
-        .header("Accept", "application/json")
-        .timeout(Duration::from_secs(15))
-        .send()
-        .await;
-
-    let resp = match resp {
-        Ok(r) => r,
-        Err(e) => return Err(format!("Network error: {e}")),
-    };
-
-    let status = resp.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-        return Ok(make_auth_error(status));
-    }
-    if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        return Ok(make_error(format!("API error (HTTP {status}): {body}")));
-    }
-
-    // 先 bytes() 再解析：读体失败（超时/连接中断）是瞬时 → Err；拿到完整响应体
-    // 后解析失败才是确定性。reqwest 的 json() 把读体错误也包成 decode，无法区分。
-    let raw = match resp.bytes().await {
-        Ok(b) => b,
-        Err(e) => return Err(format!("Failed to read response: {e}")),
-    };
-    let body: serde_json::Value = match serde_json::from_slice(&raw) {
-        Ok(v) => v,
-        Err(e) => return Ok(make_error(format!("Failed to parse response: {e}"))),
-    };
-
-    let data = body.get("data").unwrap_or(&body);
+fn parse_openrouter(body: &serde_json::Value) -> UsageResult {
+    let data = body.get("data").unwrap_or(body);
     let total_credits = parse_f64_field(data, "total_credits").unwrap_or(0.0);
     let total_usage = parse_f64_field(data, "total_usage").unwrap_or(0.0);
     let remaining = total_credits - total_usage;
 
-    Ok(UsageResult {
+    UsageResult {
         success: true,
         data: Some(vec![UsageData {
             plan_name: Some("OpenRouter".to_string()),
@@ -342,54 +276,17 @@ async fn query_openrouter(api_key: &str) -> Result<UsageResult, String> {
             extra: None,
         }]),
         error: None,
-    })
+    }
 }
 
 // ── Novita AI ───────────────────────────────────────────────
-// GET https://api.novita.ai/v3/user/balance
-// Response: { availableBalance, cashBalance, creditLimit, outstandingInvoices }
 // 金额单位：0.0001 USD
 
-async fn query_novita(api_key: &str) -> Result<UsageResult, String> {
-    let client = crate::proxy::http_client::get();
-
-    let resp = client
-        .get("https://api.novita.ai/v3/user/balance")
-        .header("Authorization", format!("Bearer {api_key}"))
-        .header("Accept", "application/json")
-        .timeout(Duration::from_secs(15))
-        .send()
-        .await;
-
-    let resp = match resp {
-        Ok(r) => r,
-        Err(e) => return Err(format!("Network error: {e}")),
-    };
-
-    let status = resp.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-        return Ok(make_auth_error(status));
-    }
-    if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        return Ok(make_error(format!("API error (HTTP {status}): {body}")));
-    }
-
-    // 先 bytes() 再解析：读体失败（超时/连接中断）是瞬时 → Err；拿到完整响应体
-    // 后解析失败才是确定性。reqwest 的 json() 把读体错误也包成 decode，无法区分。
-    let raw = match resp.bytes().await {
-        Ok(b) => b,
-        Err(e) => return Err(format!("Failed to read response: {e}")),
-    };
-    let body: serde_json::Value = match serde_json::from_slice(&raw) {
-        Ok(v) => v,
-        Err(e) => return Ok(make_error(format!("Failed to parse response: {e}"))),
-    };
-
+fn parse_novita(body: &serde_json::Value) -> UsageResult {
     // Novita 金额单位为 0.0001 USD，需除以 10000 转为 USD
-    let available = parse_f64_field(&body, "availableBalance").unwrap_or(0.0) / 10000.0;
+    let available = parse_f64_field(body, "availableBalance").unwrap_or(0.0) / 10000.0;
 
-    Ok(UsageResult {
+    UsageResult {
         success: true,
         data: Some(vec![UsageData {
             plan_name: Some("Novita AI".to_string()),
@@ -406,7 +303,7 @@ async fn query_novita(api_key: &str) -> Result<UsageResult, String> {
             extra: None,
         }]),
         error: None,
-    })
+    }
 }
 
 // ── 工具函数 ────────────────────────────────────────────────
@@ -443,12 +340,227 @@ pub async fn get_balance(base_url: &str, api_key: &str) -> Result<UsageResult, S
         }
     };
 
-    match provider {
-        BalanceProvider::DeepSeek => query_deepseek(api_key).await,
-        BalanceProvider::StepFun => query_stepfun(api_key).await,
-        BalanceProvider::SiliconFlow => query_siliconflow(api_key, true).await,
-        BalanceProvider::SiliconFlowEn => query_siliconflow(api_key, false).await,
-        BalanceProvider::OpenRouter => query_openrouter(api_key).await,
-        BalanceProvider::NovitaAI => query_novita(api_key).await,
+    query_balance_at(&provider, provider.endpoint(), api_key).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::loopback::{
+        ensure_no_proxy_for_loopback, http_response, refused_base_url, spawn_once_server,
+    };
+    use serde_json::json;
+
+    fn only_entry(result: &UsageResult) -> &UsageData {
+        let data = result.data.as_ref().expect("data");
+        assert_eq!(data.len(), 1);
+        &data[0]
+    }
+
+    #[test]
+    fn detects_each_vendor_from_base_url() {
+        let cases = [
+            (
+                "https://api.deepseek.com/v1",
+                "https://api.deepseek.com/user/balance",
+            ),
+            (
+                "https://api.stepfun.com/v1",
+                "https://api.stepfun.com/v1/accounts",
+            ),
+            (
+                "https://API.StepFun.ai",
+                "https://api.stepfun.com/v1/accounts",
+            ),
+            (
+                "https://api.siliconflow.cn/v1",
+                "https://api.siliconflow.cn/v1/user/info",
+            ),
+            (
+                "https://api.siliconflow.com/v1",
+                "https://api.siliconflow.com/v1/user/info",
+            ),
+            (
+                "https://openrouter.ai/api/v1",
+                "https://openrouter.ai/api/v1/credits",
+            ),
+            (
+                "https://api.novita.ai/openai",
+                "https://api.novita.ai/v3/user/balance",
+            ),
+        ];
+        for (base_url, endpoint) in cases {
+            let provider = detect_provider(base_url).expect(base_url);
+            assert_eq!(provider.endpoint(), endpoint, "{base_url}");
+        }
+        assert!(detect_provider("https://example.com").is_none());
+    }
+
+    #[test]
+    fn deepseek_complete_and_partial_payloads() {
+        let result = parse_deepseek(&json!({
+            "is_available": true,
+            "balance_infos": [
+                { "currency": "CNY", "total_balance": "110.50", "granted_balance": "10" },
+                { "currency": "USD", "total_balance": 2.5 }
+            ]
+        }));
+        assert!(result.success);
+        let data = result.data.expect("data");
+        assert_eq!(data.len(), 2);
+        assert_eq!(data[0].remaining, Some(110.5));
+        assert_eq!(data[0].unit.as_deref(), Some("CNY"));
+        assert_eq!(data[1].remaining, Some(2.5));
+        assert_eq!(data[1].is_valid, Some(true));
+        assert!(data[1].invalid_message.is_none());
+
+        // Partial: unavailable account, entry without currency or balance.
+        let result = parse_deepseek(&json!({ "is_available": false, "balance_infos": [{}] }));
+        let entry = only_entry(&result);
+        assert_eq!(entry.unit.as_deref(), Some("CNY"));
+        assert_eq!(entry.remaining, None);
+        assert_eq!(entry.is_valid, Some(false));
+        assert_eq!(
+            entry.invalid_message.as_deref(),
+            Some("Insufficient balance")
+        );
+
+        // No balance_infos: success without data.
+        let result = parse_deepseek(&json!({}));
+        assert!(result.success);
+        assert!(result.data.is_none());
+    }
+
+    #[test]
+    fn stepfun_complete_and_partial_payloads() {
+        let result = parse_stepfun(&json!({ "object": "account", "balance": "12.34" }));
+        assert!(result.success);
+        let entry = only_entry(&result);
+        assert_eq!(entry.remaining, Some(12.34));
+        assert_eq!(entry.unit.as_deref(), Some("CNY"));
+
+        let result = parse_stepfun(&json!({ "object": "account" }));
+        assert_eq!(only_entry(&result).remaining, Some(0.0));
+    }
+
+    #[test]
+    fn siliconflow_complete_and_partial_payloads() {
+        let body = json!({ "code": 20000, "data": { "balance": "1", "totalBalance": "8.8" } });
+        let cn = parse_siliconflow(&body, true);
+        let entry = only_entry(&cn);
+        assert_eq!(entry.remaining, Some(8.8));
+        assert_eq!(entry.unit.as_deref(), Some("CNY"));
+        assert_eq!(entry.plan_name.as_deref(), Some("SiliconFlow"));
+        let en = parse_siliconflow(&body, false);
+        let entry = only_entry(&en);
+        assert_eq!(entry.unit.as_deref(), Some("USD"));
+        assert_eq!(entry.plan_name.as_deref(), Some("SiliconFlow (EN)"));
+
+        let partial = parse_siliconflow(&json!({ "data": {} }), true);
+        assert_eq!(only_entry(&partial).remaining, Some(0.0));
+
+        let missing = parse_siliconflow(&json!({ "code": 401 }), true);
+        assert!(!missing.success);
+        assert_eq!(
+            missing.error.as_deref(),
+            Some("Missing 'data' field in response")
+        );
+    }
+
+    #[test]
+    fn openrouter_remaining_is_credits_minus_usage() {
+        let result = parse_openrouter(&json!({
+            "data": { "total_credits": 20.0, "total_usage": "5.5" }
+        }));
+        let entry = only_entry(&result);
+        assert_eq!(entry.total, Some(20.0));
+        assert_eq!(entry.used, Some(5.5));
+        assert_eq!(entry.remaining, Some(14.5));
+        assert_eq!(entry.is_valid, Some(true));
+
+        // Partial: fields at top level, usage missing; exhausted credits.
+        let result = parse_openrouter(&json!({ "total_credits": 3.0 }));
+        assert_eq!(only_entry(&result).remaining, Some(3.0));
+        let result = parse_openrouter(&json!({ "data": { "total_credits": 1, "total_usage": 1 } }));
+        let entry = only_entry(&result);
+        assert_eq!(entry.remaining, Some(0.0));
+        assert_eq!(entry.is_valid, Some(false));
+        assert_eq!(
+            entry.invalid_message.as_deref(),
+            Some("No credits remaining")
+        );
+    }
+
+    #[test]
+    fn novita_balance_is_converted_from_ten_thousandths() {
+        let result = parse_novita(&json!({ "availableBalance": "123456", "cashBalance": "1" }));
+        let entry = only_entry(&result);
+        assert!((entry.remaining.unwrap() - 12.3456).abs() < 1e-9);
+        assert_eq!(entry.unit.as_deref(), Some("USD"));
+        assert_eq!(entry.is_valid, Some(true));
+
+        let result = parse_novita(&json!({}));
+        let entry = only_entry(&result);
+        assert_eq!(entry.remaining, Some(0.0));
+        assert_eq!(entry.is_valid, Some(false));
+        assert_eq!(
+            entry.invalid_message.as_deref(),
+            Some("No balance remaining")
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_key_and_unknown_vendor_fail_without_network() {
+        let result = get_balance("https://api.deepseek.com", "  ").await.unwrap();
+        assert_eq!(result.error.as_deref(), Some("API key is empty"));
+        let result = get_balance("https://example.com", "k").await.unwrap();
+        assert_eq!(result.error.as_deref(), Some("Unknown balance provider"));
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn balance_transport_contract() {
+        let _no_proxy = ensure_no_proxy_for_loopback();
+        let provider = BalanceProvider::OpenRouter;
+
+        assert!(query_balance_at(&provider, &refused_base_url(), "k")
+            .await
+            .is_err());
+
+        let (url, handle) = spawn_once_server(Some(http_response("401 Unauthorized", "{}")));
+        let result = query_balance_at(&provider, &url, "k")
+            .await
+            .expect("401 is Ok");
+        handle.join().unwrap();
+        assert!(!result.success);
+        assert_eq!(only_entry(&result).is_valid, Some(false));
+        assert!(result.error.unwrap().contains("401"));
+
+        let (url, handle) =
+            spawn_once_server(Some(http_response("500 Internal Server Error", "boom")));
+        let result = query_balance_at(&provider, &url, "k")
+            .await
+            .expect("5xx is Ok");
+        handle.join().unwrap();
+        assert!(!result.success);
+        let error = result.error.unwrap();
+        assert!(error.contains("500") && error.contains("boom"), "{error}");
+
+        let (url, handle) = spawn_once_server(Some(http_response("200 OK", "not-json")));
+        let result = query_balance_at(&provider, &url, "k")
+            .await
+            .expect("bad JSON is Ok");
+        handle.join().unwrap();
+        assert!(!result.success);
+
+        let (url, handle) = spawn_once_server(Some(http_response(
+            "200 OK",
+            r#"{"data":{"total_credits":2,"total_usage":0.5}}"#,
+        )));
+        let result = query_balance_at(&provider, &url, "k")
+            .await
+            .expect("200 is Ok");
+        handle.join().unwrap();
+        assert_eq!(only_entry(&result).remaining, Some(1.5));
     }
 }
