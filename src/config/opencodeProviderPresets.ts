@@ -1482,7 +1482,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
       npm: "@ai-sdk/anthropic",
       name: "PIPELLM",
       options: {
-        baseURL: "https://cc-api.pipellm.ai",
+        baseURL: "https://cc-api.pipellm.ai/v1",
         apiKey: "",
         setCacheKey: true,
       },
@@ -1685,7 +1685,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
       npm: "@ai-sdk/anthropic",
       name: "AIGoCode",
       options: {
-        baseURL: "https://api.aigocode.com",
+        baseURL: "https://api.aigocode.com/v1",
         apiKey: "",
         setCacheKey: true,
       },
@@ -1744,7 +1744,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
       npm: "@ai-sdk/anthropic",
       name: "AICodeMirror",
       options: {
-        baseURL: "https://api.aicodemirror.com/api/claudecode",
+        baseURL: "https://api.aicodemirror.com/api/claudecode/v1",
         apiKey: "",
         setCacheKey: true,
       },
@@ -1774,7 +1774,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
       npm: "@ai-sdk/anthropic",
       name: "ClaudeCN",
       options: {
-        baseURL: "https://claudecn.top",
+        baseURL: "https://claudecn.top/v1",
         apiKey: "",
         setCacheKey: true,
       },
@@ -1804,7 +1804,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
       npm: "@ai-sdk/anthropic",
       name: "RunAPI",
       options: {
-        baseURL: "https://runapi.co",
+        baseURL: "https://runapi.co/v1",
         apiKey: "",
         setCacheKey: true,
       },
@@ -1834,7 +1834,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
       npm: "@ai-sdk/anthropic",
       name: "CrazyRouter",
       options: {
-        baseURL: "https://cn.crazyrouter.com",
+        baseURL: "https://cn.crazyrouter.com/v1",
         apiKey: "",
         setCacheKey: true,
       },

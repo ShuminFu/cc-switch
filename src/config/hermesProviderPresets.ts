@@ -1449,7 +1449,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     apiKeyUrl: "https://build.nvidia.com/settings/api-keys",
     settingsConfig: {
       name: "nvidia",
-      base_url: "https://integrate.api.nvidia.com",
+      base_url: "https://integrate.api.nvidia.com/v1",
       api_key: "",
       api_mode: "chat_completions",
       models: [{ id: "moonshotai/kimi-k2.5", name: "Moonshot Kimi K2.5" }],

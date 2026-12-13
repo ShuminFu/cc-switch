@@ -822,16 +822,16 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
     name: "Kimi For Coding",
     primePartner: true,
     websiteUrl: "https://www.kimi.com/code/?aff=cc-switch",
-    apiKeyUrl: "https://platform.kimi.com/console/api-keys?aff=cc-switch",
+    apiKeyUrl: "https://www.kimi.com/code/?aff=cc-switch",
     settingsConfig: {
-      baseUrl: "https://api.kimi.com/v1",
+      baseUrl: "https://api.kimi.com/coding/v1",
       apiKey: "",
       api: "openai-completions",
       models: [
         {
           id: "kimi-for-coding",
           name: "Kimi For Coding",
-          contextWindow: 131072,
+          contextWindow: 262144,
           cost: { input: 0.002, output: 0.006 },
         },
       ],
@@ -842,8 +842,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
     templateValues: {
       baseUrl: {
         label: "Base URL",
-        placeholder: "https://api.kimi.com/v1",
-        defaultValue: "https://api.kimi.com/v1",
+        placeholder: "https://api.kimi.com/coding/v1",
+        defaultValue: "https://api.kimi.com/coding/v1",
         editorValue: "",
       },
       apiKey: {
@@ -2167,7 +2167,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
     websiteUrl: "https://www.crazyrouter.com",
     apiKeyUrl: "https://www.crazyrouter.com/register?aff=OZcm&ref=cc-switch",
     settingsConfig: {
-      baseUrl: "https://cn.crazyrouter.com/v1",
+      baseUrl: "https://cn.crazyrouter.com",
       apiKey: "",
       api: "anthropic-messages",
       models: [
@@ -2261,7 +2261,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
     apiKeyUrl:
       "https://www.compshare.cn/coding-plan?ytag=GPU_YY_YX_git_cc-switch",
     settingsConfig: {
-      baseUrl: "https://api.modelverse.cn/v1",
+      baseUrl: "https://api.modelverse.cn",
       apiKey: "",
       api: "anthropic-messages",
       models: [
@@ -2301,7 +2301,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
     apiKeyUrl:
       "https://www.compshare.cn/coding-plan?ytag=GPU_YY_YX_git_cc-switch",
     settingsConfig: {
-      baseUrl: "https://cp.compshare.cn/v1",
+      baseUrl: "https://cp.compshare.cn",
       apiKey: "",
       api: "anthropic-messages",
       models: [
