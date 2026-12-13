@@ -26,6 +26,94 @@ export const APP_IDS: AppId[] = [
   "hermes",
 ];
 
+export const isAppId = (value: unknown): value is AppId =>
+  typeof value === "string" && (APP_IDS as string[]).includes(value);
+
+/**
+ * Per-app feature flags. App shell code asks these instead of comparing app
+ * ids, so adding an app means adding one entry here.
+ */
+export interface AppCapabilities {
+  /** Providers are written additively into the live config (remove-from-config, unique keys). */
+  additive: boolean;
+  sessions: boolean;
+  skills: boolean;
+  prompts: boolean;
+  mcp: boolean;
+  /** Header shows the local-proxy takeover toggle. */
+  proxyTakeover: boolean;
+  /** Header shows the failover toggle. */
+  failover: boolean;
+  /** Header shows the Claude Desktop route toggle instead of the proxy toggle. */
+  claudeDesktopRoute: boolean;
+  /** Provider list offers OMO / OMO Slim disable actions. */
+  omo: boolean;
+  openTerminal: boolean;
+  /** What "set as default" does on a provider card, if offered. */
+  setAsDefault: "defaultModel" | "switch" | null;
+  /** Shows the OpenClaw config-health banner. */
+  healthBanner: boolean;
+  /** Which feature-button set the providers toolbar shows. */
+  toolbar: "default" | "openclaw" | "hermes";
+  /** App whose prompts/skills/sessions/MCP the feature views use. */
+  sharedFeatureApp: AppId;
+}
+
+const STANDARD_APP: Omit<AppCapabilities, "sharedFeatureApp"> = {
+  additive: false,
+  sessions: true,
+  skills: true,
+  prompts: true,
+  mcp: true,
+  proxyTakeover: true,
+  failover: true,
+  claudeDesktopRoute: false,
+  omo: false,
+  openTerminal: false,
+  setAsDefault: null,
+  healthBanner: false,
+  toolbar: "default",
+};
+
+const ADDITIVE_APP: Omit<AppCapabilities, "sharedFeatureApp"> = {
+  ...STANDARD_APP,
+  additive: true,
+  proxyTakeover: false,
+  failover: false,
+};
+
+export const APP_CAPABILITIES: Record<AppId, AppCapabilities> = {
+  claude: { ...STANDARD_APP, openTerminal: true, sharedFeatureApp: "claude" },
+  "claude-desktop": {
+    ...STANDARD_APP,
+    proxyTakeover: false,
+    failover: false,
+    claudeDesktopRoute: true,
+    sharedFeatureApp: "claude",
+  },
+  codex: { ...STANDARD_APP, sharedFeatureApp: "codex" },
+  gemini: { ...STANDARD_APP, sharedFeatureApp: "gemini" },
+  grokbuild: { ...STANDARD_APP, sharedFeatureApp: "grokbuild" },
+  opencode: { ...ADDITIVE_APP, omo: true, sharedFeatureApp: "opencode" },
+  openclaw: {
+    ...ADDITIVE_APP,
+    skills: false,
+    prompts: false,
+    mcp: false,
+    setAsDefault: "defaultModel",
+    healthBanner: true,
+    toolbar: "openclaw",
+    sharedFeatureApp: "openclaw",
+  },
+  hermes: {
+    ...ADDITIVE_APP,
+    prompts: false,
+    setAsDefault: "switch",
+    toolbar: "hermes",
+    sharedFeatureApp: "hermes",
+  },
+};
+
 /** App IDs shown in Skills panels (excludes OpenClaw — it doesn't support Skills) */
 export const SKILLS_APP_IDS: AppId[] = [
   "claude",

@@ -1,0 +1,106 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
+import { providersApi, type AppId, type ProviderSwitchEvent } from "@/lib/api";
+import { useTauriEvent } from "@/hooks/useTauriEvent";
+import {
+  invalidateSettings,
+  mcpKeys,
+  profileKeys,
+  providerKeys,
+  proxyKeys,
+  skillKeys,
+} from "@/lib/query/keys";
+
+interface SyncStatusUpdatedPayload {
+  source?: string;
+  status?: string;
+  error?: string;
+}
+
+/**
+ * Backend → frontend event listeners for the app shell: provider switches
+ * from the tray, universal-provider sync, profile application, cloud-sync
+ * status and proxy warnings. All go through useTauriEvent, which removes a
+ * listener that resolves after unmount.
+ */
+export function useAppEventBridges(
+  activeApp: AppId,
+  refetchProviders: () => Promise<unknown>,
+) {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+
+  useTauriEvent<ProviderSwitchEvent>("provider-switched", async (event) => {
+    if (event.appType === activeApp) {
+      await refetchProviders();
+    }
+  });
+
+  useTauriEvent("universal-provider-synced", async () => {
+    await queryClient.invalidateQueries({ queryKey: providerKeys.all });
+    try {
+      await providersApi.updateTrayMenu();
+    } catch (error) {
+      console.error("[App] Failed to update tray menu", error);
+    }
+  });
+
+  // 应用项目后刷新相关缓存（providers 由既有 provider-switched 监听承接；
+  // proxy 状态由后端直接改 DB，不走 mutation，必须显式刷新）
+  useTauriEvent("profile-applied", async () => {
+    await queryClient.invalidateQueries({ queryKey: profileKeys.all });
+    await queryClient.invalidateQueries({ queryKey: mcpKeys.list });
+    await queryClient.invalidateQueries({ queryKey: skillKeys.all });
+    await queryClient.invalidateQueries({ queryKey: proxyKeys.takeoverStatus });
+    await queryClient.invalidateQueries({ queryKey: proxyKeys.status });
+    await queryClient.invalidateQueries({
+      queryKey: providerKeys.list("claude-desktop"),
+    });
+  });
+
+  const handleSyncStatus =
+    (failedToastKey: string) =>
+    async (payload: SyncStatusUpdatedPayload | null | undefined) => {
+      const statusPayload = payload ?? {};
+      await invalidateSettings(queryClient);
+      if (
+        statusPayload.source === "auto" &&
+        statusPayload.status === "conflict"
+      ) {
+        toast.warning(t("settings.syncConflict.toast"), { duration: 8000 });
+        return;
+      }
+      if (statusPayload.source !== "auto" || statusPayload.status !== "error") {
+        return;
+      }
+      toast.error(
+        t(failedToastKey, {
+          error: statusPayload.error || t("common.unknown"),
+        }),
+      );
+    };
+
+  useTauriEvent<SyncStatusUpdatedPayload | null | undefined>(
+    "webdav-sync-status-updated",
+    handleSyncStatus("settings.webdavSync.autoSyncFailedToast"),
+  );
+
+  useTauriEvent<SyncStatusUpdatedPayload | null | undefined>(
+    "s3-sync-status-updated",
+    handleSyncStatus("settings.s3Sync.autoSyncFailedToast"),
+  );
+
+  useTauriEvent<{ appType: string; providerName: string }>(
+    "proxy-official-warning",
+    (payload) => {
+      toast.warning(
+        t("notifications.proxyOfficialWarning", {
+          name: payload.providerName,
+          defaultValue: `当前供应商 ${payload.providerName} 是官方供应商，建议切换到第三方供应商后再使用代理接管`,
+        }),
+        { duration: 8000 },
+      );
+    },
+  );
+}
