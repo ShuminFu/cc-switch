@@ -456,6 +456,7 @@
       "confirmTitle": "確認還原備份",
       "confirmMessage": "還原至此備份將覆寫目前資料庫。還原前會自動建立安全備份。",
       "restoreSuccess": "還原成功！安全備份已建立",
+      "restorePartialSuccess": "資料庫已還原，但同步到各應用程式的目前設定失敗。請重新選擇一次目前的供應商以重試。",
       "restoreFailed": "還原失敗",
       "safetyBackupId": "安全備份 ID",
       "intervalLabel": "自動備份間隔",

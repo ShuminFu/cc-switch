@@ -456,6 +456,7 @@
       "confirmTitle": "バックアップの復元を確認",
       "confirmMessage": "このバックアップを復元すると現在のデータベースが上書きされます。安全バックアップが先に作成されます。",
       "restoreSuccess": "復元成功！安全バックアップが作成されました",
+      "restorePartialSuccess": "データベースは復元されましたが、各アプリの現在の設定への同期に失敗しました。現在のプロバイダーを選び直して再試行してください。",
       "restoreFailed": "復元に失敗しました",
       "safetyBackupId": "安全バックアップID",
       "intervalLabel": "自動バックアップ間隔",

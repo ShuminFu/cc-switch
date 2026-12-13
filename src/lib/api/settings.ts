@@ -346,6 +346,14 @@ export interface BackupEntry {
   createdAt: string;
 }
 
+export interface RestoreDbBackupResult {
+  success: boolean;
+  /** Safety backup created right before the restore */
+  safetyBackupId: string;
+  /** Set when the DB was restored but re-syncing live app configs failed */
+  warning?: string;
+}
+
 export const backupsApi = {
   async createDbBackup(): Promise<string> {
     return await invoke("create_db_backup");
@@ -355,7 +363,8 @@ export const backupsApi = {
     return await invoke("list_db_backups");
   },
 
-  async restoreDbBackup(filename: string): Promise<string> {
+  /** Restores the DB and (in the backend) re-syncs live app configs. */
+  async restoreDbBackup(filename: string): Promise<RestoreDbBackupResult> {
     return await invoke("restore_db_backup", { filename });
   },
 

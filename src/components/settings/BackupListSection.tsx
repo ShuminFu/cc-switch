@@ -87,8 +87,19 @@ export function BackupListSection({
   const handleRestore = async () => {
     if (!confirmFilename) return;
     try {
-      const safetyId = await restore(confirmFilename);
+      const result = await restore(confirmFilename);
+      const safetyId = result?.safetyBackupId;
       setConfirmFilename(null);
+      if (result?.warning) {
+        toast.warning(
+          t("settings.backupManager.restorePartialSuccess", {
+            defaultValue:
+              "Database restored, but syncing live app configs failed. Re-select the current provider to retry.",
+          }),
+          { description: result.warning, duration: 8000, closeButton: true },
+        );
+        return;
+      }
       toast.success(
         t("settings.backupManager.restoreSuccess", {
           defaultValue: "Restore successful! Safety backup created",

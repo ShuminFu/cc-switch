@@ -164,6 +164,18 @@ impl McpService {
         Ok(())
     }
 
+    /// 从该服务器曾启用的所有应用 live 配置中移除它（不改数据库）。
+    /// 用于数据库被整体替换（如恢复备份）后清理已不存在于数据库中的服务器。
+    pub(crate) fn remove_server_from_live(
+        state: &AppState,
+        server: &McpServer,
+    ) -> Result<(), AppError> {
+        for app in server.apps.enabled_apps() {
+            Self::remove_server_from_app(state, &server.id, &app)?;
+        }
+        Ok(())
+    }
+
     fn remove_server_from_app(_state: &AppState, id: &str, app: &AppType) -> Result<(), AppError> {
         match app {
             AppType::Claude => mcp::remove_server_from_claude(id)?,

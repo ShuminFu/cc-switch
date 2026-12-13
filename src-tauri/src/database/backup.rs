@@ -295,7 +295,7 @@ impl Database {
     }
 
     /// 生成一致性快照备份，返回备份文件路径（不存在主库时返回 None）
-    pub(crate) fn backup_database_file(&self) -> Result<Option<PathBuf>, AppError> {
+    pub fn backup_database_file(&self) -> Result<Option<PathBuf>, AppError> {
         self.backup_database_file_keeping(&[])
     }
 

@@ -1273,3 +1273,172 @@ fn import_sql_accepts_cc_switch_exported_backup() {
         "imported providers should contain test-provider"
     );
 }
+
+// ===== CCS-011: restore_db_backup 之后重新同步 live 配置 =====
+
+fn claude_provider(id: &str, key: &str, base_url: &str) -> Provider {
+    Provider::with_id(
+        id.to_string(),
+        format!("Provider {id}"),
+        json!({
+            "env": {
+                "ANTHROPIC_AUTH_TOKEN": key,
+                "ANTHROPIC_BASE_URL": base_url,
+            }
+        }),
+        None,
+    )
+}
+
+fn live_claude_env() -> serde_json::Value {
+    let live: serde_json::Value =
+        read_json_file(&get_claude_settings_path()).expect("read live settings");
+    live.get("env").cloned().unwrap_or_default()
+}
+
+fn stored_claude_key(state: &cc_switch_lib::AppState, id: &str) -> String {
+    let provider = state
+        .db
+        .get_provider_by_id(id, "claude")
+        .expect("query provider")
+        .expect("provider exists");
+    provider.settings_config["env"]["ANTHROPIC_AUTH_TOKEN"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+#[test]
+fn restore_db_backup_resyncs_live_and_never_backfills_into_another_provider() {
+    use cc_switch_lib::{McpApps, McpServer, McpService, ProviderService};
+
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+    fs::create_dir_all(home.join(".claude")).expect("create claude dir");
+
+    let state = create_test_state().expect("create test state");
+
+    // X 是当前供应商，此时做一次备份
+    ProviderService::add(
+        &state,
+        AppType::Claude,
+        claude_provider("x", "key-x", "https://x.example"),
+        false,
+    )
+    .expect("add X");
+    ProviderService::switch(&state, AppType::Claude, "x").expect("switch X");
+    let backup = state
+        .db
+        .backup_database_file()
+        .expect("backup")
+        .expect("db file exists");
+    let filename = backup.file_name().unwrap().to_string_lossy().to_string();
+
+    // 备份之后：新增 Y 并切换，新增一个启用到 Claude 的 MCP 服务器
+    ProviderService::add(
+        &state,
+        AppType::Claude,
+        claude_provider("y", "key-y", "https://y.example"),
+        false,
+    )
+    .expect("add Y");
+    ProviderService::switch(&state, AppType::Claude, "y").expect("switch Y");
+    McpService::upsert_server(
+        &state,
+        McpServer {
+            id: "post-backup".to_string(),
+            name: "Post Backup".to_string(),
+            server: json!({ "type": "stdio", "command": "echo" }),
+            apps: McpApps {
+                claude: true,
+                codex: false,
+                gemini: false,
+                grokbuild: false,
+                opencode: false,
+                hermes: false,
+            },
+            description: None,
+            homepage: None,
+            docs: None,
+            tags: Vec::new(),
+        },
+    )
+    .expect("add MCP server");
+    assert_eq!(live_claude_env()["ANTHROPIC_AUTH_TOKEN"], "key-y");
+    let mcp_text = fs::read_to_string(cc_switch_lib::get_claude_mcp_path()).unwrap();
+    assert!(mcp_text.contains("post-backup"));
+
+    // 恢复到只有 X 的备份：live 必须立即回到 X，MCP 也要移除
+    let result =
+        cc_switch_lib::restore_db_backup_and_resync(&state, &filename).expect("restore succeeds");
+    assert_eq!(result["success"], true);
+    assert!(
+        result.get("warning").is_none(),
+        "unexpected warning: {result}"
+    );
+    assert!(result["safetyBackupId"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
+
+    let env = live_claude_env();
+    assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], "key-x");
+    assert_eq!(env["ANTHROPIC_BASE_URL"], "https://x.example");
+    let mcp_text = fs::read_to_string(cc_switch_lib::get_claude_mcp_path()).unwrap_or_default();
+    assert!(
+        !mcp_text.contains("post-backup"),
+        "MCP server removed by restore must leave live config"
+    );
+
+    // 再次切换（触发回填）：X 的凭据绝不能被 Y 的 live 配置覆盖
+    ProviderService::add(
+        &state,
+        AppType::Claude,
+        claude_provider("z", "key-z", "https://z.example"),
+        false,
+    )
+    .expect("add Z");
+    ProviderService::switch(&state, AppType::Claude, "z").expect("switch Z");
+    assert_eq!(stored_claude_key(&state, "x"), "key-x");
+    assert_eq!(live_claude_env()["ANTHROPIC_AUTH_TOKEN"], "key-z");
+}
+
+#[test]
+fn restore_db_backup_reports_live_sync_failure_as_warning() {
+    use cc_switch_lib::ProviderService;
+
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+    fs::create_dir_all(home.join(".claude")).expect("create claude dir");
+
+    let state = create_test_state().expect("create test state");
+    ProviderService::add(
+        &state,
+        AppType::Claude,
+        claude_provider("x", "key-x", "https://x.example"),
+        false,
+    )
+    .expect("add X");
+    ProviderService::switch(&state, AppType::Claude, "x").expect("switch X");
+    let backup = state
+        .db
+        .backup_database_file()
+        .expect("backup")
+        .expect("db file exists");
+    let filename = backup.file_name().unwrap().to_string_lossy().to_string();
+
+    // 让 live 写入失败：settings.json 的位置被一个目录占据
+    let settings_path = get_claude_settings_path();
+    let _ = fs::remove_file(&settings_path);
+    fs::create_dir_all(&settings_path).expect("block settings path with a directory");
+
+    let result = cc_switch_lib::restore_db_backup_and_resync(&state, &filename)
+        .expect("restore still resolves when live sync fails");
+    assert_eq!(result["success"], true);
+    assert!(
+        result["warning"].as_str().is_some_and(|w| !w.is_empty()),
+        "expected warning, got {result}"
+    );
+    let _ = fs::remove_dir_all(&settings_path);
+}

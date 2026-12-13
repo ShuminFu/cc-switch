@@ -1,5 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { backupsApi } from "@/lib/api";
+import { backupsApi, providersApi } from "@/lib/api";
 
 export function useBackupManager() {
   const queryClient = useQueryClient();
@@ -19,9 +19,18 @@ export function useBackupManager() {
   });
 
   const restoreMutation = useMutation({
+    // The backend re-syncs live configs (providers, MCP, skills) before resolving,
+    // so everything below runs after that sync has completed.
     mutationFn: (filename: string) => backupsApi.restoreDbBackup(filename),
     onSuccess: async () => {
-      // Invalidate all queries to refresh data from restored database
+      // Tray menu lists providers/current selection from the DB: rebuild it once.
+      try {
+        await providersApi.updateTrayMenu();
+      } catch (error) {
+        console.error("[useBackupManager] Failed to update tray menu", error);
+      }
+      // Invalidate all queries (incl. ['providers'] and ['settings']) to refetch
+      // from the restored database
       await queryClient.invalidateQueries();
       // Refetch backup list
       await refetch();

@@ -6,7 +6,8 @@ use tauri::State;
 use tauri_plugin_dialog::DialogExt;
 
 use crate::commands::sync_support::{
-    post_sync_warning_from_result, run_post_import_sync, success_payload_with_warning,
+    attach_warning, post_sync_warning_from_result, run_post_import_sync,
+    success_payload_with_warning,
 };
 use crate::database::backup::BackupEntry;
 use crate::database::Database;
@@ -43,12 +44,11 @@ pub async fn import_config_from_file(
     #[allow(non_snake_case)] filePath: String,
     state: State<'_, AppState>,
 ) -> Result<Value, String> {
-    let db = state.db.clone();
-    let db_for_sync = db.clone();
+    let app_state = (*state).clone();
     tauri::async_runtime::spawn_blocking(move || {
         let path_buf = PathBuf::from(&filePath);
-        let backup_id = db.import_sql(&path_buf)?;
-        let warning = post_sync_warning_from_result(Ok(run_post_import_sync(db_for_sync)));
+        let backup_id = app_state.db.import_sql(&path_buf)?;
+        let warning = post_sync_warning_from_result(Ok(run_post_import_sync(&app_state)));
         if let Some(msg) = warning.as_ref() {
             log::warn!("[Import] post-import sync warning: {msg}");
         }
@@ -61,9 +61,8 @@ pub async fn import_config_from_file(
 
 #[tauri::command]
 pub async fn sync_current_providers_live(state: State<'_, AppState>) -> Result<Value, String> {
-    let db = state.db.clone();
+    let app_state = (*state).clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let app_state = AppState::new(db);
         ProviderService::sync_current_to_live(&app_state)?;
         Ok::<_, AppError>(json!({
             "success": true,
@@ -147,17 +146,72 @@ pub fn list_db_backups() -> Result<Vec<BackupEntry>, String> {
     Database::list_backups().map_err(|e| e.to_string())
 }
 
-/// Restore database from a backup file
+/// Restore database from a backup file, then re-sync live app configs.
+///
+/// Returns `{ success, safetyBackupId, warning? }`; a failed live re-sync does not fail
+/// the restore (the DB is already restored) but is reported as `warning`.
 #[tauri::command]
 pub async fn restore_db_backup(
     state: State<'_, AppState>,
     filename: String,
-) -> Result<String, String> {
-    let db = state.db.clone();
-    tauri::async_runtime::spawn_blocking(move || db.restore_from_backup(&filename))
-        .await
-        .map_err(|e| format!("Restore failed: {e}"))?
-        .map_err(|e: AppError| e.to_string())
+) -> Result<Value, String> {
+    let app_state = (*state).clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        restore_db_backup_and_resync(&app_state, &filename)
+    })
+    .await
+    .map_err(|e| format!("Restore failed: {e}"))?
+    .map_err(|e: AppError| e.to_string())
+}
+
+/// 恢复备份并立即把恢复后的数据库投影到 live 配置，避免 live 文件仍停留在恢复前的
+/// 供应商（下一次切换时会被回填到错误的供应商记录中）。
+pub fn restore_db_backup_and_resync(state: &AppState, filename: &str) -> Result<Value, AppError> {
+    // 恢复与后续 live 同步期间都不触发自动上传
+    let _webdav_suppression = crate::services::webdav_auto_sync::AutoSyncSuppressionGuard::new();
+    let _s3_suppression = crate::services::s3_auto_sync::AutoSyncSuppressionGuard::new();
+
+    // 记录恢复前的 MCP 服务器：恢复后不再存在的服务器需要从 live 配置中移除，
+    // 否则 sync_all_enabled 只投影数据库中已知的服务器，它们会一直残留生效。
+    let mcp_before = crate::services::McpService::get_all_servers(state).unwrap_or_default();
+
+    let safety_backup_id = state.db.restore_from_backup(filename)?;
+
+    let mut failures: Vec<String> = Vec::new();
+    if let Err(err) = run_post_import_sync(state) {
+        failures.push(err.to_string());
+    }
+    match crate::services::McpService::get_all_servers(state) {
+        Ok(mcp_after) => {
+            for (id, server) in &mcp_before {
+                if mcp_after.contains_key(id) {
+                    continue;
+                }
+                if let Err(err) =
+                    crate::services::McpService::remove_server_from_live(state, server)
+                {
+                    failures.push(format!("MCP {id}: {err}"));
+                }
+            }
+        }
+        Err(err) => failures.push(err.to_string()),
+    }
+    let sync_result = if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(AppError::Message(failures.join("; ")))
+    };
+    let warning = post_sync_warning_from_result(Ok(sync_result));
+    if let Some(msg) = warning.as_ref() {
+        log::warn!("[Backup] post-restore live sync warning: {msg}");
+    }
+    Ok(attach_warning(
+        json!({
+            "success": true,
+            "safetyBackupId": safety_backup_id,
+        }),
+        warning,
+    ))
 }
 
 /// Rename a database backup file

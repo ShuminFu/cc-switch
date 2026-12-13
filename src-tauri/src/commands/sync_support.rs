@@ -1,15 +1,15 @@
 use serde_json::{json, Value};
-use std::sync::Arc;
 
-use crate::database::Database;
 use crate::error::AppError;
 use crate::services::provider::ProviderService;
 use crate::settings;
 use crate::store::AppState;
 
-pub(crate) fn run_post_import_sync(db: Arc<Database>) -> Result<(), AppError> {
-    let app_state = AppState::new(db);
-    ProviderService::sync_current_to_live(&app_state)?;
+/// 导入 / 云同步下载 / 备份恢复之后，把数据库状态重新投影到各应用的 live 配置。
+///
+/// 使用应用托管的 [`AppState`]（而不是新建一个），以共享正在运行的代理服务与切换锁。
+pub(crate) fn run_post_import_sync(state: &AppState) -> Result<(), AppError> {
+    ProviderService::sync_current_to_live(state)?;
     settings::reload_settings()?;
     Ok(())
 }
