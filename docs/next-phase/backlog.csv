@@ -1,0 +1,657 @@
+finding,title,type,severity,effort,origin,verification,status_main,status_pr1,status_cray,status_upstream,in_ticket
+B2-01,Use an RAII guard for half-open permits so a cancelled probe cannot wedge the breaker,fix,high,S,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B2-02,Apply first-byte and connect timeouts on the raw native-Anthropic transport,fix,high,S,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B2-03,"Make the raw Anthropic transport honor system/env proxies, decode proxy credentials, and never bypass the proxy via the fallback client",fix,high,M,main,adversarial:confirmed,present,present,present,present,CCS-054
+B2-04,Validate Host/Origin and require a token for non-loopback binds on the local proxy,fix,high,M,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B2-05,"Split forward_with_retry_inner into attempt-outcome, rectifier and bookkeeping seams",refactor,high,L,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B2-06,"Add a mock-upstream harness covering failover, breaker, timeouts and streaming",improve,high,M,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B2-07,Do not count request-side transform rejections against provider health,fix,low,S,main,adversarial:partially,present,present,present,present,CCS-075
+B2-08,Stop re-sending a POST via the fallback client after the raw write already completed,fix,medium,S,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B2-09,Honor enable_logging for failed-request logs and truncate provider_health.last_error,fix,low,XS,main,adversarial:confirmed,present,partial,partial,present,
+B2-10,"Cap every upstream body read (error bodies, unbuffered non-streaming successes) and decode multi-member gzip",fix,low,S,main,adversarial:confirmed,present,partial,present,partial,
+B2-11,"Measure stream first-byte/idle timeouts on upstream bytes, not converter output",fix,medium,S,main,adversarial:confirmed,present,present,present,present,CCS-073
+B2-12,Record mid-stream upstream failures in provider health and end streams with error events,improve,medium,M,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B2-13,"Forward upstream error headers (retry-after, x-should-retry, rate limits) and render errors in the client's protocol",improve,medium,M,main,adversarial:partially,present,present,present,present,CCS-078
+B2-14,Stop sorting JSON keys (incl. JSON-Schema properties) in modified upstream request bodies,fix,medium,S,main,adversarial:confirmed,present,partial,present,present,
+B2-15,"Compute the breaker error rate over a sliding window, not lifetime counters",improve,medium,S,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B2-16,Cache per-app proxy config instead of repeated SQLite reads on every request,improve,medium,M,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B2-17,"Collapse duplicated handler pipelines, usage collectors and timeout selection",refactor,medium,L,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B2-18,"Wire get_circuit_breaker_stats to the live breaker and add one request id across logs, flight recorder and response",improve,low,S,main,adversarial:confirmed,present,partial,present,partial,
+B2-19,Pool raw-path upstream connections instead of a TCP+TLS handshake per request,improve,medium,L,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B2-20,Map inbound body read failures to 400/413 and use invalid_request_error for bad request bodies,fix,low,XS,main,adversarial:confirmed,present,partial,present,present,CCS-078
+B2-21,Strip ChatGPT account/org identity headers when Codex traffic goes to non-OpenAI providers,fix,low,S,main,adversarial:confirmed,present,partial,partial,present,CCS-049
+B2-22,"Remove remaining dead proxy code: unconstructed error variants, unguarded permit API, blanket dead_code allows",refactor,low,S,main,adversarial:confirmed,present,partial,present,partial,CCS-099
+B2-23,Fold SSE usage incrementally instead of retaining every matching event,improve,low,S,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B2-24,Route all SSE parsing through SseBlockBuffer and add multi-line data and bare-CR support,refactor,low,M,main,adversarial:confirmed,present,partial,present,present,CCS-055
+B2-25,Pin reqwest to one TLS backend; default-tls silently overrides rustls-tls today,improve,low,S,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B1-01,Preserve CLI live-config edits made during proxy takeover on restore and hot switch,fix,high,L,main,adversarial:confirmed,present,present,present,present,CCS-052
+B1-02,Require a per-install secret on proxy requests and reject browser and LAN callers,fix,high,M,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B1-03,Keep device-local takeover state out of WebDAV/S3 sync and reconcile after import,fix,high,M,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B1-04,Introduce a per-app takeover adapter and collapse the duplicated strict/best-effort takeover writers,refactor,medium,L,main,adversarial:confirmed,present,partial,present,present,
+B1-05,Apply enable_logging changes to the running proxy instead of only the database,fix,medium,S,main,adversarial:confirmed,present,present,present,present,
+B1-06,Fix IPv6 listen addresses failing to bind and validate listen config in the backend,fix,medium,S,main,adversarial:confirmed,present,present,present,present,
+B1-07,Commit stop/restore and crash recovery per app instead of aborting all on one failure,fix,medium,S,main,adversarial:confirmed,present,present,present,present,CCS-072
+B1-08,Keep takeover intent and notify the UI when startup takeover restore fails,fix,low,S,main,adversarial:confirmed,present,partial,present,present,CCS-072
+B1-09,Stop stale or disabled failover switches from overriding the current provider,fix,medium,M,main,adversarial:confirmed,present,present,present,present,CCS-076
+B1-10,Hold the per-app switch lock across the whole takeover teardown sequence,fix,medium,M,main,adversarial:confirmed,present,present,partial,present,CCS-053
+B1-11,Serialize proxy start/stop and cross-app takeover changes with a lifecycle lock,fix,medium,M,main,adversarial:confirmed,present,present,partial,present,CCS-053
+B1-12,Use the shared ProxyService in post-import live sync instead of a throwaway AppState,fix,medium,S,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B1-13,Stop update_proxy_config_for_app from overwriting takeover and failover runtime flags,fix,low,S,main,adversarial:confirmed,present,partial,present,present,CCS-072
+B1-14,Expose Grok Build failover settings and derive proxy app lists from one registry,fix,medium,S,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B1-15,Track and drain proxy connections on stop so stopped servers stop serving,improve,medium,M,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B1-16,Make failover sticky with hysteresis instead of retrying P1 first on every request,improve,medium,M,main,adversarial:confirmed,present,partial,present,present,CCS-076
+B1-17,Model per-app takeover as one explicit state used by every code path,refactor,medium,L,main,adversarial:confirmed,present,present,present,present,
+B1-18,Remove dead legacy proxy control-plane code and write-only flags,refactor,low,S,main,adversarial:confirmed,present,partial,present,partial,CCS-099
+B1-19,Cache per-app proxy config and failover queue instead of reading the DB per request,improve,medium,M,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B1-20,"Return structured, localized ProxyService errors with port-conflict guidance",improve,medium,M,main,adversarial:confirmed,present,partial,present,present,CCS-089
+B1-21,Emit one proxy-state event for every backend-initiated change and refresh queries on it,improve,low,S,main,adversarial:partially,present,partial,present,present,
+B1-22,"Add lifecycle tests for takeover of every app, teardown, crash recovery and races",improve,medium,M,main,adversarial:confirmed,present,partial,present,partial,CCS-059
+B1-23,Prevent the global outbound proxy from pointing at CC Switch's own listener,fix,low,XS,main,adversarial:confirmed,present,present,present,present,
+B1-24,Make live-config writes crash-safe on Windows and durable before backups are deleted,improve,low,XS,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B4-01,Remove the non-active [model_providers.*] and raw-text fallbacks from CodexAdapter::extract_base_url,fix,low,XS,main,adversarial:confirmed,present,partial,present,present,
+B4-02,Stop positional Gemini shadow replay from overwriting unrelated assistant turns,fix,high,M,main,adversarial:confirmed,present,present,present,present,CCS-058
+B4-03,Use read locks in auth commands so login polling cannot stall proxied requests,fix,medium,S,main,adversarial:confirmed,present,present,present,partial,CCS-077
+B4-04,Add TTL and error-driven refresh to Copilot model cache; stop silent family downgrades,fix,medium,S,main,adversarial:confirmed,present,fixed,present,present,
+B4-05,Move OAuth secrets out of the cloud-syncable config dir into the OS keychain,improve,medium,M,main,adversarial:confirmed,present,present,present,present,CCS-038
+B4-06,"Add per-request timeouts to the remaining Copilot/Codex OAuth control-plane calls (endpoint, models, device flow)",fix,medium,XS,main,adversarial:confirmed,present,partial,present,partial,CCS-077
+B4-07,Cache Copilot endpoint/model lookup failures with backoff and surface a re-login state,fix,low,S,main,adversarial:confirmed,present,partial,present,present,
+B4-08,Invalidate cached managed tokens on upstream 401 and use skew-proof expiry,fix,low,S,main,adversarial:confirmed,present,present,present,present,CCS-077
+B4-09,"Serialize OAuth store saves and make write_store_atomic durable (fsync, no remove-before-rename)",fix,low,S,main,adversarial:confirmed,present,partial,present,partial,CCS-060
+B4-10,Scope the signature-rectifier catch-all so it cannot suppress failover,fix,medium,XS,main,adversarial:confirmed,present,fixed,present,present,
+B4-11,Restrict Copilot warmup downgrade to real probes; stop swapping tool-less user turns,fix,medium,S,main,adversarial:confirmed,present,present,present,present,
+B4-12,Send non-string enum tool schemas via parametersJsonSchema for Gemini,fix,medium,XS,main,adversarial:confirmed,present,present,present,present,CCS-058
+B4-13,Consolidate the remaining Copilot/managed-auth predicates into one ProviderKind classifier and gate rectifiers on api_format,refactor,low,M,main,adversarial:confirmed,present,partial,present,present,
+B4-14,Replace remaining adapter.name() dispatch and placeholder credentials with an injected CredentialProvider,refactor,low,M,main,adversarial:confirmed,present,partial,present,present,
+B4-15,Replace the three copy-pasted rectifier retry blocks with one rectifier pipeline,refactor,medium,M,main,adversarial:confirmed,present,fixed,present,present,
+B4-16,Make Copilot and device-flow endpoints injectable and test Copilot refresh/endpoint paths and device-flow states,improve,low,M,main,adversarial:confirmed,present,partial,present,present,
+B4-17,Extract a shared ManagedAccountStore for the Copilot and Codex OAuth managers,refactor,low,M,main,adversarial:confirmed,present,present,present,present,
+B4-18,Raise thinking budget minimally in the budget rectifier instead of forcing 32k/64k,fix,low,XS,main,adversarial:confirmed,present,fixed,present,present,
+B4-19,Fail fast or refresh on Gemini OAuth creds lacking an access token; never send raw JSON,fix,low,S,main,adversarial:confirmed,present,fixed,present,present,
+B4-20,Share one Codex OAuth client identity between model listing and proxy traffic,fix,low,XS,main,adversarial:confirmed,present,present,present,fixed,
+B4-21,Remember image-unsupported provider/model pairs to skip a failing request per turn,improve,low,S,main,adversarial:confirmed,present,present,present,present,
+B3-01,"Send Chat tool_result arrays and images as real parts, not base64-laden JSON text",fix,high,M,main,adversarial:confirmed,present,fixed,partial,partial,
+B3-02,Treat null/empty `error` placeholders as non-errors in both Chat stream converters (Codex Chat aborts on `error: null`),fix,high,XS,main,adversarial:confirmed,present,present,present,present,CCS-056
+B3-03,"Finish tolerant chunk parsing in streaming.rs: reasoning object/dual-key/reasoning_details forms, array content, message-shaped chunks",fix,medium,S,main,adversarial:confirmed,present,partial,partial,present,CCS-056
+B3-04,Convert Codex function_call_output content arrays into Chat tool text plus a follow-up image message (port upstream tool_media),fix,high,M,main,adversarial:confirmed,present,present,present,fixed,CCS-057
+B3-05,"Route the three Chat stream readers through one ir::chat chunk decoder (errors, reasoning, refusal, finish_reason, tool-call merging)",refactor,medium,L,main,adversarial:confirmed,present,partial,present,present,CCS-056
+B3-06,Surface upstream error chunks in Claude Chat streaming instead of swallowing them,fix,medium,S,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B3-07,Emit a valid Anthropic terminal sequence on [DONE] in streaming.rs,fix,medium,S,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B3-08,Process the residual SSE buffer at EOF and replay JSON bodies in both Chat stream converters,fix,medium,S,main,adversarial:confirmed,present,present,partial,present,CCS-055
+B3-09,Handle streamed `refusal` and legacy `function_call` deltas in both Chat stream converters,fix,low,S,main,adversarial:confirmed,present,partial,present,present,CCS-056
+B3-10,Gate the Codex to Chat 'tool call' reasoning_content placeholder on the provider's reasoning output format,fix,medium,S,main,adversarial:confirmed,present,present,present,present,CCS-074
+B3-11,Drop or convert orphan function_call_output items when Codex to Chat history restore misses,fix,medium,S,main,adversarial:confirmed,present,present,present,present,CCS-057
+B3-12,Drop Anthropic server tools and omit null descriptions when mapping tools to Chat/Responses functions,fix,medium,S,main,adversarial:confirmed,present,present,present,partial,CCS-074
+B3-13,Map Responses text.format structured outputs in the Codex Chat and Anthropic bridges,fix,medium,S,main,adversarial:confirmed,present,present,present,present,CCS-074
+B3-14,Degrade malformed historical tool-call arguments in Codex to Anthropic instead of failing the request,fix,medium,XS,main,adversarial:confirmed,present,present,present,present,CCS-057
+B3-15,Make the Copilot runaway-whitespace guard close the tool block and end the stream instead of only muting deltas,fix,medium,S,main,adversarial:confirmed,present,present,present,present,
+B3-16,Split the streaming_responses.rs stream closure into a state struct that emits IR stream events,refactor,low,L,main,adversarial:confirmed,present,partial,present,present,
+B3-17,Add Chat gateway-quirk fixtures and stream vs non-stream parity tests to the golden corpus,improve,medium,M,main,adversarial:confirmed,present,partial,partial,present,CCS-059
+B3-18,Ignore empty Chat chunk ids so Codex response ids and call history stay consistent,fix,low,XS,main,adversarial:confirmed,present,present,present,present,CCS-056
+B3-19,Merge all message_delta usage fields in the non-stream Anthropic SSE aggregator,fix,low,XS,main,adversarial:confirmed,present,present,present,fixed,
+B3-20,Complete or omit reasoning items for unsigned Anthropic thinking blocks consistently,fix,low,S,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B3-21,"Stop re-copying accumulated thinking/argument text on every delta (streaming_codex_anthropic, Chat SSE aggregator)",improve,low,XS,main,adversarial:confirmed,present,partial,present,present,
+B3-22,Delete the unused proxy providers/models module and test-only dead_code wrappers,refactor,low,XS,main,adversarial:confirmed,present,present,present,present,CCS-099
+X2-01,Move DB/FS-heavy synchronous Tauri commands off the main thread,improve,high,M,main,spot-check:confirmed,present,fixed,partial,present,
+X2-02,Throttle and scope usage-log-recorded invalidation; honor the refresh-off setting,fix,medium,S,main,none,,,,,
+X2-03,Cache per-app proxy runtime config and current provider; remove per-request N+1 loads,improve,medium,M,main,spot-check:confirmed,present,partial,present,present,CCS-093
+X2-04,Make settings writes atomic and stop full-object saves reverting backend-owned fields,fix,medium,S,main,none,,,,,CCS-061
+X2-05,Use read locks for Copilot/Codex OAuth polling instead of holding write locks over HTTP,fix,medium,S,main,none,,,,,CCS-077
+X2-06,Add a TTL and single-flight refresh to the Copilot models cache,fix,medium,S,main,none,,,,,CCS-077
+X2-07,Fix session-usage sync losing partial lines and freezing understated message usage,fix,medium,S,main,none,,,,,CCS-069
+X2-08,Build sync snapshots without copying request logs under the global DB lock,improve,medium,S,main,none,,,,,CCS-090
+X2-09,Enable WAL/busy_timeout and add a read connection so analytics stop blocking the proxy,improve,medium,M,main,spot-check:confirmed,present,fixed,partial,present,
+X2-10,Take the per-app switch lock when profile apply disables proxy takeover,fix,medium,S,main,none,,,,,CCS-053
+X2-11,Make session-log sync seek by byte offset and run on the blocking pool,improve,medium,S,main,none,,,,,
+X2-12,"Code-split the 4.18 MB frontend bundle (prettier, CodeMirror, recharts, views)",improve,medium,M,main,spot-check:confirmed,present,fixed,present,present,
+X2-13,Gate per-card provider health polling and consolidate proxy status polling,improve,low,S,main,none,,,,,
+X2-14,Read circuit-breaker config before taking the breaker map write lock,improve,low,XS,main,none,,,,,CCS-093
+X2-15,Track and drain keep-alive proxy connections on stop/restart,improve,low,S,main,none,,,,,
+X2-16,"Move blocking process probes, zip extraction and tray rebuild off tokio workers",improve,low,S,main,none,,,,,
+X2-17,Avoid 2-3 deep clones of the request body per proxied request,improve,low,S,main,none,,,,,CCS-093
+X2-18,Truncate upstream response bodies in proxy error logs,improve,low,XS,main,none,,,,,
+X2-19,Virtualize the session manager's session list,improve,low,S,main,none,,,,,
+B5-01,Stop Gemini/OpenCode re-imports of pruned history from double-counting rolled-up days,fix,high,M,main,adversarial:confirmed,present,present,present,present,CCS-069
+B5-02,Scope non-Claude proxy dedup ids by app/provider so reused upstream ids cannot overwrite usage rows,fix,low,S,main,adversarial:partially,present,partial,present,partial,CCS-069
+B5-03,Update Claude session rows when a later sync sees a message's final usage entry,fix,medium,M,main,adversarial:confirmed,present,fixed,,,
+B5-04,Apply Gemini session token updates instead of skipping rows that already exist,fix,medium,S,main,adversarial:confirmed,present,fixed,,,
+B5-05,Include grokbuild in cost-backfill cache semantics and centralize the app list,fix,medium,S,main,adversarial:confirmed,present,fixed,,,
+B5-06,Move usage stats and session-sync commands off the Tauri main thread,improve,medium,S,main,adversarial:confirmed,present,fixed,,,
+B5-07,Bound usage-script execution with QuickJS memory/time limits and a body cap,improve,medium,S,main,adversarial:confirmed,present,fixed,,,
+B5-08,Extract a shared detail+rollup query scope from usage_stats.rs aggregates,refactor,medium,L,main,adversarial:confirmed,present,present,present,present,
+B5-09,Consolidate the four session importers' insert and cost code into one writer,refactor,medium,M,main,adversarial:confirmed,present,fixed,,,
+B5-10,Share one HTTP/error helper across coding_plan and subscription quota clients and truncate error bodies,refactor,low,M,main,adversarial:partially,present,partial,present,present,
+B5-11,Clamp stream-check config in the backend and report batch progress,improve,low,S,main,adversarial:partially,present,partial,present,present,
+B5-12,Advance importer offsets only past newline-terminated JSONL lines,fix,low,S,main,adversarial:confirmed,present,fixed,,,
+B5-13,Fall through to the next /models candidate on non-JSON or data-less 2xx,fix,low,XS,main,adversarial:confirmed,present,present,present,present,
+B5-14,Stop re-backfilling legitimately zero-cost rows and keep full cost precision in backfill,improve,low,S,main,adversarial:partially,present,partial,present,present,
+B5-15,Resume Codex rollout parsing from a saved byte cursor and parser state,improve,low,M,main,adversarial:partially,present,partial,present,partial,
+B5-16,Add fixture tests for subscription credential and quota parsing (Claude/Codex/Gemini),improve,low,M,main,adversarial:partially,present,partial,partial,partial,
+B6-01,Stop backup restore from rotating away its source and restoring an empty database,fix,high,S,main,adversarial:confirmed,,fixed,,,
+B6-02,Validate restore sources in a temp DB and re-sync live configs after restore,fix,medium,M,main,adversarial:confirmed,,fixed,,,
+B6-03,Keep session_log_sync device-local in WebDAV/S3 sync to stop double-counted usage,fix,medium,S,main,adversarial:confirmed,,fixed,,,
+B6-04,Make settings.json enums tolerant so one unknown value does not reset all settings to defaults,fix,low,S,main,adversarial:confirmed,,partial,partial,present,CCS-061
+B6-05,Stop defaulting unparseable provider/MCP JSON and persisting the defaults back,fix,medium,M,main,adversarial:confirmed,,fixed,,,
+B6-06,"Sandbox SQL import: deny ATTACH, VACUUM INTO and trigger/view DDL from backup files",improve,medium,M,main,adversarial:confirmed,,fixed,,,
+B6-07,Trigger WebDAV/S3 auto-upload on profile changes,fix,low,XS,main,adversarial:confirmed,,partial,present,partial,CCS-084
+B6-08,Remove the pre-delete in Windows atomic_write and fsync before rename,fix,medium,S,main,adversarial:confirmed,,fixed,,,
+B6-09,"Create cc-switch.db, backups and exports with owner-only permissions",improve,medium,S,main,adversarial:confirmed,,fixed,,,
+B6-10,Preserve backend-owned current_provider_* fields when the UI saves settings,fix,medium,S,main,adversarial:confirmed,,fixed,,,
+B6-11,Recover from DB mutex poisoning and take file backups off the main connection lock,improve,low,S,main,adversarial:confirmed,,partial,partial,present,CCS-092
+B6-12,Turn create_tables_on_conn repairs into versioned migrations that run after the backup,refactor,medium,M,main,adversarial:confirmed,,fixed,,,
+B6-13,Make Database.conn private and move the remaining direct-lock SQL out of services/features,refactor,low,M,main,adversarial:confirmed,,partial,present,present,
+B6-14,Replace per-app enabled_* columns and per-app settings fields with AppType-keyed data,refactor,low,L,main,adversarial:confirmed,,present,present,present,
+B6-15,"Add regression tests for restore, rotation, sync table policy and settings corruption",improve,medium,M,main,adversarial:confirmed,,fixed,,,
+B6-16,Stop v8->v9 (and v1->v2) migrations from wiping user-edited model pricing,fix,low,S,main,adversarial:confirmed,,present,present,present,
+B6-17,Serve proxy-path provider checks with an EXISTS query and batch endpoint loading,improve,low,S,main,adversarial:confirmed,,fixed,,,
+B6-18,Write DB backups via temp file + rename and validate backup filenames as a single path component,fix,low,S,main,adversarial:confirmed,,partial,present,partial,CCS-060
+B6-19,"Migrate prompts, MCP flags and snippets for all apps from legacy config.json",fix,low,S,main,adversarial:confirmed,,present,present,present,
+B6-20,Unify per-app proxy_config defaults and the app_type CHECK list in one definition,refactor,low,S,main,adversarial:confirmed,,fixed,,,
+B6-21,Propagate query errors when loading universal providers instead of treating them as an empty map,fix,low,XS,main,adversarial:confirmed,,partial,present,present,
+B6-22,Split schema.rs migrations into per-version modules and move its tests out,refactor,low,M,main,adversarial:confirmed,,partial,present,present,
+B6-23,Delete deprecated proxy_takeover DAO methods and other dead persistence helpers,refactor,low,XS,main,adversarial:confirmed,,partial,present,present,
+B7a-01,Tray provider click leaves auto-failover disabled when the switch fails; tighten the switch-failure test,fix,low,XS,main,adversarial:confirmed,present,partial,partial,partial,
+B7a-02,Strip mcpServers (and non-provider prefs) from the Gemini switch-away backfill snapshot,fix,medium,S,main,adversarial:confirmed,present,present,present,present,CCS-079
+B7a-03,Snippet re-extraction on switch silently drops user-authored keys the extractor excludes,fix,medium,S,main,adversarial:confirmed,present,present,present,present,CCS-063
+B7a-04,Rewrite live (or refuse) when universal sync/delete touches the current provider,fix,medium,M,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B7a-05,Gemini common-config extraction copies GEMINI_MODEL and Google credentials into the shared snippet,fix,medium,S,main,adversarial:confirmed,present,present,present,partial,CCS-063
+B7a-06,ProviderMeta drops unknown fields on read and newer enum values hide the provider; make meta forward-compatible,fix,medium,M,main,adversarial:confirmed,present,partial,present,present,CCS-082
+B7a-07,Refresh takeover-owned live on provider edit (Grok) and on common-config changes (all takeover apps),fix,medium,S,main,adversarial:confirmed,present,present,present,fixed,
+B7a-08,Take the per-app switch lock for update/add/sync live writes and read providers after locking,fix,low,M,main,adversarial:confirmed,present,partial,present,partial,CCS-053
+B7a-09,Gemini official detection falls back to display-name matching ('Google …'),fix,low,XS,main,adversarial:confirmed,present,present,present,present,
+B7a-10,Map switch warnings by code instead of always showing 'backfill failed',fix,low,XS,main,adversarial:confirmed,present,present,present,partial,
+B7a-11,Startup snapshots whole opencode.json/openclaw.json (with API keys) into synced common-config rows,fix,medium,XS,main,adversarial:confirmed,present,present,present,present,CCS-063
+B7a-12,"Finish the AppAdapter migration: move extraction, validation and takeover refresh into adapters",refactor,low,M,main,adversarial:confirmed,present,partial,present,present,
+B7a-13,Move blocking provider commands off the main thread and drop nested block_on,refactor,medium,M,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B7a-14,Split services/provider/mod.rs (move 1.9k-line inline tests out) and dedupe OMO-variant and live-ownership helpers,refactor,low,M,main,adversarial:confirmed,present,present,present,present,
+B7a-15,"Remove remaining dead provider code: provider_defaults.rs, ConfigService, no-op update_endpoint_last_used",refactor,low,S,main,adversarial:confirmed,present,partial,present,partial,
+B7a-16,Return AppError (structured payload) from provider commands and localize the remaining single-language errors,refactor,low,M,main,adversarial:confirmed,present,partial,present,present,CCS-089
+B7a-17,"Move Claude Desktop import into ProviderService, make the tray call the usage service, stop swallowing snippet errors",refactor,low,S,main,adversarial:confirmed,present,partial,present,present,
+B7a-18,Guard switch-away backfill with a live-ownership fingerprint (skip when live identity no longer matches),improve,low,M,main,adversarial:confirmed,present,present,present,present,
+B7a-19,Avoid loading all providers (N+1 endpoint queries) for current-id checks and sorting,improve,low,S,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B7a-20,Continue syncing remaining apps when one app fails in sync_current_to_live,improve,low,XS,main,adversarial:confirmed,present,fixed,not-checked,fixed,
+B7a-21,Validate OpenCode/OpenClaw provider structure at save time; add() persists invalid rows before the live write fails,fix,low,S,main,adversarial:confirmed,present,present,present,present,CCS-082
+B7b-01,Stop resolving local env secrets (env_key / XAI_API_KEY) for deeplink-supplied Grok Build configs,fix,high,S,main,adversarial:confirmed,present,present,present,fixed,CCS-014
+B7b-02,Patch Codex rollout session_meta in place instead of renaming over files that may still be open (idle sessions and restore path),fix,medium,M,main,adversarial:partially,present,partial,present,present,
+B7b-03,Do not reset Gemini settings.json to {} when it fails strict JSON parsing,fix,high,S,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B7b-04,"Finish the adapter consolidation: one dir resolver, one per-file lock and one backup/retention helper for every live config",refactor,medium,L,main,adversarial:partially,present,partial,present,present,
+B7b-05,Strip mcpServers from Gemini backfill snapshots to stop MCP server resurrection,fix,medium,S,main,adversarial:confirmed,present,present,present,present,CCS-079
+B7b-06,Make the Gemini .env parser and writer dotenv-compatible and injection-safe,fix,medium,S,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B7b-07,Handle inline-table Codex model_providers in TOML field and bearer-token helpers,fix,medium,S,main,adversarial:confirmed,present,present,present,partial,
+B7b-08,Create secret-bearing live files and backups with owner-only permissions,improve,medium,S,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B7b-09,"Make atomic_write replace in place on Windows, keep symlinks, fsync and clean temps",fix,medium,S,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B7b-10,Serialize every live-config read-modify-write behind one per-file lock,fix,medium,M,main,adversarial:confirmed,present,present,present,partial,
+B7b-11,Support opencode.jsonc as OpenCode's global config file,fix,low,S,main,adversarial:partially,present,partial,present,present,CCS-081
+B7b-12,"Honor XDG_CONFIG_HOME, CODEX_HOME and CLAUDE_CONFIG_DIR when no override is set",fix,medium,S,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B7b-13,Back up and update the Codex state DB so concurrent writes cannot stall or skip rows,fix,medium,S,main,adversarial:confirmed,present,present,present,present,
+B7b-14,Detect newer Codex state DB versions instead of hardcoding state_5.sqlite,improve,medium,S,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B7b-15,"Retry failed Codex history files, isolate restore errors, and surface migration outcomes in the UI",improve,medium,M,main,adversarial:partially,present,partial,partial,present,
+B7b-16,"Split codex_config.rs into paths/IO, TOML editing, catalog and routing modules",refactor,low,M,main,adversarial:confirmed,present,present,present,present,
+B7b-17,Keep OpenClaw writes order-stable so no-op detection and backup retention work,fix,low,S,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B7b-18,Fall back to the CLI/static template when models_cache.json is malformed,fix,low,XS,main,adversarial:partially,present,partial,present,partial,
+B7b-19,Keep comments that precede the next YAML key when Hermes rewrites a section,fix,low,XS,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B7b-20,"Carry Codex-owned config.toml sections (projects trust, notice) across switches",improve,low,M,main,adversarial:confirmed,present,present,present,present,
+B7b-21,Add retention and a compact ledger for Codex history migration backups,improve,low,S,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B7b-22,Read only the session_meta line when scanning Codex rollouts and backups,improve,low,S,main,adversarial:confirmed,present,present,present,present,
+B7b-23,Move proxy request rewriting out of claude_desktop_config.rs into the proxy layer,refactor,low,S,main,adversarial:confirmed,present,present,present,present,
+B7b-24,Make the Claude Desktop Cowork egress wildcard explicit and opt-in,improve,low,XS,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+X4-01,Stop logging Codex MCP auth headers at INFO and drop the duplicate `headers` table,fix,high,XS,main,spot-check:confirmed,present,partial,partial,fixed,CCS-042
+X4-02,"Fix atomic_write on Windows (no pre-delete), fsync before rename, clean up temp files",fix,medium,S,main,spot-check:confirmed,present,partial,partial,partial,CCS-060
+X4-03,Remove provider API-key temp files: launcher EXIT trap never fires after exec,fix,low,S,main,spot-check:confirmed,present,partial,present,present,CCS-043
+X4-04,Write settings.json atomically with 0600 and stop silently resetting it on parse errors,fix,medium,S,main,spot-check:confirmed,present,fixed,not-checked,not-checked,
+X4-05,"Fix Windows .bat quoting: carets inside quotes break paths, UTF-8 written without chcp",fix,medium,S,main,spot-check:confirmed,present,present,present,present,CCS-096
+X4-06,Unify backend UI-language resolution; ja/zh-TW users get Simplified Chinese errors,fix,medium,S,main,none,,,,,CCS-089
+X4-07,"Finish the structured IPC error contract: migrate the remaining Result<_, String> commands and retire string matching",refactor,high,L,main,spot-check:confirmed,present,partial,present,present,CCS-089
+X4-08,"Translate Chinese-only backend errors, including proxy errors returned to CLI clients",improve,medium,L,main,none,,,,,CCS-089
+X4-09,Repair translateMcpBackendError: 12 of 27 patterns match no backend message,fix,low,S,main,none,,,,,CCS-089
+X4-10,Map INVALID_SKILL_DIRECTORY in skillErrorParser and drop never-emitted skill codes,fix,low,XS,main,none,,,,,CCS-089
+X4-11,"Keep the previous session log, bound log size, and apply the log level before logging",improve,medium,S,main,spot-check:partially,present,fixed,present,partial,
+X4-12,"Make crash reports actionable: symbols, size cap, log integration, no env leakage",improve,medium,M,main,none,,,,,CCS-095
+X4-13,Add a React ErrorBoundary and forward frontend errors to cc-switch.log,improve,medium,S,main,none,,,,,CCS-095
+X4-14,"Delete only the recorded rc-file line, write atomically, and make env backups restorable",fix,medium,S,main,none,,,,,CCS-096
+X4-15,"Env conflict delete reports success without effect (Unix process env, Windows)",fix,medium,S,main,none,,,,,CCS-096
+X4-16,"Use $APPIMAGE, not the transient mount path, for Linux autostart",fix,medium,XS,main,none,,,,,CCS-096
+X4-17,Preserve symlinked config files in atomic_write instead of replacing the link,fix,medium,XS,main,none,,,,,CCS-060
+X4-18,"Restrict permissions on ~/.cc-switch, DB, backups, logs and new secret-bearing configs",improve,medium,S,main,spot-check:confirmed,present,fixed,not-checked,not-checked,
+X4-19,Consolidate six divergent file-writing implementations into one fs_util module,refactor,medium,M,main,none,,,,,CCS-060
+X4-20,Centralize log redaction and truncation; stop logging raw deep links and full bodies,improve,medium,S,main,none,,,,,CCS-042
+X4-21,Move heavy synchronous Tauri commands off the main thread,improve,medium,S,main,none,,,,,CCS-071
+X4-22,Adopt or delete unused proxy log codes and define a log language convention,refactor,low,XS,main,none,,,,,
+B8-01,Delete the provider config and launcher script before the launcher execs the interactive shell,fix,medium,S,main,adversarial:partially,present,partial,present,present,CCS-043
+B8-02,"Make env-conflict deletion line-targeted, atomic and restorable from real backups",fix,high,M,main,adversarial:confirmed,present,fixed,,,
+B8-03,Introduce a CLI tool registry and dedupe terminal dispatch in services/cli_tools,refactor,low,M,main,adversarial:partially,present,partial,present,present,
+B8-04,Stop save_settings from reverting backend-owned current_provider_* to stale values,fix,medium,S,main,adversarial:confirmed,present,fixed,,,
+B8-05,Queue deep links that arrive before listeners exist so cold-start imports are not lost,fix,medium,M,main,adversarial:confirmed,present,fixed,,,
+B8-06,Remove duplicate macOS RunEvent::Opened deep-link handler that logs raw API keys,fix,medium,S,main,adversarial:confirmed,present,fixed,,,
+B8-07,Add timeouts and cancellation to CLI version probes and install/update commands,fix,low,S,main,adversarial:partially,present,partial,present,partial,
+B8-08,Run install/update commands with the login-shell PATH so bare npm is found from the GUI,fix,medium,S,main,adversarial:confirmed,present,present,present,fixed,
+B8-09,Reuse managed AppState in import/sync paths instead of AppState::new(db),fix,medium,S,main,adversarial:confirmed,present,fixed,,,
+B8-10,Restrict env-conflict deletes to variable names the checker reports (Windows registry and rc files),improve,low,S,main,adversarial:partially,present,partial,present,present,CCS-096
+B8-11,"Use unique per-launch names for terminal launcher scripts, batch files and configs",fix,low,S,main,adversarial:confirmed,present,present,present,present,CCS-043
+B8-12,Fetch npm dist-tags from /-/package/<pkg>/dist-tags instead of full packuments,improve,low,XS,main,adversarial:confirmed,present,present,present,fixed,
+B8-13,Replace per-mutation full tray rebuilds with a debounced backend-driven refresh,refactor,medium,M,main,adversarial:confirmed,present,fixed,,,
+B8-14,"Migrate remaining Result<_, String> commands to AppError codes and drop Chinese-only error strings",improve,low,L,main,adversarial:partially,present,partial,present,present,CCS-089
+B8-15,"Split the 880-line setup closure into ordered, timed and testable startup phases",refactor,medium,L,main,adversarial:confirmed,present,fixed,,,
+B8-16,"Add regression tests for env delete/restore, plugin config, settings merge, deep links",improve,medium,M,main,adversarial:confirmed,present,fixed,,,
+B8-17,Grant process:allow-exit and drop unused plugin permissions from default capability,fix,low,XS,main,adversarial:confirmed,present,fixed,,,
+B8-18,Narrow CSP connect-src/img-src and disable the unused asset protocol,improve,low,XS,main,adversarial:confirmed,present,fixed,,,
+B8-19,Preserve a user-set primaryApiKey when toggling Claude plugin mode,fix,low,S,main,adversarial:partially,present,partial,partial,present,
+B8-20,"Localize tray and startup dialogs from the app language setting, not env heuristics",improve,low,S,main,adversarial:confirmed,present,fixed,,,
+B8-21,Unregister unused IPC commands and add a Copilot optimizer settings UI,refactor,low,S,main,adversarial:partially,present,partial,present,partial,CCS-099
+B8-22,Cap crash.log size (rotate) in the panic hook,improve,low,XS,main,adversarial:partially,present,partial,present,partial,CCS-095
+B8-23,Use read locks during OAuth device polling so proxy token reads are not blocked,improve,low,XS,main,adversarial:confirmed,present,present,present,present,CCS-077
+B9-01,Backfill external CLAUDE.md/AGENTS.md edits before editing or disabling the enabled prompt,fix,medium,S,main,adversarial:confirmed,present,partial,partial,present,CCS-065
+B9-02,Skill uninstall and enable-sync still delete or replace same-named user skill dirs in other apps,fix,medium,S,main,adversarial:confirmed,present,partial,fixed,present,CCS-064
+B9-03,MCP deep-link confirmation: mark existing ids and show the stored spec that will actually be enabled,fix,low,XS,main,adversarial:confirmed,present,partial,present,partial,CCS-044
+B9-04,Redact deep-link URLs in the macOS RunEvent::Opened path and reuse handle_deeplink_url,fix,medium,XS,main,adversarial:confirmed,present,fixed,,,
+B9-05,Reject ancestor-pointing symlinks in skill archives to stop runaway recursive copies,fix,medium,S,main,adversarial:confirmed,present,fixed,,,
+B9-06,Return a TempDir guard from download_repo so timeouts and scan errors stop leaking extracted repos,fix,low,XS,main,adversarial:confirmed,present,partial,present,fixed,
+B9-07,Make skill install/update atomic instead of copying into the live SSOT dir,fix,medium,S,main,adversarial:confirmed,present,fixed,,,
+B9-08,"Unified ~/.agents/skills mode: don't adopt, unlink or replace skills owned by other tools",fix,medium,M,main,adversarial:confirmed,present,partial,present,present,CCS-064
+B9-09,Stop Gemini MCP projection from overwriting every server's timeout,fix,medium,XS,main,adversarial:confirmed,present,fixed,,,
+B9-10,OpenCode MCP sync re-enables servers the user disabled with enabled:false,fix,medium,S,main,adversarial:confirmed,present,partial,present,present,CCS-080
+B9-11,Fix Codex MCP import dropping url-only servers and aborting on unknown types,fix,medium,XS,main,adversarial:confirmed,present,present,present,partial,CCS-080
+B9-12,MCP delete removes the DB row before live configs and stops at the first failing app,fix,medium,S,main,adversarial:confirmed,present,partial,present,present,CCS-080
+B9-13,Batch MCP projection for Codex/OpenCode/Grok/Hermes and serialize MCP live writes,improve,low,M,main,adversarial:confirmed,present,partial,present,present,
+B9-14,"Finish MCP adapter consolidation: delete legacy sync_enabled_to_*, drop MultiAppConfig carrier, key McpApps by AppType",refactor,low,M,main,adversarial:confirmed,present,partial,present,present,
+B9-15,Remove the 11 remaining unused legacy MCP/skill IPC commands (2 still write ~/.claude.json outside the DB),refactor,low,S,main,adversarial:partially,present,partial,present,present,CCS-099
+B9-16,Validate owner/name/branch in add_skill_repo,fix,low,XS,main,adversarial:confirmed,present,partial,present,partial,
+B9-17,"Make OMO startup import read-only: no plugin switch, unpin or current-variant change",fix,medium,S,main,adversarial:confirmed,present,partial,present,present,CCS-081
+B9-18,OMO: backfill or back up hand-edited .jsonc before rewrite/delete; delete only the file CC Switch wrote,fix,medium,S,main,adversarial:confirmed,present,partial,present,partial,CCS-081
+B9-19,Deep-link Claude config env: flag and require opt-in for loader/proxy/TLS keys,improve,medium,S,main,adversarial:confirmed,present,partial,present,partial,CCS-044
+B9-20,"Reject configUrl deep links now; design remote fetch as an explicit, bounded step",improve,low,XS,main,adversarial:confirmed,present,fixed,,,
+B9-21,Build deep-link requests with ..Default::default() instead of explicit None lists,refactor,low,XS,main,adversarial:confirmed,present,partial,present,present,
+B9-22,"Add regression tests for the remaining live-file preservation gaps (prompts, skills, OpenCode, Codex import, OMO)",improve,low,M,main,adversarial:confirmed,present,partial,,,
+B9-23,Skill download falls back to main/master on any error and silently persists the fallback branch,fix,low,S,main,adversarial:confirmed,present,partial,present,present,
+B9-24,"Cache extracted skill repo archives by repo+SHA across discovery, install and update",improve,low,M,main,adversarial:confirmed,present,partial,present,present,
+B9-25,Run heavy synchronous skill commands off the Tauri main thread,improve,low,XS,main,adversarial:confirmed,present,fixed,,,
+B10-01,Detect remote changes before upload instead of blindly overwriting the sync snapshot,fix,high,M,main,adversarial:confirmed,present,fixed,present,present,
+B10-02,Stop syncing device-local proxy takeover and listen settings to other devices,fix,high,S,main,adversarial:confirmed,present,fixed,present,present,
+B10-03,Validate OpenCode message ids before recursively deleting part directories,fix,medium,XS,main,adversarial:confirmed,present,fixed,present,present,
+B10-04,Single-quote cwd and validate session ids when building terminal resume commands,fix,medium,S,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B10-05,"Sandbox remote db.sql import: allowlist statements, forbid ATTACH and VACUUM INTO",fix,medium,S,main,adversarial:confirmed,present,fixed,present,fixed,
+B10-06,Exclude session_log_sync cursors from sync to stop usage re-import and double counting,fix,medium,XS,main,adversarial:confirmed,present,fixed,present,fixed,
+B10-07,Make snapshot uploads atomic with content-addressed artifacts and a manifest commit,fix,medium,M,main,adversarial:confirmed,present,present,present,present,CCS-067
+B10-08,Percent-encode S3 object keys per SigV4 rules and reject '#'/'?' in sync paths,fix,medium,S,main,adversarial:confirmed,present,present,present,present,CCS-083
+B10-09,Preserve exec bits and handle symlinks/dotfiles consistently in the skills.zip round trip,fix,medium,M,main,adversarial:confirmed,present,present,present,present,
+B10-10,Find Claude custom titles and last activity beyond the fixed 16 KB tail window,fix,medium,S,main,adversarial:confirmed,present,fixed,present,present,
+B10-11,"Run sync snapshot build, fingerprinting and import on the blocking pool instead of Tokio workers",improve,low,S,main,adversarial:confirmed,present,partial,present,partial,CCS-071
+B10-12,Retry failed auto-sync uploads with backoff and check for unsynced changes at startup,improve,medium,S,main,adversarial:confirmed,present,partial,present,present,CCS-067
+B10-13,Collapse the remaining WebDAV/S3 command and auto-sync target twins onto the shared sync engine,refactor,low,M,main,adversarial:confirmed,present,partial,present,present,
+B10-14,"Cache session metadata by (path, mtime, size) instead of re-parsing every file per list",improve,medium,M,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B10-15,Merge the session-resume and provider-terminal launchers into one cross-platform module,refactor,low,M,main,adversarial:confirmed,present,partial,present,present,
+B10-16,Add optional client-side encryption for sync artifacts and stop storing secrets in plaintext,improve,medium,L,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+B10-17,Stop rewriting AWS China/FIPS/dualstack S3 endpoints to the global amazonaws.com host,fix,medium,S,main,adversarial:confirmed,present,present,present,present,CCS-083
+B10-18,Skip directory creation and unchanged-artifact PUTs on auto-sync uploads,improve,low,S,main,adversarial:confirmed,present,partial,present,present,CCS-067
+B10-19,Restrict get_session_messages to provider roots like delete already does,fix,low,XS,main,adversarial:confirmed,present,fixed,present,present,
+B10-20,Make profile apply a true no-op for uncaptured scopes and reuse finish_profile_change from the tray,fix,low,S,main,adversarial:confirmed,present,partial,present,present,
+B10-21,Derive auto-sync triggers from SYNC_SYNCED_TABLES and keep device-only proxy_config columns out of the sync export,fix,low,S,main,adversarial:confirmed,present,present,present,partial,CCS-084
+B10-22,Surface S3/WebDAV error codes from response bodies and test write access,improve,low,S,main,adversarial:confirmed,present,present,present,present,CCS-083
+B10-23,"Write the Warp resume script to the temp dir, not into the project directory",fix,low,XS,main,adversarial:confirmed,present,fixed,present,present,
+B10-24,Fix Gemini titles for array content and remove the silent 500-session cap for Hermes,fix,low,XS,main,adversarial:confirmed,present,fixed,present,present,
+B10-25,Introduce a SessionProvider trait/registry to replace per-provider match dispatch,refactor,low,M,main,adversarial:confirmed,present,fixed,present,present,
+X1-01,"Show full MCP argv, env and headers in deep-link dialog before writing live configs",fix,high,S,main,adversarial:confirmed,,fixed,not-checked,not-checked,
+X1-02,"Reject cross-origin and foreign-Host requests at the local proxy (CSRF, DNS rebinding)",fix,high,S,main,adversarial:confirmed,,fixed,fixed,present,
+X1-03,"Validate skill repo owner/name/branch on every save path (add_skill_repo, DB load), not only deep links",fix,low,XS,main,adversarial:confirmed,,partial,partial,fixed,
+X1-04,Enforce per-app takeover on proxy routes and optionally require the proxy token from loopback clients,fix,medium,M,main,adversarial:confirmed,,partial,partial,present,CCS-048
+X1-05,Delete provider-terminal key file and launcher script after use; use a unique script per launch,fix,low,S,main,adversarial:confirmed,,partial,present,present,CCS-043
+X1-06,"Create the DB, backups and generated CLI config files with owner-only permissions",fix,medium,S,main,adversarial:confirmed,,fixed,not-checked,not-checked,
+X1-07,Redact deep-link URLs in the macOS open-URL handler and parse_deeplink logs,fix,medium,XS,main,adversarial:confirmed,,fixed,not-checked,not-checked,
+X1-08,"Restrict SQL backup and sync import to app schema; reject triggers, views and ATTACH",fix,medium,S,main,adversarial:confirmed,,fixed,not-checked,not-checked,
+X1-09,"Bound usage-script execution with interrupt, memory and stack limits off the runtime",fix,medium,S,main,adversarial:confirmed,,fixed,not-checked,not-checked,
+X1-10,"Flag non-standard env keys (NODE_OPTIONS, HTTPS_PROXY, ...) in the deep-link provider dialog",improve,low,S,main,adversarial:confirmed,,partial,partial,present,CCS-044
+X1-11,"Refuse plaintext remote snapshots when sync encryption is on, MAC the manifest, and make encryption the default",improve,medium,M,main,adversarial:confirmed,,partial,present,present,CCS-036
+X1-12,Merge provider-launch and session-resume terminal launchers and their quoting helpers into one module,refactor,low,M,main,adversarial:confirmed,,present,present,present,
+X1-13,"Use single-quote POSIX escaping for session-resume cwd, session ids and templates",fix,low,S,main,adversarial:confirmed,,fixed,not-checked,not-checked,
+X1-14,Make env-conflict delete/restore preserve shell rc lines exactly,fix,low,S,main,adversarial:confirmed,,fixed,not-checked,not-checked,
+X1-15,Move WebDAV/S3 skills restore onto the shared safe ZIP extractor,refactor,low,S,main,adversarial:confirmed,,partial,present,partial,
+X1-16,Narrow the webview CSP to used origins and drop the unused asset protocol,improve,low,XS,main,adversarial:confirmed,,fixed,not-checked,not-checked,
+X1-17,"Bump i18next, make cargo advisories blocking, and add a secret-scanning gate to CI",improve,low,S,main,adversarial:confirmed,,partial,present,present,
+X1-18,Purge the Context7 key from the roadmap docs added in PR #1 and confirm revocation,fix,low,XS,main,adversarial:confirmed,,partial,present,present,CCS-030
+X3-01,Scope release signing secrets to one step and drop contents:write from build jobs,improve,medium,S,main,none,,,,,CCS-027
+X3-02,Fail the release on missing updater artifacts and verify latest.json signatures,fix,medium,S,main,none,,,,,CCS-027
+X3-03,"Guard tag/app-version equality, single-source the version, document promotion",improve,medium,S,main,none,,,,,CCS-027
+X3-04,Patch prod npm advisories and restructure dependabot so dependency updates merge,fix,medium,S,main,none,,,,,CCS-012
+X3-05,Add missing locale keys and an i18n parity/fallback check to CI,fix,medium,S,main,none,,,,,CCS-028
+X3-06,Make the frontend IPC test harness fail on unhandled invokes and mock window/plugins,improve,medium,M,main,none,,,,,
+X3-07,Build the renderer in CI and dry-run Tauri bundling before release tags,improve,medium,S,main,none,,,,,
+X3-08,Add an end-to-end proxy test harness with a mock upstream and backup restore tests,improve,medium,L,main,none,,,,,
+X3-09,Generate TS bindings for Tauri commands/types to stop hand-mirrored IPC drift,improve,medium,L,main,none,,,,,
+X3-10,Drop unused staticlib/cdylib crate types and replace whole-target CI caching,improve,medium,XS,main,none,,,,,
+X3-11,Keep symbol names in release builds so crash.log backtraces are usable,fix,low,XS,main,none,,,,,CCS-095
+X3-12,Correct rust-version (MSRV 1.85 is unbuildable) and stop installing unused stable,fix,low,XS,main,none,,,,,
+X3-13,"Tighten CI gates: clippy --all-targets, --locked, full prettier scope, Node from file",improve,low,S,main,none,,,,,CCS-028
+X3-14,"Introduce ESLint (typescript-eslint, react-hooks) and stage stricter tsc flags",improve,low,M,main,none,,,,,CCS-028
+X3-15,Align direct Rust deps with tauri's versions to remove duplicate crate majors,improve,low,M,main,none,,,,,
+X3-16,Use a single rustls TLS stack; disable reqwest native-tls and aws-lc-rs defaults,improve,low,S,main,none,,,,,
+X3-17,Consolidate 11 integration test binaries into one test crate,refactor,low,S,main,none,,,,,
+X3-18,Make integration-test HOME unique per process and the test mutex poison-tolerant,fix,low,XS,main,none,,,,,CCS-028
+X3-19,Install a coverage provider (upgrade vitest) and publish frontend/Rust coverage,fix,low,S,main,none,,,,,
+X3-20,Add component tests for proxy/failover panels and DeepLinkImportDialog,improve,low,M,main,none,,,,,
+X3-21,Fix labeler i18n glob and the invalid stale-action exemption input,fix,low,XS,main,none,,,,,
+X3-22,"Fix CONTRIBUTING/README drift: prerequisites, commands, i18n paths, naming rule",fix,low,S,main,none,,,,,CCS-028
+X3-23,"Remove orphaned flatpak/release deps, fix broken icon scripts, update generators",improve,low,S,main,none,,,,,
+X3-24,Remove unused npm deps and align @tauri-apps JS packages with Rust crate minors,improve,low,XS,main,none,,,,,
+X3-25,Code-split the 4.2 MB renderer chunk and lazy-load locale JSON,improve,low,M,main,none,,,,,
+F1-01,Stop Claude field handlers from overwriting JSON edits via stale settingsConfig snapshots,fix,high,M,main,adversarial:confirmed,present,fixed,present,present,
+F1-02,Block Codex/Gemini saves on unparsable auth/config instead of saving the stale original,fix,high,S,main,adversarial:confirmed,present,fixed,present,present,
+F1-03,Make Esc close only the topmost FullScreenPanel so nested panels don't discard the form,fix,high,S,main,adversarial:confirmed,present,fixed,present,present,
+F1-04,"Make the Claude common-config modal a draft editor: persist once on Save, discard on Cancel/Esc",fix,high,S,main,adversarial:confirmed,present,present,present,present,CCS-085
+F1-05,Split ProviderFormFull into per-app forms over a shared shell (2.5k-line god component),refactor,high,XL,main,adversarial:confirmed,present,fixed,present,present,
+F1-06,Add a ProviderForm integration test harness and regression tests for the form bugs,improve,high,M,main,adversarial:confirmed,present,fixed,present,partial,
+F1-07,Apply Hermes provider-key renames in EditProviderDialog (currently silently ignored),fix,medium,XS,main,adversarial:confirmed,present,fixed,present,present,
+F1-08,Stop EndpointSpeedTest reload from resurrecting removed custom endpoints in edit mode,fix,medium,S,main,adversarial:confirmed,present,present,present,present,CCS-085
+F1-09,Reset Claude apiFormat/apiKeyField/isFullUrl when choosing Custom; reset Codex isFullUrl on every preset change,fix,medium,S,main,adversarial:confirmed,present,present,present,present,CCS-085
+F1-10,Replace positional `<app>-<index>` preset ids with stable keys resolved in one place,refactor,medium,M,main,adversarial:confirmed,present,fixed,present,present,
+F1-11,Finish unifying the Claude/Codex/Gemini common-config hooks behind one lifecycle (loader and modal already shared),refactor,low,L,main,adversarial:confirmed,present,partial,present,present,
+F1-12,Extract a shared useModelFetch that resets fetched models on endpoint/key change (7 copied handleFetchModels),refactor,low,M,main,adversarial:partially,present,partial,present,present,
+F1-13,Contain focus in FullScreenPanel and suspend background shortcuts (Ctrl+F) while a panel is open,improve,medium,S,main,adversarial:confirmed,present,partial,present,partial,CCS-091
+F1-14,Associate the 18 orphan FormLabels with their controls and name the Claude model-mapping inputs,improve,low,S,main,adversarial:partially,present,partial,present,present,CCS-091
+F1-15,Make the endpoint speed-test list keyboard-operable and name its icon buttons,improve,medium,S,main,adversarial:confirmed,present,fixed,present,present,
+F1-16,Persist partner metadata for partner presets even without draft custom endpoints,fix,low,XS,main,adversarial:confirmed,present,fixed,present,present,
+F1-17,Let the first-run common-config notice close when saving fails; persist only commonConfigConfirmed via settingsApi.patch,fix,low,XS,main,adversarial:confirmed,present,present,present,present,CCS-085
+F1-18,Apply optimistic reorder in drag-sort to avoid snap-back and lost consecutive drags,fix,low,S,main,adversarial:confirmed,present,fixed,present,present,
+F1-19,Localize providerSchema validation messages (hard-coded Chinese shown in every locale),improve,low,S,main,adversarial:confirmed,present,fixed,present,present,
+F1-20,Expose preset selection with aria-pressed and give the icon-picker dialog a DialogTitle,improve,low,XS,main,adversarial:confirmed,present,partial,present,partial,CCS-091
+F1-21,Replace 7 hand-rolled dark-mode observers with useDarkMode and remove dead form code,refactor,low,S,main,adversarial:confirmed,present,fixed,present,present,
+F2-01,Stop settings auto-save from persisting draft directories and skipping live sync,fix,medium,M,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+F2-02,"Fix Codex base_url editing for TOML headers with comments, spaces or quoted keys",fix,medium,S,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+F2-03,Refresh all caches after SQL import and drop the redundant second live sync,fix,medium,S,main,adversarial:confirmed,present,present,present,present,
+F2-04,"Invalidate failover caches on proxy-flags-changed so tray Auto/provider clicks refresh FailoverToggle, queue and priority badges",fix,low,XS,main,adversarial:confirmed,present,partial,present,present,
+F2-05,Surface failures in the remove/delete provider confirm flow instead of leaking rejections,fix,medium,XS,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+F2-06,Stop useProvidersQuery from converting backend errors into an empty provider list,fix,medium,S,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+F2-07,Add a global mutation error handler and fix silent fire-and-forget mutations,improve,low,S,main,adversarial:confirmed,present,present,partial,present,
+F2-08,"Decompose App.tsx into shell, view router, toolbars and an app capability registry",refactor,medium,L,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+F2-09,"Migrate remaining Result<_, String> commands to structured AppError and fold the skill JSON error protocol into it",refactor,low,L,main,adversarial:confirmed,present,partial,present,present,CCS-089
+F2-10,Remove orphan omo/omo-slim provider-count invalidations left in invalidateProviderCaches,refactor,low,XS,main,adversarial:confirmed,present,partial,present,present,
+F2-11,Consolidate the two useProxyStatus stacks and delete unused proxy hooks,refactor,medium,S,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+F2-12,Unify autoSaveSettings and saveSettings around a data-driven per-app directory table,refactor,medium,M,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+F2-13,Unit-test the remaining untested providerConfigUtils exports and delete dead getCodexBaseUrl,improve,low,S,main,adversarial:confirmed,present,partial,present,present,
+F2-14,Generate the Settings type from Rust AppSettings and derive src/types Provider/ProviderMeta from the tauri-specta bindings,improve,low,M,main,adversarial:confirmed,present,partial,present,present,
+F2-15,Grant process:allow-exit so the DB-recovery Quit button and fatal-init exit work,fix,low,XS,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+F2-16,Include Hermes in directory-change detection so saving rewrites its live config,fix,low,XS,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+F2-17,Invalidate OpenCode/OpenClaw live-ID caches after adding (or renaming) a provider,fix,low,XS,main,adversarial:partially,present,present,fixed,present,
+F2-18,Persist the WebDAV auto-sync confirmation by adding autoSyncConfirmed to AppSettings,fix,low,XS,main,adversarial:confirmed,present,fixed,present,present,
+F2-19,Show release notes by reading Update.body instead of the nonexistent notes field,fix,low,XS,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+F2-20,"Delete the remaining dead IPC wrappers (copilot.ts, legacy mcp.ts, settingsApi) and unregister the unused legacy copilot_* commands",refactor,low,S,main,adversarial:confirmed,present,partial,present,present,CCS-099
+F2-21,Move usage-script query keys out of the usage namespace to stop needless script re-runs,improve,low,XS,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+F2-22,Localize validation messages produced in utils and zod schemas,improve,low,S,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+F2-23,Add a typed Tauri event registry checked against backend emit sites,improve,low,S,main,adversarial:confirmed,present,fixed,not-checked,not-checked,
+F3-01,Add Grok Build tab to Settings > Failover per-app config,fix,medium,XS,main,adversarial:confirmed,present,fixed,,,
+F3-02,Default custom usage ranges to whole days so rollup days are not dropped,fix,low,S,main,adversarial:confirmed,present,partial,present,present,
+F3-03,Warn before binding the unauthenticated proxy to 0.0.0.0 or a LAN address,improve,medium,S,main,adversarial:confirmed,present,fixed,,,
+F3-04,Warn that the Custom usage template disables HTTPS and same-origin checks,improve,low,S,main,adversarial:confirmed,present,present,present,present,
+F3-05,Give Copilot quota footer keep-last-good and a reachable error state,fix,low,S,main,adversarial:confirmed,present,present,present,present,
+F3-06,"Cloud sync panel: gate upload/download on enabled, surface real fetch errors, handle failed auto-sync confirm",fix,low,M,main,adversarial:partially,present,partial,present,present,CCS-067
+F3-07,"Key provider stats rows by (providerId, appType) and show the app",fix,low,S,main,adversarial:confirmed,present,present,present,present,
+F3-08,Introduce one PROXY_APPS registry for takeover and failover app lists,refactor,low,S,main,adversarial:confirmed,present,partial,present,partial,
+F3-09,Split WebdavSyncSection (1867 lines) into a shared sync form plus adapters,refactor,medium,L,main,adversarial:confirmed,present,fixed,,,
+F3-10,"Add tests for proxy panels, date picker, quota footers, S3 sync and script modal",improve,medium,M,main,adversarial:confirmed,present,partial,present,partial,CCS-088
+F3-11,"Enforce 0 or 60-600 s for stream idle timeout, as the hint states",fix,low,XS,main,adversarial:confirmed,present,present,present,present,
+F3-12,Remove duplicate success/error toasts on proxy config saves,fix,low,XS,main,adversarial:confirmed,present,partial,present,present,
+F3-13,Move usage-script query keys out of the ['usage'] namespace invalidated per request,fix,low,S,main,adversarial:confirmed,present,fixed,,,
+F3-14,Stop UsageScriptModal Test writing unsaved results into live caches,fix,low,S,main,adversarial:confirmed,present,present,present,present,
+F3-15,Serialize settings autosaves (or send patches) so overlapping saves cannot lose or resurrect changes,fix,low,M,main,adversarial:partially,present,partial,partial,partial,CCS-061
+F3-16,"Extract shared quota footer primitives (header, error state, TierBar, ticker)",refactor,low,M,main,adversarial:confirmed,present,present,present,present,
+F3-17,"Delete or wire up dead CircuitBreakerConfigPanel, RequestDetailPanel, DataSourceBar",refactor,low,S,main,adversarial:confirmed,present,fixed,,,
+F3-18,Serve manual install commands from backend instead of copying them in AboutSection,refactor,low,M,main,adversarial:confirmed,present,present,present,present,
+F3-19,Surface AboutSection portable-update and website/GitHub link failures; don't stamp the tool cache after failed probes,fix,low,S,main,adversarial:partially,present,present,present,present,
+F3-20,"Improve request log filters, paging stability and dark-mode skeletons",improve,low,S,main,adversarial:confirmed,present,partial,present,present,
+F4-01,"Deep-link MCP preview shows the incoming spec for ids that already exist, although the stored spec is what gets enabled",fix,low,XS,main,adversarial:confirmed,present,partial,present,partial,CCS-044
+F4-02,Decode deep-link previews with the backend's URL-safe-aware rules and fail closed,fix,high,S,main,adversarial:confirmed,present,partial,partial,partial,CCS-044
+F4-03,Disclose provider activation and usage-script code in the deep-link provider dialog,fix,medium,S,main,adversarial:confirmed,present,fixed,,,
+F4-04,MCP wizard drops spec keys it does not manage when applied to an existing server,fix,low,XS,main,adversarial:confirmed,present,partial,present,present,
+F4-05,Call the latest onChange from JsonEditor/MarkdownEditor instead of a mount-time closure,fix,medium,S,main,adversarial:confirmed,present,present,present,partial,
+F4-06,Disable WorkspaceFileEditor save after a failed read and ignore stale read responses,fix,medium,S,main,adversarial:confirmed,present,fixed,,,
+F4-07,"Surface refetch errors in skill update check, import scan, backup restore and repo add",fix,medium,S,main,adversarial:confirmed,present,present,present,partial,
+F4-08,Preserve unsaved memory edits across Hermes tab switches and confirm discarding edits,fix,low,S,main,adversarial:confirmed,present,fixed,,,
+F4-09,Add Hermes to the session provider filter and localize the filter tooltip,fix,low,XS,main,adversarial:confirmed,present,present,present,present,
+F4-10,Make the universal-provider preview match backend output and drop empty model strings,fix,medium,S,main,adversarial:confirmed,present,partial,present,present,
+F4-11,Deep-link dialog opens on config-merge failure and the request type still lists only 3 apps,fix,low,XS,main,adversarial:partially,present,partial,present,partial,
+F4-12,Virtualize the session list and defer search filtering,improve,medium,M,main,adversarial:confirmed,present,fixed,,,
+F4-13,"Split the 1,753-line SessionManagerPage into list, detail and delete-flow units",refactor,medium,M,main,adversarial:confirmed,present,present,partial,present,
+F4-14,Finish migrating the remaining per-app lists onto the app registry,refactor,low,S,main,adversarial:confirmed,present,partial,present,present,
+F4-15,Let editors own their theme via useDarkMode and delete 13 hand-rolled MutationObservers,refactor,low,S,main,adversarial:confirmed,present,fixed,,,
+F4-16,Define a z-index token scale for overlays instead of ad-hoc z-[N] patches,refactor,low,S,main,adversarial:confirmed,present,partial,present,present,
+F4-17,Session message copy button has no accessible name and stays invisible on keyboard focus,improve,low,XS,main,adversarial:confirmed,present,partial,present,partial,CCS-091
+F4-18,Universal-provider preview shows the API key in plaintext; env-banner confirm dialog nests <p> in <p>,improve,low,XS,main,adversarial:confirmed,present,partial,present,present,CCS-051
+F4-19,Move prompts and universal providers onto React Query and drop the window event bridge,refactor,medium,M,main,adversarial:confirmed,present,fixed,,,
+F4-20,"Delete remaining dead components (ColorPicker, mode-toggle, TerminalIcons) and the unreachable MCP TOML branch",refactor,low,XS,main,adversarial:confirmed,present,partial,present,partial,CCS-099
+F4-21,Route remaining hardcoded UI strings and OpenClaw paths through t() and backend data,improve,low,S,main,adversarial:confirmed,present,partial,present,present,
+F4-22,"Close remaining test gaps: deep-link base64 decoding, real CodeMirror editors, UniversalProviderFormModal",improve,low,S,main,adversarial:confirmed,present,partial,partial,partial,CCS-088
+F4-23,Confirm before removing a skill repository,improve,low,XS,main,adversarial:confirmed,present,partial,present,present,
+F5-01,Fix Claude Desktop AiHubMix preset: direct mode + ANTHROPIC_API_KEY is rejected on save,fix,medium,XS,main,none,,,,,CCS-087
+F5-02,"Fix base-URL paths in non-proxied OpenClaw/Hermes presets (Kimi, Nvidia, /v1/v1)",fix,medium,S,main,none,,,,,CCS-087
+F5-03,"Fix OpenClaw AWS Bedrock preset: invalid Haiku id, non-profile model ids, wrong pricing",fix,medium,XS,main,none,,,,,CCS-087
+F5-04,Apply templateValues outside Claude: 4 presets ship literal ${...} placeholders,fix,medium,S,main,none,,,,,CCS-087
+F5-05,Fix Gemini Cubence endpointCandidates: Codex /v1 URLs can be auto-selected as base,fix,low,XS,main,none,,,,,CCS-087
+F5-06,Fix E-FlowCode presets: misplaced keys are no-ops; drop non-connection settings,fix,low,XS,main,none,,,,,CCS-087
+F5-07,Normalize OpenClaw cost units: 14 CN-vendor models priced ~1000x below the rest,fix,low,XS,main,none,,,,,CCS-087
+F5-08,Localize hardcoded Chinese preset names and descriptions shown to en/ja users,fix,low,XS,main,none,,,,,CCS-086
+F5-09,Fix English plurals for {{count}} strings with i18next _one/_other keys,fix,low,S,main,none,,,,,CCS-086
+F5-10,"Add an i18n parity test to CI: keys, placeholders, used keys, CJK defaultValue",improve,medium,S,main,spot-check:confirmed,present,partial,partial,present,CCS-086
+F5-11,Prune ~430 unreferenced locale keys (about 17% of en.json) behind an orphan check,improve,low,S,main,none,,,,,CCS-086
+F5-12,Lazy-load non-active locales instead of bundling all four into the main chunk,improve,low,S,main,none,,,,,CCS-094
+F5-13,Default unknown system languages to English and scan all navigator.languages,improve,low,XS,main,none,,,,,CCS-086
+F5-14,Fix icon picker search missing 11 icons without metadata; add missing Together icon,fix,low,XS,main,none,,,,,
+F5-15,"Retire the broken icon generator; delete dead icon assets, AICoding SVG, lobehub dep",refactor,low,S,main,none,,,,,
+F5-16,Replace index-based preset IDs with stable slugs; hidden filter misaligns lookups,improve,low,S,main,none,,,,,CCS-098
+F5-17,Introduce a single vendor registry that generates the seven per-app preset arrays,refactor,high,XL,main,spot-check:confirmed,present,present,present,present,CCS-098
+F5-18,"Give partner promotions a lifecycle: expiry dates, one retirement point, live badge",improve,medium,M,main,none,,,,,CCS-098
+F5-19,Decouple Gemini auth type from partnerPromotionKey and provider-name heuristics,refactor,medium,S,main,none,,,,,
+F5-20,Add table-driven invariant tests across all preset arrays,improve,medium,M,main,spot-check:confirmed,present,present,present,present,CCS-087
+F5-21,Delete dead config helpers (iconInference.ts and four unused preset lookups),refactor,low,XS,main,none,,,,,
+F5-22,Remove duplicate OpenCode StepFun Step Plan preset; align Hermes StepFun endpoint,fix,low,XS,main,none,,,,,CCS-087
+I1-01,Rebase PR #1's schema migrations after upstream v16-v18 before any fork release,fix,critical,M,integration,adversarial:confirmed,not-applicable,present,not-applicable,not-applicable,CCS-002
+I1-02,Fast-forward main to upstream v3.20.3 before landing any PR #1 slice,improve,high,S,integration,adversarial:confirmed,present,not-applicable,,,CCS-001
+I1-03,Stop PR #1 snapshots from landing on the db-v6 sync path that v3.17/v3.20 peers read,fix,high,S,integration,adversarial:confirmed,not-applicable,present,,not-applicable,CCS-003
+I1-04,Keep user_version on upstream numbering and track fork-only migrations by name,improve,high,L,integration,adversarial:partially,,present,,,CCS-002
+I1-05,Re-land PR #1 as ~40 slices of whole first-parent steps applied with cherry-pick -m 1,improve,high,M,integration,adversarial:partially,,not-applicable,,,CCS-004
+I1-06,Resolve Codex auth onto upstream's config-only writes; drop CFG-38's default-true flip,fix,high,M,integration,adversarial:confirmed,not-applicable,present,,not-applicable,CCS-007
+I1-07,Re-run PR #1's file splits on upstream's files instead of porting upstream diffs by hand,refactor,high,L,integration,adversarial:confirmed,,present,,,CCS-017
+I1-08,Make atomic_write work under Flatpak file-level grants before narrowing home access,fix,high,S,integration,adversarial:confirmed,not-applicable,present,,not-applicable,
+I1-09,"Gate each fork pre-release on an upgrade, downgrade and mixed-peer sync test matrix",improve,high,M,integration,adversarial:confirmed,,present,,,CCS-009
+I1-10,Drop PR #1 commits that upstream v3.18-v3.20.3 already superseded before re-applying,refactor,medium,M,integration,adversarial:confirmed,,not-applicable,,,CCS-016
+I1-11,Add a Pi AppAdapter and APP_REGISTRY entry when upstream's Pi app meets PR #1,fix,medium,L,integration,adversarial:confirmed,,present,,not-applicable,CCS-021
+I1-12,Keep the three 'Merge'-titled fixup commits inside their slices,fix,medium,XS,integration,adversarial:confirmed,,present,,,CCS-004
+I1-13,Isolate the keychain sync-credential test from concurrent settings writers,fix,medium,S,integration,adversarial:confirmed,,present,,,CCS-010
+I1-14,Fix the macOS and Windows clippy errors inside the slices that introduced them,fix,medium,XS,integration,adversarial:confirmed,,present,,,CCS-011
+I1-15,Drop zip's default features so cargo-deny stops failing on the bzip2-1.0.6 license,fix,medium,XS,integration,adversarial:confirmed,not-applicable,present,,,CCS-012
+I1-16,Fix the Flatpak CI build: move off GNOME 48 and disable libdbusmenu introspection,fix,medium,XS,integration,adversarial:confirmed,not-applicable,present,,,CCS-025
+I1-17,Land the CodeQL workflow alone first and triage its 66-alert baseline,improve,medium,S,integration,adversarial:partially,,present,,,CCS-026
+I1-18,"Carry each slice's own i18n keys, regenerated bindings and lockfiles",improve,medium,M,integration,adversarial:confirmed,,not-applicable,,,CCS-004
+I1-19,Give users a way back from keychain-held sync credentials before downgrading,fix,medium,S,integration,adversarial:confirmed,not-applicable,present,,not-applicable,CCS-024
+I1-20,Ship a release note and rollback for every user-visible default PR #1 changes,improve,medium,S,integration,adversarial:confirmed,,present,,,CCS-024
+I1-21,Open an issue per PR #1 feature cluster and land features after the fix trains,improve,medium,S,integration,adversarial:confirmed,,not-applicable,,,CCS-024
+I1-22,"Treat the cray branch as a donor: map its unique fixes onto slices, then close it",improve,medium,M,integration,adversarial:confirmed,,not-applicable,present,,CCS-023
+I1-23,Regenerate STATUS.md from slice trailers instead of carrying its four commits,fix,low,XS,integration,adversarial:confirmed,,present,,,CCS-004
+I2-01,Renumber PR #1 migrations after upstream v16-v18 and detect DB lineage via the ledger,fix,critical,L,integration,adversarial:confirmed,,present,,present,CCS-002
+I2-02,Stop resolving env vars into keys on Grok Build deeplink import (port upstream #5811),fix,high,S,integration,adversarial:confirmed,,present,present,fixed,CCS-014
+I2-03,Point fork builds at a fork-owned updater feed and catalog before shipping PR #1,fix,high,M,integration,adversarial:confirmed,,present,,not-applicable,CCS-013
+I2-04,Port upstream's Codex 0.149 config-only write plan into PR #1's Codex adapter,fix,high,L,integration,adversarial:confirmed,,present,,fixed,CCS-007
+I2-05,Rebuild PR #1's Codex OAuth auth stage on upstream's multi-account manager,fix,high,M,integration,adversarial:confirmed,,present,,fixed,CCS-008
+I2-06,Re-apply upstream's 16 services/proxy.rs commits onto PR #1's split takeover modules,fix,high,L,integration,adversarial:confirmed,,present,,not-applicable,CCS-005
+I2-07,Port upstream proxy fixes and routes into PR #1 pipeline stages via a tracked port map,fix,high,L,integration,adversarial:confirmed,,present,,fixed,CCS-006
+I2-08,"Integrate upstream's Pi app through PR #1's adapter, form, preset and ingest registries",improve,medium,L,integration,adversarial:confirmed,,present,,not-applicable,CCS-021
+I2-09,Keep a live Codex ChatGPT login when restoring a takeover backup,fix,medium,S,integration,adversarial:confirmed,present,present,present,fixed,CCS-007
+I2-10,Choose one tool_result-to-Chat representation and pin it with shared golden fixtures,fix,medium,S,integration,adversarial:confirmed,,present,present,present,CCS-019
+I2-11,Adopt upstream's Codex/Claude session importers and route them through PR #1's ingest writer,fix,medium,L,integration,adversarial:confirmed,,present,,fixed,CCS-022
+I2-12,Escape NUL bytes and non-finite REALs in SQL export and port upstream fidelity tests,fix,medium,S,integration,adversarial:confirmed,,present,,fixed,
+I2-13,Map upstream's 17 pricing commits and models.dev sync onto PR #1's pricing data model,fix,medium,M,integration,adversarial:confirmed,,present,,not-applicable,CCS-031
+I2-14,Triage trusting-cray's 133 commits against upstream and PR #1 with a duplicate-fix ledger,refactor,medium,M,integration,adversarial:confirmed,,not-applicable,present,not-applicable,CCS-016
+I2-15,"Fix clean-merge breakages: useAutoCompact import, revived dead code and modify/delete files",fix,medium,S,integration,adversarial:confirmed,,present,,not-applicable,CCS-018
+I2-16,Land PR #1's dependency upgrades on upstream code as the first integration slice,refactor,medium,M,integration,adversarial:confirmed,,not-applicable,present,present,CCS-004
+I2-17,"Re-run PR #1's misc.rs, ProviderForm and App.tsx splits on upstream's current sources",refactor,medium,L,integration,adversarial:confirmed,,not-applicable,,not-applicable,CCS-017
+I2-18,Add a weekly upstream sync job with merge-tree drift reports and an upstream-first rule,improve,medium,S,integration,adversarial:confirmed,,not-applicable,,,CCS-045
+I2-19,Keep high-churn preset files upstream-shaped and generate Gemini JSON from them,improve,low,S,integration,adversarial:confirmed,,present,,not-applicable,CCS-045
+I3-01,Backfill external CLAUDE.md/AGENTS.md edits before clearing the file on prompt disable,fix,high,S,integration,spot-check:confirmed,present,present,fixed,present,CCS-065
+I3-02,Check ownership before deleting or replacing same-name skill dirs on uninstall and enable,fix,high,M,integration,spot-check:confirmed,present,present,fixed,present,CCS-064
+I3-03,Fix Windows clippy error in log setup and fall back to stdout when log init fails,fix,high,XS,integration,none,,,,,CCS-011
+I3-04,Parse the final unterminated SSE event in stream converters before flagging truncation,fix,medium,S,integration,none,,,,,CCS-055
+I3-05,Decode deep-link previews with the import decoder so URL-safe payloads are reviewable,fix,medium,S,integration,none,,,,,CCS-044
+I3-06,Accept container host aliases in the proxy Host check for local peers,fix,medium,XS,integration,none,,,,,CCS-015
+I3-07,"Remove an MCP server from every app before deleting its DB row, collecting errors",fix,medium,S,integration,none,,,,,CCS-080
+I3-08,Write live config before saving the DB when editing the current provider,fix,medium,S,integration,none,,,,,CCS-082
+I3-09,Serialize multi-file live-config mutations and move MCP/deep-link commands off tokio,fix,medium,L,integration,none,,,,,
+I3-10,Collect usage from the final unterminated SSE event and always keep the first event,fix,low,S,integration,none,,,,,CCS-055
+I3-11,Match balance vendors by URL host instead of substring to stop key misrouting,fix,low,XS,integration,none,,,,,CCS-041
+I3-12,Strip X-Forwarded-For and X-Real-IP from client headers forwarded upstream,fix,low,XS,integration,none,,,,,CCS-049
+I3-13,"Port small cray backend fixes: DST rollup, sqlite_home, prompt IDs, UTF-8 restore, WAL",fix,low,S,integration,none,,,,,CCS-023
+I3-14,Enable type-aware no-floating-promises lint and fix the unhandled rejections it finds,improve,low,M,integration,none,,,,,
+I3-15,"Port cray frontend fixes for stale state, silent errors and number parsing",fix,low,M,integration,none,,,,,CCS-023
+I3-16,"Record behaviour-conflict decisions between cray, PR #1 and upstream before porting",improve,low,XS,integration,none,,,,,CCS-023
+I3-17,Archive claude/trusting-cray-cah63j after filing the harvest tickets; do not merge it,improve,low,XS,integration,none,,,,,CCS-023
+I4-01,Isolate keychain settings test from the global CredentialStore (Ubuntu CI flake),fix,high,S,integration,none,,,,,CCS-010
+I4-02,Fix three cfg-gated clippy errors failing Windows and macOS Backend Checks,fix,high,XS,integration,none,,,,,CCS-011
+I4-03,Start backend CI without waiting for frontend and report all lint and test failures,improve,medium,S,integration,spot-check:confirmed,not-applicable,present,not-applicable,not-applicable,CCS-032
+I4-04,Allow bzip2-1.0.6 or trim zip codecs so Supply Chain (and release verify) passes,fix,high,XS,integration,spot-check:confirmed,not-applicable,present,not-applicable,not-applicable,CCS-012
+I4-05,Fix Flatpak libdbusmenu typelib install and move off the EOL GNOME 48 runtime,fix,medium,S,integration,spot-check:confirmed,present,present,present,present,CCS-025
+I4-06,"Establish a CodeQL baseline, ignore non-product paths, fix substring host checks",fix,medium,S,integration,none,,,,,CCS-026
+I4-07,Grant Flatpak access to Secret Service so sync credentials leave settings.json,fix,low,XS,integration,none,,,,,CCS-025
+I4-08,Run the real Linux Secret Service keyring test in CI instead of silently skipping,improve,medium,S,integration,none,,,,,CCS-010
+I4-09,"Fix nightly S3 guard, make tauri-smoke failures visible, pin tauri-driver",fix,medium,S,integration,none,,,,,CCS-027
+I4-10,Derive release asset names from a sanitized version so branch dry runs work,fix,medium,S,integration,none,,,,,CCS-027
+I4-11,Gate the Pages deploy job until GitHub Pages is enabled for the repository,fix,low,XS,integration,none,,,,,CCS-027
+I4-12,Stop release concurrency from cancelling an in-flight tag release,fix,low,XS,integration,none,,,,,CCS-027
+I4-13,Merge upstream paths-filter CI without silently skipping backend checks,improve,medium,M,integration,none,,,,,CCS-032
+I4-14,Call R2 sync from release.yml: GITHUB_TOKEN publish never fires sync-r2,fix,high,M,integration,spot-check:confirmed,not-applicable,not-applicable,not-applicable,not-applicable,CCS-027
+I4-15,Skip the pnpm-store cache in signing release builds,improve,low,XS,integration,none,,,,,CCS-027
+I4-16,Stop STATUS.md from marking red or never-run CI tickets as DONE,improve,low,XS,integration,none,,,,,CCS-027
+I5-01,Stop sending the Copilot bearer token to any base_url that merely contains 'githubcopilot.com',fix,high,S,integration,spot-check:confirmed,present,present,present,present,CCS-041
+I5-02,Match balance/coding-plan vendors by parsed host so API keys are not sent to the wrong vendor,fix,medium,S,integration,none,,,,,CCS-041
+I5-03,Strip URL userinfo before logging proxied request URLs and consolidate URL redaction,fix,medium,S,integration,none,,,,,CCS-040
+I5-04,"Add a CodeQL config + SARIF filter, dismiss triaged FPs, and make code scanning a required check",improve,medium,S,integration,spot-check:partially,not-applicable,present,not-applicable,not-applicable,CCS-026
+I5-05,Make crypto-buffer and OAuth test-seam intent explicit to retire 'hard-coded key/salt' and 'cleartext transmission' alerts,refactor,low,XS,integration,none,,,,,CCS-026
+I5-06,Introduce a SecretString type with redacting Debug for auth and OAuth token structs,refactor,medium,M,integration,none,,,,,CCS-042
+I5-07,Mark every upstream auth HeaderValue as sensitive in auth_header_value,improve,low,XS,integration,none,,,,,CCS-042
+I5-08,Replace in-memory SHA-256 secret digests with keyed or constant-time comparison,refactor,low,XS,integration,none,,,,,CCS-042
+I5-09,Pseudonymise OAuth account identifiers in proxy auth logs,improve,low,XS,integration,none,,,,,CCS-042
+I5-10,Escape priority/verdict in docs/roadmap/board.html and keep generated roadmap artifacts out of scans,fix,low,XS,integration,none,,,,,CCS-026
+I5-11,"Fix dev-script escaping and broken test assertions flagged by CodeQL (#2, #3, #10, #11)",fix,low,XS,integration,none,,,,,CCS-026
+P7-01,Replace substring/regex URL heuristics in frontend with parsed-host matching to clear CodeQL,fix,low,S,pr1,none,,,,,CCS-041
+P7-02,Offer session-delete Undo only when the session was actually moved to the trash,fix,medium,S,pr1,none,,,,,CCS-070
+P7-03,Serialise provider switch mutations and re-sync cache on error,fix,low,S,pr1,spot-check:confirmed,not-applicable,present,not-applicable,not-applicable,CCS-070
+P7-04,"Route switch-Undo through the guarded switchProvider path (plugin sync, takeover guard)",fix,low,XS,pr1,none,,,,,CCS-070
+P7-05,Invalidate all switch-derived caches on backend provider-switched events,fix,medium,XS,pr1,none,,,,,CCS-070
+P7-06,Move tray-menu rebuild after provider mutations into the backend,refactor,medium,S,pr1,none,,,,,
+P7-07,Wait for the profiles query before handling profile/apply deep links on cold start,fix,medium,XS,pr1,none,,,,,
+P7-08,Pass live proxy state to deep-link and palette switches so guards and toasts are correct,fix,low,XS,pr1,none,,,,,CCS-070
+P7-09,Keep keyboard focus reachable and visible in the virtualised provider list,fix,medium,S,pr1,none,,,,,CCS-091
+P7-10,Complete the ARIA combobox pattern in Settings search,fix,low,XS,pr1,none,,,,,CCS-091
+P7-11,Mask secret values in the live-write diff preview,improve,medium,S,pr1,spot-check:confirmed,not-applicable,present,not-applicable,not-checked,CCS-051
+P7-12,Harden deep-link risk heuristics: interpreter one-liners and bidi/invisible characters,improve,medium,XS,pr1,none,,,,,CCS-044
+P7-13,Replace body.style.overflow modal heuristic in the Escape/back shortcut,fix,low,XS,pr1,none,,,,,
+P7-14,Test optimistic mutations against a real QueryClient and MSW instead of stubbing invalidateQueries,improve,low,M,pr1,spot-check:confirmed,not-applicable,present,not-applicable,not-applicable,CCS-088
+P7-15,Port upstream App.tsx and ProviderForm.tsx changes into PR #1's routes and form adapters,refactor,high,L,pr1,none,,,,,CCS-017
+P7-16,Lazy-load first-run and deep-link import dialogs and enforce a startup bundle budget,improve,low,S,pr1,none,,,,,CCS-094
+P2-01,Accept container host aliases (host.docker.internal etc.) from local peers in the proxy access guard,fix,high,XS,pr1,adversarial:confirmed,not-applicable,present,fixed,not-applicable,CCS-015
+P2-02,"Merge plan: keep PR #1's access_guard as the only proxy auth layer, migrate cray's token, and register upstream routes inside it",refactor,high,M,pr1,adversarial:partially,not-applicable,present,present,not-applicable,CCS-029
+P2-03,Add access-token regeneration with hot swap and keep device-local secrets out of full SQL exports,improve,medium,S,pr1,adversarial:confirmed,not-applicable,present,partial,not-applicable,CCS-048
+P2-04,Scrub the access token from Authorization/x-api-key after the guard validates it,fix,low,XS,pr1,adversarial:confirmed,not-applicable,present,fixed,not-applicable,CCS-048
+P2-05,Offer opt-in token auth for loopback clients and correct SEC-01 status and docs,improve,medium,M,pr1,adversarial:confirmed,present,present,present,present,CCS-048
+P2-06,"Bound and redact last_error, and apply one access policy to /status, /api/status and /metrics",fix,low,S,pr1,adversarial:partially,present,present,present,present,CCS-040
+P2-07,"Strip upstream URLs from reqwest errors before logging, recording or returning them",fix,medium,S,pr1,adversarial:confirmed,present,present,present,partial,CCS-040
+P2-08,"Dashboard: let the page load from LAN, fill active targets and uptime in status_snapshot, link it from the app",fix,low,S,pr1,adversarial:partially,not-applicable,present,not-applicable,not-applicable,
+P2-09,"Count mid-stream failures as failures in metrics, flight recorder and latency stats",fix,medium,M,pr1,adversarial:confirmed,present,present,present,present,CCS-075
+P2-10,Evaluate Gemini model routing rules on the URI model instead of 'unknown',fix,low,XS,pr1,adversarial:confirmed,not-applicable,present,not-applicable,not-applicable,CCS-076
+P2-11,Keep failover tail for non-exclusive model rules and stop rules bypassing the breaker,fix,low,S,pr1,adversarial:confirmed,partial,present,partial,partial,CCS-076
+P2-12,"Expose model rules, least-latency and cheapest in the routing UI; gate strategy controls on per-app auto-failover",improve,medium,M,pr1,adversarial:partially,not-applicable,present,not-applicable,not-applicable,CCS-097
+P2-13,"Track round-robin and weighted state per candidate set, not per app",fix,low,S,pr1,adversarial:confirmed,not-applicable,present,not-applicable,not-applicable,CCS-076
+P2-14,Stop least-latency from always trying unmeasured or failing providers first,fix,low,S,pr1,adversarial:confirmed,not-applicable,present,not-applicable,not-applicable,CCS-076
+P2-15,Cover key-pool keys with the provider-key vault and export redaction,fix,low,M,pr1,adversarial:confirmed,not-applicable,present,not-applicable,not-applicable,CCS-035
+P2-16,Make key rotation work for Grok Build and pool-only providers; cool down by key,fix,low,M,pr1,adversarial:confirmed,not-applicable,present,not-applicable,not-applicable,CCS-097
+P2-17,Ship key-pool UI with per-key status and key attribution in usage logs,improve,medium,L,pr1,adversarial:confirmed,not-applicable,present,not-applicable,not-applicable,CCS-097
+P2-18,"Strip Cookie, X-Forwarded-For and X-Real-IP before forwarding (finish SEC-15)",fix,low,XS,pr1,adversarial:confirmed,present,present,partial,present,CCS-049
+P2-19,Cap header capture at 128 KiB and verify header names before reusing casing,improve,low,S,pr1,adversarial:confirmed,not-applicable,present,partial,not-applicable,
+P2-20,Return 413 instead of 500 when a chunked request body exceeds the proxy limit,fix,low,XS,pr1,adversarial:confirmed,not-applicable,present,not-applicable,not-applicable,CCS-078
+P2-21,"Answer connection-limit overflow with 503, exempt same-machine LAN-IP peers, make the per-IP limit configurable (IPv6 /64 keying after P2-22)",improve,low,S,pr1,adversarial:partially,not-applicable,present,not-applicable,not-applicable,
+P2-22,Parse and bracket IPv6 listen addresses so ::1 and :: can be bound,fix,low,XS,pr1,adversarial:partially,present,present,present,present,
+P2-23,Reject cross-site fetches via Sec-Fetch-Site and require JSON on proxy POSTs,improve,low,S,pr1,adversarial:confirmed,present,present,present,present,
+P1-01,Isolate the global keychain CredentialStore in unit tests to fix flaky settings_file_keeps_sync_credentials_in_keychain,fix,medium,S,pr1,adversarial:confirmed,not-applicable,present,not-applicable,not-applicable,CCS-010
+P1-02,Bind vault placeholders to their owning provider and reject foreign refs on import,fix,high,M,pr1,adversarial:confirmed,not-applicable,present,not-applicable,not-applicable,CCS-033
+P1-03,"Make share-bundle import inert: disable MCP, show commands/hosts, stop key carry-over",fix,high,M,pr1,adversarial:confirmed,not-applicable,present,not-applicable,not-applicable,CCS-034
+P1-04,"Close share/export redaction gaps: camelCase keys, key pool, usage creds, MCP args/URLs",fix,high,M,pr1,adversarial:confirmed,not-applicable,present,not-applicable,not-applicable,CCS-035
+P1-05,Refuse plaintext and replayed sync snapshots on download when E2E encryption is on,fix,high,M,pr1,adversarial:confirmed,not-applicable,present,not-applicable,not-applicable,CCS-036
+P1-06,"Triage CodeQL alerts in PR #1 secrets code: dismiss false positives, key the digests",fix,low,S,pr1,adversarial:confirmed,not-applicable,present,not-applicable,not-applicable,CCS-026
+P1-07,Preserve vault hooks when merging PR #1 with cray (148) and upstream (208 conflicts),fix,medium,M,pr1,adversarial:confirmed,not-applicable,present,not-applicable,not-applicable,
+P1-08,"Enforce managed policy on switch, backfill and imports; let the admin policy win over env overrides and offer fail-closed",fix,medium,M,pr1,adversarial:partially,not-applicable,present,not-applicable,not-applicable,CCS-047
+P1-09,"Route every live-config writer (Hermes, OpenClaw, proxy auth.json) through the guard",fix,medium,S,pr1,adversarial:confirmed,partial,present,not-applicable,partial,CCS-037
+P1-10,"Vault key-pool, usage-script and MCP secrets, and correct the export/sync docs claim",fix,medium,M,pr1,adversarial:confirmed,not-applicable,present,not-applicable,not-applicable,CCS-035
+P1-11,Purge plaintext keys left in SQLite free pages and backups after enabling the vault,fix,medium,S,pr1,adversarial:confirmed,not-applicable,present,not-applicable,not-applicable,CCS-039
+P1-12,Store Copilot GitHub and Codex OAuth refresh tokens via SecretBackend (PROV-10),fix,medium,M,pr1,adversarial:confirmed,present,present,present,present,CCS-038
+P1-13,Namespace vault keychain accounts per database so profiles cannot clobber keys,fix,low,S,pr1,adversarial:confirmed,not-applicable,present,not-applicable,not-applicable,CCS-046
+P1-14,"Resolve vault secrets outside the DB mutex, cache misses, roll back import writes",fix,medium,M,pr1,adversarial:confirmed,not-applicable,present,not-applicable,not-applicable,CCS-046
+P1-15,"Keep migrating past failing rows and handle the Windows 2,560-byte credential limit in the provider vault",fix,low,S,pr1,adversarial:partially,not-applicable,present,not-applicable,not-applicable,CCS-046
+P1-16,Replace per-field keychain items with one keychain data key and AEAD fields in SQLite,refactor,medium,L,pr1,adversarial:confirmed,not-applicable,present,not-applicable,not-applicable,
+P1-17,Allow org.freedesktop.secrets in the Flatpak manifest so the keychain vault works,fix,low,XS,pr1,adversarial:confirmed,not-applicable,present,not-applicable,not-applicable,CCS-025
+P1-18,Refuse CC_SWITCH_SECRET_BACKEND=memory in release builds before moving API keys or sync credentials,fix,low,S,pr1,adversarial:partially,not-applicable,partial,not-applicable,not-applicable,CCS-046
+P1-19,"Detect confusable/zero-width publisher names, let users label and remove trusted keys, and ship or drop the builtin list",fix,low,S,pr1,adversarial:partially,not-applicable,present,not-applicable,not-applicable,
+P1-20,Key redaction fingerprints and audit hashes with a per-install secret,improve,low,S,pr1,adversarial:confirmed,not-applicable,present,not-applicable,not-applicable,
+P1-21,Re-read unresolved sync credentials from the keychain before each sync,fix,low,S,pr1,adversarial:confirmed,not-applicable,present,not-applicable,not-applicable,CCS-046
+P1-22,"Give the remote preset catalog its own signing key, rotation list and runbook",improve,low,S,pr1,adversarial:confirmed,not-applicable,present,not-applicable,not-applicable,CCS-013
+P3-01,"Send the ChatGPT workspace id, not the local account id, in pipeline chatgpt-account-id",fix,high,S,pr1,none,,,,,CCS-008
+P3-02,Port upstream official-Codex rules: no failover on any error plus account-binding check,fix,high,M,pr1,none,,,,,CCS-006
+P3-03,"Re-home upstream xAI OAuth provider support in pipeline auth, transport and endpoint",fix,high,L,pr1,spot-check:confirmed,not-applicable,present,not-checked,not-applicable,CCS-020
+P3-04,"Port upstream Codex request shaping (standalone endpoints, Moonshot, [1M]) into stages",fix,high,L,pr1,none,,,,,CCS-006
+P3-05,Re-apply upstream converter fixes inside the IR codecs instead of the replaced functions,fix,high,L,pr1,spot-check:confirmed,not-applicable,present,not-checked,not-applicable,CCS-019
+P3-06,Omit null tool descriptions in Chat/Responses request bridges and fix the IR golden,fix,medium,XS,pr1,none,,,,,CCS-019
+P3-07,"Strip upstream URLs from transport errors that reach logs, the UI and client bodies",fix,medium,S,pr1,none,,,,,CCS-040
+P3-08,Cap the raw upstream error-body read instead of reading unbounded then truncating,fix,low,XS,pr1,none,,,,,CCS-040
+P3-09,Make Gemini CLI OAuth refresh work for real oauth_creds.json without client_id/secret,fix,medium,S,pr1,none,,,,,
+P3-10,Share transient token-refresh failures across waiters; stop holding auth locks over I/O,improve,medium,M,pr1,none,,,,,CCS-077
+P3-11,Block Codex OAuth token refresh during account removal (adopt upstream lifecycle lock),fix,low,S,pr1,none,,,,,CCS-008
+P3-12,Make malformed tool-call JSON recoverable instead of a post-commit 422 with lost usage,fix,medium,S,pr1,none,,,,,CCS-057
+P3-13,Ignore stale HalfOpen probe outcomes when recording circuit-breaker results,fix,low,S,pr1,none,,,,,CCS-075
+P3-14,Wire or delete the dead request-side IR and re-scope PROV-19 to what shipped,refactor,medium,S,pr1,none,,,,,CCS-019
+P3-15,"Extend proxy e2e to Codex/Gemini apps, managed auth, timeouts and run it in CI",improve,medium,L,pr1,spot-check:confirmed,not-applicable,present,not-applicable,not-checked,CCS-059
+P3-16,"Add golden fixtures for lossy IR edges: filters, incomplete, citations, cache usage",improve,low,S,pr1,none,,,,,CCS-059
+P3-17,Bound the envelope check when a streaming request is answered with a JSON body,fix,low,XS,pr1,none,,,,,
+P3-18,Reconcile duplicate body-limit and decompression APIs with upstream before merging,refactor,medium,M,pr1,none,,,,,CCS-006
+P5-01,"Route proxy takeover/restore live writes through secret writer, vault-placeholder guard and backup",fix,high,S,pr1,spot-check:confirmed,not-checked,present,not-checked,not-checked,CCS-037
+P5-02,Keep proxy_live_backup credentials in the secrets vault instead of plaintext SQLite,fix,medium,M,pr1,spot-check:confirmed,not-applicable,present,not-checked,not-checked,CCS-039
+P5-03,Stop running Codex journal recovery from the unlocked read_live path,fix,medium,S,pr1,spot-check:confirmed,not-applicable,present,not-applicable,not-applicable,CCS-062
+P5-04,Check current file content before Codex journal recovery overwrites live files,fix,medium,S,pr1,none,,,,,CCS-062
+P5-05,Cover the Codex model-catalog file and auth key strip in the switch journal,fix,low,S,pr1,none,,,,,CCS-062
+P5-06,Preserve Gemini settings.json comments on provider switch (stop using write_json_file),fix,medium,XS,pr1,none,,,,,CCS-079
+P5-07,Verify Json5Doc output before writing and fall back to a plain rewrite when patching fails,improve,low,S,pr1,none,,,,,
+P5-08,Re-apply MCP/user edits made during proxy takeover instead of restoring a stale snapshot,fix,medium,M,pr1,none,,,,,CCS-052
+P5-09,Take the per-app switch lock in disable_takeover_for_app_sync_async and fix its misplaced docs,fix,low,XS,pr1,none,,,,,CCS-053
+P5-10,Move proxy takeover read/write/cleanup onto AppAdapter instead of per-app matches,refactor,medium,L,pr1,none,,,,,
+P5-11,Port upstream's 16 services/proxy.rs commits into PR #1's split proxy modules,fix,high,XL,pr1,none,,,,,CCS-005
+P5-12,Reconcile PR #1's two-file Codex journal with upstream's config-only auth,refactor,high,L,pr1,none,,,,,CCS-007
+P5-13,Enforce one guarded live-write gate; remove remaining direct writers,refactor,medium,L,pr1,none,,,,,CCS-037
+P5-14,Implement plan_live for the other adapters and make the preview aware of proxy takeover,improve,low,M,pr1,none,,,,,
+P5-15,Finish CFG-12: honour OPENCODE_CONFIG/OPENCODE_CONFIG_DIR and capture the login-shell env,fix,medium,M,pr1,none,,,,,CCS-081
+P5-16,Do CFG-19 after the upstream merge: single vendor/model capability table,refactor,low,M,pr1,none,,,,,CCS-098
+P5-17,Decide on CFG-36 (editable Hermes providers: dict); keep it as backlog,improve,low,M,pr1,none,,,,,
+P5-18,"Close adapter conformance gaps: Codex/Grok writes, BOM/CRLF fixtures, journal, proxy restore",improve,medium,M,pr1,none,,,,,
+P4-01,Renumber PR1 schema v16-v18 so upstream v3.18-v3.20 databases migrate correctly,fix,critical,M,pr1,none,,,,,CCS-002
+P4-02,Preserve device-local tables and takeover state on manual SQL import,fix,high,S,pr1,spot-check:confirmed,present,present,present,present,CCS-068
+P4-03,Check the writer's schema version up front and stop marking schema bumps sync-compatible,fix,medium,S,pr1,none,,,,,CCS-003
+P4-04,Isolate usage-writer job panics and move Decimal cost math out of the global DB lock,fix,medium,S,pr1,none,,,,,CCS-092
+P4-05,Upload sync artifacts under content-addressed names before the manifest compare-and-swap,fix,medium,M,pr1,none,,,,,CCS-067
+P4-06,Replace only config tables on import/restore instead of copying the whole DB under lock,refactor,medium,M,pr1,none,,,,,CCS-068
+P4-07,Canonicalize imported table DDL and bind vault placeholders to their own provider row,fix,medium,M,pr1,none,,,,,CCS-033
+P4-08,"Pick one usage writer, read pool and session byte cursor across PR1, cray and upstream",refactor,medium,L,pr1,none,,,,,CCS-022
+P4-09,Port upstream's model pricing seed into model_pricing.json and bump seedVersion,fix,medium,S,pr1,none,,,,,CCS-031
+P4-10,Finish DB-20 or reconcile tombstones: they are recorded but never exported or read,refactor,low,L,pr1,spot-check:confirmed,not-applicable,present,not-applicable,not-applicable,CCS-084
+P4-11,Stream sync artifacts to temp files instead of holding up to 2x512 MB in memory,improve,low,L,pr1,spot-check:confirmed,present,present,present,present,CCS-090
+P4-12,Derive auto-sync trigger tables from SYNC_SYNCED_TABLES so profile and pricing edits upload,fix,low,XS,pr1,none,,,,,CCS-084
+P4-13,Refresh pricing seed and model catalog after sync downloads and SQL imports,fix,low,XS,pr1,none,,,,,
+P4-14,Take backups and full exports from a WAL read snapshot instead of the main mutex,improve,low,S,pr1,none,,,,,CCS-092
+P4-15,Pin the pre-upgrade backup and make a round-trip through older builds self-healing,improve,low,S,pr1,none,,,,,CCS-009
+P6-01,"Fix Windows/macOS backend build: unused log_file_path, dead SKIP_REASON_PROCESS_ENV, single_match",fix,high,XS,pr1,spot-check:confirmed,not-applicable,present,not-applicable,not-applicable,CCS-011
+P6-02,GUI must not run crash recovery and takeover restore while a headless proxy holds the lock,fix,high,M,pr1,spot-check:confirmed,not-applicable,present,not-applicable,not-applicable,CCS-066
+P6-03,"Make ccs read-only commands open the DB without DDL, migrations or pricing seeding",fix,medium,S,pr1,none,,,,,CCS-066
+P6-04,Let ccs write commands work while the GUI/headless proxy runs by delegating to the lock holder,improve,medium,L,pr1,none,,,,,CCS-100
+P6-05,Keep project-binding backups containing API keys out of git and bound their count,fix,medium,S,pr1,none,,,,,CCS-050
+P6-06,Handle console close/logoff on Windows in headless proxy so takeover is restored,fix,medium,S,pr1,none,,,,,CCS-066
+P6-07,Move synchronous features/* commands off the UI thread and enforce it in architecture tests,fix,medium,S,pr1,none,,,,,CCS-071
+P6-08,Generate the invoke handler from the tauri-specta builder to end two command registries,refactor,medium,M,pr1,spot-check:confirmed,not-applicable,present,not-applicable,not-applicable,CCS-099
+P6-09,Wire or remove 13 registered commands with no frontend caller (incl. external import),refactor,low,S,pr1,none,,,,,CCS-099
+P6-10,Port upstream's 1.8k-line misc.rs and lib.rs changes into PR #1's split cli_tools layout,refactor,high,L,pr1,none,,,,,CCS-017
+P6-11,Ship ccs in installers and decouple it from Tauri/WebKit (crate split first step),improve,medium,XL,pr1,spot-check:partially,not-applicable,present,not-applicable,not-applicable,CCS-100
+P6-12,Decide the fork's catalog/signing key: remote catalog fetches an asset nobody publishes,fix,medium,S,pr1,none,,,,,CCS-013
+P6-13,Reject Windows root-relative and drive-relative paths in custom tool descriptors,fix,low,XS,pr1,none,,,,,
+P6-14,Use unique per-launch names for terminal launcher scripts and provider config files,fix,low,XS,pr1,none,,,,,CCS-043
+P6-15,Derive ccs proxy status takeover list from app_registry instead of a hard-coded 6-app list,refactor,low,XS,pr1,none,,,,,
+P6-16,Merge the three save-dialog export helpers into features::file_dialog,refactor,low,XS,pr1,none,,,,,
