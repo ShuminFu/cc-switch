@@ -9,6 +9,7 @@ import {
   Loader2,
   Zap,
   Power,
+  AlertTriangle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -30,6 +31,8 @@ import type { ProxyStatus } from "@/types/proxy";
 import { useTranslation } from "react-i18next";
 import { AnimatePresence, motion } from "framer-motion";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { isLoopbackListenAddress } from "./listenAddress";
 
 interface ProxyPanelProps {
   enableLocalProxy: boolean;
@@ -58,6 +61,11 @@ export function ProxyPanel({
   // 监听地址/端口的本地状态（端口用字符串以支持完全清空）
   const [listenAddress, setListenAddress] = useState("127.0.0.1");
   const [listenPort, setListenPort] = useState("15721");
+  // 非回环地址保存前需要用户确认（会把路由暴露给局域网）
+  const [pendingExposedSave, setPendingExposedSave] = useState<{
+    address: string;
+    port: number;
+  } | null>(null);
 
   // 同步全局配置到本地状态
   useEffect(() => {
@@ -129,8 +137,14 @@ export function ProxyPanel({
         ...globalConfig,
         allowUnauthenticatedCallers: enabled,
       });
+      toast.success(
+        t("proxy.settings.configSaved", { defaultValue: "代理配置已保存" }),
+        { closeButton: true },
+      );
     } catch {
-      // useUpdateGlobalProxyConfig already reports the error.
+      toast.error(
+        t("proxy.settings.configSaveFailed", { defaultValue: "保存配置失败" }),
+      );
     }
   };
 
@@ -193,10 +207,19 @@ export function ProxyPanel({
       );
       return;
     }
+    if (!isLoopbackListenAddress(normalizedAddress)) {
+      setPendingExposedSave({ address: normalizedAddress, port });
+      return;
+    }
+    await persistBasicConfig(normalizedAddress, port);
+  };
+
+  const persistBasicConfig = async (address: string, port: number) => {
+    if (!globalConfig) return;
     try {
       await updateGlobalConfig.mutateAsync({
         ...globalConfig,
-        listenAddress: normalizedAddress,
+        listenAddress: address,
         listenPort: port,
       });
       toast.success(
@@ -361,6 +384,20 @@ export function ProxyPanel({
                     defaultValue: "修改监听地址/端口需要先停止代理服务",
                   })}
                 </p>
+                {!isLoopbackListenAddress(status.address) && (
+                  <div
+                    role="alert"
+                    className="mt-3 flex items-start gap-2 rounded-md border border-yellow-500/40 bg-yellow-500/10 px-3 py-2 text-xs text-yellow-700 dark:text-yellow-300"
+                  >
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      {t("proxy.panel.exposedWarning", {
+                        address: status.address,
+                        port: status.port,
+                      })}
+                    </span>
+                  </div>
+                )}
               </div>
 
               <div className="pt-3 border-t border-border space-y-2">
@@ -652,6 +689,23 @@ export function ProxyPanel({
           </div>
         )}
       </section>
+      <ConfirmDialog
+        isOpen={pendingExposedSave !== null}
+        title={t("proxy.settings.exposedConfirm.title")}
+        message={t("proxy.settings.exposedConfirm.message", {
+          address: pendingExposedSave?.address ?? "",
+          port: pendingExposedSave?.port ?? "",
+        })}
+        confirmText={t("proxy.settings.exposedConfirm.confirm")}
+        onConfirm={() => {
+          const pending = pendingExposedSave;
+          setPendingExposedSave(null);
+          if (pending) {
+            void persistBasicConfig(pending.address, pending.port);
+          }
+        }}
+        onCancel={() => setPendingExposedSave(null)}
+      />
     </>
   );
 }

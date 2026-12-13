@@ -2553,7 +2553,8 @@
         "totalRequests": "总请求数",
         "successRate": "成功率",
         "uptime": "运行时间"
-      }
+      },
+      "exposedWarning": "路由正在监听 {{address}}:{{port}}，局域网中的其他设备可以访问。它们一旦拿到调用方令牌即可使用你配置的供应商；若允许未认证调用方，则无需令牌。"
     },
     "settings": {
       "title": "路由服务设置",
@@ -2577,7 +2578,7 @@
         "listenAddress": {
           "label": "监听地址",
           "placeholder": "127.0.0.1",
-          "description": "路由服务器监听的 IP 地址（推荐 127.0.0.1）"
+          "description": "路由服务监听的 IP 地址。建议保持 127.0.0.1；0.0.0.0 或局域网地址会把路由暴露给局域网。"
         },
         "listenPort": {
           "label": "监听端口",
@@ -2638,7 +2639,12 @@
       "invalidAddress": "地址无效，请输入 IPv4（如 127.0.0.1）、IPv6（如 ::1）或 localhost",
       "configSaved": "路由配置已保存",
       "configSaveFailed": "保存配置失败",
-      "restartRequired": "修改地址或端口后需要重启路由服务才能生效"
+      "restartRequired": "修改地址或端口后需要重启路由服务才能生效",
+      "exposedConfirm": {
+        "title": "要把路由暴露到网络吗？",
+        "message": "监听 {{address}} 后，任何能访问端口 {{port}} 的设备都可以使用该路由。请求会携带 CC Switch 中配置的 API Key 和账号转发，消耗你的额度。除非开启“允许未认证的本地调用方”，否则 CC Switch 会拒绝不带每安装令牌的调用方。请仅在可信网络中继续。",
+        "confirm": "监听网络"
+      }
     },
     "switchFailed": "切换失败: {{error}}",
     "takeover": {

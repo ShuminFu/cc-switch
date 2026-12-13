@@ -2553,7 +2553,8 @@
         "totalRequests": "Total Requests",
         "successRate": "Success Rate",
         "uptime": "Uptime"
-      }
+      },
+      "exposedWarning": "The router is listening on {{address}}:{{port}} and is reachable from other devices on your network. They can use your configured providers if they obtain the caller token, or freely if unauthenticated callers are allowed."
     },
     "settings": {
       "title": "Routing Service Settings",
@@ -2577,7 +2578,7 @@
         "listenAddress": {
           "label": "Listen Address",
           "placeholder": "127.0.0.1",
-          "description": "IP address the routing server listens on (recommended: 127.0.0.1)"
+          "description": "IP address the routing server listens on. Keep 127.0.0.1 (recommended); 0.0.0.0 or a LAN address exposes the router to your local network."
         },
         "listenPort": {
           "label": "Listen Port",
@@ -2638,7 +2639,12 @@
       "invalidAddress": "Invalid address. Enter an IPv4 (e.g. 127.0.0.1), IPv6 (e.g. ::1), or localhost",
       "configSaved": "Routing configuration saved",
       "configSaveFailed": "Failed to save configuration",
-      "restartRequired": "Restart routing service for address or port changes to take effect"
+      "restartRequired": "Restart routing service for address or port changes to take effect",
+      "exposedConfirm": {
+        "title": "Expose the router to your network?",
+        "message": "Listening on {{address}} lets any device that can reach port {{port}} use the router. Requests are forwarded with the API keys and accounts configured in CC Switch and spend your quota. CC Switch rejects callers without its per-install token unless \"Allow unauthenticated local callers\" is on. Only continue on a trusted network.",
+        "confirm": "Listen on network"
+      }
     },
     "switchFailed": "Switch failed: {{error}}",
     "takeover": {

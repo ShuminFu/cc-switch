@@ -2553,7 +2553,8 @@
         "totalRequests": "總請求數",
         "successRate": "成功率",
         "uptime": "運作時間"
-      }
+      },
+      "exposedWarning": "路由正在監聽 {{address}}:{{port}}，區域網路中的其他裝置可以存取。它們一旦取得呼叫方權杖即可使用你設定的供應商；若允許未認證呼叫方，則無需權杖。"
     },
     "settings": {
       "title": "路由服務設定",
@@ -2577,7 +2578,7 @@
         "listenAddress": {
           "label": "監聽位址",
           "placeholder": "127.0.0.1",
-          "description": "路由伺服器監聽的 IP 位址（推薦 127.0.0.1）"
+          "description": "路由服務監聽的 IP 位址。建議保持 127.0.0.1；0.0.0.0 或區域網路位址會把路由暴露給區域網路。"
         },
         "listenPort": {
           "label": "監聽連接埠",
@@ -2638,7 +2639,12 @@
       "invalidAddress": "位址無效，請輸入 IPv4（如 127.0.0.1）、IPv6（如 ::1）或 localhost",
       "configSaved": "路由設定已儲存",
       "configSaveFailed": "儲存設定失敗",
-      "restartRequired": "修改位址或連接埠後需要重新啟動路由服務才能生效"
+      "restartRequired": "修改位址或連接埠後需要重新啟動路由服務才能生效",
+      "exposedConfirm": {
+        "title": "要把路由暴露到網路嗎？",
+        "message": "監聽 {{address}} 後，任何能存取連接埠 {{port}} 的裝置都可以使用該路由。請求會攜帶 CC Switch 中設定的 API Key 與帳號轉發，消耗你的額度。除非開啟「允許未認證的本機呼叫方」，否則 CC Switch 會拒絕不帶每安裝權杖的呼叫方。請僅在可信任的網路中繼續。",
+        "confirm": "監聽網路"
+      }
     },
     "switchFailed": "切換失敗：{{error}}",
     "takeover": {

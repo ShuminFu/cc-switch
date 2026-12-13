@@ -185,21 +185,15 @@ export function useGlobalProxyConfig() {
  */
 export function useUpdateGlobalProxyConfig() {
   const queryClient = useQueryClient();
-  const { t } = useTranslation();
 
   return useMutation({
     mutationFn: (config: GlobalProxyConfig) =>
       proxyApi.updateGlobalProxyConfig(config),
+    // Toasts are shown by the caller (ProxyPanel) so each save produces one.
     onSuccess: () => {
-      toast.success(t("proxy.settings.toast.saved"), { closeButton: true });
       queryClient.invalidateQueries({ queryKey: proxyKeys.globalConfig });
       queryClient.invalidateQueries({ queryKey: proxyKeys.config });
       queryClient.invalidateQueries({ queryKey: proxyKeys.status });
-    },
-    onError: (error: Error) => {
-      toast.error(
-        t("proxy.settings.toast.saveFailed", { error: error.message }),
-      );
     },
   });
 }
