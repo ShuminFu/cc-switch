@@ -2914,6 +2914,24 @@ impl ProviderService {
             }
         }
 
+        // Codex / Grok Build keep [mcp_servers] in the same config.toml the switch
+        // rewrites, and only DB servers are re-projected afterwards. Warn about live
+        // entries the DB does not know (they are dropped) so the loss is traceable;
+        // importing them first via "Import from apps" keeps them.
+        if matches!(app_type, AppType::Codex | AppType::GrokBuild) {
+            match McpService::unmanaged_live_server_ids(state, &app_type) {
+                Ok(ids) if !ids.is_empty() => log::warn!(
+                    "Switching {} drops MCP servers that were never imported into CC Switch: {ids:?}",
+                    app_type.as_str()
+                ),
+                Ok(_) => {}
+                Err(e) => log::debug!(
+                    "Could not inspect live {} MCP servers before switching: {e}",
+                    app_type.as_str()
+                ),
+            }
+        }
+
         if app_type.is_additive_mode() {
             // Additive mode apps skip setting is_current (no such concept)
             write_live_with_common_config(state.db.as_ref(), &app_type, provider)?;

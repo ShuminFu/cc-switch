@@ -19,22 +19,29 @@ mod hermes;
 mod opencode;
 mod validation;
 
+/// Live entries an importer could not import, as `(id, reason)` pairs.
+pub type ImportSkips = Vec<(String, String)>;
+
 // 重新导出公共 API
 pub use claude::{
-    import_from_claude, remove_server_from_claude, sync_enabled_to_claude,
-    sync_single_server_to_claude,
+    import_from_claude, import_from_claude_with_skips, remove_server_from_claude,
+    sync_enabled_to_claude, sync_single_server_to_claude,
 };
 pub use codex::{
-    import_from_codex, remove_server_from_codex, sync_enabled_to_codex, sync_single_server_to_codex,
+    import_from_codex, import_from_codex_with_skips, remove_server_from_codex,
+    sync_enabled_to_codex, sync_single_server_to_codex,
 };
 pub use gemini::{
-    import_from_gemini, remove_server_from_gemini, sync_enabled_to_gemini,
-    sync_single_server_to_gemini,
+    import_from_gemini, import_from_gemini_with_skips, remove_server_from_gemini,
+    sync_enabled_to_gemini, sync_single_server_to_gemini,
 };
 pub use grokbuild::{
-    import_from_grokbuild, remove_server_from_grokbuild, sync_single_server_to_grokbuild,
+    import_from_grokbuild, import_from_grokbuild_with_skips, remove_server_from_grokbuild,
+    sync_single_server_to_grokbuild,
 };
-pub use hermes::{import_from_hermes, remove_server_from_hermes, sync_single_server_to_hermes};
+pub use hermes::{
+    import_from_hermes_with_skips, remove_server_from_hermes, sync_single_server_to_hermes,
+};
 pub use opencode::{
-    import_from_opencode, remove_server_from_opencode, sync_single_server_to_opencode,
+    import_from_opencode_with_skips, remove_server_from_opencode, sync_single_server_to_opencode,
 };

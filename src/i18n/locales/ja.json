@@ -1776,6 +1776,8 @@
       "enabledApps": "有効なアプリ",
       "noImportFound": "インポートする MCP サーバーが見つかりませんでした。すべてのサーバーは CC Switch で管理されています。",
       "importSuccess": "{{count}} 個の MCP サーバーをインポートしました",
+      "importSkipped": "インポートできなかった MCP サーバー {{count}} 件をスキップしました",
+      "importAppsFailed": "一部のアプリの MCP 設定を読み込めませんでした",
       "apps": {
         "claude": "Claude",
         "codex": "Codex",

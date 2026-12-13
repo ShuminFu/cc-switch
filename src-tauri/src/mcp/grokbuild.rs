@@ -10,6 +10,7 @@ use crate::error::AppError;
 
 use super::codex::json_server_to_toml_table;
 use super::validation::validate_server_spec;
+use super::ImportSkips;
 
 fn should_sync_grokbuild_mcp() -> bool {
     crate::grok_config::get_grok_config_dir().exists()
@@ -76,6 +77,15 @@ fn toml_server_to_json(entry: &toml::value::Table) -> Value {
 }
 
 pub fn import_from_grokbuild(config: &mut MultiAppConfig) -> Result<usize, AppError> {
+    import_from_grokbuild_with_skips(config, &mut Vec::new())
+}
+
+/// Same as [`import_from_grokbuild`], additionally collecting `(id, reason)` for every
+/// Grok Build entry that could not be imported into `skips`.
+pub fn import_from_grokbuild_with_skips(
+    config: &mut MultiAppConfig,
+    skips: &mut ImportSkips,
+) -> Result<usize, AppError> {
     let text = read_config_text()?;
     if text.trim().is_empty() {
         return Ok(0);
@@ -98,6 +108,7 @@ pub fn import_from_grokbuild(config: &mut MultiAppConfig) -> Result<usize, AppEr
         let spec = toml_server_to_json(entry);
         if let Err(error) = validate_server_spec(&spec) {
             log::warn!("跳过无效 Grok Build MCP 项 '{id}': {error}");
+            skips.push((id.clone(), error.to_string()));
             continue;
         }
 

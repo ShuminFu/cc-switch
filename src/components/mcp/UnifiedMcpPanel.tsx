@@ -98,7 +98,29 @@ const UnifiedMcpPanel = React.forwardRef<
 
   const handleImport = async () => {
     try {
-      const count = await importMutation.mutateAsync();
+      const report = await importMutation.mutateAsync();
+      const count = report.imported;
+      if (report.failedApps.length > 0) {
+        toast.error(t("mcp.unifiedPanel.importAppsFailed"), {
+          description: report.failedApps
+            .map((f) => `${f.app}: ${f.reason}`)
+            .join("\n"),
+          closeButton: true,
+        });
+      }
+      if (report.skipped.length > 0) {
+        toast.warning(
+          t("mcp.unifiedPanel.importSkipped", {
+            count: report.skipped.length,
+          }),
+          {
+            description: report.skipped
+              .map((s) => `${s.app}/${s.id}: ${s.reason}`)
+              .join("\n"),
+            closeButton: true,
+          },
+        );
+      }
       if (count === 0) {
         toast.success(t("mcp.unifiedPanel.noImportFound"), {
           closeButton: true,

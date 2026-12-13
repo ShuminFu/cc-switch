@@ -12,6 +12,7 @@ use crate::app_config::{McpApps, McpConfig, McpServer, MultiAppConfig};
 use crate::error::AppError;
 
 use super::validation::{extract_server_spec, validate_server_spec};
+use super::ImportSkips;
 
 fn should_sync_codex_mcp() -> bool {
     // Codex 未安装/未初始化时：~/.codex 目录不存在。
@@ -50,6 +51,15 @@ fn collect_enabled_servers(cfg: &McpConfig) -> HashMap<String, Value> {
 ///
 /// 已存在的服务器将启用 Codex 应用，不覆盖其他字段和应用状态
 pub fn import_from_codex(config: &mut MultiAppConfig) -> Result<usize, AppError> {
+    import_from_codex_with_skips(config, &mut Vec::new())
+}
+
+/// 同 [`import_from_codex`]，并把无法导入的条目 `(id, 原因)` 收集到 `skips`，
+/// 供导入结果展示给用户（而非只写日志）。
+pub fn import_from_codex_with_skips(
+    config: &mut MultiAppConfig,
+    skips: &mut ImportSkips,
+) -> Result<usize, AppError> {
     let text = crate::codex_config::read_and_validate_codex_config_text()?;
     if text.trim().is_empty() {
         return Ok(0);
@@ -71,11 +81,14 @@ pub fn import_from_codex(config: &mut MultiAppConfig) -> Result<usize, AppError>
                 continue;
             };
 
-            // type 缺省为 stdio
-            let typ = entry_tbl
-                .get("type")
-                .and_then(|v| v.as_str())
-                .unwrap_or("stdio");
+            // type 缺省时按字段推断：Codex 官方的远程（Streamable HTTP）写法是
+            // 只有 `url` 没有 `type`，与 grokbuild 的推断规则保持一致。
+            let typ = match entry_tbl.get("type").and_then(|v| v.as_str()) {
+                Some("streamable_http" | "streamable-http") => "http",
+                Some(t) => t,
+                None if entry_tbl.contains_key("url") => "http",
+                None => "stdio",
+            };
 
             // 构建 JSON 规范
             let mut spec = serde_json::Map::new();
@@ -144,8 +157,10 @@ pub fn import_from_codex(config: &mut MultiAppConfig) -> Result<usize, AppError>
                     }
                 }
                 _ => {
+                    // 只跳过这一项：其余条目仍需导入
                     log::warn!("跳过未知类型 '{typ}' 的 Codex MCP 项 '{id}'");
-                    return changed;
+                    skips.push((id.clone(), format!("unknown MCP type '{typ}'")));
+                    continue;
                 }
             }
 
@@ -213,6 +228,7 @@ pub fn import_from_codex(config: &mut MultiAppConfig) -> Result<usize, AppError>
             // 校验：单项失败继续处理
             if let Err(e) = validate_server_spec(&spec_v) {
                 log::warn!("跳过无效 Codex MCP 项 '{id}': {e}");
+                skips.push((id.clone(), e.to_string()));
                 continue;
             }
 

@@ -22,6 +22,7 @@ use crate::error::AppError;
 use crate::hermes_config;
 
 use super::validation::validate_server_spec;
+use super::ImportSkips;
 
 /// Hermes-specific fields preserved on merge-on-write, stripped on import.
 /// Update this list when Hermes adds new per-server config fields.
@@ -112,7 +113,8 @@ fn convert_to_hermes_format(spec: &Value) -> Result<Value, AppError> {
 ///
 /// Conversion rules:
 /// - If `command` exists: set `type: "stdio"`, extract `command`, `args`, `env`
-/// - If `url` exists: set `type: "sse"`, extract `url`, `headers`
+/// - If `url` exists: set `type: "http"` (Hermes talks Streamable HTTP to url
+///   servers), extract `url`, `headers`
 /// - Strip Hermes-specific fields: `enabled`, `timeout`, `connect_timeout`, `tools`, `sampling`
 fn convert_from_hermes_format(id: &str, spec: &Value) -> Result<Value, AppError> {
     let obj = spec
@@ -139,8 +141,9 @@ fn convert_from_hermes_format(id: &str, spec: &Value) -> Result<Value, AppError>
             }
         }
     } else if obj.contains_key("url") {
-        // HTTP/SSE type
-        result.insert("type".into(), json!("sse"));
+        // Remote server: Hermes speaks Streamable HTTP to `url:` servers, so
+        // projecting it as legacy SSE would break HTTP-only endpoints.
+        result.insert("type".into(), json!("http"));
 
         if let Some(url) = obj.get("url") {
             result.insert("url".into(), url.clone());
@@ -248,7 +251,13 @@ pub fn remove_server_from_hermes(id: &str) -> Result<(), AppError> {
 /// Import MCP servers from Hermes config to unified structure
 ///
 /// Existing servers will have Hermes app enabled without overwriting other fields.
-pub fn import_from_hermes(config: &mut MultiAppConfig) -> Result<usize, AppError> {
+///
+/// `(id, reason)` for every Hermes entry that could not be imported is
+/// appended to `skips`.
+pub fn import_from_hermes_with_skips(
+    config: &mut MultiAppConfig,
+    skips: &mut ImportSkips,
+) -> Result<usize, AppError> {
     let yaml_map = hermes_config::get_mcp_servers_yaml()?;
     if yaml_map.is_empty() {
         return Ok(0);
@@ -275,6 +284,7 @@ pub fn import_from_hermes(config: &mut MultiAppConfig) -> Result<usize, AppError
             Err(e) => {
                 log::warn!("Skip Hermes MCP server '{id}': failed to convert YAML to JSON: {e}");
                 errors.push(format!("{id}: {e}"));
+                skips.push((id.clone(), e.to_string()));
                 continue;
             }
         };
@@ -285,6 +295,7 @@ pub fn import_from_hermes(config: &mut MultiAppConfig) -> Result<usize, AppError
             Err(e) => {
                 log::warn!("Skip invalid Hermes MCP server '{id}': {e}");
                 errors.push(format!("{id}: {e}"));
+                skips.push((id.clone(), e.to_string()));
                 continue;
             }
         };
@@ -293,6 +304,7 @@ pub fn import_from_hermes(config: &mut MultiAppConfig) -> Result<usize, AppError
         if let Err(e) = validate_server_spec(&unified_spec) {
             log::warn!("Skip invalid MCP server '{id}' after conversion: {e}");
             errors.push(format!("{id}: {e}"));
+            skips.push((id.clone(), e.to_string()));
             continue;
         }
 
@@ -460,7 +472,7 @@ mod tests {
         });
 
         let result = convert_from_hermes_format("remote-server", &spec).unwrap();
-        assert_eq!(result["type"], "sse");
+        assert_eq!(result["type"], "http");
         assert_eq!(result["url"], "https://example.com/mcp");
         assert_eq!(result["headers"]["Authorization"], "Bearer xxx");
         // Hermes-specific fields should be stripped
@@ -545,7 +557,7 @@ mod tests {
         });
 
         let result = convert_from_hermes_format("remote", &spec).unwrap();
-        assert_eq!(result["type"], "sse");
+        assert_eq!(result["type"], "http");
         assert_eq!(result["url"], "https://mcp.example.com");
         assert!(
             result.get("auth").is_none(),

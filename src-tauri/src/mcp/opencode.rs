@@ -20,6 +20,7 @@ use crate::error::AppError;
 use crate::opencode_config;
 
 use super::validation::validate_server_spec;
+use super::ImportSkips;
 
 // ============================================================================
 // Helper Functions
@@ -111,7 +112,7 @@ pub fn convert_to_opencode_format(spec: &Value) -> Result<Value, AppError> {
 ///
 /// Conversion rules:
 /// - `local` → `stdio`, command array → command+args, environment → env
-/// - `remote` → `sse`, url preserved
+/// - `remote` → `http` (Streamable HTTP), url preserved
 pub fn convert_from_opencode_format(spec: &Value) -> Result<Value, AppError> {
     let obj = spec
         .as_object()
@@ -150,8 +151,9 @@ pub fn convert_from_opencode_format(spec: &Value) -> Result<Value, AppError> {
             }
         }
         "remote" => {
-            // Convert to "sse" type (default remote protocol)
-            result.insert("type".into(), json!("sse"));
+            // OpenCode remote servers speak Streamable HTTP (with SSE fallback);
+            // importing them as legacy SSE breaks HTTP-only endpoints elsewhere.
+            result.insert("type".into(), json!("http"));
 
             // Preserve url
             if let Some(url) = obj.get("url") {
@@ -209,7 +211,13 @@ pub fn remove_server_from_opencode(id: &str) -> Result<(), AppError> {
 /// Import MCP servers from OpenCode config to unified structure
 ///
 /// Existing servers will have OpenCode app enabled without overwriting other fields.
-pub fn import_from_opencode(config: &mut MultiAppConfig) -> Result<usize, AppError> {
+///
+/// `(id, reason)` for every OpenCode entry that could not be imported is
+/// appended to `skips`.
+pub fn import_from_opencode_with_skips(
+    config: &mut MultiAppConfig,
+    skips: &mut ImportSkips,
+) -> Result<usize, AppError> {
     let mcp_map = opencode_config::get_mcp_servers()?;
     if mcp_map.is_empty() {
         return Ok(0);
@@ -228,6 +236,7 @@ pub fn import_from_opencode(config: &mut MultiAppConfig) -> Result<usize, AppErr
             Err(e) => {
                 log::warn!("Skip invalid OpenCode MCP server '{id}': {e}");
                 errors.push(format!("{id}: {e}"));
+                skips.push((id.clone(), e.to_string()));
                 continue;
             }
         };
@@ -236,6 +245,7 @@ pub fn import_from_opencode(config: &mut MultiAppConfig) -> Result<usize, AppErr
         if let Err(e) = validate_server_spec(&unified_spec) {
             log::warn!("Skip invalid MCP server '{id}' after conversion: {e}");
             errors.push(format!("{id}: {e}"));
+            skips.push((id.clone(), e.to_string()));
             continue;
         }
 
@@ -341,7 +351,7 @@ mod tests {
     }
 
     #[test]
-    fn test_convert_remote_to_sse() {
+    fn test_convert_remote_to_http() {
         let spec = json!({
             "type": "remote",
             "url": "https://example.com/mcp",
@@ -349,7 +359,7 @@ mod tests {
         });
 
         let result = convert_from_opencode_format(&spec).unwrap();
-        assert_eq!(result["type"], "sse");
+        assert_eq!(result["type"], "http");
         assert_eq!(result["url"], "https://example.com/mcp");
         assert_eq!(result["headers"]["Authorization"], "Bearer xxx");
     }

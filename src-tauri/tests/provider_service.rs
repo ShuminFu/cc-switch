@@ -2,7 +2,7 @@ use serde_json::json;
 
 use cc_switch_lib::{
     get_claude_settings_path, read_json_file, write_codex_live_atomic, AppError, AppType, McpApps,
-    McpServer, MultiAppConfig, Provider, ProviderMeta, ProviderService,
+    McpServer, McpService, MultiAppConfig, Provider, ProviderMeta, ProviderService,
 };
 
 #[path = "support.rs"]
@@ -2948,4 +2948,93 @@ fn recover_from_crash_without_backup_cleans_placeholder_instead_of_writing_it_ba
             .unwrap_or(true),
         "recovery must drop the local proxy base URL"
     );
+}
+
+fn codex_provider_config(id: &str) -> MultiAppConfig {
+    let mut config = MultiAppConfig::default();
+    let manager = config
+        .get_manager_mut(&AppType::Codex)
+        .expect("codex manager");
+    manager.providers.insert(
+        id.to_string(),
+        Provider::with_id(
+            id.to_string(),
+            id.to_uppercase(),
+            json!({
+                "auth": { "OPENAI_API_KEY": "sk-p" },
+                "config": "model = \"gpt-5.5\"\n"
+            }),
+            None,
+        ),
+    );
+    config
+}
+
+/// Codex documents remote servers as a bare `url = ...` table. Such an entry must
+/// import as `type: http` and still be in config.toml after a Codex switch.
+#[test]
+fn codex_url_only_mcp_server_imports_as_http_and_survives_switch() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    write_codex_live_atomic(
+        &json!({ "OPENAI_API_KEY": "sk-old" }),
+        Some("[mcp_servers.figma]\nurl = \"https://h/mcp\"\n"),
+    )
+    .expect("seed codex live");
+
+    let state =
+        create_test_state_with_config(&codex_provider_config("p")).expect("create test state");
+
+    let report = McpService::import_from_all_apps_with_report(&state);
+    assert!(report.skipped.is_empty(), "{report:?}");
+    let servers = state.db.get_all_mcp_servers().expect("servers");
+    let figma = servers.get("figma").expect("figma imported");
+    assert_eq!(figma.server["type"], "http");
+    assert_eq!(figma.server["url"], "https://h/mcp");
+    assert!(figma.apps.codex);
+
+    ProviderService::switch(&state, AppType::Codex, "p").expect("switch codex");
+    let live =
+        std::fs::read_to_string(cc_switch_lib::get_codex_config_path()).expect("read config.toml");
+    assert!(live.contains("[mcp_servers.figma]"), "{live}");
+    assert!(live.contains("https://h/mcp"), "{live}");
+}
+
+/// Live Codex MCP servers the DB has never seen are detected before a switch drops them.
+#[test]
+fn unmanaged_live_codex_mcp_servers_are_detected() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    write_codex_live_atomic(
+        &json!({ "OPENAI_API_KEY": "sk-old" }),
+        Some("[mcp_servers.hand_written]\ncommand = \"echo\"\n\n[mcp_servers.known]\ncommand = \"echo\"\n"),
+    )
+    .expect("seed codex live");
+
+    let state =
+        create_test_state_with_config(&codex_provider_config("p")).expect("create test state");
+    McpService::upsert_server(
+        &state,
+        McpServer {
+            id: "known".into(),
+            name: "known".into(),
+            server: json!({ "type": "stdio", "command": "echo" }),
+            apps: McpApps {
+                codex: true,
+                ..Default::default()
+            },
+            description: None,
+            homepage: None,
+            docs: None,
+            tags: Vec::new(),
+        },
+    )
+    .expect("seed known server");
+
+    let ids = McpService::unmanaged_live_server_ids(&state, &AppType::Codex).expect("inspect");
+    assert_eq!(ids, vec!["hand_written".to_string()]);
 }

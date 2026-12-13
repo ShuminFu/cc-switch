@@ -1,10 +1,32 @@
 use indexmap::IndexMap;
+use serde::Serialize;
 use std::collections::HashMap;
 
 use crate::app_config::{AppType, McpServer};
 use crate::error::AppError;
 use crate::mcp;
 use crate::store::AppState;
+
+/// 导入时无法处理的一项（或整体失败的一个应用，此时 `id` 为空）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpImportIssue {
+    pub app: String,
+    pub id: String,
+    pub reason: String,
+}
+
+/// "从应用导入" 的结果，供 UI 展示被跳过的条目及原因。
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpImportReport {
+    /// 新建的服务器数量
+    pub imported: usize,
+    /// 被跳过的 live 条目（无效/未知类型等）
+    pub skipped: Vec<McpImportIssue>,
+    /// 整个配置文件无法读取的应用
+    pub failed_apps: Vec<McpImportIssue>,
+}
 
 /// MCP 相关业务逻辑（v3.7.0 统一结构）
 pub struct McpService;
@@ -304,218 +326,123 @@ impl McpService {
 
     /// 从 Claude 导入 MCP（v3.7.0 已更新为统一结构）
     pub fn import_from_claude(state: &AppState) -> Result<usize, AppError> {
-        // 创建临时 MultiAppConfig 用于导入
-        let mut temp_config = crate::app_config::MultiAppConfig::default();
-
-        // 调用原有的导入逻辑（从 mcp.rs）
-        let count = crate::mcp::import_from_claude(&mut temp_config)?;
-
-        let mut new_count = 0;
-
-        // 如果有导入的服务器，保存到数据库
-        if count > 0 {
-            if let Some(servers) = &temp_config.mcp.servers {
-                let mut existing = state.db.get_all_mcp_servers()?;
-                for server in servers.values() {
-                    // 已存在：仅启用 Claude，不覆盖其他字段（与导入模块语义保持一致）
-                    let to_save = if let Some(existing_server) = existing.get(&server.id) {
-                        let mut merged = existing_server.clone();
-                        merged.apps.claude = true;
-                        merged
-                    } else {
-                        // 真正的新服务器
-                        new_count += 1;
-                        server.clone()
-                    };
-
-                    state.db.save_mcp_server(&to_save)?;
-                    existing.insert(to_save.id.clone(), to_save.clone());
-
-                    // 导入是读取已有配置，不应反向写回任何应用的 live 配置。
-                    // 显式编辑、启用/禁用或手动同步时再执行写回。
-                }
-            }
-        }
-
-        Ok(new_count)
+        Self::import_from_app(state, &AppType::Claude, &mut McpImportReport::default())
     }
 
     /// 从 Codex 导入 MCP（v3.7.0 已更新为统一结构）
     pub fn import_from_codex(state: &AppState) -> Result<usize, AppError> {
-        // 创建临时 MultiAppConfig 用于导入
-        let mut temp_config = crate::app_config::MultiAppConfig::default();
-
-        // 调用原有的导入逻辑（从 mcp.rs）
-        let count = crate::mcp::import_from_codex(&mut temp_config)?;
-
-        let mut new_count = 0;
-
-        // 如果有导入的服务器，保存到数据库
-        if count > 0 {
-            if let Some(servers) = &temp_config.mcp.servers {
-                let mut existing = state.db.get_all_mcp_servers()?;
-                for server in servers.values() {
-                    // 已存在：仅启用 Codex，不覆盖其他字段（与导入模块语义保持一致）
-                    let to_save = if let Some(existing_server) = existing.get(&server.id) {
-                        let mut merged = existing_server.clone();
-                        merged.apps.codex = true;
-                        merged
-                    } else {
-                        // 真正的新服务器
-                        new_count += 1;
-                        server.clone()
-                    };
-
-                    state.db.save_mcp_server(&to_save)?;
-                    existing.insert(to_save.id.clone(), to_save.clone());
-
-                    // 导入是读取已有配置，不应反向写回任何应用的 live 配置。
-                    // 显式编辑、启用/禁用或手动同步时再执行写回。
-                }
-            }
-        }
-
-        Ok(new_count)
+        Self::import_from_app(state, &AppType::Codex, &mut McpImportReport::default())
     }
 
     /// 从 Gemini 导入 MCP（v3.7.0 已更新为统一结构）
     pub fn import_from_gemini(state: &AppState) -> Result<usize, AppError> {
-        // 创建临时 MultiAppConfig 用于导入
-        let mut temp_config = crate::app_config::MultiAppConfig::default();
-
-        // 调用原有的导入逻辑（从 mcp.rs）
-        let count = crate::mcp::import_from_gemini(&mut temp_config)?;
-
-        let mut new_count = 0;
-
-        // 如果有导入的服务器，保存到数据库
-        if count > 0 {
-            if let Some(servers) = &temp_config.mcp.servers {
-                let mut existing = state.db.get_all_mcp_servers()?;
-                for server in servers.values() {
-                    // 已存在：仅启用 Gemini，不覆盖其他字段（与导入模块语义保持一致）
-                    let to_save = if let Some(existing_server) = existing.get(&server.id) {
-                        let mut merged = existing_server.clone();
-                        merged.apps.gemini = true;
-                        merged
-                    } else {
-                        // 真正的新服务器
-                        new_count += 1;
-                        server.clone()
-                    };
-
-                    state.db.save_mcp_server(&to_save)?;
-                    existing.insert(to_save.id.clone(), to_save.clone());
-
-                    // 导入是读取已有配置，不应反向写回任何应用的 live 配置。
-                    // 显式编辑、启用/禁用或手动同步时再执行写回。
-                }
-            }
-        }
-
-        Ok(new_count)
+        Self::import_from_app(state, &AppType::Gemini, &mut McpImportReport::default())
     }
 
     /// 从 Grok Build 的 `[mcp_servers]` 导入 MCP。
     pub fn import_from_grokbuild(state: &AppState) -> Result<usize, AppError> {
-        let mut temp_config = crate::app_config::MultiAppConfig::default();
-        let count = crate::mcp::import_from_grokbuild(&mut temp_config)?;
-        let mut new_count = 0;
-
-        if count > 0 {
-            if let Some(servers) = &temp_config.mcp.servers {
-                let mut existing = state.db.get_all_mcp_servers()?;
-                for server in servers.values() {
-                    let to_save = if let Some(existing_server) = existing.get(&server.id) {
-                        let mut merged = existing_server.clone();
-                        merged.apps.grokbuild = true;
-                        merged
-                    } else {
-                        new_count += 1;
-                        server.clone()
-                    };
-                    state.db.save_mcp_server(&to_save)?;
-                    existing.insert(to_save.id.clone(), to_save);
-                }
-            }
-        }
-        Ok(new_count)
+        Self::import_from_app(state, &AppType::GrokBuild, &mut McpImportReport::default())
     }
 
     /// 从 OpenCode 导入 MCP（v3.9.2+ 新增）
     pub fn import_from_opencode(state: &AppState) -> Result<usize, AppError> {
-        // 创建临时 MultiAppConfig 用于导入
-        let mut temp_config = crate::app_config::MultiAppConfig::default();
+        Self::import_from_app(state, &AppType::OpenCode, &mut McpImportReport::default())
+    }
 
-        // 调用原有的导入逻辑（从 mcp/opencode.rs）
-        let count = crate::mcp::import_from_opencode(&mut temp_config)?;
+    /// 从 Hermes 导入 MCP
+    pub fn import_from_hermes(state: &AppState) -> Result<usize, AppError> {
+        Self::import_from_app(state, &AppType::Hermes, &mut McpImportReport::default())
+    }
+
+    /// 读取某应用 live 配置中的 MCP 服务器（统一格式），不改数据库。
+    /// 无法导入的条目追加到 `skips`。
+    fn read_live_servers(
+        app: &AppType,
+        skips: &mut mcp::ImportSkips,
+    ) -> Result<Vec<McpServer>, AppError> {
+        let mut temp_config = crate::app_config::MultiAppConfig::default();
+        match app {
+            AppType::Claude => mcp::import_from_claude_with_skips(&mut temp_config, skips)?,
+            AppType::Codex => mcp::import_from_codex_with_skips(&mut temp_config, skips)?,
+            AppType::Gemini => mcp::import_from_gemini_with_skips(&mut temp_config, skips)?,
+            AppType::GrokBuild => mcp::import_from_grokbuild_with_skips(&mut temp_config, skips)?,
+            AppType::OpenCode => mcp::import_from_opencode_with_skips(&mut temp_config, skips)?,
+            AppType::Hermes => mcp::import_from_hermes_with_skips(&mut temp_config, skips)?,
+            AppType::ClaudeDesktop | AppType::OpenClaw => 0,
+        };
+        let mut servers: Vec<McpServer> = temp_config
+            .mcp
+            .servers
+            .map(|m| m.into_values().collect())
+            .unwrap_or_default();
+        servers.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(servers)
+    }
+
+    /// 所有应用共用的导入循环：把 `app` live 配置中的服务器写入数据库，
+    /// 返回新建的服务器数量；无法导入的条目记入 `report.skipped`。
+    ///
+    /// 已存在的服务器：仅启用该应用，不覆盖其他字段。
+    /// 导入是读取已有配置，不应反向写回任何应用的 live 配置；
+    /// 显式编辑、启用/禁用或手动同步时再执行写回。
+    fn import_from_app(
+        state: &AppState,
+        app: &AppType,
+        report: &mut McpImportReport,
+    ) -> Result<usize, AppError> {
+        let mut skips = Vec::new();
+        let live_servers = Self::read_live_servers(app, &mut skips);
+        // 解析整份文件失败时 skips 可能已有部分条目，照样上报
+        for (id, reason) in skips {
+            report.skipped.push(McpImportIssue {
+                app: app.as_str().to_string(),
+                id,
+                reason,
+            });
+        }
+        let live_servers = live_servers?;
 
         let mut new_count = 0;
+        if live_servers.is_empty() {
+            return Ok(0);
+        }
+        let mut existing = state.db.get_all_mcp_servers()?;
+        for server in live_servers {
+            let to_save = if let Some(existing_server) = existing.get(&server.id) {
+                let mut merged = existing_server.clone();
+                merged.apps.set_enabled_for(app, true);
+                merged
+            } else {
+                new_count += 1;
+                server
+            };
 
-        // 如果有导入的服务器，保存到数据库
-        if count > 0 {
-            if let Some(servers) = &temp_config.mcp.servers {
-                let mut existing = state.db.get_all_mcp_servers()?;
-                for server in servers.values() {
-                    // 已存在：仅启用 OpenCode，不覆盖其他字段（与导入模块语义保持一致）
-                    let to_save = if let Some(existing_server) = existing.get(&server.id) {
-                        let mut merged = existing_server.clone();
-                        merged.apps.opencode = true;
-                        merged
-                    } else {
-                        // 真正的新服务器
-                        new_count += 1;
-                        server.clone()
-                    };
-
-                    state.db.save_mcp_server(&to_save)?;
-                    existing.insert(to_save.id.clone(), to_save.clone());
-
-                    // 导入是读取已有配置，不应反向写回任何应用的 live 配置。
-                    // 显式编辑、启用/禁用或手动同步时再执行写回。
-                }
-            }
+            state.db.save_mcp_server(&to_save)?;
+            existing.insert(to_save.id.clone(), to_save);
         }
 
         Ok(new_count)
     }
 
-    /// 从 Hermes 导入 MCP
-    pub fn import_from_hermes(state: &AppState) -> Result<usize, AppError> {
-        // 创建临时 MultiAppConfig 用于导入
-        let mut temp_config = crate::app_config::MultiAppConfig::default();
-
-        // 调用导入逻辑（从 mcp/hermes.rs）
-        let count = crate::mcp::import_from_hermes(&mut temp_config)?;
-
-        let mut new_count = 0;
-
-        // 如果有导入的服务器，保存到数据库
-        if count > 0 {
-            if let Some(servers) = &temp_config.mcp.servers {
-                let mut existing = state.db.get_all_mcp_servers()?;
-                for server in servers.values() {
-                    // 已存在：仅启用 Hermes，不覆盖其他字段（与导入模块语义保持一致）
-                    let to_save = if let Some(existing_server) = existing.get(&server.id) {
-                        let mut merged = existing_server.clone();
-                        merged.apps.hermes = true;
-                        merged
-                    } else {
-                        // 真正的新服务器
-                        new_count += 1;
-                        server.clone()
-                    };
-
-                    state.db.save_mcp_server(&to_save)?;
-                    existing.insert(to_save.id.clone(), to_save.clone());
-
-                    // 导入是读取已有配置，不应反向写回任何应用的 live 配置。
-                    // 显式编辑、启用/禁用或手动同步时再执行写回。
-                }
-            }
+    /// `app` live 配置中数据库不认识的 MCP 服务器 id（只读，不改数据库）。
+    ///
+    /// Codex / Grok Build 切换会整体重写 config.toml，之后只从数据库重投影
+    /// `[mcp_servers]`：用户手写但从未导入的条目会随之消失。切换前用它
+    /// 发出警告，提示用户先导入。
+    pub fn unmanaged_live_server_ids(
+        state: &AppState,
+        app: &AppType,
+    ) -> Result<Vec<String>, AppError> {
+        let live_servers = Self::read_live_servers(app, &mut Vec::new())?;
+        if live_servers.is_empty() {
+            return Ok(Vec::new());
         }
-
-        Ok(new_count)
+        let existing = state.db.get_all_mcp_servers()?;
+        Ok(live_servers
+            .into_iter()
+            .map(|s| s.id)
+            .filter(|id| !existing.contains_key(id))
+            .collect())
     }
 
     /// 从所有支持 MCP 的应用导入服务器，返回新导入的数量。
@@ -525,34 +452,47 @@ impl McpService {
     /// `unwrap_or(0)` 吞错，坏文件只会表现为"导入成功 0 个"，用户
     /// 无从得知哪个应用出了问题。
     pub fn import_from_all_apps(state: &AppState) -> Result<usize, AppError> {
-        let mut total = 0;
-        let mut failures: Vec<String> = Vec::new();
-
-        let results: [(&str, Result<usize, AppError>); 6] = [
-            ("claude", Self::import_from_claude(state)),
-            ("codex", Self::import_from_codex(state)),
-            ("gemini", Self::import_from_gemini(state)),
-            ("grokbuild", Self::import_from_grokbuild(state)),
-            ("opencode", Self::import_from_opencode(state)),
-            ("hermes", Self::import_from_hermes(state)),
-        ];
-        for (app, result) in results {
-            match result {
-                Ok(count) => total += count,
-                Err(err) => {
-                    log::warn!("从 {app} 导入 MCP 失败: {err}");
-                    failures.push(format!("{app}: {err}"));
-                }
-            }
-        }
-
-        if failures.is_empty() {
-            Ok(total)
+        let report = Self::import_from_all_apps_with_report(state);
+        if report.failed_apps.is_empty() {
+            Ok(report.imported)
         } else {
+            let failures: Vec<String> = report
+                .failed_apps
+                .iter()
+                .map(|f| format!("{}: {}", f.app, f.reason))
+                .collect();
             Err(AppError::Message(format!(
-                "已导入 {total} 个，部分应用导入失败: {}",
+                "已导入 {} 个，部分应用导入失败: {}",
+                report.imported,
                 failures.join("; ")
             )))
         }
+    }
+
+    /// 同 [`Self::import_from_all_apps`]，但返回完整报告：新导入数量、
+    /// 被跳过的条目（含原因）以及整体失败的应用，供 UI 逐项展示。
+    pub fn import_from_all_apps_with_report(state: &AppState) -> McpImportReport {
+        let mut report = McpImportReport::default();
+        for app in [
+            AppType::Claude,
+            AppType::Codex,
+            AppType::Gemini,
+            AppType::GrokBuild,
+            AppType::OpenCode,
+            AppType::Hermes,
+        ] {
+            match Self::import_from_app(state, &app, &mut report) {
+                Ok(count) => report.imported += count,
+                Err(err) => {
+                    log::warn!("从 {} 导入 MCP 失败: {err}", app.as_str());
+                    report.failed_apps.push(McpImportIssue {
+                        app: app.as_str().to_string(),
+                        id: String::new(),
+                        reason: err.to_string(),
+                    });
+                }
+            }
+        }
+        report
     }
 }

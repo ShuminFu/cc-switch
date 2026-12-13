@@ -1099,3 +1099,104 @@ fn sync_all_enabled_removes_known_disabled_but_preserves_unknown_live_entries() 
         "live entries unknown to DB should be preserved"
     );
 }
+
+/// One unknown-type entry must not abort the rest of the Codex table, and the
+/// skipped entry is reported with its reason instead of only being logged.
+#[test]
+fn codex_import_skips_only_the_unknown_type_entry_and_reports_it() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let codex_dir = home.join(".codex");
+    fs::create_dir_all(&codex_dir).expect("create codex dir");
+    // Keys iterate alphabetically: the bad entry comes first.
+    fs::write(
+        codex_dir.join("config.toml"),
+        r#"[mcp_servers.aaa_bad]
+type = "carrier-pigeon"
+command = "coo"
+
+[mcp_servers.bbb_stdio]
+command = "echo"
+
+[mcp_servers.ccc_remote]
+url = "https://h/mcp"
+
+[mcp_servers.ddd_streamable]
+type = "streamable_http"
+url = "https://s/mcp"
+"#,
+    )
+    .expect("seed codex config");
+
+    let state = create_test_state().expect("create test state");
+    let report = McpService::import_from_all_apps_with_report(&state);
+
+    assert_eq!(report.imported, 3, "{report:?}");
+    assert_eq!(report.skipped.len(), 1, "{report:?}");
+    assert_eq!(report.skipped[0].app, "codex");
+    assert_eq!(report.skipped[0].id, "aaa_bad");
+    assert!(report.skipped[0].reason.contains("carrier-pigeon"));
+    assert!(report.failed_apps.is_empty());
+
+    let servers = state.db.get_all_mcp_servers().expect("servers");
+    assert!(!servers.contains_key("aaa_bad"));
+    assert_eq!(servers["bbb_stdio"].server["type"], "stdio");
+    assert_eq!(servers["ccc_remote"].server["type"], "http");
+    assert_eq!(servers["ddd_streamable"].server["type"], "http");
+}
+
+/// Hermes `url:` and OpenCode `type: remote` servers are Streamable HTTP, so they
+/// must import as `http` and reach Gemini as `httpUrl`, not as legacy SSE `url`.
+#[test]
+fn hermes_and_opencode_remote_servers_import_as_http_and_project_to_gemini_http_url() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let hermes_dir = home.join(".hermes");
+    let _ = fs::remove_dir_all(&hermes_dir);
+    fs::create_dir_all(&hermes_dir).expect("create hermes dir");
+    fs::write(
+        hermes_dir.join("config.yaml"),
+        "mcp_servers:\n  hermes_remote:\n    url: https://hermes.example/mcp\n",
+    )
+    .expect("seed hermes config");
+
+    let opencode_dir = home.join(".config").join("opencode");
+    fs::create_dir_all(&opencode_dir).expect("create opencode dir");
+    fs::write(
+        opencode_dir.join("opencode.json"),
+        r#"{ "mcp": { "oc_remote": { "type": "remote", "url": "https://oc.example/mcp" } } }"#,
+    )
+    .expect("seed opencode config");
+
+    fs::create_dir_all(home.join(".gemini")).expect("create gemini dir");
+
+    let state = create_test_state().expect("create test state");
+    let report = McpService::import_from_all_apps_with_report(&state);
+    assert!(report.failed_apps.is_empty(), "{report:?}");
+
+    let servers = state.db.get_all_mcp_servers().expect("servers");
+    for id in ["hermes_remote", "oc_remote"] {
+        assert_eq!(servers[id].server["type"], "http", "{id}");
+        McpService::toggle_app(&state, id, AppType::Gemini, true).expect("enable gemini");
+    }
+
+    let gemini: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(home.join(".gemini").join("settings.json")).expect("read gemini"),
+    )
+    .expect("parse gemini");
+    assert_eq!(
+        gemini["mcpServers"]["hermes_remote"]["httpUrl"],
+        "https://hermes.example/mcp"
+    );
+    assert_eq!(
+        gemini["mcpServers"]["oc_remote"]["httpUrl"],
+        "https://oc.example/mcp"
+    );
+    assert!(gemini["mcpServers"]["oc_remote"].get("url").is_none());
+
+    let _ = fs::remove_dir_all(&hermes_dir);
+}

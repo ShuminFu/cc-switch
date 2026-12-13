@@ -1776,6 +1776,8 @@
       "enabledApps": "启用的应用",
       "noImportFound": "未发现需要导入的 MCP 服务器。所有服务器已在 CC Switch 统一管理中。",
       "importSuccess": "成功导入 {{count}} 个 MCP 服务器",
+      "importSkipped": "已跳过 {{count}} 个无法导入的 MCP 服务器",
+      "importAppsFailed": "部分应用的 MCP 配置无法读取",
       "apps": {
         "claude": "Claude",
         "codex": "Codex",

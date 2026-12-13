@@ -8,6 +8,19 @@ import type {
 } from "@/types";
 import type { AppId } from "./types";
 
+/** One live entry (or, with an empty id, one whole app) that could not be imported */
+export interface McpImportIssue {
+  app: string;
+  id: string;
+  reason: string;
+}
+
+export interface McpImportReport {
+  imported: number;
+  skipped: McpImportIssue[];
+  failedApps: McpImportIssue[];
+}
+
 export const mcpApi = {
   async getStatus(): Promise<McpStatus> {
     return await invoke("get_claude_mcp_status");
@@ -123,7 +136,7 @@ export const mcpApi = {
   /**
    * 从所有应用导入 MCP 服务器
    */
-  async importFromApps(): Promise<number> {
+  async importFromApps(): Promise<McpImportReport> {
     return await invoke("import_mcp_from_apps");
   },
 };

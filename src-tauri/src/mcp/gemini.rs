@@ -7,6 +7,7 @@ use crate::app_config::{McpApps, McpConfig, McpServer, MultiAppConfig};
 use crate::error::AppError;
 
 use super::validation::{extract_server_spec, validate_server_spec};
+use super::ImportSkips;
 
 fn should_sync_gemini_mcp() -> bool {
     // Gemini 未安装/未初始化时：~/.gemini 目录不存在。
@@ -49,6 +50,15 @@ pub fn sync_enabled_to_gemini(config: &MultiAppConfig) -> Result<(), AppError> {
 /// 从 Gemini MCP 配置导入到统一结构（v3.7.0+）
 /// 已存在的服务器将启用 Gemini 应用，不覆盖其他字段和应用状态
 pub fn import_from_gemini(config: &mut MultiAppConfig) -> Result<usize, AppError> {
+    import_from_gemini_with_skips(config, &mut Vec::new())
+}
+
+/// Same as [`import_from_gemini`], additionally collecting `(id, reason)` for every
+/// Gemini entry that could not be imported into `skips`.
+pub fn import_from_gemini_with_skips(
+    config: &mut MultiAppConfig,
+    skips: &mut ImportSkips,
+) -> Result<usize, AppError> {
     let map = crate::gemini_mcp::read_mcp_servers_map()?;
     if map.is_empty() {
         return Ok(0);
@@ -65,6 +75,7 @@ pub fn import_from_gemini(config: &mut MultiAppConfig) -> Result<usize, AppError
         if let Err(e) = validate_server_spec(spec) {
             log::warn!("跳过无效 MCP 服务器 '{id}': {e}");
             errors.push(format!("{id}: {e}"));
+            skips.push((id.clone(), e.to_string()));
             continue;
         }
 
