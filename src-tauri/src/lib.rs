@@ -383,6 +383,9 @@ pub fn run() {
             // 放在日志系统初始化之后，确保 init 的日志能正常输出。
             usage_events::init(app.handle().clone());
 
+            // 清理超过 24 小时的残留 provider 终端启动文件（含 API 密钥）
+            std::thread::spawn(crate::commands::cleanup_stale_provider_launch_files);
+
             // 初始化数据库
             let app_config_dir = crate::config::get_app_config_dir();
             let db_path = app_config_dir.join("cc-switch.db");
