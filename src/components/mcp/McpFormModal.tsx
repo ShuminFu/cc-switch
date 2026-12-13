@@ -268,7 +268,10 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
   };
 
   const handleWizardApply = (title: string, json: string) => {
-    setFormId(title);
+    // 编辑模式下 ID 不可变：忽略向导标题，避免另存为新服务器
+    if (!isEditing) {
+      setFormId(title);
+    }
     if (!formName.trim()) {
       setFormName(title);
     }
@@ -742,6 +745,7 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
         onApply={handleWizardApply}
         initialTitle={formId}
         initialServer={wizardInitialSpec}
+        lockTitle={isEditing}
       />
     </>
   );

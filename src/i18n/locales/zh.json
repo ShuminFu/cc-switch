@@ -1831,6 +1831,8 @@
       "argsPlaceholder": "arg1\narg2",
       "env": "环境变量",
       "envPlaceholder": "KEY1=value1\nKEY2=value2",
+      "cwd": "工作目录",
+      "cwdPlaceholder": "例如 /path/to/project（可选）",
       "url": "URL",
       "urlPlaceholder": "https://api.example.com/mcp",
       "urlRequired": "请输入 URL",

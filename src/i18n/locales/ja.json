@@ -1831,6 +1831,8 @@
       "argsPlaceholder": "arg1\narg2",
       "env": "環境変数",
       "envPlaceholder": "KEY1=value1\nKEY2=value2",
+      "cwd": "作業ディレクトリ",
+      "cwdPlaceholder": "例: /path/to/project（任意）",
       "url": "URL",
       "urlPlaceholder": "https://api.example.com/mcp",
       "urlRequired": "URL を入力してください",

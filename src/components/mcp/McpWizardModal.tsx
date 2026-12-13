@@ -19,7 +19,20 @@ interface McpWizardModalProps {
   onApply: (title: string, json: string) => void;
   initialTitle?: string;
   initialServer?: McpServerSpec;
+  /** 编辑已有服务器时锁定标题（服务器 ID 不可通过向导修改） */
+  lockTitle?: boolean;
 }
+
+/** 向导管理的字段；其余字段（如 timeout、工具过滤等）从原始配置原样保留 */
+const WIZARD_MANAGED_KEYS = [
+  "type",
+  "command",
+  "args",
+  "env",
+  "cwd",
+  "url",
+  "headers",
+] as const;
 
 /**
  * 解析环境变量文本为对象
@@ -79,6 +92,7 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
   onApply,
   initialTitle,
   initialServer,
+  lockTitle = false,
 }) => {
   const { t } = useTranslation();
   const [wizardType, setWizardType] = useState<"stdio" | "http" | "sse">(
@@ -89,15 +103,19 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
   const [wizardCommand, setWizardCommand] = useState("");
   const [wizardArgs, setWizardArgs] = useState("");
   const [wizardEnv, setWizardEnv] = useState("");
+  const [wizardCwd, setWizardCwd] = useState("");
   // http 和 sse 字段
   const [wizardUrl, setWizardUrl] = useState("");
   const [wizardHeaders, setWizardHeaders] = useState("");
 
   // 生成预览 JSON
   const generatePreview = (): string => {
-    const config: McpServerSpec = {
-      type: wizardType,
-    };
+    // 以原始配置为基础，只覆盖向导管理的字段，避免丢失 cwd 以外的扩展字段
+    const config: McpServerSpec = { ...(initialServer ?? {}) };
+    for (const key of WIZARD_MANAGED_KEYS) {
+      delete config[key];
+    }
+    config.type = wizardType;
 
     if (wizardType === "stdio") {
       // stdio 类型必需字段
@@ -116,6 +134,10 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
         if (Object.keys(env).length > 0) {
           config.env = env;
         }
+      }
+
+      if (wizardCwd.trim()) {
+        config.cwd = wizardCwd.trim();
       }
     } else {
       // http 和 sse 类型必需字段
@@ -148,7 +170,7 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
     }
 
     const json = generatePreview();
-    onApply(wizardTitle.trim(), json);
+    onApply(lockTitle ? (initialTitle ?? "").trim() : wizardTitle.trim(), json);
     handleClose();
   };
 
@@ -159,6 +181,7 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
     setWizardCommand("");
     setWizardArgs("");
     setWizardEnv("");
+    setWizardCwd("");
     setWizardUrl("");
     setWizardHeaders("");
     onClose();
@@ -199,6 +222,7 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
       setWizardCommand("");
       setWizardArgs("");
       setWizardEnv("");
+      setWizardCwd("");
       return;
     }
 
@@ -216,6 +240,9 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
             .map(([k, v]) => `${k}=${v ?? ""}`)
             .join("\n")
         : "",
+    );
+    setWizardCwd(
+      typeof initialServer?.cwd === "string" ? initialServer.cwd : "",
     );
     setWizardUrl("");
     setWizardHeaders("");
@@ -307,6 +334,7 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
                 value={wizardTitle}
                 onChange={(e) => setWizardTitle(e.target.value)}
                 onKeyDown={handleKeyDown}
+                disabled={lockTitle}
                 placeholder={t("mcp.form.titlePlaceholder")}
                 className="font-mono"
               />
@@ -358,6 +386,21 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
                     className="w-full rounded-md border border-border-default bg-background px-3 py-2 text-sm font-mono text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-blue-500/20 resize-y"
                   />
                 </div>
+
+                {/* Cwd */}
+                <div>
+                  <label className="mb-1 block text-sm font-medium text-foreground">
+                    {t("mcp.wizard.cwd")}
+                  </label>
+                  <Input
+                    type="text"
+                    value={wizardCwd}
+                    onChange={(e) => setWizardCwd(e.target.value)}
+                    onKeyDown={handleKeyDown}
+                    placeholder={t("mcp.wizard.cwdPlaceholder")}
+                    className="font-mono"
+                  />
+                </div>
               </>
             )}
 
@@ -401,6 +444,7 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
           {(wizardCommand ||
             wizardArgs ||
             wizardEnv ||
+            wizardCwd ||
             wizardUrl ||
             wizardHeaders) && (
             <div className="space-y-2 border-t border-border-default pt-4">

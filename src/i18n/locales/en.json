@@ -1831,6 +1831,8 @@
       "argsPlaceholder": "arg1\narg2",
       "env": "Environment Variables",
       "envPlaceholder": "KEY1=value1\nKEY2=value2",
+      "cwd": "Working Directory",
+      "cwdPlaceholder": "e.g. /path/to/project (optional)",
       "url": "URL",
       "urlPlaceholder": "https://api.example.com/mcp",
       "urlRequired": "Please enter URL",
