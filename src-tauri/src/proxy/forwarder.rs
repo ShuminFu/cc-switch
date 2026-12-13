@@ -3791,6 +3791,47 @@ mod tests {
     }
 
     #[test]
+    fn prepare_upstream_request_body_keeps_tool_payload_underscore_keys() {
+        let body = json!({
+            "model": "claude-test",
+            "_internal_id": "drop",
+            "messages": [
+                {
+                    "role": "assistant",
+                    "_token": "drop",
+                    "content": [{
+                        "type": "tool_use",
+                        "id": "toolu_1",
+                        "name": "find",
+                        "input": {"filter": {"_id": "x"}}
+                    }]
+                }
+            ],
+            "contents": [
+                {"parts": [{"functionCall": {"name": "f", "args": {"_type": "post"}}}]},
+                {"parts": [{"functionResponse": {"name": "f", "response": {"_id": 1}}}]}
+            ]
+        });
+
+        let prepared = prepare_upstream_request_body(body);
+
+        assert!(prepared.get("_internal_id").is_none());
+        assert!(prepared["messages"][0].get("_token").is_none());
+        assert_eq!(
+            prepared["messages"][0]["content"][0]["input"],
+            json!({"filter": {"_id": "x"}})
+        );
+        assert_eq!(
+            prepared["contents"][0]["parts"][0]["functionCall"]["args"],
+            json!({"_type": "post"})
+        );
+        assert_eq!(
+            prepared["contents"][1]["parts"][0]["functionResponse"]["response"],
+            json!({"_id": 1})
+        );
+    }
+
+    #[test]
     fn prepare_upstream_request_body_filters_private_fields_and_canonicalizes_order() {
         let body = json!({
             "z": 1,

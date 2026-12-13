@@ -8,6 +8,10 @@
 //! - 支持嵌套对象和数组的深度过滤
 //! - JSON Schema 的 properties / patternProperties / definitions / $defs 名称
 //!   是用户定义的字段名，不按私有参数过滤
+//! - 用户数据载荷（工具调用参数、工具结果、Schema 取值）整体原样保留，不向内递归：
+//!   `input` / `args` / `response` / `arguments`（对象时）、`tool_result.content`、
+//!   以及 Schema 关键字 `default` / `const` / `examples` / `enum` 的值。
+//!   例如 MongoDB 的 `{"filter":{"_id":"..."}}` 必须按原样回传给上游。
 //!
 //! ## 使用场景
 //! - `_internal_id`: 内部追踪 ID
@@ -80,9 +84,14 @@ fn filter_recursive_with_whitelist(
     match value {
         Value::Object(map) => {
             let is_schema_name_map = path.last().is_some_and(|key| matches_schema_name_map(key));
+            let is_tool_result = map.get("type").and_then(Value::as_str) == Some("tool_result");
             let filtered: serde_json::Map<String, Value> = map
                 .into_iter()
                 .filter_map(|(key, val)| {
+                    // 用户数据载荷：整体保留，不过滤其中的 `_` 前缀键
+                    if is_user_payload(&key, &val, is_tool_result) {
+                        return Some((key, val));
+                    }
                     // 以 _ 开头且不在白名单中的字段被过滤
                     if key.starts_with('_')
                         && !whitelist.contains(key.as_str())
@@ -114,6 +123,20 @@ fn filter_recursive_with_whitelist(
                 .collect(),
         ),
         other => other,
+    }
+}
+
+/// 值为用户数据（而非协议信封）的字段：其内部的 `_` 前缀键属于用户数据，不能删除
+fn is_user_payload(key: &str, value: &Value, parent_is_tool_result: bool) -> bool {
+    match key {
+        // Anthropic tool_use.input、Gemini functionCall.args / functionResponse.response、
+        // OpenAI 对象形式的 function arguments
+        "input" | "args" | "response" | "arguments" => value.is_object(),
+        // Anthropic tool_result 的结果内容
+        "content" => parent_is_tool_result,
+        // JSON Schema 取值关键字
+        "default" | "const" | "examples" | "enum" => true,
+        _ => false,
     }
 }
 
@@ -335,5 +358,102 @@ mod tests {
         let output2 = filter_private_params_with_whitelist(input, &[]);
 
         assert_eq!(output1, output2);
+    }
+
+    #[test]
+    fn test_preserves_underscore_keys_in_anthropic_tool_use_input() {
+        let input = json!({
+            "_internal_id": "drop-me",
+            "messages": [{
+                "role": "assistant",
+                "_token": "drop-me",
+                "content": [{
+                    "type": "tool_use",
+                    "id": "toolu_1",
+                    "name": "mongodb_find",
+                    "input": {"filter": {"_id": "x"}, "_source": ["a"]}
+                }]
+            }, {
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_1",
+                    "content": [{"type": "text", "text": "ok", "_meta": {"_id": 1}}]
+                }]
+            }]
+        });
+
+        let output = filter_private_params(input);
+
+        assert!(output.get("_internal_id").is_none());
+        assert!(output["messages"][0].get("_token").is_none());
+        assert_eq!(
+            output["messages"][0]["content"][0]["input"],
+            json!({"filter": {"_id": "x"}, "_source": ["a"]})
+        );
+        assert_eq!(
+            output["messages"][1]["content"][0]["content"][0]["_meta"],
+            json!({"_id": 1})
+        );
+    }
+
+    #[test]
+    fn test_preserves_underscore_keys_in_gemini_function_payloads() {
+        let input = json!({
+            "contents": [{
+                "role": "model",
+                "parts": [{"functionCall": {"name": "sanity", "args": {"_type": "post"}}}]
+            }, {
+                "role": "user",
+                "parts": [{"functionResponse": {"name": "sanity", "response": {"_id": 1}}}]
+            }]
+        });
+
+        let output = filter_private_params(input.clone());
+
+        assert_eq!(output, input);
+    }
+
+    #[test]
+    fn test_preserves_underscore_keys_in_schema_values() {
+        let input = json!({
+            "tools": [{
+                "name": "t",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {
+                        "doc": {
+                            "type": "object",
+                            "default": {"_id": "0"},
+                            "examples": [{"_type": "post"}],
+                            "enum": [{"_k": 1}],
+                            "const": {"_c": true},
+                            "_private_keyword": "drop-me"
+                        }
+                    }
+                }
+            }]
+        });
+
+        let output = filter_private_params(input);
+        let doc = &output["tools"][0]["input_schema"]["properties"]["doc"];
+
+        assert_eq!(doc["default"], json!({"_id": "0"}));
+        assert_eq!(doc["examples"], json!([{"_type": "post"}]));
+        assert_eq!(doc["enum"], json!([{"_k": 1}]));
+        assert_eq!(doc["const"], json!({"_c": true}));
+        assert!(doc.get("_private_keyword").is_none());
+    }
+
+    #[test]
+    fn test_string_arguments_and_array_input_are_still_filtered() {
+        // Responses API 顶层 input 是消息数组：仍按协议信封过滤
+        let input = json!({
+            "input": [{"role": "user", "content": "hi", "_token": "drop-me"}]
+        });
+
+        let output = filter_private_params(input);
+
+        assert!(output["input"][0].get("_token").is_none());
     }
 }
