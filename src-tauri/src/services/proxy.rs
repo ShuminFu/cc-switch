@@ -41,6 +41,95 @@ const CLAUDE_MODEL_OVERRIDE_ENV_KEYS: [&str; 12] = [
     "CLAUDE_CODE_SUBAGENT_MODEL",
 ];
 
+/// 接管时会被改写成占位符的 Claude 认证 env 键。
+const CLAUDE_TAKEOVER_TOKEN_ENV_KEYS: [&str; 4] = [
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_API_KEY",
+    "OPENROUTER_API_KEY",
+    "OPENAI_API_KEY",
+];
+
+/// 接管写入 Codex config.toml 时由 CC Switch 管理的顶层键（端点、鉴权、模型路由）。
+/// 其余内容（`[projects]` 信任、偏好、MCP 等）归 Codex 自己 / 用户所有。
+const CODEX_TAKEOVER_MANAGED_TOML_KEYS: [&str; 7] = [
+    "model_provider",
+    "model",
+    "model_providers",
+    "model_catalog_json",
+    "base_url",
+    "wire_api",
+    "experimental_bearer_token",
+];
+
+fn is_claude_takeover_managed_env_key(key: &str) -> bool {
+    key == "ANTHROPIC_BASE_URL"
+        || CLAUDE_TAKEOVER_TOKEN_ENV_KEYS.contains(&key)
+        || CLAUDE_MODEL_OVERRIDE_ENV_KEYS.contains(&key)
+}
+
+/// 把接管期间 Claude Code 写进 live settings.json 的改动（插件、hook、权限……）
+/// 合并进恢复快照：除接管管理的 env 键取快照值外，其余一律以 live 为准
+/// （包括用户删除的键）。
+fn merge_claude_live_edits(snapshot: &Value, live: &Value) -> Value {
+    let (Some(snapshot_obj), Some(live_obj)) = (snapshot.as_object(), live.as_object()) else {
+        return snapshot.clone();
+    };
+
+    let mut merged = live_obj.clone();
+    let mut env = live_obj
+        .get("env")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    env.retain(|key, _| !is_claude_takeover_managed_env_key(key));
+    if let Some(snapshot_env) = snapshot_obj.get("env").and_then(Value::as_object) {
+        for (key, value) in snapshot_env {
+            if is_claude_takeover_managed_env_key(key) {
+                env.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    if env.is_empty() && !snapshot_obj.contains_key("env") {
+        merged.remove("env");
+    } else {
+        merged.insert("env".to_string(), Value::Object(env));
+    }
+    Value::Object(merged)
+}
+
+/// Codex 版：config.toml 以 live 为底，接管管理的顶层键取快照值；auth 与其它
+/// 快照字段（如 modelCatalog）保持快照原样。
+fn merge_codex_live_edits(snapshot: &Value, live: &Value) -> Result<Value, String> {
+    let Some(snapshot_obj) = snapshot.as_object() else {
+        return Ok(snapshot.clone());
+    };
+    let Some(live_config) = live.get("config").and_then(Value::as_str) else {
+        return Ok(snapshot.clone());
+    };
+    let snapshot_config = snapshot_obj
+        .get("config")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+
+    let mut doc = live_config
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| format!("解析 Codex live config.toml 失败: {e}"))?;
+    let snapshot_doc = snapshot_config
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| format!("解析 Codex 备份 config.toml 失败: {e}"))?;
+
+    for key in CODEX_TAKEOVER_MANAGED_TOML_KEYS {
+        doc.as_table_mut().remove(key);
+        if let Some(item) = snapshot_doc.get(key) {
+            doc.as_table_mut().insert(key, item.clone());
+        }
+    }
+
+    let mut merged = snapshot_obj.clone();
+    merged.insert("config".to_string(), json!(doc.to_string()));
+    Ok(Value::Object(merged))
+}
+
 const CLAUDE_TAKEOVER_HAIKU_MODEL: &str = "claude-haiku-4-5";
 const CLAUDE_TAKEOVER_SONNET_MODEL: &str = "claude-sonnet-4-6";
 const CLAUDE_TAKEOVER_OPUS_MODEL: &str = "claude-opus-4-8";
@@ -1692,6 +1781,7 @@ impl ProxyService {
                 if let Ok(Some(backup)) = self.db.get_live_backup("claude").await {
                     let config: Value = serde_json::from_str(&backup.original_config)
                         .map_err(|e| format!("解析 Claude 备份失败: {e}"))?;
+                    let config = self.capture_live_edits(app_type, &config);
                     self.write_claude_live(&config)?;
                     log::info!("Claude Live 配置已恢复");
                 }
@@ -1700,6 +1790,7 @@ impl ProxyService {
                 if let Ok(Some(backup)) = self.db.get_live_backup("codex").await {
                     let config: Value = serde_json::from_str(&backup.original_config)
                         .map_err(|e| format!("解析 Codex 备份失败: {e}"))?;
+                    let config = self.capture_live_edits(app_type, &config);
                     self.write_codex_live(&config)?;
                     log::info!("Codex Live 配置已恢复");
                 }
@@ -1784,6 +1875,8 @@ impl ProxyService {
                     "{app_type_str} 备份本身已是代理占位符（异常历史状态），跳过备份，改走 SSOT 重建 Live"
                 );
             } else {
+                // 保留接管期间 CLI 写入 live 的改动（插件、hook、权限、项目信任等）。
+                let config = self.capture_live_edits(app_type, &config);
                 self.write_live_config_for_app(app_type, &config)?;
                 log::info!("{app_type_str} Live 配置已从备份恢复");
                 return Ok(());
@@ -1817,6 +1910,122 @@ impl ProxyService {
         self.cleanup_takeover_placeholders_in_live_for_app(app_type)?;
         log::info!("{app_type_str} Live 接管占位符已清理（无备份兜底）");
         Ok(())
+    }
+
+    /// 接管产物（占位符或指向本地代理的地址）是否出现在配置里。
+    fn has_takeover_artifacts(app_type: &AppType, config: &Value) -> bool {
+        if Self::live_has_proxy_placeholder_for_app(app_type, config) {
+            return true;
+        }
+        match app_type {
+            AppType::Claude => config
+                .get("env")
+                .and_then(|env| env.get("ANTHROPIC_BASE_URL"))
+                .and_then(Value::as_str)
+                .is_some_and(Self::is_local_proxy_url),
+            AppType::Codex => config
+                .get("config")
+                .and_then(Value::as_str)
+                .is_some_and(|text| {
+                    Self::codex_config_has_base_url_matching(text, Self::is_local_proxy_url)
+                }),
+            _ => false,
+        }
+    }
+
+    /// 把接管期间 CLI 自己写进 live 配置的改动合并进 `snapshot`（备份 / 恢复源）。
+    ///
+    /// 接管管理的键（端点、占位 token、模型覆盖等）取快照值，其余以 live 为准。
+    /// 仅对 Claude / Codex 生效，且只在 live 确实处于接管状态时合并；任何读取或
+    /// 解析失败、或合并结果会把接管产物带进快照时，原样返回 `snapshot`。
+    /// 调用方必须持有该 app 的切换锁。
+    fn capture_live_edits(&self, app_type: &AppType, snapshot: &Value) -> Value {
+        let live = match app_type {
+            AppType::Claude => self.read_claude_live(),
+            AppType::Codex => self.read_codex_live(),
+            _ => return snapshot.clone(),
+        };
+        let Ok(live) = live else {
+            return snapshot.clone();
+        };
+        if !Self::live_has_proxy_placeholder_for_app(app_type, &live) {
+            return snapshot.clone();
+        }
+
+        let merged = match app_type {
+            AppType::Claude => Ok(merge_claude_live_edits(snapshot, &live)),
+            AppType::Codex => merge_codex_live_edits(snapshot, &live),
+            _ => return snapshot.clone(),
+        };
+        match merged {
+            Ok(merged)
+                if !Self::has_takeover_artifacts(app_type, &merged)
+                    || Self::has_takeover_artifacts(app_type, snapshot) =>
+            {
+                merged
+            }
+            Ok(_) => {
+                log::warn!(
+                    "{} 合并 live 改动后仍含接管占位符，放弃合并，按备份恢复",
+                    app_type.as_str()
+                );
+                snapshot.clone()
+            }
+            Err(e) => {
+                log::warn!("{} 合并 live 改动失败，按备份恢复: {e}", app_type.as_str());
+                snapshot.clone()
+            }
+        }
+    }
+
+    /// 热切换前：把 live 里的应用内改动回填给切出的供应商（或通用配置片段），
+    /// 行为与非代理模式下的普通切换一致。返回是否发生了回填。
+    /// 热切换前：把 live 里的应用内改动构建为切出供应商的回填行（通用配置片段
+    /// 立即同步，与普通切换一致）。回填行不在这里落库：调用方在切换提交成功后
+    /// 保存（CCS-019 顺序），失败回滚前保存，使回滚重建的 live 仍保留这些改动。
+    fn capture_live_edits_into_outgoing_provider(
+        &self,
+        app_type: &AppType,
+        outgoing_provider_id: &str,
+        backup: &LiveBackup,
+    ) -> Option<Provider> {
+        if !matches!(app_type, AppType::Claude | AppType::Codex) {
+            return None;
+        }
+        let snapshot = serde_json::from_str::<Value>(&backup.original_config).ok()?;
+        if Self::live_has_proxy_placeholder_for_app(app_type, &snapshot) {
+            return None;
+        }
+        let restored = self.capture_live_edits(app_type, &snapshot);
+        if restored == snapshot {
+            return None;
+        }
+        let outgoing = self
+            .db
+            .get_provider_by_id(outgoing_provider_id, app_type.as_str())
+            .ok()
+            .flatten()?;
+
+        let mut result = crate::services::SwitchResult::default();
+        let backfill = crate::services::ProviderService::build_outgoing_backfill_from_live(
+            self.db.as_ref(),
+            app_type,
+            outgoing,
+            restored,
+            &mut result,
+        );
+        for warning in result.warnings {
+            log::warn!("{} 热切换回填 live 改动: {warning}", app_type.as_str());
+        }
+        Some(backfill)
+    }
+
+    fn save_hot_switch_backfill(&self, app_type: &AppType, backfill: Option<&Provider>) {
+        if let Some(provider) = backfill {
+            if let Err(e) = self.db.save_provider(app_type.as_str(), provider) {
+                log::warn!("{} 热切换回填 {} 失败: {e}", app_type.as_str(), provider.id);
+            }
+        }
     }
 
     fn write_live_config_for_app(&self, app_type: &AppType, config: &Value) -> Result<(), String> {
@@ -2440,6 +2649,23 @@ impl ProxyService {
                 None
             };
 
+        // 先把接管期间 CLI 写入 live 的改动回填给切出的供应商 / 通用配置片段，
+        // 否则下面按供应商重建备份与 live 时这些改动会被整体覆盖。
+        let backfill = match (
+            live_taken_over,
+            previous_provider_id.as_deref(),
+            previous_backup.as_ref(),
+        ) {
+            (true, Some(outgoing_id), Some(backup)) => {
+                self.capture_live_edits_into_outgoing_provider(&app_type_enum, outgoing_id, backup)
+            }
+            _ => None,
+        };
+        let provider = match backfill.as_ref() {
+            Some(backfilled) if backfilled.id == provider_id => backfilled.clone(),
+            _ => provider,
+        };
+
         let prepare_result: Result<(), String> = async {
             if should_sync_backup {
                 self.update_live_backup_from_provider_inner(app_type, &provider)
@@ -2486,6 +2712,7 @@ impl ProxyService {
         .await;
 
         if let Err(error) = prepare_result {
+            self.save_hot_switch_backfill(&app_type_enum, backfill.as_ref());
             self.rollback_hot_switch_preparation(
                 &app_type_enum,
                 previous_backup.as_ref(),
@@ -2500,6 +2727,7 @@ impl ProxyService {
 
         if let Err(error) = crate::settings::set_current_provider(&app_type_enum, Some(provider_id))
         {
+            self.save_hot_switch_backfill(&app_type_enum, backfill.as_ref());
             self.rollback_hot_switch_preparation(
                 &app_type_enum,
                 previous_backup.as_ref(),
@@ -2521,6 +2749,7 @@ impl ProxyService {
             ) {
                 log::error!("数据库切换失败后恢复本地当前供应商失败: {rollback_error}");
             }
+            self.save_hot_switch_backfill(&app_type_enum, backfill.as_ref());
             self.rollback_hot_switch_preparation(
                 &app_type_enum,
                 previous_backup.as_ref(),
@@ -2532,6 +2761,8 @@ impl ProxyService {
             .await;
             return Err(format!("更新当前供应商失败: {error}"));
         }
+
+        self.save_hot_switch_backfill(&app_type_enum, backfill.as_ref());
 
         if let Some(server) = self.server.read().await.as_ref() {
             server
@@ -7231,5 +7462,349 @@ experimental_bearer_token = "PROXY_MANAGED"
             .expect("read backup")
             .expect("backup exists");
         assert_eq!(backup.original_config, original_backup);
+    }
+
+    // ==================== CCS-021: in-app edits survive restore / hot switch ====================
+
+    fn assert_no_takeover_artifacts(label: &str, text: &str) {
+        assert!(
+            !text.contains(PROXY_TOKEN_PLACEHOLDER),
+            "{label} must not contain the proxy placeholder: {text}"
+        );
+        assert!(
+            !text.contains("127.0.0.1"),
+            "{label} must not contain the local proxy address: {text}"
+        );
+    }
+
+    fn claude_provider(id: &str, key: &str, base_url: &str, common_config: bool) -> Provider {
+        let mut provider = Provider::with_id(
+            id.to_string(),
+            id.to_uppercase(),
+            json!({
+                "env": {
+                    "ANTHROPIC_API_KEY": key,
+                    "ANTHROPIC_BASE_URL": base_url
+                }
+            }),
+            None,
+        );
+        if common_config {
+            provider.meta = Some(ProviderMeta {
+                common_config_enabled: Some(true),
+                ..Default::default()
+            });
+        }
+        provider
+    }
+
+    /// Simulate Claude Code writing plugin / hook state into its own settings.json.
+    fn add_claude_in_app_edits(service: &ProxyService) {
+        let mut live = service.read_claude_live().expect("read live");
+        live["enabledPlugins"] = json!({ "formatter@market": true });
+        live["hooks"] = json!({
+            "PreToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "echo hi" }] }]
+        });
+        service
+            .write_claude_live(&live)
+            .expect("write in-app edits");
+    }
+
+    fn assert_claude_in_app_edits(label: &str, value: &Value) {
+        assert_eq!(
+            value.get("enabledPlugins"),
+            Some(&json!({ "formatter@market": true })),
+            "{label} should keep enabledPlugins"
+        );
+        assert!(
+            value.pointer("/hooks/PreToolUse/0/matcher").is_some(),
+            "{label} should keep hooks: {value}"
+        );
+    }
+
+    async fn seed_claude_takeover(
+        db: &Arc<Database>,
+        service: &ProxyService,
+        providers: &[&Provider],
+    ) {
+        for provider in providers {
+            db.save_provider("claude", provider).expect("save provider");
+        }
+        let current = providers[0];
+        db.set_current_provider("claude", &current.id)
+            .expect("set current provider");
+        crate::settings::set_current_provider(&AppType::Claude, Some(&current.id))
+            .expect("set local current provider");
+        write_live_with_common_config(db.as_ref(), &AppType::Claude, current)
+            .expect("seed live config");
+        service
+            .set_takeover_for_app("claude", true)
+            .await
+            .expect("enable claude takeover");
+        assert!(service.detect_takeover_in_live_config_for_app(&AppType::Claude));
+    }
+
+    #[test]
+    fn merge_claude_live_edits_keeps_user_keys_and_snapshot_managed_env() {
+        let snapshot = json!({
+            "env": { "ANTHROPIC_API_KEY": "real", "ANTHROPIC_BASE_URL": "https://up", "ANTHROPIC_MODEL": "m", "FOO": "old" },
+            "permissions": { "allow": ["Bash"] },
+            "theme": "dark"
+        });
+        let live = json!({
+            "env": {
+                "ANTHROPIC_API_KEY": PROXY_TOKEN_PLACEHOLDER,
+                "ANTHROPIC_BASE_URL": "http://127.0.0.1:15721",
+                "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-4-6",
+                "FOO": "new"
+            },
+            "permissions": { "allow": ["Bash", "Read"] },
+            "enabledPlugins": { "x@y": true }
+        });
+        let merged = merge_claude_live_edits(&snapshot, &live);
+        assert_eq!(
+            merged,
+            json!({
+                "env": { "FOO": "new", "ANTHROPIC_API_KEY": "real", "ANTHROPIC_BASE_URL": "https://up", "ANTHROPIC_MODEL": "m" },
+                "permissions": { "allow": ["Bash", "Read"] },
+                "enabledPlugins": { "x@y": true }
+            }),
+            "user-deleted keys (theme) stay deleted, managed env comes from the snapshot"
+        );
+    }
+
+    #[test]
+    fn merge_codex_live_edits_keeps_projects_and_snapshot_routing() {
+        let snapshot = json!({
+            "auth": { "OPENAI_API_KEY": "sk-real" },
+            "config": "model_provider = \"rc\"\nmodel = \"gpt-5\"\n\n[model_providers.rc]\nname = \"rc\"\nbase_url = \"https://rc.example/v1\"\nwire_api = \"responses\"\n"
+        });
+        let live = json!({
+            "auth": { "OPENAI_API_KEY": PROXY_TOKEN_PLACEHOLDER },
+            "config": "model_provider = \"rc\"\nmodel = \"gpt-5\"\nmodel_reasoning_effort = \"high\"\n\n[model_providers.rc]\nname = \"rc\"\nbase_url = \"http://127.0.0.1:15721/v1\"\nwire_api = \"responses\"\n\n[projects.\"/tmp/x\"]\ntrust_level = \"trusted\"\n"
+        });
+        let merged = merge_codex_live_edits(&snapshot, &live).expect("merge");
+        assert_eq!(merged["auth"], snapshot["auth"]);
+        let config = merged["config"].as_str().unwrap();
+        let doc: toml::Value = toml::from_str(config).expect("valid toml");
+        assert_eq!(
+            doc["projects"]["/tmp/x"]["trust_level"].as_str(),
+            Some("trusted")
+        );
+        assert_eq!(doc["model_reasoning_effort"].as_str(), Some("high"));
+        assert_eq!(
+            doc["model_providers"]["rc"]["base_url"].as_str(),
+            Some("https://rc.example/v1")
+        );
+        assert_no_takeover_artifacts("merged codex snapshot", &merged.to_string());
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn claude_restore_keeps_in_app_edits_made_during_takeover() {
+        let _home = TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        let service = ProxyService::new(db.clone());
+        let provider_a = claude_provider("a", "a-key", "https://api.a.example", false);
+        seed_claude_takeover(&db, &service, &[&provider_a]).await;
+
+        add_claude_in_app_edits(&service);
+        service
+            .stop_with_restore_keep_state()
+            .await
+            .expect("stop with restore");
+
+        let live = service.read_claude_live().expect("read restored live");
+        assert_claude_in_app_edits("restored settings.json", &live);
+        assert_eq!(
+            live.pointer("/env/ANTHROPIC_API_KEY")
+                .and_then(Value::as_str),
+            Some("a-key")
+        );
+        assert_eq!(
+            live.pointer("/env/ANTHROPIC_BASE_URL")
+                .and_then(Value::as_str),
+            Some("https://api.a.example")
+        );
+        assert_no_takeover_artifacts("restored settings.json", &live.to_string());
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn claude_hot_switch_backfills_in_app_edits_into_outgoing_provider() {
+        let _home = TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        let service = ProxyService::new(db.clone());
+        let provider_a = claude_provider("a", "a-key", "https://api.a.example", false);
+        let provider_b = claude_provider("b", "b-key", "https://api.b.example", false);
+        seed_claude_takeover(&db, &service, &[&provider_a, &provider_b]).await;
+
+        add_claude_in_app_edits(&service);
+        service
+            .hot_switch_provider("claude", "b")
+            .await
+            .expect("hot switch to b");
+
+        let stored_a = db
+            .get_provider_by_id("a", "claude")
+            .expect("read a")
+            .expect("a exists");
+        assert_claude_in_app_edits("provider A", &stored_a.settings_config);
+        assert_eq!(
+            stored_a
+                .settings_config
+                .pointer("/env/ANTHROPIC_API_KEY")
+                .and_then(Value::as_str),
+            Some("a-key")
+        );
+        assert_no_takeover_artifacts("provider A", &stored_a.settings_config.to_string());
+        let backup = db
+            .get_live_backup("claude")
+            .await
+            .expect("read backup")
+            .expect("backup exists");
+        assert_no_takeover_artifacts("backup", &backup.original_config);
+
+        // Switching back brings A's captured edits back into the live config.
+        service
+            .hot_switch_provider("claude", "a")
+            .await
+            .expect("hot switch back to a");
+        let live = service.read_claude_live().expect("read live");
+        assert_claude_in_app_edits("live after switching back", &live);
+        assert!(service.detect_takeover_in_live_config_for_app(&AppType::Claude));
+
+        service
+            .stop_with_restore_keep_state()
+            .await
+            .expect("stop with restore");
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn claude_hot_switch_with_common_config_keeps_in_app_edits_live() {
+        let _home = TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        db.set_config_snippet(
+            "claude",
+            Some(json!({ "includeCoAuthoredBy": false }).to_string()),
+        )
+        .expect("set snippet");
+        let service = ProxyService::new(db.clone());
+        let provider_a = claude_provider("a", "a-key", "https://api.a.example", true);
+        let provider_b = claude_provider("b", "b-key", "https://api.b.example", true);
+        seed_claude_takeover(&db, &service, &[&provider_a, &provider_b]).await;
+
+        add_claude_in_app_edits(&service);
+        service
+            .hot_switch_provider("claude", "b")
+            .await
+            .expect("hot switch to b");
+
+        let live = service.read_claude_live().expect("read live");
+        assert_claude_in_app_edits("live after hot switch", &live);
+        assert_eq!(
+            live.pointer("/env/ANTHROPIC_BASE_URL")
+                .and_then(Value::as_str)
+                .map(ProxyService::is_local_proxy_url),
+            Some(true),
+            "live must stay taken over"
+        );
+
+        let snippet: Value = serde_json::from_str(
+            &db.get_config_snippet("claude")
+                .expect("read snippet")
+                .expect("snippet exists"),
+        )
+        .expect("snippet json");
+        assert_claude_in_app_edits("common config snippet", &snippet);
+        assert_no_takeover_artifacts("common config snippet", &snippet.to_string());
+
+        service
+            .stop_with_restore_keep_state()
+            .await
+            .expect("stop with restore");
+        let restored = service.read_claude_live().expect("read restored");
+        assert_claude_in_app_edits("restored live", &restored);
+        assert_eq!(
+            restored
+                .pointer("/env/ANTHROPIC_API_KEY")
+                .and_then(Value::as_str),
+            Some("b-key")
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn codex_project_trust_added_during_takeover_survives_disable() {
+        let _home = TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        let service = ProxyService::new(db.clone());
+
+        let config = r#"model_provider = "rightcode"
+model = "gpt-5.4"
+
+[model_providers.rightcode]
+name = "RightCode"
+base_url = "https://rightcode.example/v1"
+wire_api = "responses"
+"#;
+        let provider = Provider::with_id(
+            "rightcode".to_string(),
+            "RightCode".to_string(),
+            json!({ "auth": { "OPENAI_API_KEY": "sk-rightcode" }, "config": config }),
+            None,
+        );
+        db.save_provider("codex", &provider).expect("save provider");
+        db.set_current_provider("codex", "rightcode")
+            .expect("set current");
+        crate::settings::set_current_provider(&AppType::Codex, Some("rightcode"))
+            .expect("set local current");
+        crate::codex_config::write_codex_live_atomic(
+            &json!({ "OPENAI_API_KEY": "sk-rightcode" }),
+            Some(config),
+        )
+        .expect("seed codex live");
+
+        service
+            .set_takeover_for_app("codex", true)
+            .await
+            .expect("enable codex takeover");
+        assert!(service.detect_takeover_in_live_config_for_app(&AppType::Codex));
+
+        // Codex records a trusted project while the proxy owns the live config.
+        let config_path = crate::codex_config::get_codex_config_path();
+        let mut live_toml = std::fs::read_to_string(&config_path).expect("read live toml");
+        live_toml.push_str("\n[projects.\"/tmp/x\"]\ntrust_level = \"trusted\"\n");
+        std::fs::write(&config_path, live_toml).expect("write trust entry");
+
+        service
+            .set_takeover_for_app("codex", false)
+            .await
+            .expect("disable codex takeover");
+
+        let restored = std::fs::read_to_string(&config_path).expect("read restored toml");
+        let doc: toml::Value = toml::from_str(&restored).expect("valid toml");
+        assert_eq!(
+            doc["projects"]["/tmp/x"]["trust_level"].as_str(),
+            Some("trusted"),
+            "trust entry must survive restore: {restored}"
+        );
+        assert_eq!(
+            doc["model_providers"]["rightcode"]["base_url"].as_str(),
+            Some("https://rightcode.example/v1")
+        );
+        assert_no_takeover_artifacts("restored config.toml", &restored);
+        let auth = std::fs::read_to_string(crate::codex_config::get_codex_auth_path())
+            .expect("read restored auth");
+        assert_no_takeover_artifacts("restored auth.json", &auth);
     }
 }

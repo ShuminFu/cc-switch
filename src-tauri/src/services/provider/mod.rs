@@ -2898,28 +2898,16 @@ impl ProviderService {
                         }
                     };
                     if let Some(live_config) = live_config {
-                        if let Some(mut current_provider) = providers.get(&current_id).cloned() {
-                            // 切走前先把 live 里的可共享改动（含用户直接在应用内
-                            // 装插件/加 hook/改偏好）同步进通用配置片段，再做剥离回填。
-                            // 详见 sync_common_config_snippet_from_live 的文档。
-                            Self::sync_common_config_snippet_from_live(
-                                state,
-                                &app_type,
-                                &current_provider,
-                                &live_config,
-                                &mut result,
-                            );
-
-                            current_provider.settings_config =
-                                strip_common_config_from_live_settings(
-                                    state.db.as_ref(),
-                                    &app_type,
-                                    &current_provider,
-                                    live_config,
-                                );
+                        if let Some(current_provider) = providers.get(&current_id).cloned() {
                             // 回填行延后到切换提交成功后再保存：切换失败时 live 仍是
                             // 当前供应商的配置，下次切走会重新回填。
-                            backfill = Some(current_provider);
+                            backfill = Some(Self::build_outgoing_backfill_from_live(
+                                state.db.as_ref(),
+                                &app_type,
+                                current_provider,
+                                live_config,
+                                &mut result,
+                            ));
                         }
                     }
                 }
@@ -3190,8 +3178,31 @@ impl ProviderService {
     /// 仅对**显式勾选"写入通用配置"**（`meta.common_config_enabled == Some(true)`）的
     /// 供应商生效；用户**显式清空**过片段（`_cleared`）时跳过，避免把用户主动清掉的
     /// 配置又塞回来。所有失败均为非致命，只记 warning，绝不阻断切换。
+    /// 构建切出供应商的回填行（不落库），并把 live 中可共享的改动同步进通用配置片段。
+    ///
+    /// 普通切换路径与代理接管下的热切换（`ProxyService::hot_switch_provider`，
+    /// 先把接管字段还原成备份值）共用这一逻辑，保证应用内改动（插件、hook、
+    /// 权限、Codex 项目信任等）在两种模式下行为一致。调用方在切换提交成功后
+    /// 才保存返回值（CCS-019）。失败均为非致命，只记 warning。
+    pub(crate) fn build_outgoing_backfill_from_live(
+        db: &crate::database::Database,
+        app_type: &AppType,
+        mut provider: Provider,
+        live_config: Value,
+        result: &mut SwitchResult,
+    ) -> Provider {
+        // 切走前先把 live 里的可共享改动（含用户直接在应用内
+        // 装插件/加 hook/改偏好）同步进通用配置片段，再做剥离回填。
+        // 详见 sync_common_config_snippet_from_live 的文档。
+        Self::sync_common_config_snippet_from_live(db, app_type, &provider, &live_config, result);
+
+        provider.settings_config =
+            strip_common_config_from_live_settings(db, app_type, &provider, live_config);
+        provider
+    }
+
     fn sync_common_config_snippet_from_live(
-        state: &AppState,
+        db: &crate::database::Database,
         app_type: &AppType,
         provider: &Provider,
         live_config: &Value,
@@ -3211,7 +3222,7 @@ impl ProviderService {
             return;
         }
 
-        match state.db.is_config_snippet_cleared(app_type.as_str()) {
+        match db.is_config_snippet_cleared(app_type.as_str()) {
             Ok(true) => return, // 用户显式清空过通用配置，尊重其选择，不再自动塞回
             Ok(false) => {}
             Err(err) => {
@@ -3239,19 +3250,12 @@ impl ProviderService {
         };
 
         // 未变化则跳过，避免无谓写库（不切 live 配置时这是常态路径）。
-        let current = state
-            .db
-            .get_config_snippet(app_type.as_str())
-            .ok()
-            .flatten();
+        let current = db.get_config_snippet(app_type.as_str()).ok().flatten();
         if current.as_deref() == Some(new_snippet.as_str()) {
             return;
         }
 
-        if let Err(err) = state
-            .db
-            .set_config_snippet(app_type.as_str(), Some(new_snippet))
-        {
+        if let Err(err) = db.set_config_snippet(app_type.as_str(), Some(new_snippet)) {
             log::warn!(
                 "Failed to persist synced common config for {} provider '{}': {err}",
                 app_type.as_str(),
