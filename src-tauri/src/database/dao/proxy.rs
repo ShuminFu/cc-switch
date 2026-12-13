@@ -455,33 +455,40 @@ impl Database {
         }
     }
 
-    /// 更新代理配置（兼容旧接口，更新所有三行的公共字段）
+    /// 更新代理配置（兼容旧接口）
+    ///
+    /// 只写入真正全局的列（监听地址/端口、日志开关），对所有行生效。
+    /// `max_retries` 与各超时是按应用区分的调优项，必须通过
+    /// `update_proxy_config_for_app` 按 app_type 修改；这里忽略它们，
+    /// 避免把 Claude 行的值复制到 Codex/Gemini/Grok Build 行。
     pub async fn update_proxy_config(&self, config: ProxyConfig) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
 
-        // 更新所有三行的公共字段
         conn.execute(
             "UPDATE proxy_config SET
                 listen_address = ?1,
                 listen_port = ?2,
-                max_retries = ?3,
-                enable_logging = ?4,
-                streaming_first_byte_timeout = ?5,
-                streaming_idle_timeout = ?6,
-                non_streaming_timeout = ?7,
+                enable_logging = ?3,
                 updated_at = datetime('now')",
             rusqlite::params![
                 config.listen_address,
                 config.listen_port as i32,
-                config.max_retries as i32,
                 if config.enable_logging { 1 } else { 0 },
-                config.streaming_first_byte_timeout as i32,
-                config.streaming_idle_timeout as i32,
-                config.non_streaming_timeout as i32,
             ],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
 
+        Ok(())
+    }
+
+    /// 只更新监听端口（所有行共享同一个监听端口）
+    pub async fn set_listen_port(&self, port: u16) -> Result<(), AppError> {
+        let conn = lock_conn!(self.conn);
+        conn.execute(
+            "UPDATE proxy_config SET listen_port = ?1, updated_at = datetime('now')",
+            rusqlite::params![port as i32],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
         Ok(())
     }
 

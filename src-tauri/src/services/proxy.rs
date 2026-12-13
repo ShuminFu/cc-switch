@@ -580,10 +580,8 @@ impl ProxyService {
             return Ok(());
         }
 
-        let mut resolved_config = config.clone();
-        resolved_config.listen_port = actual_port;
         self.db
-            .update_proxy_config(resolved_config)
+            .set_listen_port(actual_port)
             .await
             .map_err(|e| format!("保存动态代理端口失败: {e}"))
     }
@@ -1345,12 +1343,9 @@ impl ProxyService {
         // 2. 恢复原始 Live 配置
         self.restore_live_configs().await?;
 
-        // 3. 更新 proxy_config 表中的 live_takeover_active 标志（兼容旧版）
-        //    注意：保留 proxy_config.enabled 状态，下次启动时自动恢复
-        if let Ok(mut config) = self.db.get_proxy_config().await {
-            config.live_takeover_active = false;
-            let _ = self.db.update_proxy_config(config).await;
-        }
+        // 3. 保留 proxy_config.enabled 状态，下次启动时自动恢复。
+        //    （不再回写旧版 ProxyConfig：它只读 claude 行，回写会把 Claude 的
+        //    重试/超时复制到所有应用行。）
 
         // 4. 删除备份（Live 配置已恢复，备份不再需要）
         self.db
@@ -4163,6 +4158,105 @@ wire_api = "responses"
             .expect("read official")
             .expect("official exists");
         assert_eq!(stored.settings_config["auth"], json!({}));
+    }
+
+    /// Per-app tuning plus the shared listen port, read straight from proxy_config.
+    fn proxy_rows(db: &Database) -> Vec<(String, i64, i64, i64, i64, i64)> {
+        let conn = db.conn.lock().expect("lock conn");
+        let mut stmt = conn
+            .prepare(
+                "SELECT app_type, listen_port, max_retries, streaming_first_byte_timeout,
+                        streaming_idle_timeout, non_streaming_timeout
+                 FROM proxy_config ORDER BY app_type",
+            )
+            .expect("prepare");
+        stmt.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+            ))
+        })
+        .expect("query")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("rows")
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn quit_cleanup_and_ephemeral_port_keep_per_app_tuning() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        for (app, retries, first_byte, idle, non_streaming) in
+            [("claude", 6, 90, 180, 600), ("codex", 2, 45, 100, 300)]
+        {
+            let mut config = db.get_proxy_config_for_app(app).await.expect("get config");
+            config.max_retries = retries;
+            config.streaming_first_byte_timeout = first_byte;
+            config.streaming_idle_timeout = idle;
+            config.non_streaming_timeout = non_streaming;
+            db.update_proxy_config_for_app(config)
+                .await
+                .expect("save per-app tuning");
+        }
+        let tuning = |rows: &[(String, i64, i64, i64, i64, i64)]| {
+            rows.iter()
+                .map(|(app, _, a, b, c, d)| (app.clone(), *a, *b, *c, *d))
+                .collect::<Vec<_>>()
+        };
+        let before = proxy_rows(&db);
+        assert!(before.iter().all(|row| row.1 == 0));
+
+        let provider = Provider::with_id(
+            "relay".to_string(),
+            "Relay".to_string(),
+            json!({
+                "auth": { "OPENAI_API_KEY": "sk-relay" },
+                "config": "model_provider = \"relay\"\nmodel = \"gpt-5\"\n\n[model_providers.relay]\nname = \"relay\"\nbase_url = \"https://relay.example/v1\"\nwire_api = \"responses\"\n"
+            }),
+            None,
+        );
+        db.save_provider("codex", &provider).expect("save provider");
+        db.set_current_provider("codex", "relay")
+            .expect("set current provider");
+        crate::settings::set_current_provider(&AppType::Codex, Some("relay"))
+            .expect("set local current provider");
+        crate::codex_config::write_codex_live_atomic(
+            &provider.settings_config["auth"],
+            provider.settings_config["config"].as_str(),
+        )
+        .expect("seed live Codex config");
+
+        let service = ProxyService::new(db.clone());
+        service
+            .set_takeover_for_app("codex", true)
+            .await
+            .expect("enable Codex takeover");
+
+        // Starting with listen_port=0 only resolves the port, in every row.
+        let started = proxy_rows(&db);
+        let port = started[0].1;
+        assert_ne!(port, 0, "ephemeral port must be persisted");
+        assert!(started.iter().all(|row| row.1 == port));
+        assert_eq!(tuning(&started), tuning(&before));
+
+        service
+            .stop_with_restore_keep_state()
+            .await
+            .expect("quit cleanup");
+
+        let after = proxy_rows(&db);
+        assert_eq!(
+            tuning(&after),
+            tuning(&before),
+            "quit cleanup must not copy Claude's retries/timeouts onto other apps"
+        );
     }
 
     #[tokio::test]
