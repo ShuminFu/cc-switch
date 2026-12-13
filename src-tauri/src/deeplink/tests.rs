@@ -6,6 +6,7 @@ use super::prompt::import_prompt_from_deeplink;
 use super::provider::parse_and_merge_config;
 use super::utils::{infer_homepage_from_endpoint, validate_url};
 use super::DeepLinkImportRequest;
+use crate::error::AppError;
 use crate::AppType;
 use crate::{store::AppState, Database};
 use base64::prelude::*;
@@ -904,4 +905,65 @@ fn test_infer_homepage_from_endpoint_without_homepage() {
         infer_homepage_from_endpoint("https://cubence.com"),
         Some("https://cubence.com".to_string())
     );
+}
+
+#[test]
+fn test_parse_rejects_control_characters_in_plain_params() {
+    let base = "ccswitch://v1/import?resource=provider&app=gemini&name=Test&endpoint=https%3A%2F%2Fapi.example.com&apiKey=sk-test&model=gemini-2.5-pro";
+    assert!(parse_deeplink_url(base).is_ok());
+
+    let injections = [
+        (
+            "model",
+            "gemini-2.5-pro%0ANODE_OPTIONS%3D--import%3Ddata:text/javascript,x",
+        ),
+        ("model", "m%0Dx"),
+        ("model", "m%00x"),
+        ("apiKey", "sk%0AGEMINI_MODEL%3Dx"),
+        ("name", "Te%0Ast"),
+        ("endpoint", "https%3A%2F%2Fapi.example.com%0AX%3D1"),
+        ("homepage", "https%3A%2F%2Fexample.com%7F"),
+    ];
+    for (param, value) in injections {
+        let mut pairs = vec![
+            ("resource", "provider"),
+            ("app", "gemini"),
+            ("name", "Test"),
+            ("apiKey", "sk-test"),
+        ];
+        pairs.retain(|(k, _)| *k != param);
+        pairs.push((param, value));
+        let query = pairs
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join("&");
+        let url = format!("ccswitch://v1/import?{query}");
+        let err = parse_deeplink_url(&url).expect_err(&url);
+        assert!(matches!(err, AppError::InvalidInput(_)), "{url}: {err:?}");
+    }
+
+    let skill = "ccswitch://v1/import?resource=skill&repo=owner%2Frepo&branch=main%0Aevil";
+    assert!(matches!(
+        parse_deeplink_url(skill),
+        Err(AppError::InvalidInput(_))
+    ));
+}
+
+#[test]
+fn test_parse_allows_multiline_notes_and_base64_params() {
+    let url = "ccswitch://v1/import?resource=provider&app=claude&name=Test&endpoint=https%3A%2F%2Fapi.example.com&apiKey=sk&notes=line1%0Aline2";
+    let request = parse_deeplink_url(url).unwrap();
+    assert_eq!(request.notes.as_deref(), Some("line1\nline2"));
+
+    let url = "ccswitch://v1/import?resource=provider&app=claude&name=Test&notes=a%00b";
+    assert!(parse_deeplink_url(url).is_err());
+
+    // Line-wrapped Base64 remains accepted for config payloads.
+    let config_b64 = BASE64_STANDARD.encode(r#"{"env":{"ANTHROPIC_AUTH_TOKEN":"sk"}}"#);
+    let (head, tail) = config_b64.split_at(8);
+    let url = format!(
+        "ccswitch://v1/import?resource=provider&app=claude&name=Test&config={head}%0A{tail}"
+    );
+    assert!(parse_deeplink_url(&url).is_ok());
 }

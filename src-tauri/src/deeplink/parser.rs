@@ -48,6 +48,7 @@ pub fn parse_deeplink_url(url_str: &str) -> Result<DeepLinkImportRequest, AppErr
 
     // Parse query parameters
     let params: HashMap<String, String> = url.query_pairs().into_owned().collect();
+    reject_control_characters(&params)?;
 
     // Extract and validate resource type
     let resource = params
@@ -65,6 +66,46 @@ pub fn parse_deeplink_url(url_str: &str) -> Result<DeepLinkImportRequest, AppErr
             "Unsupported resource type: {resource}"
         ))),
     }
+}
+
+/// Parameters carrying Base64 payloads; decoding tolerates line-wrapped input.
+const BASE64_PARAMS: &[&str] = &["config", "usageScript", "content"];
+/// Free-text parameters that may legitimately span several lines.
+const MULTILINE_TEXT_PARAMS: &[&str] = &["notes", "description"];
+
+/// Reject C0 control characters and DEL in every non-Base64 parameter.
+///
+/// Values such as `model` or `apiKey` end up in line-based config files
+/// (e.g. `~/.gemini/.env`), where an embedded newline would inject extra
+/// entries. Multi-line free text (`notes`, `description`) may still contain
+/// tab, CR and LF, but no other control characters.
+fn reject_control_characters(params: &HashMap<String, String>) -> Result<(), AppError> {
+    // Keys are interpolated into error messages ; reject control characters there first.
+    if let Some(key) = params
+        .keys()
+        .find(|k| k.chars().any(|c| c.is_ascii_control()))
+    {
+        return Err(AppError::InvalidInput(format!(
+            "Invalid control character in parameter name '{}'",
+            key.escape_debug()
+        )));
+    }
+    for (key, value) in params {
+        if BASE64_PARAMS.contains(&key.as_str()) {
+            continue;
+        }
+        let multiline = MULTILINE_TEXT_PARAMS.contains(&key.as_str());
+        let bad = value
+            .chars()
+            .find(|&c| c.is_ascii_control() && !(multiline && matches!(c, '\t' | '\n' | '\r')));
+        if let Some(c) = bad {
+            return Err(AppError::InvalidInput(format!(
+                "Invalid control character U+{:04X} in parameter '{key}'",
+                c as u32
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Parse provider deep link parameters

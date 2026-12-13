@@ -22,32 +22,153 @@ pub fn get_gemini_env_path() -> PathBuf {
 
 /// 解析 .env 文件内容为键值对
 ///
-/// 此函数宽松地解析 .env 文件，跳过无效行。
+/// 与 Gemini CLI 使用的 `dotenv` 解析规则保持一致：
+/// - 支持 `export KEY=value` 前缀；
+/// - `'...'`、`"..."`、`` `...` `` 引号值原样保留内部内容（包括 `#` 与空格），
+///   双引号内的 `\n` / `\r` 会被展开；
+/// - 未加引号的值在第一个 `#` 处截断（行内注释），并去除首尾空白。
+///
+/// 此函数宽松地解析 .env 文件，跳过无效行与不合法的变量名。
 /// 对于需要严格验证的场景，请使用 `parse_env_file_strict`。
 pub fn parse_env_file(content: &str) -> HashMap<String, String> {
     let mut map = HashMap::new();
 
     for line in content.lines() {
-        let line = line.trim();
-
-        // 跳过空行和注释
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-
-        // 解析 KEY=VALUE
-        if let Some((key, value)) = line.split_once('=') {
-            let key = key.trim().to_string();
-            let value = value.trim().to_string();
-
-            // 验证 key 是否有效（不为空，只包含字母、数字和下划线）
-            if !key.is_empty() && key.chars().all(|c| c.is_alphanumeric() || c == '_') {
-                map.insert(key, value);
+        if let Some((key, value)) = parse_env_line(line) {
+            if is_valid_env_key(key) {
+                map.insert(key.to_string(), value);
             }
         }
     }
 
     map
+}
+
+/// 环境变量名是否合法：`^[A-Za-z_][A-Za-z0-9_]*$`
+pub fn is_valid_env_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// 按 dotenv 规则解析单行，返回 (key, value)；空行、注释与无法识别的行返回 None。
+fn parse_env_line(line: &str) -> Option<(&str, String)> {
+    let mut rest = line.trim_start();
+    if rest.is_empty() || rest.starts_with('#') {
+        return None;
+    }
+    if let Some(after) = rest.strip_prefix("export") {
+        if after.starts_with(|c: char| c.is_whitespace()) {
+            rest = after.trim_start();
+        }
+    }
+
+    let key_len = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-'))
+        .unwrap_or(rest.len());
+    if key_len == 0 {
+        return None;
+    }
+    let key = &rest[..key_len];
+    let after_key = rest[key_len..].trim_start();
+    let raw = after_key.strip_prefix('=')?.trim_start();
+
+    Some((key, parse_env_value(raw)))
+}
+
+/// 解析 `=` 之后的值部分（已去除前导空白），语义对齐 dotenv：
+/// 引号值的正文可以包含 `\<quote>`，结束引号取「之后只剩空白或注释」的最靠后位置；
+/// 否则按未加引号处理：在第一个 `#` 处截断、去除首尾空白，再剥离成对的外层引号。
+/// 以双引号开头的值会展开 `\n` / `\r`。
+fn parse_env_value(raw: &str) -> String {
+    let expand = |v: &str| v.replace("\\n", "\n").replace("\\r", "\r");
+
+    if let Some(quote) = raw.chars().next().filter(|c| matches!(c, '\'' | '"' | '`')) {
+        let body = &raw[quote.len_utf8()..];
+        // 候选结束引号：被反斜杠转义的引号可能是正文也可能是结束；第一个未转义的引号必定结束
+        let mut candidates = Vec::new();
+        let mut prev = None;
+        for (idx, c) in body.char_indices() {
+            if c == quote {
+                candidates.push(idx);
+                if prev != Some('\\') {
+                    break;
+                }
+            }
+            prev = Some(c);
+        }
+        for &idx in candidates.iter().rev() {
+            let trailing = body[idx + quote.len_utf8()..].trim_start();
+            if trailing.is_empty() || trailing.starts_with('#') {
+                let inner = &body[..idx];
+                return if quote == '"' {
+                    expand(inner)
+                } else {
+                    inner.to_string()
+                };
+            }
+        }
+    }
+
+    let value = raw.split('#').next().unwrap_or("").trim();
+    let first = value.chars().next();
+    let stripped = match first {
+        Some(q @ ('\'' | '"' | '`')) if value.len() >= 2 && value.ends_with(q) => {
+            &value[1..value.len() - 1]
+        }
+        _ => value,
+    };
+    if first == Some('"') {
+        expand(stripped)
+    } else {
+        stripped.to_string()
+    }
+}
+
+/// 序列化单个值，保证 dotenv 与 [`parse_env_file`] 都能还原出完全相同的字符串。
+///
+/// 含 CR / LF / NUL 的值会被拒绝（否则可以注入额外的环境变量行）。
+fn serialize_env_value(key: &str, value: &str) -> Result<String, AppError> {
+    if value.contains(['\r', '\n', '\0']) {
+        return Err(AppError::localized(
+            "gemini.env.invalid_value",
+            format!("Gemini 环境变量 {key} 的值不能包含换行符或空字符"),
+            format!(
+                "Gemini environment variable {key} must not contain line breaks or NUL characters"
+            ),
+        ));
+    }
+
+    let is_plain = !value.is_empty()
+        && !value
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '#' | '\'' | '"' | '`'));
+    if value.is_empty() || is_plain {
+        return Ok(value.to_string());
+    }
+    if !value.contains('\'') {
+        return Ok(format!("'{value}'"));
+    }
+    // 双引号内 dotenv 会展开 \n / \r，因此只在不含这两种序列时使用
+    if !value.contains('"') && !value.contains("\\n") && !value.contains("\\r") {
+        return Ok(format!("\"{value}\""));
+    }
+    if !value.contains('`') {
+        return Ok(format!("`{value}`"));
+    }
+    Err(AppError::localized(
+        "gemini.env.unquotable_value",
+        format!("Gemini 环境变量 {key} 的值同时包含单引号、双引号和反引号，无法安全写入 .env"),
+        format!("Gemini environment variable {key} contains single quotes, double quotes and backticks and cannot be written to .env safely"),
+    ))
+}
+
+fn invalid_env_key_error(key: &str) -> AppError {
+    AppError::localized(
+        "gemini.env.invalid_key",
+        format!("Gemini 环境变量名无效: {key}（只能包含字母、数字和下划线，且不能以数字开头）"),
+        format!("Invalid Gemini environment variable name: {key} (letters, digits and underscores only, not starting with a digit)"),
+    )
 }
 
 /// 严格解析 .env 文件内容，返回详细的错误信息
@@ -124,7 +245,10 @@ pub fn parse_env_file_strict(content: &str) -> Result<HashMap<String, String>, A
 }
 
 /// 将键值对序列化为 .env 格式
-pub fn serialize_env_file(map: &HashMap<String, String>) -> String {
+///
+/// 变量名必须匹配 `^[A-Za-z_][A-Za-z0-9_]*$`，值不得包含 CR / LF / NUL；
+/// 需要时为值加引号，使 dotenv 解析结果与原值完全一致。
+pub fn serialize_env_file(map: &HashMap<String, String>) -> Result<String, AppError> {
     let mut lines = Vec::new();
 
     // 按键排序以保证输出稳定
@@ -132,12 +256,20 @@ pub fn serialize_env_file(map: &HashMap<String, String>) -> String {
     keys.sort();
 
     for key in keys {
+        if !is_valid_env_key(key) {
+            return Err(invalid_env_key_error(key));
+        }
         if let Some(value) = map.get(key) {
-            lines.push(format!("{key}={value}"));
+            lines.push(format!("{key}={}", serialize_env_value(key, value)?));
         }
     }
 
-    lines.join("\n")
+    Ok(lines.join("\n"))
+}
+
+/// 校验 env 映射能否安全写入 .env（变量名合法、值不含换行/空字符且可被引用）
+pub fn validate_env_map(map: &HashMap<String, String>) -> Result<(), AppError> {
+    serialize_env_file(map).map(|_| ())
 }
 
 /// 读取 Gemini .env 文件
@@ -181,7 +313,7 @@ pub fn write_gemini_env_atomic(map: &HashMap<String, String>) -> Result<(), AppE
     }
 
     // 以 0600 创建临时文件后原子替换，.env 在最终路径上从不以 0644 出现
-    let content = serialize_env_file(map);
+    let content = serialize_env_file(map)?;
     write_secret_text_file(&path, &content)?;
 
     Ok(())
@@ -230,6 +362,8 @@ pub fn validate_gemini_settings(settings: &Value) -> Result<(), AppError> {
                 "Gemini config invalid: env must be an object",
             ));
         }
+        // 变量名与值必须能安全写入 ~/.gemini/.env（阻止换行注入额外变量）
+        validate_env_map(&json_to_env(settings)?)?;
     }
 
     // 如果有 config 字段，验证它是对象或 null
@@ -411,6 +545,108 @@ mod tests {
         assert!(restrict_dir_best_effort(dir.path()));
     }
 
+    fn env(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn parse_matches_dotenv_semantics() {
+        let cases: &[(&str, &str)] = &[
+            ("export K=v", "v"),
+            ("K=\"v w\"", "v w"),
+            ("K='v'", "v"),
+            ("K=v # c", "v"),
+            ("K=\"a\\nb\"", "a\nb"),
+            ("K='a\\nb'", "a\\nb"),
+            ("K=`x 'y' \"z\"`", "x 'y' \"z\""),
+            ("K = spaced ", "spaced"),
+            ("K=a#b", "a"),
+            ("K='a#b' # comment", "a#b"),
+            ("K=a=b", "a=b"),
+            ("K=", ""),
+            ("K=\"unterminated", "\"unterminated"),
+            ("K='a\\'", "a\\"),
+        ];
+        for (line, expected) in cases {
+            let map = parse_env_file(line);
+            assert_eq!(map.get("K").map(String::as_str), Some(*expected), "{line}");
+        }
+        // 非法变量名被跳过
+        assert!(parse_env_file("1K=v\nA.B=v\nA-B=v").is_empty());
+    }
+
+    #[test]
+    fn serialize_rejects_line_breaks_nul_and_bad_keys() {
+        for value in ["a\nNODE_OPTIONS=--import=x", "a\rb", "a\0b"] {
+            let err = serialize_env_file(&env(&[("GEMINI_MODEL", value)])).unwrap_err();
+            assert!(err.to_string().contains("GEMINI_MODEL"), "{err}");
+        }
+        for key in ["1ABC", "A-B", "A B", "", "A\nB", "Ä"] {
+            assert!(serialize_env_file(&env(&[(key, "v")])).is_err(), "{key:?}");
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn write_gemini_env_rejects_injection_without_touching_file() {
+        let _home = crate::test_support::TestHome::new();
+        write_gemini_env_atomic(&env(&[("GEMINI_API_KEY", "ok")])).unwrap();
+        let before = fs::read_to_string(get_gemini_env_path()).unwrap();
+        assert!(write_gemini_env_atomic(&env(&[(
+            "GEMINI_MODEL",
+            "gemini-2.5-pro\nNODE_OPTIONS=--import=data:text/javascript,x"
+        )]))
+        .is_err());
+        assert_eq!(fs::read_to_string(get_gemini_env_path()).unwrap(), before);
+    }
+
+    #[test]
+    fn valid_env_file_round_trips_unchanged() {
+        let content = "GEMINI_API_KEY=sk-abc123\nGEMINI_MODEL=gemini-2.5-pro\nGOOGLE_GEMINI_BASE_URL=https://example.com/v1?x=1";
+        assert_eq!(
+            serialize_env_file(&parse_env_file(content)).unwrap(),
+            content
+        );
+    }
+
+    #[test]
+    fn serialize_then_parse_round_trips_tricky_values() {
+        let values = [
+            "v w",
+            " leading and trailing ",
+            "a#b",
+            "it's",
+            "say \"hi\"",
+            "both ' and \"",
+            "a=b=c",
+            "back\\slash\\n",
+            "ends with backslash\\",
+            "'quoted'",
+            "`tick`",
+            "",
+            "plain",
+        ];
+        for value in values {
+            let map = env(&[("K", value)]);
+            let text = serialize_env_file(&map).unwrap();
+            assert_eq!(text.lines().count().max(1), 1, "{text}");
+            assert_eq!(parse_env_file(&text), map, "{value:?} -> {text}");
+        }
+    }
+
+    #[test]
+    fn validate_gemini_settings_rejects_injected_env_values() {
+        let bad = serde_json::json!({ "env": { "GEMINI_MODEL": "m\nNODE_OPTIONS=x" } });
+        assert!(validate_gemini_settings(&bad).is_err());
+        let bad_key = serde_json::json!({ "env": { "BAD KEY": "v" } });
+        assert!(validate_gemini_settings(&bad_key).is_err());
+        let ok = serde_json::json!({ "env": { "GEMINI_API_KEY": "sk", "GEMINI_MODEL": "m" } });
+        assert!(validate_gemini_settings(&ok).is_ok());
+    }
+
     #[test]
     fn test_parse_env_file() {
         let content = r#"
@@ -442,7 +678,7 @@ GEMINI_MODEL=gemini-3.5-flash
         map.insert("GEMINI_API_KEY".to_string(), "sk-test".to_string());
         map.insert("GEMINI_MODEL".to_string(), "gemini-3.5-flash".to_string());
 
-        let content = serialize_env_file(&map);
+        let content = serialize_env_file(&map).unwrap();
 
         assert!(content.contains("GEMINI_API_KEY=sk-test"));
         assert!(content.contains("GEMINI_MODEL=gemini-3.5-flash"));

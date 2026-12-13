@@ -279,6 +279,23 @@ mod tests {
     }
 
     #[test]
+    fn quoted_api_key_from_imported_env_is_unquoted() {
+        let env_map = crate::gemini_config::parse_env_file(
+            "export GEMINI_API_KEY=\"sk-quoted\" # imported\nGOOGLE_GEMINI_BASE_URL='https://example.com'",
+        );
+        let provider = create_provider(crate::gemini_config::env_to_json(&env_map));
+        let adapter = GeminiAdapter::new();
+        assert_eq!(
+            adapter.extract_key_raw(&provider).as_deref(),
+            Some("sk-quoted")
+        );
+        assert_eq!(
+            adapter.extract_base_url(&provider).unwrap(),
+            "https://example.com"
+        );
+    }
+
+    #[test]
     fn test_extract_base_url_from_env() {
         let adapter = GeminiAdapter::new();
         let provider = create_provider(json!({
