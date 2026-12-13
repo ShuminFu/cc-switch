@@ -6,6 +6,7 @@ import type {
   ProxyTakeoverStatus,
   GlobalProxyConfig,
   AppProxyConfig,
+  FailoverTuning,
 } from "@/types/proxy";
 
 export const proxyApi = {
@@ -89,7 +90,7 @@ export const proxyApi = {
   },
 
   // 更新指定应用的代理配置
-  async updateProxyConfigForApp(config: AppProxyConfig): Promise<void> {
+  async updateProxyConfigForApp(config: FailoverTuning): Promise<void> {
     return invoke("update_proxy_config_for_app", { config });
   },
 

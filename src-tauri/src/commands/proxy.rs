@@ -126,13 +126,14 @@ pub async fn get_proxy_config_for_app(
         .map_err(|e| e.to_string())
 }
 
-/// 更新指定应用的代理配置
+/// 更新指定应用的调优项（重试、超时、熔断器）
 ///
-/// 更新应用级配置（enabled、auto_failover、超时、熔断器等）
+/// 接管（enabled）与自动故障转移开关不在此处修改，见
+/// `set_takeover_for_app` / `set_auto_failover_enabled`。
 #[tauri::command]
 pub async fn update_proxy_config_for_app(
     state: tauri::State<'_, AppState>,
-    config: AppProxyConfig,
+    config: FailoverTuning,
 ) -> Result<(), String> {
     let db = &state.db;
     let app_type = config.app_type.clone();

@@ -436,9 +436,7 @@ mod tests {
         db.add_to_failover_queue("claude", "a").unwrap();
 
         // 启用自动故障转移（使用新的 proxy_config API）
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
-        config.auto_failover_enabled = true;
-        db.update_proxy_config_for_app(config).await.unwrap();
+        db.set_auto_failover_flag("claude", true).unwrap();
 
         let router = ProviderRouter::new(db.clone());
         let providers = router.select_providers("claude").await.unwrap();
@@ -468,9 +466,7 @@ mod tests {
         // 只把 b 加入故障转移队列（模拟“当前供应商不在队列里”的常见配置）
         db.add_to_failover_queue("claude", "b").unwrap();
 
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
-        config.auto_failover_enabled = true;
-        db.update_proxy_config_for_app(config).await.unwrap();
+        db.set_auto_failover_flag("claude", true).unwrap();
 
         let router = ProviderRouter::new(db.clone());
         let providers = router.select_providers("claude").await.unwrap();
@@ -505,9 +501,7 @@ mod tests {
         db.add_to_failover_queue("claude", "b").unwrap();
 
         // 启用自动故障转移（使用新的 proxy_config API）
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
-        config.auto_failover_enabled = true;
-        db.update_proxy_config_for_app(config).await.unwrap();
+        db.set_auto_failover_flag("claude", true).unwrap();
 
         let router = ProviderRouter::new(db.clone());
 
@@ -544,9 +538,7 @@ mod tests {
         db.add_to_failover_queue("claude", "a").unwrap();
 
         // 启用自动故障转移
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
-        config.auto_failover_enabled = true;
-        db.update_proxy_config_for_app(config).await.unwrap();
+        db.set_auto_failover_flag("claude", true).unwrap();
 
         let router = ProviderRouter::new(db.clone());
 

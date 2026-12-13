@@ -86,14 +86,15 @@ pub async fn set_auto_failover_enabled(
         "[Failover] Setting auto_failover_enabled: app_type='{app_type}', enabled={enabled}"
     );
 
-    // 读取当前配置
-    let mut config = state
+    // 只读取接管状态做前置校验；不持有整行，避免切换期间的并发修改被写回覆盖
+    let takeover_enabled = state
         .db
         .get_proxy_config_for_app(&app_type)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?
+        .enabled;
 
-    if enabled && !config.enabled {
+    if enabled && !takeover_enabled {
         return Err("需要先启用该应用的代理接管，再开启故障转移".to_string());
     }
 
@@ -151,14 +152,10 @@ pub async fn set_auto_failover_enabled(
         }
     }
 
-    // 更新 auto_failover_enabled 字段
-    config.auto_failover_enabled = enabled;
-
-    // 写回数据库
+    // 只写 auto_failover_enabled 一列
     state
         .db
-        .update_proxy_config_for_app(config)
-        .await
+        .set_auto_failover_flag(&app_type, enabled)
         .map_err(|e| e.to_string())?;
 
     if enabled {

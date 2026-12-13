@@ -1504,10 +1504,9 @@ fn sync_current_provider_for_app_keeps_live_takeover_and_updates_restore_backup(
     futures::executor::block_on(state.db.save_live_backup("claude", "{\"env\":{}}"))
         .expect("seed live backup");
 
-    let mut proxy_config = futures::executor::block_on(state.db.get_proxy_config_for_app("claude"))
-        .expect("get proxy config");
-    proxy_config.enabled = true;
-    futures::executor::block_on(state.db.update_proxy_config_for_app(proxy_config))
+    state
+        .db
+        .set_takeover_enabled("claude", true)
         .expect("enable takeover");
 
     ProviderService::sync_current_provider_for_app(&state, AppType::Claude)

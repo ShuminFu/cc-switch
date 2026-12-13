@@ -2,7 +2,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { proxyApi } from "@/lib/api/proxy";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
-import type { GlobalProxyConfig, AppProxyConfig } from "@/types/proxy";
+import type { GlobalProxyConfig, FailoverTuning } from "@/types/proxy";
 import {
   failoverKeys,
   invalidateProxyState,
@@ -95,9 +95,12 @@ export function useSetProxyTakeoverForApp() {
   return useMutation({
     mutationFn: ({ appType, enabled }: { appType: string; enabled: boolean }) =>
       proxyApi.setProxyTakeoverForApp(appType, enabled),
-    onSuccess: () => {
+    onSuccess: (_, variables) => {
       queryClient.invalidateQueries({ queryKey: proxyKeys.takeoverStatus });
       queryClient.invalidateQueries({ queryKey: proxyKeys.liveTakeoverActive });
+      queryClient.invalidateQueries({
+        queryKey: proxyKeys.appConfig(variables.appType),
+      });
     },
   });
 }
@@ -220,7 +223,7 @@ export function useUpdateAppProxyConfig() {
   const { t } = useTranslation();
 
   return useMutation({
-    mutationFn: (config: AppProxyConfig) =>
+    mutationFn: (config: FailoverTuning) =>
       proxyApi.updateProxyConfigForApp(config),
     onSuccess: (_, variables) => {
       toast.success(t("proxy.settings.toast.saved"), { closeButton: true });

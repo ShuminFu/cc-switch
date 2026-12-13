@@ -271,45 +271,69 @@ impl Database {
         }
     }
 
-    /// 更新应用级代理配置
+    /// 更新应用级调优项（重试、超时、熔断）。
+    ///
+    /// 不会写入 `enabled` / `auto_failover_enabled`：这两个状态列只由
+    /// [`Self::set_takeover_enabled`] 与 [`Self::set_auto_failover_flag`] 修改，
+    /// 避免拿着旧缓存保存调优项时悄悄关掉接管或自动故障转移。
     pub async fn update_proxy_config_for_app(
         &self,
-        config: AppProxyConfig,
+        tuning: FailoverTuning,
     ) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
 
         conn.execute(
             "UPDATE proxy_config SET
-                enabled = ?2,
-                auto_failover_enabled = ?3,
-                max_retries = ?4,
-                streaming_first_byte_timeout = ?5,
-                streaming_idle_timeout = ?6,
-                non_streaming_timeout = ?7,
-                circuit_failure_threshold = ?8,
-                circuit_success_threshold = ?9,
-                circuit_timeout_seconds = ?10,
-                circuit_error_rate_threshold = ?11,
-                circuit_min_requests = ?12,
+                max_retries = ?2,
+                streaming_first_byte_timeout = ?3,
+                streaming_idle_timeout = ?4,
+                non_streaming_timeout = ?5,
+                circuit_failure_threshold = ?6,
+                circuit_success_threshold = ?7,
+                circuit_timeout_seconds = ?8,
+                circuit_error_rate_threshold = ?9,
+                circuit_min_requests = ?10,
                 updated_at = datetime('now')
              WHERE app_type = ?1",
             rusqlite::params![
-                config.app_type,
-                if config.enabled { 1 } else { 0 },
-                if config.auto_failover_enabled { 1 } else { 0 },
-                config.max_retries as i32,
-                config.streaming_first_byte_timeout as i32,
-                config.streaming_idle_timeout as i32,
-                config.non_streaming_timeout as i32,
-                config.circuit_failure_threshold as i32,
-                config.circuit_success_threshold as i32,
-                config.circuit_timeout_seconds as i32,
-                config.circuit_error_rate_threshold,
-                config.circuit_min_requests as i32,
+                tuning.app_type,
+                tuning.max_retries as i32,
+                tuning.streaming_first_byte_timeout as i32,
+                tuning.streaming_idle_timeout as i32,
+                tuning.non_streaming_timeout as i32,
+                tuning.circuit_failure_threshold as i32,
+                tuning.circuit_success_threshold as i32,
+                tuning.circuit_timeout_seconds as i32,
+                tuning.circuit_error_rate_threshold,
+                tuning.circuit_min_requests as i32,
             ],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
 
+        Ok(())
+    }
+
+    /// 设置应用的代理接管状态（`enabled` 列的唯一写入者）。
+    pub fn set_takeover_enabled(&self, app_type: &str, enabled: bool) -> Result<(), AppError> {
+        self.ensure_proxy_config_row_exists(app_type)?;
+        let conn = lock_conn!(self.conn);
+        conn.execute(
+            "UPDATE proxy_config SET enabled = ?2, updated_at = datetime('now') WHERE app_type = ?1",
+            rusqlite::params![app_type, if enabled { 1 } else { 0 }],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    /// 设置应用的自动故障转移开关（`auto_failover_enabled` 列的唯一写入者）。
+    pub fn set_auto_failover_flag(&self, app_type: &str, enabled: bool) -> Result<(), AppError> {
+        self.ensure_proxy_config_row_exists(app_type)?;
+        let conn = lock_conn!(self.conn);
+        conn.execute(
+            "UPDATE proxy_config SET auto_failover_enabled = ?2, updated_at = datetime('now') WHERE app_type = ?1",
+            rusqlite::params![app_type, if enabled { 1 } else { 0 }],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
         Ok(())
     }
 
@@ -890,22 +914,8 @@ impl Database {
         enabled: bool,
         auto_failover_enabled: bool,
     ) -> Result<(), AppError> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|e| AppError::Database(format!("Mutex lock failed: {e}")))?;
-
-        conn.execute(
-            "UPDATE proxy_config SET enabled = ?2, auto_failover_enabled = ?3, updated_at = datetime('now') WHERE app_type = ?1",
-            rusqlite::params![
-                app_type,
-                if enabled { 1 } else { 0 },
-                if auto_failover_enabled { 1 } else { 0 },
-            ],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
-
-        Ok(())
+        self.set_takeover_enabled(app_type, enabled)?;
+        self.set_auto_failover_flag(app_type, auto_failover_enabled)
     }
 }
 
@@ -913,6 +923,49 @@ impl Database {
 mod tests {
     use crate::database::Database;
     use crate::error::AppError;
+
+    #[tokio::test]
+    async fn saving_tuning_never_touches_takeover_or_failover_flags() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        db.set_takeover_enabled("claude", true)?;
+        db.set_auto_failover_flag("claude", true)?;
+
+        // 旧前端会把缓存里的 enabled/autoFailoverEnabled 一并发回：多余字段必须被忽略
+        let payload = serde_json::json!({
+            "appType": "claude",
+            "enabled": false,
+            "autoFailoverEnabled": false,
+            "maxRetries": 7,
+            "streamingFirstByteTimeout": 30,
+            "streamingIdleTimeout": 40,
+            "nonStreamingTimeout": 50,
+            "circuitFailureThreshold": 5,
+            "circuitSuccessThreshold": 2,
+            "circuitTimeoutSeconds": 70,
+            "circuitErrorRateThreshold": 0.5,
+            "circuitMinRequests": 9
+        });
+        let tuning: crate::proxy::types::FailoverTuning =
+            serde_json::from_value(payload).expect("command payload deserializes");
+        db.update_proxy_config_for_app(tuning).await?;
+
+        let config = db.get_proxy_config_for_app("claude").await?;
+        assert!(config.enabled, "takeover flag must survive a tuning save");
+        assert!(
+            config.auto_failover_enabled,
+            "auto-failover flag must survive a tuning save"
+        );
+        assert_eq!(config.max_retries, 7);
+        assert_eq!(config.non_streaming_timeout, 50);
+        assert_eq!(config.circuit_min_requests, 9);
+        assert_eq!(db.get_proxy_flags_sync("claude"), (true, true));
+
+        db.set_auto_failover_flag("claude", false)?;
+        assert_eq!(db.get_proxy_flags_sync("claude"), (true, false));
+        db.set_takeover_enabled("claude", false)?;
+        assert_eq!(db.get_proxy_flags_sync("claude"), (false, false));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn test_default_cost_multiplier_round_trip() -> Result<(), AppError> {

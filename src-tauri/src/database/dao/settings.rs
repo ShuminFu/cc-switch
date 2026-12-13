@@ -190,7 +190,7 @@ impl Database {
     /// **已废弃**: 请使用 `proxy_config.enabled` 字段替代
     #[deprecated(
         since = "3.9.0",
-        note = "使用 update_proxy_config_for_app() 修改 enabled 字段"
+        note = "使用 set_takeover_enabled() 修改 enabled 字段"
     )]
     pub fn set_proxy_takeover_enabled(
         &self,
@@ -223,7 +223,7 @@ impl Database {
     /// **已废弃**: settings 表不再用于存储代理状态
     #[deprecated(
         since = "3.9.0",
-        note = "使用 update_proxy_config_for_app() 清除各应用的 enabled 字段"
+        note = "使用 set_takeover_enabled() 清除各应用的 enabled 字段"
     )]
     pub fn clear_all_proxy_takeover(&self) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);

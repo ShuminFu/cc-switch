@@ -1258,13 +1258,7 @@ command = "legacy-cmd"
         .await
         .expect("update proxy config");
         {
-            let mut config = db
-                .get_proxy_config_for_app("claude")
-                .await
-                .expect("get app proxy config");
-            config.enabled = true;
-            db.update_proxy_config_for_app(config)
-                .await
+            db.set_takeover_enabled("claude", true)
                 .expect("update app proxy config");
         }
 
@@ -1392,13 +1386,7 @@ requires_openai_auth = true
         .await
         .expect("update proxy config");
         {
-            let mut config = db
-                .get_proxy_config_for_app("codex")
-                .await
-                .expect("get app proxy config");
-            config.enabled = true;
-            db.update_proxy_config_for_app(config)
-                .await
+            db.set_takeover_enabled("codex", true)
                 .expect("enable Codex proxy config");
         }
         db.save_live_backup(

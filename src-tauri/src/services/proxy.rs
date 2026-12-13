@@ -806,15 +806,8 @@ impl ProxyService {
             }
 
             // 6) 设置 proxy_config.enabled = true
-            let mut updated_config = self
-                .db
-                .get_proxy_config_for_app(app_type_str)
-                .await
-                .map_err(|e| format!("获取 {app_type_str} 配置失败: {e}"))?;
-            updated_config.enabled = true;
             self.db
-                .update_proxy_config_for_app(updated_config)
-                .await
+                .set_takeover_enabled(app_type_str, true)
                 .map_err(|e| format!("设置 {app_type_str} enabled 状态失败: {e}"))?;
 
             // 7) 兼容旧逻辑：写入 any-of 标志（失败不影响功能）
@@ -874,15 +867,8 @@ impl ProxyService {
             .map_err(|e| format!("删除 {app_type_str} Live 备份失败: {e}"))?;
 
         // 3) 设置 proxy_config.enabled = false
-        let mut updated_config = self
-            .db
-            .get_proxy_config_for_app(app_type_str)
-            .await
-            .map_err(|e| format!("获取 {app_type_str} 配置失败: {e}"))?;
-        updated_config.enabled = false;
         self.db
-            .update_proxy_config_for_app(updated_config)
-            .await
+            .set_takeover_enabled(app_type_str, false)
             .map_err(|e| format!("清除 {app_type_str} enabled 状态失败: {e}"))?;
 
         // 4) 清除该应用的健康状态（关闭代理时重置队列状态）
@@ -932,14 +918,9 @@ impl ProxyService {
             .map_err(|e| format!("删除 {app_type_str} Live 备份失败: {e}"))?;
 
         // 3) 设置 proxy_config.enabled = false
-        let mut config =
-            futures::executor::block_on(self.db.get_proxy_config_for_app(app_type_str))
-                .map_err(|e| format!("获取 {app_type_str} 配置失败: {e}"))?;
-        if config.enabled {
-            config.enabled = false;
-            futures::executor::block_on(self.db.update_proxy_config_for_app(config))
-                .map_err(|e| format!("清除 {app_type_str} enabled 状态失败: {e}"))?;
-        }
+        self.db
+            .set_takeover_enabled(app_type_str, false)
+            .map_err(|e| format!("清除 {app_type_str} enabled 状态失败: {e}"))?;
 
         // 4) 清除该应用的健康状态
         futures::executor::block_on(self.db.clear_provider_health_for_app(app_type_str))
@@ -1304,10 +1285,9 @@ impl ProxyService {
 
         // 4. 清除所有应用的 enabled 状态（用户手动关闭，不需要下次自动恢复）
         for app_type in ["claude", "codex", "gemini", "grokbuild"] {
-            if let Ok(mut config) = self.db.get_proxy_config_for_app(app_type).await {
+            if let Ok(config) = self.db.get_proxy_config_for_app(app_type).await {
                 if config.enabled {
-                    config.enabled = false;
-                    if let Err(e) = self.db.update_proxy_config_for_app(config).await {
+                    if let Err(e) = self.db.set_takeover_enabled(app_type, false) {
                         log::warn!("清除 {app_type} enabled 状态失败: {e}");
                     }
                 }
@@ -4201,7 +4181,7 @@ wire_api = "responses"
             config.streaming_first_byte_timeout = first_byte;
             config.streaming_idle_timeout = idle;
             config.non_streaming_timeout = non_streaming;
-            db.update_proxy_config_for_app(config)
+            db.update_proxy_config_for_app(config.into())
                 .await
                 .expect("save per-app tuning");
         }
@@ -4637,13 +4617,7 @@ wire_api = "responses"
         )
         .await
         .expect("seed original live backup");
-        let mut proxy_config = db
-            .get_proxy_config_for_app("codex")
-            .await
-            .expect("get Codex proxy config");
-        proxy_config.enabled = true;
-        db.update_proxy_config_for_app(proxy_config)
-            .await
+        db.set_takeover_enabled("codex", true)
             .expect("mark Codex takeover enabled");
 
         service

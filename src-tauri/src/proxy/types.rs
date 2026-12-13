@@ -195,6 +195,49 @@ pub struct AppProxyConfig {
     pub circuit_min_requests: u32,
 }
 
+/// 应用级故障转移/超时/熔断调优项（`proxy_config` 中除状态开关以外的列）。
+///
+/// 不含 `enabled`（接管）与 `auto_failover_enabled`：这两个状态列只能通过
+/// `Database::set_takeover_enabled` / `Database::set_auto_failover_flag` 修改，
+/// 保存调优项时不会覆盖它们。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FailoverTuning {
+    pub app_type: String,
+    pub max_retries: u32,
+    pub streaming_first_byte_timeout: u32,
+    pub streaming_idle_timeout: u32,
+    pub non_streaming_timeout: u32,
+    pub circuit_failure_threshold: u32,
+    pub circuit_success_threshold: u32,
+    pub circuit_timeout_seconds: u32,
+    pub circuit_error_rate_threshold: f64,
+    pub circuit_min_requests: u32,
+}
+
+impl From<&AppProxyConfig> for FailoverTuning {
+    fn from(config: &AppProxyConfig) -> Self {
+        Self {
+            app_type: config.app_type.clone(),
+            max_retries: config.max_retries,
+            streaming_first_byte_timeout: config.streaming_first_byte_timeout,
+            streaming_idle_timeout: config.streaming_idle_timeout,
+            non_streaming_timeout: config.non_streaming_timeout,
+            circuit_failure_threshold: config.circuit_failure_threshold,
+            circuit_success_threshold: config.circuit_success_threshold,
+            circuit_timeout_seconds: config.circuit_timeout_seconds,
+            circuit_error_rate_threshold: config.circuit_error_rate_threshold,
+            circuit_min_requests: config.circuit_min_requests,
+        }
+    }
+}
+
+impl From<AppProxyConfig> for FailoverTuning {
+    fn from(config: AppProxyConfig) -> Self {
+        Self::from(&config)
+    }
+}
+
 /// 整流器配置
 ///
 /// 存储在 settings 表中

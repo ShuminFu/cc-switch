@@ -67,6 +67,18 @@ impl From<&AppProxyConfig> for CircuitBreakerConfig {
     }
 }
 
+impl From<&crate::proxy::types::FailoverTuning> for CircuitBreakerConfig {
+    fn from(config: &crate::proxy::types::FailoverTuning) -> Self {
+        Self {
+            failure_threshold: config.circuit_failure_threshold,
+            success_threshold: config.circuit_success_threshold,
+            timeout_seconds: config.circuit_timeout_seconds as u64,
+            error_rate_threshold: config.circuit_error_rate_threshold,
+            min_requests: config.circuit_min_requests,
+        }
+    }
+}
+
 impl Default for CircuitBreakerConfig {
     fn default() -> Self {
         Self {

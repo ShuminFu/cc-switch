@@ -2114,13 +2114,7 @@ mod tests {
     #[tokio::test]
     async fn startup_restore_includes_enabled_grokbuild_route() {
         let db = Database::memory().expect("initialize database");
-        let mut config = db
-            .get_proxy_config_for_app("grokbuild")
-            .await
-            .expect("read Grok Build proxy config");
-        config.enabled = true;
-        db.update_proxy_config_for_app(config)
-            .await
+        db.set_takeover_enabled("grokbuild", true)
             .expect("enable Grok Build proxy config");
 
         let apps = enabled_proxy_apps_on_startup(&db).await;

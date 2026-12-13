@@ -125,6 +125,15 @@ export interface GlobalProxyConfig {
 }
 
 // 应用级代理配置（每个 app 独立）
+/**
+ * 应用级调优项（update_proxy_config_for_app 的参数）。
+ * 不含 enabled / autoFailoverEnabled：这两个状态只能通过各自的开关命令修改。
+ */
+export type FailoverTuning = Omit<
+  AppProxyConfig,
+  "enabled" | "autoFailoverEnabled"
+>;
+
 export interface AppProxyConfig {
   appType: string;
   enabled: boolean;
