@@ -60,8 +60,9 @@ async function handleConfigLoadError(
     },
   );
 
-  // exitApp never throws: if exit() is rejected it closes the window instead,
-  // so bootstrap() does not go on to render the app over a failed init.
+  // exitApp never throws: if exit() is rejected it closes the window instead
+  // (which may only hide it into the tray, see exitApp.ts), so the caller must
+  // return rather than go on to render the app over a failed init.
   await exitApp(1);
 }
 
@@ -95,7 +96,8 @@ async function bootstrap() {
     }
     if (initError && (initError.path || initError.error)) {
       await handleConfigLoadError(initError);
-      // 注意：不会执行到这里，因为 exit(1) 会终止进程
+      // 正常情况下 exitApp(1) 会终止进程；只有退出失败（已回退为关闭窗口）时才会
+      // 执行到这里，此时必须 return，不能继续渲染主界面
       return;
     }
   } catch (e) {
