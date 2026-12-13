@@ -1175,7 +1175,8 @@
       "invalidJson": "JSON 格式錯誤",
       "notObject": "必須是 JSON 物件",
       "invalidToml": "TOML 格式錯誤"
-    }
+    },
+    "templateConfigInvalidJson": "設定 JSON 格式錯誤，請先修正後再修改參數。"
   },
   "copilot": {
     "authSection": "GitHub Copilot 驗證",

@@ -22,6 +22,8 @@ interface UseCommonConfigSnippetProps {
   selectedPresetId?: string;
   /** When false, the hook skips all logic and returns disabled state. Default: true */
   enabled?: boolean;
+  /** Reads the latest settingsConfig at call time (see useApiKeyState). */
+  getSettingsConfig?: () => string;
 }
 
 /**
@@ -35,8 +37,19 @@ export function useCommonConfigSnippet({
   initialEnabled,
   selectedPresetId,
   enabled = true,
+  getSettingsConfig,
 }: UseCommonConfigSnippetProps) {
   const { t } = useTranslation();
+  // Handlers read the editor text at call time so raw JSON edits made since
+  // the last render are never overwritten by a stale snapshot.
+  const settingsConfigRef = useRef(settingsConfig);
+  useEffect(() => {
+    settingsConfigRef.current = settingsConfig;
+  }, [settingsConfig]);
+  const readSettingsConfig = useCallback(
+    () => (getSettingsConfig ? getSettingsConfig() : settingsConfigRef.current),
+    [getSettingsConfig],
+  );
   const [useCommonConfig, setUseCommonConfig] = useState(false);
   const [commonConfigSnippet, setCommonConfigSnippetState] = useState<string>(
     DEFAULT_COMMON_CONFIG_SNIPPET,
@@ -136,7 +149,7 @@ export function useCommonConfigSnippet({
       // 如果应该启用通用配置但配置中还没有，则自动添加
       if (hasCommon && !inferredHasCommon) {
         const { updatedConfig, error } = updateCommonConfigSnippet(
-          settingsConfig,
+          readSettingsConfig(),
           commonConfigSnippet,
           true,
         );
@@ -156,7 +169,7 @@ export function useCommonConfigSnippet({
     commonConfigSnippet,
     isLoading,
     onConfigChange,
-    settingsConfig,
+    readSettingsConfig,
   ]);
 
   // 新建模式：如果通用配置片段存在且有效，默认启用
@@ -174,7 +187,7 @@ export function useCommonConfigSnippet({
           setUseCommonConfig(true);
           // 合并通用配置到当前配置
           const { updatedConfig, error } = updateCommonConfigSnippet(
-            settingsConfig,
+            readSettingsConfig(),
             commonConfigSnippet,
             true,
           );
@@ -195,7 +208,7 @@ export function useCommonConfigSnippet({
     initialData,
     commonConfigSnippet,
     isLoading,
-    settingsConfig,
+    readSettingsConfig,
     onConfigChange,
   ]);
 
@@ -203,7 +216,7 @@ export function useCommonConfigSnippet({
   const handleCommonConfigToggle = useCallback(
     (checked: boolean) => {
       const { updatedConfig, error: snippetError } = updateCommonConfigSnippet(
-        settingsConfig,
+        readSettingsConfig(),
         commonConfigSnippet,
         checked,
       );
@@ -224,7 +237,7 @@ export function useCommonConfigSnippet({
         isUpdatingFromCommonConfig.current = false;
       }, 0);
     },
-    [settingsConfig, commonConfigSnippet, onConfigChange],
+    [readSettingsConfig, commonConfigSnippet, onConfigChange],
   );
 
   // 处理通用配置片段变化
@@ -247,7 +260,7 @@ export function useCommonConfigSnippet({
 
         if (useCommonConfig) {
           const { updatedConfig } = updateCommonConfigSnippet(
-            settingsConfig,
+            readSettingsConfig(),
             previousSnippet,
             false,
           );
@@ -277,7 +290,7 @@ export function useCommonConfigSnippet({
       // 若当前启用通用配置且格式正确，需要替换为最新片段
       if (useCommonConfig && !validationError) {
         const removeResult = updateCommonConfigSnippet(
-          settingsConfig,
+          readSettingsConfig(),
           previousSnippet,
           false,
         );
@@ -305,7 +318,7 @@ export function useCommonConfigSnippet({
         }, 0);
       }
     },
-    [commonConfigSnippet, settingsConfig, useCommonConfig, onConfigChange],
+    [commonConfigSnippet, readSettingsConfig, useCommonConfig, onConfigChange],
   );
 
   // 当配置变化时检查是否包含通用配置（但避免在通过通用配置更新时检查）
@@ -328,7 +341,7 @@ export function useCommonConfigSnippet({
 
     try {
       const extracted = await configApi.extractCommonConfigSnippet("claude", {
-        settingsConfig,
+        settingsConfig: readSettingsConfig(),
       });
 
       if (!extracted || extracted === "{}") {
@@ -356,7 +369,7 @@ export function useCommonConfigSnippet({
     } finally {
       setIsExtracting(false);
     }
-  }, [settingsConfig, t]);
+  }, [readSettingsConfig, t]);
 
   return {
     useCommonConfig,

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import type {
   ProviderPreset,
   TemplateValueConfig,
@@ -20,6 +20,8 @@ interface UseTemplateValuesProps {
   presetEntries: PresetEntry[];
   settingsConfig: string;
   onConfigChange: (config: string) => void;
+  /** Reads the latest settingsConfig at call time (see useApiKeyState). */
+  getSettingsConfig?: () => string;
 }
 
 /**
@@ -112,52 +114,58 @@ const setValueAtPath = (
 
 /**
  * 应用模板值到配置字符串（只更新模板占位符所在的字段）
+ *
+ * Returns `{ ok: false }` when the current config text is not valid JSON so
+ * the caller can leave the editor untouched instead of replacing the whole
+ * config with the preset.
  */
-const applyTemplateValuesToConfigString = (
+export const applyTemplateValuesToConfigString = (
   presetConfig: any,
   currentConfigString: string,
   values: TemplateValueMap,
-) => {
+): { ok: true; config: string } | { ok: false } => {
+  let parsedConfig: unknown;
+  try {
+    parsedConfig = currentConfigString.trim()
+      ? JSON.parse(currentConfigString)
+      : {};
+  } catch {
+    return { ok: false };
+  }
+
   const replacedConfig = applyTemplateValues(presetConfig, values);
   const templateKeys = Object.keys(values);
   if (templateKeys.length === 0) {
-    return JSON.stringify(replacedConfig, null, 2);
+    return { ok: true, config: JSON.stringify(replacedConfig, null, 2) };
   }
 
   const placeholderPaths = collectTemplatePaths(presetConfig, templateKeys);
 
-  try {
-    const parsedConfig = currentConfigString.trim()
-      ? JSON.parse(currentConfigString)
-      : {};
-    let targetConfig: any;
-    if (Array.isArray(parsedConfig)) {
-      targetConfig = [...parsedConfig];
-    } else if (parsedConfig && typeof parsedConfig === "object") {
-      targetConfig = deepClone(parsedConfig);
-    } else {
-      targetConfig = {};
-    }
-
-    if (placeholderPaths.length === 0) {
-      return JSON.stringify(targetConfig, null, 2);
-    }
-
-    let mutatedConfig = targetConfig;
-
-    for (const path of placeholderPaths) {
-      const nextValue = getValueAtPath(replacedConfig, path);
-      if (path.length === 0) {
-        mutatedConfig = nextValue;
-      } else {
-        setValueAtPath(mutatedConfig, path, nextValue);
-      }
-    }
-
-    return JSON.stringify(mutatedConfig, null, 2);
-  } catch {
-    return JSON.stringify(replacedConfig, null, 2);
+  let targetConfig: any;
+  if (Array.isArray(parsedConfig)) {
+    targetConfig = [...parsedConfig];
+  } else if (parsedConfig && typeof parsedConfig === "object") {
+    targetConfig = deepClone(parsedConfig);
+  } else {
+    targetConfig = {};
   }
+
+  if (placeholderPaths.length === 0) {
+    return { ok: true, config: JSON.stringify(targetConfig, null, 2) };
+  }
+
+  let mutatedConfig = targetConfig;
+
+  for (const path of placeholderPaths) {
+    const nextValue = getValueAtPath(replacedConfig, path);
+    if (path.length === 0) {
+      mutatedConfig = nextValue;
+    } else {
+      setValueAtPath(mutatedConfig, path, nextValue);
+    }
+  }
+
+  return { ok: true, config: JSON.stringify(mutatedConfig, null, 2) };
 };
 
 /**
@@ -168,8 +176,21 @@ export function useTemplateValues({
   presetEntries,
   settingsConfig,
   onConfigChange,
+  getSettingsConfig,
 }: UseTemplateValuesProps) {
-  const [templateValues, setTemplateValues] = useState<TemplateValueMap>({});
+  const [templateValues, setTemplateValuesState] = useState<TemplateValueMap>(
+    {},
+  );
+  // Mirror of templateValues so handlers compute the next map without doing
+  // side effects inside a state updater.
+  const templateValuesRef = useRef<TemplateValueMap>({});
+  const setTemplateValues = useCallback((next: TemplateValueMap) => {
+    templateValuesRef.current = next;
+    setTemplateValuesState(next);
+  }, []);
+  // Set when a template edit could not be applied because the config JSON is
+  // currently invalid; the editor text is left unchanged in that case.
+  const [templateConfigError, setTemplateConfigError] = useState(false);
 
   // 获取当前选中的预设
   const selectedPreset = useMemo(() => {
@@ -210,7 +231,8 @@ export function useTemplateValues({
     } else {
       setTemplateValues({});
     }
-  }, [selectedPreset]);
+    setTemplateConfigError(false);
+  }, [selectedPreset, setTemplateValues]);
 
   // 处理模板值变化
   const handleTemplateValueChange = useCallback(
@@ -224,34 +246,46 @@ export function useTemplateValues({
         return;
       }
 
-      setTemplateValues((prev) => {
-        const prevEntry = prev[key];
-        const nextEntry: TemplateValueConfig = {
-          ...config,
-          ...(prevEntry ?? {}),
-          editorValue: value,
-        };
-        const nextValues: TemplateValueMap = {
-          ...prev,
-          [key]: nextEntry,
-        };
+      const prev = templateValuesRef.current;
+      const prevEntry = prev[key];
+      const nextEntry: TemplateValueConfig = {
+        ...config,
+        ...(prevEntry ?? {}),
+        editorValue: value,
+      };
+      const nextValues: TemplateValueMap = {
+        ...prev,
+        [key]: nextEntry,
+      };
+      setTemplateValues(nextValues);
 
-        // 应用模板值到配置
-        try {
-          const configString = applyTemplateValuesToConfigString(
-            selectedPreset.settingsConfig,
-            settingsConfig,
-            nextValues,
-          );
-          onConfigChange(configString);
-        } catch (err) {
-          console.error("更新模板值失败:", err);
+      // 应用模板值到配置（读取最新的编辑器内容；JSON 无效时不覆盖编辑器）
+      const currentConfig = getSettingsConfig
+        ? getSettingsConfig()
+        : settingsConfig;
+      try {
+        const result = applyTemplateValuesToConfigString(
+          selectedPreset.settingsConfig,
+          currentConfig,
+          nextValues,
+        );
+        if (result.ok) {
+          setTemplateConfigError(false);
+          onConfigChange(result.config);
+        } else {
+          setTemplateConfigError(true);
         }
-
-        return nextValues;
-      });
+      } catch (err) {
+        console.error("更新模板值失败:", err);
+      }
     },
-    [selectedPreset, settingsConfig, onConfigChange],
+    [
+      selectedPreset,
+      settingsConfig,
+      getSettingsConfig,
+      onConfigChange,
+      setTemplateValues,
+    ],
   );
 
   // 验证所有模板值是否已填写
@@ -286,6 +320,7 @@ export function useTemplateValues({
     templateValues,
     templateValueEntries,
     selectedPreset,
+    templateConfigError,
     handleTemplateValueChange,
     validateTemplateValues,
   };

@@ -3,6 +3,8 @@ import { useState, useCallback, useEffect, useRef } from "react";
 interface UseModelStateProps {
   settingsConfig: string;
   onConfigChange: (config: string) => void;
+  /** Reads the latest settingsConfig at call time (see useApiKeyState). */
+  getSettingsConfig?: () => string;
 }
 
 export type ClaudeModelEnvField =
@@ -122,6 +124,7 @@ function parseModelsFromConfig(settingsConfig: string) {
 export function useModelState({
   settingsConfig,
   onConfigChange,
+  getSettingsConfig,
 }: UseModelStateProps) {
   const initial = useState(() => parseModelsFromConfig(settingsConfig))[0];
   const [claudeModel, setClaudeModel] = useState(initial.model);
@@ -145,9 +148,13 @@ export function useModelState({
 
   const isUserEditingRef = useRef(false);
   const lastConfigRef = useRef(settingsConfig);
+  // Fallback source when no getter is supplied; kept in sync after commit
+  // (never assigned during render).
   const latestConfigRef = useRef(settingsConfig);
 
-  latestConfigRef.current = settingsConfig;
+  useEffect(() => {
+    latestConfigRef.current = settingsConfig;
+  }, [settingsConfig]);
 
   // 仅在 settingsConfig 外部变化时同步（表单加载 / 切换预设）；
   // 用户正在编辑时 (isUserEditingRef) 跳过一次以避免回填覆盖。
@@ -198,9 +205,10 @@ export function useModelState({
       if (field === "CLAUDE_CODE_SUBAGENT_MODEL") setSubagentModel(value);
 
       try {
-        const currentConfig = latestConfigRef.current
-          ? JSON.parse(latestConfigRef.current)
-          : { env: {} };
+        const source = getSettingsConfig
+          ? getSettingsConfig()
+          : latestConfigRef.current;
+        const currentConfig = source ? JSON.parse(source) : { env: {} };
         if (!currentConfig.env) currentConfig.env = {};
         const env = currentConfig.env as Record<string, unknown>;
 
@@ -221,7 +229,7 @@ export function useModelState({
         console.error("Failed to update model config:", err);
       }
     },
-    [onConfigChange],
+    [onConfigChange, getSettingsConfig],
   );
 
   return {

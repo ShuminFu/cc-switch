@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, useCallback } from "react";
-import { useForm } from "react-hook-form";
+import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -375,6 +375,16 @@ function ProviderFormFull({
     [form],
   );
 
+  // Reactive copy of settingsConfig for display sync, and a getter that
+  // handlers use to read the latest editor text at call time. Hooks must not
+  // rebuild the config from a render-time snapshot (that drops raw edits).
+  const watchedSettingsConfig =
+    useWatch({ control: form.control, name: "settingsConfig" }) ?? "";
+  const getSettingsConfig = useCallback(
+    () => form.getValues("settingsConfig"),
+    [form],
+  );
+
   const [localApiKeyField, setLocalApiKeyField] = useState<ClaudeApiKeyField>(
     () => {
       if (appId !== "claude") return "ANTHROPIC_AUTH_TOKEN";
@@ -407,7 +417,8 @@ function ProviderFormFull({
     handleApiKeyChange,
     showApiKey: shouldShowApiKey,
   } = useApiKeyState({
-    initialConfig: form.getValues("settingsConfig"),
+    initialConfig: watchedSettingsConfig,
+    getSettingsConfig,
     onConfigChange: handleSettingsConfigChange,
     selectedPresetId,
     category,
@@ -418,7 +429,8 @@ function ProviderFormFull({
   const { baseUrl, handleClaudeBaseUrlChange } = useBaseUrlState({
     appType: appId,
     category,
-    settingsConfig: form.getValues("settingsConfig"),
+    settingsConfig: watchedSettingsConfig,
+    getSettingsConfig,
     codexConfig: "",
     onSettingsConfigChange: handleSettingsConfigChange,
     onCodexConfigChange: () => {},
@@ -437,7 +449,8 @@ function ProviderFormFull({
     subagentModel,
     handleModelChange,
   } = useModelState({
-    settingsConfig: form.getValues("settingsConfig"),
+    settingsConfig: watchedSettingsConfig,
+    getSettingsConfig,
     onConfigChange: handleSettingsConfigChange,
   });
 
@@ -672,12 +685,14 @@ function ProviderFormFull({
     templateValues,
     templateValueEntries,
     selectedPreset: templatePreset,
+    templateConfigError,
     handleTemplateValueChange,
     validateTemplateValues,
   } = useTemplateValues({
     selectedPresetId: appId === "claude" ? selectedPresetId : null,
     presetEntries: appId === "claude" ? presetEntries : [],
-    settingsConfig: form.getValues("settingsConfig"),
+    settingsConfig: watchedSettingsConfig,
+    getSettingsConfig,
     onConfigChange: handleSettingsConfigChange,
   });
 
@@ -690,7 +705,8 @@ function ProviderFormFull({
     isExtracting: isClaudeExtracting,
     handleExtract: handleClaudeExtract,
   } = useCommonConfigSnippet({
-    settingsConfig: form.getValues("settingsConfig"),
+    settingsConfig: watchedSettingsConfig,
+    getSettingsConfig,
     onConfigChange: handleSettingsConfigChange,
     initialData: appId === "claude" ? initialData : undefined,
     initialEnabled:
@@ -2054,8 +2070,8 @@ function ProviderFormFull({
               providerId={providerId}
               shouldShowApiKey={
                 (category !== "cloud_provider" ||
-                  hasApiKeyField(form.getValues("settingsConfig"), "claude")) &&
-                shouldShowApiKey(form.getValues("settingsConfig"), isEditMode)
+                  hasApiKeyField(watchedSettingsConfig, "claude")) &&
+                shouldShowApiKey(watchedSettingsConfig, isEditMode)
               }
               apiKey={apiKey}
               onApiKeyChange={handleApiKeyChange}
@@ -2093,6 +2109,14 @@ function ProviderFormFull({
               templateValues={templateValues}
               templatePresetName={templatePreset?.name || ""}
               onTemplateValueChange={handleTemplateValueChange}
+              templateValueError={
+                templateConfigError
+                  ? t("providerForm.templateConfigInvalidJson", {
+                      defaultValue:
+                        "The config JSON is invalid. Fix it before editing parameters.",
+                    })
+                  : undefined
+              }
               shouldShowSpeedTest={shouldShowSpeedTest}
               baseUrl={baseUrl}
               onBaseUrlChange={handleClaudeBaseUrlChange}
@@ -2427,7 +2451,7 @@ function ProviderFormFull({
           ) : (
             <>
               <CommonConfigEditor
-                value={form.getValues("settingsConfig")}
+                value={watchedSettingsConfig}
                 onChange={(value) => form.setValue("settingsConfig", value)}
                 useCommonConfig={useCommonConfig}
                 onCommonConfigToggle={handleCommonConfigToggle}

@@ -103,6 +103,8 @@ interface ClaudeFormFieldsProps {
   templateValues: Record<string, TemplateValueConfig>;
   templatePresetName: string;
   onTemplateValueChange: (key: string, value: string) => void;
+  /** Shown under the template inputs when an edit could not be applied. */
+  templateValueError?: string;
 
   // Base URL
   shouldShowSpeedTest: boolean;
@@ -176,6 +178,7 @@ export function ClaudeFormFields({
   onCodexFastModeChange,
   templateValueEntries,
   templateValues,
+  templateValueError,
   templatePresetName,
   onTemplateValueChange,
   shouldShowSpeedTest,
@@ -664,6 +667,11 @@ export function ClaudeFormFields({
               </div>
             ))}
           </div>
+          {templateValueError && (
+            <p className="text-xs text-red-500 dark:text-red-400" role="alert">
+              {templateValueError}
+            </p>
+          )}
         </div>
       )}
 

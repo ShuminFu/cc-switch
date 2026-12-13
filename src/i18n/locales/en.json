@@ -1175,7 +1175,8 @@
       "invalidJson": "Invalid JSON",
       "notObject": "Must be a JSON object",
       "invalidToml": "Invalid TOML"
-    }
+    },
+    "templateConfigInvalidJson": "The config JSON is invalid. Fix it before editing parameters."
   },
   "copilot": {
     "authSection": "GitHub Copilot Authentication",

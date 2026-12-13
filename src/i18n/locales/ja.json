@@ -1175,7 +1175,8 @@
       "invalidJson": "JSON の形式が正しくありません",
       "notObject": "JSON オブジェクトである必要があります",
       "invalidToml": "TOML の形式が正しくありません"
-    }
+    },
+    "templateConfigInvalidJson": "設定 JSON が無効です。パラメーターを編集する前に修正してください。"
   },
   "copilot": {
     "authSection": "GitHub Copilot 認証",
