@@ -316,6 +316,7 @@ fn deeplink_mcp_with_different_spec_for_existing_id_is_a_conflict() {
     assert!(equivalent.conflicts.is_empty());
     let servers = db.get_all_mcp_servers().expect("servers");
     assert!(servers["gh"].apps.claude && servers["gh"].apps.gemini);
+}
 
 mod prompt_enabled_flag {
     //! CCS-027: prompt links honor `enabled` and never blank a hand-written
