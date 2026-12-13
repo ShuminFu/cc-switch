@@ -27,6 +27,8 @@ export default defineConfig(({ command }) => ({
     },
   },
   clearScreen: false,
-  envPrefix: ["VITE_", "TAURI_"],
+  // Only expose VITE_* and the TAURI_ENV_* platform variables to client code;
+  // a bare "TAURI_" prefix would also match TAURI_SIGNING_PRIVATE_KEY.
+  envPrefix: ["VITE_", "TAURI_ENV_"],
 }));
 
