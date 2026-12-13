@@ -224,7 +224,7 @@
         "active": "Claude Desktop local routing is running - {{address}}:{{port}}",
         "inactive": "Turn on Claude Desktop local routing for providers that need model mapping or format conversion. Configured address: {{address}}:{{port}}"
       },
-      "stopBlockedByTakeover": "Another app is using proxy takeover. Turn off that app's takeover in Settings before stopping the local route."
+      "stopBlockedByTakeover": "Another app is using routing takeover. Turn off that app's takeover in Settings before stopping the local route."
     }
   },
   "notifications": {

@@ -53,12 +53,8 @@ jobs:
       - name: Check formatting
         run: pnpm format:check
 
-      - name: Unit tests
-        run: pnpm test:unit
-
-      # Report-only for now: coverage is measured and published, not gated.
-      - name: Unit test coverage
-        continue-on-error: true
+      # Runs the whole Vitest suite once, with coverage (thresholds are report-only).
+      - name: Unit tests (with coverage)
         run: pnpm test:coverage
 
       - name: Upload coverage report

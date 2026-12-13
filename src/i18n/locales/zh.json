@@ -2663,8 +2663,8 @@
     "server": {
       "started": "路由服务已启动 - {{address}}:{{port}}",
       "startFailed": "启动路由服务失败: {{detail}}",
-      "stopped": "代理服务已停止",
-      "stopFailed": "停止代理服务失败: {{detail}}"
+      "stopped": "路由服务已停止",
+      "stopFailed": "停止路由服务失败: {{detail}}"
     },
     "stoppedWithRestore": "路由服务已关闭，已恢复所有路由配置",
     "stopWithRestoreFailed": "停止失败: {{detail}}"

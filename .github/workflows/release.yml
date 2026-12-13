@@ -94,6 +94,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          # Older bundled corepack lacks npm's rotated signing keys
+          npm install -g corepack@latest
           corepack enable
           # installs the pnpm version pinned in package.json "packageManager"
           corepack install
