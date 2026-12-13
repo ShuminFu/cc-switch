@@ -149,13 +149,24 @@ fn build_message_delta_event(stop_reason: Option<String>, usage_json: Option<Val
 
 /// An upstream failure detected inside an otherwise successful (2xx) stream.
 #[derive(Debug)]
-struct StreamFailure {
+pub(crate) struct StreamFailure {
     error_type: &'static str,
     message: String,
 }
 
 impl StreamFailure {
-    fn from_error_value(error: &Value, fallback: &str) -> Self {
+    pub(crate) fn new(error_type: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            error_type,
+            message: message.into(),
+        }
+    }
+
+    pub(crate) fn message(&self) -> &str {
+        &self.message
+    }
+
+    pub(crate) fn from_error_value(error: &Value, fallback: &str) -> Self {
         let message = error_event_message(error).unwrap_or_else(|| fallback.to_string());
         let mut kind = UpstreamFailureKind::classify([
             error.get("type").and_then(Value::as_str),
@@ -202,7 +213,7 @@ impl StreamFailure {
     /// In-band failure in a `data:` chunk: a reportable top-level `error`
     /// object (placeholder shapes such as `{}` / `null` are ignored, matching
     /// the non-streaming aggregator) or `finish_reason: "error"`.
-    fn from_chunk(chunk: &Value) -> Option<Self> {
+    pub(crate) fn from_chunk(chunk: &Value) -> Option<Self> {
         let error = chunk.get("error").filter(|error| !error.is_null());
         if let Some(error) = error {
             if error_event_message(error).is_some() {
@@ -231,7 +242,7 @@ impl StreamFailure {
         }
     }
 
-    fn to_sse(&self) -> Bytes {
+    pub(crate) fn to_sse(&self) -> Bytes {
         let event = json!({
             "type": "error",
             "error": {

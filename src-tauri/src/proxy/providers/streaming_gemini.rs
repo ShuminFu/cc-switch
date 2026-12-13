@@ -4,9 +4,10 @@
 //! SSE events for Claude-compatible clients.
 
 use super::gemini_shadow::{GeminiShadowStore, GeminiToolCallMeta};
+use super::streaming::StreamFailure;
 use super::transform_gemini::{
-    build_anthropic_usage, is_synthesized_tool_call_id, rectify_tool_call_parts,
-    synthesize_tool_call_id, AnthropicToolSchemaHints,
+    build_anthropic_usage, is_synthesized_tool_call_id, map_gemini_finish_reason,
+    rectify_tool_call_parts, synthesize_tool_call_id, AnthropicToolSchemaHints,
 };
 use crate::proxy::sse::{append_utf8_safe, strip_sse_field, take_sse_block};
 use bytes::Bytes;
@@ -15,21 +16,26 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
 
-fn map_finish_reason(reason: Option<&str>, has_tool_use: bool, blocked: bool) -> &'static str {
+/// Final outcome of a Gemini stream: the Anthropic stop_reason, or a failure
+/// to report as an Anthropic `error` event instead of a successful end.
+fn stream_outcome(
+    reason: Option<&str>,
+    has_tool_use: bool,
+    blocked: bool,
+) -> Result<&'static str, StreamFailure> {
     if blocked {
-        return "refusal";
+        return Ok("refusal");
     }
-
-    match reason {
-        Some("MAX_TOKENS") => "max_tokens",
-        Some("SAFETY")
-        | Some("RECITATION")
-        | Some("SPII")
-        | Some("BLOCKLIST")
-        | Some("PROHIBITED_CONTENT") => "refusal",
-        _ if has_tool_use => "tool_use",
-        _ => "end_turn",
+    if reason.is_none() {
+        // A Gemini stream always ends with a finishReason; without one the
+        // stream was cut (proxy idle timeout, server abort).
+        return Err(StreamFailure::new(
+            "api_error",
+            "Gemini stream ended before a finishReason was received",
+        ));
     }
+    map_gemini_finish_reason(reason, has_tool_use)
+        .map_err(|message| StreamFailure::new("api_error", message))
 }
 
 fn extract_visible_text(parts: &[Value]) -> String {
@@ -289,6 +295,12 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                             Err(_) => continue,
                         };
 
+                        if let Some(failure) = StreamFailure::from_chunk(&chunk_json) {
+                            log::warn!("[Claude/Gemini] upstream error in stream chunk: {}", failure.message());
+                            yield Ok(failure.to_sse());
+                            return;
+                        }
+
                         if message_id.is_none() {
                             message_id = chunk_json
                                 .get("responseId")
@@ -403,11 +415,25 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                     }
                 }
                 Err(error) => {
-                    yield Err(std::io::Error::other(error.to_string()));
+                    log::error!("[Claude/Gemini] stream error: {error}");
+                    yield Ok(StreamFailure::new("api_error", format!("Stream error: {error}")).to_sse());
                     return;
                 }
             }
         }
+
+        let stop_reason = match stream_outcome(
+            latest_finish_reason.as_deref(),
+            !tool_call_snapshots.is_empty(),
+            blocked_text.is_some(),
+        ) {
+            Ok(stop_reason) => stop_reason,
+            Err(failure) => {
+                log::warn!("[Claude/Gemini] {}", failure.message());
+                yield Ok(failure.to_sse());
+                return;
+            }
+        };
 
         if !has_sent_message_start {
             let event = json!({
@@ -552,11 +578,6 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
             yield Ok(encode_sse("content_block_stop", &stop_event));
         }
 
-        let stop_reason = map_finish_reason(
-            latest_finish_reason.as_deref(),
-            !tool_calls.is_empty(),
-            blocked_text.is_some(),
-        );
         let usage = build_anthropic_usage(latest_usage.as_ref());
         let message_delta = json!({
             "type": "message_delta",
@@ -706,6 +727,71 @@ mod tests {
 
         assert!(output.contains("你好，Gemini"));
         assert!(!output.contains('\u{fffd}'));
+    }
+
+    fn has_event(output: &str, event: &str) -> bool {
+        output.contains(&format!("event: {event}\n"))
+    }
+
+    #[test]
+    fn stream_without_finish_reason_emits_error_not_message_stop() {
+        let output = collect_stream_output(vec![
+            "data: {\"responseId\":\"r\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"partial\"}]}}]}\n\n",
+            "data: {\"responseId\":\"r\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\" answer\"}]}}]}\n\n",
+        ]);
+        assert!(has_event(&output, "error"), "{output}");
+        assert!(!has_event(&output, "message_stop"), "{output}");
+        assert!(!has_event(&output, "message_delta"), "{output}");
+    }
+
+    #[test]
+    fn in_band_error_chunk_emits_error_event_with_message() {
+        let output = collect_stream_output(vec![
+            "data: {\"responseId\":\"r\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"partial\"}]}}]}\n\n",
+            "data: {\"error\":{\"code\":503,\"message\":\"overloaded\"}}\n\n",
+        ]);
+        assert!(has_event(&output, "error"), "{output}");
+        assert!(output.contains("\"message\":\"overloaded\""), "{output}");
+        assert!(output.contains("overloaded_error"), "{output}");
+        assert!(!has_event(&output, "message_stop"), "{output}");
+    }
+
+    #[test]
+    fn malformed_function_call_matches_non_streaming_outcome() {
+        let output = collect_stream_output(vec![
+            "data: {\"responseId\":\"r\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"finishReason\":\"MALFORMED_FUNCTION_CALL\",\"content\":{\"parts\":[]}}]}\n\n",
+        ]);
+        assert!(has_event(&output, "error"), "{output}");
+        assert!(output.contains("MALFORMED_FUNCTION_CALL"), "{output}");
+        assert!(!has_event(&output, "message_stop"), "{output}");
+        assert!(!output.contains("end_turn"), "{output}");
+
+        let non_stream = super::super::transform_gemini::gemini_to_anthropic(json!({
+            "responseId": "r",
+            "modelVersion": "gemini-2.5-pro",
+            "candidates": [{ "finishReason": "MALFORMED_FUNCTION_CALL", "content": { "parts": [] } }]
+        }));
+        let error = non_stream.expect_err("non-streaming must also fail");
+        assert!(error.to_string().contains("MALFORMED_FUNCTION_CALL"));
+    }
+
+    #[test]
+    fn transport_error_emits_error_event() {
+        let stream = futures::stream::iter(vec![
+            Ok::<Bytes, std::io::Error>(Bytes::from(
+                "data: {\"responseId\":\"r\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"partial\"}]}}]}\n\n",
+            )),
+            Err(std::io::Error::other("connection reset")),
+        ]);
+        let converted = create_anthropic_sse_stream_from_gemini(stream, None, None, None, None);
+        let items = futures::executor::block_on(converted.collect::<Vec<_>>());
+        let output = items
+            .into_iter()
+            .map(|item| String::from_utf8(item.expect("no raw Err").to_vec()).unwrap())
+            .collect::<String>();
+        assert!(has_event(&output, "error"), "{output}");
+        assert!(output.contains("connection reset"), "{output}");
+        assert!(!has_event(&output, "message_stop"), "{output}");
     }
 
     #[test]

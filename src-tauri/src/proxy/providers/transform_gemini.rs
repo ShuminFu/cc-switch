@@ -239,12 +239,20 @@ pub fn gemini_to_anthropic_with_shadow_and_hints(
         }
     }
 
-    let stop_reason = map_finish_reason(
-        candidate
-            .get("finishReason")
-            .and_then(|value| value.as_str()),
-        has_tool_use,
-    );
+    let finish_reason = candidate
+        .get("finishReason")
+        .and_then(|value| value.as_str());
+    let stop_reason = match map_gemini_finish_reason(finish_reason, has_tool_use) {
+        Ok(stop_reason) => stop_reason,
+        Err(message) => {
+            return Err(ProxyError::UpstreamFailure {
+                kind: crate::proxy::error::UpstreamFailureKind::ServerError,
+                code: finish_reason.map(ToString::to_string),
+                message,
+                headers: Default::default(),
+            });
+        }
+    };
 
     let anthropic_response = json!({
         "id": super::message_id_or_synthesized(
@@ -1224,30 +1232,33 @@ pub(crate) fn build_anthropic_usage(usage: Option<&Value>) -> Value {
     result
 }
 
-fn map_finish_reason(reason: Option<&str>, has_tool_use: bool) -> Value {
-    let mapped = match reason {
-        Some("MAX_TOKENS") => Some("max_tokens"),
-        Some("STOP") | Some("FINISH_REASON_UNSPECIFIED") | None => {
-            if has_tool_use {
-                Some("tool_use")
-            } else {
-                Some("end_turn")
-            }
-        }
+/// Map a Gemini `finishReason` to an Anthropic `stop_reason`.
+///
+/// Shared by the streaming and non-streaming converters so both report the
+/// same outcome. Finish reasons that mean the turn failed (malformed or
+/// unexpected tool calls, `OTHER`) return `Err(message)`: callers surface an
+/// error instead of an empty successful `end_turn` that would silently end the
+/// agent loop.
+pub(crate) fn map_gemini_finish_reason(
+    reason: Option<&str>,
+    has_tool_use: bool,
+) -> Result<&'static str, String> {
+    let success = if has_tool_use { "tool_use" } else { "end_turn" };
+    match reason {
+        Some("MAX_TOKENS") => Ok("max_tokens"),
+        Some("STOP") | Some("FINISH_REASON_UNSPECIFIED") | None => Ok(success),
         Some("SAFETY")
         | Some("RECITATION")
         | Some("SPII")
         | Some("BLOCKLIST")
-        | Some("PROHIBITED_CONTENT") => Some("refusal"),
+        | Some("PROHIBITED_CONTENT") => Ok("refusal"),
+        Some(reason @ ("MALFORMED_FUNCTION_CALL" | "UNEXPECTED_TOOL_CALL" | "OTHER")) => Err(
+            format!("Gemini ended the turn without a usable response (finishReason {reason})"),
+        ),
         Some(other) => {
-            log::warn!("[Claude/Gemini] Unknown Gemini finishReason `{other}`, using end_turn");
-            Some("end_turn")
+            log::warn!("[Claude/Gemini] Unknown Gemini finishReason `{other}`, using {success}");
+            Ok(success)
         }
-    };
-
-    match mapped {
-        Some(value) => json!(value),
-        None => Value::Null,
     }
 }
 
