@@ -444,7 +444,7 @@ export const providerPresets: ProviderPreset[] = [
     },
     category: "cn_official",
     icon: "bailian",
-    iconColor: "#624AFF",
+    iconColor: "#7B68FF",
   },
   {
     name: "Bailian For Coding",
@@ -458,7 +458,7 @@ export const providerPresets: ProviderPreset[] = [
     },
     category: "cn_official",
     icon: "bailian",
-    iconColor: "#624AFF",
+    iconColor: "#7B68FF",
   },
   {
     name: "Kimi",
@@ -1033,7 +1033,6 @@ export const providerPresets: ProviderPreset[] = [
     isPartner: true, // 合作伙伴
     partnerPromotionKey: "crazyrouter", // 促销信息 i18n key
     icon: "crazyrouter",
-    iconColor: "#000000",
   },
   {
     name: "SSSAiCode",
@@ -1221,7 +1220,6 @@ export const providerPresets: ProviderPreset[] = [
     providerType: "github_copilot",
     requiresOAuth: true,
     icon: "github",
-    iconColor: "#000000",
   },
   {
     name: "Codex",
@@ -1251,7 +1249,6 @@ export const providerPresets: ProviderPreset[] = [
     providerType: "codex_oauth",
     requiresOAuth: true,
     icon: "openai",
-    iconColor: "#000000",
   },
   {
     name: "Nvidia",
@@ -1306,7 +1303,6 @@ export const providerPresets: ProviderPreset[] = [
     },
     category: "cn_official",
     icon: "xiaomimimo",
-    iconColor: "#000000",
   },
   {
     name: "Xiaomi MiMo Token Plan (China)",
@@ -1324,7 +1320,6 @@ export const providerPresets: ProviderPreset[] = [
     },
     category: "cn_official",
     icon: "xiaomimimo",
-    iconColor: "#000000",
   },
   {
     name: "AWS Bedrock (AKSK)",

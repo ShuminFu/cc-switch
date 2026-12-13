@@ -296,7 +296,6 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     partnerPromotionKey: "crazyrouter",
     endpointCandidates: ["https://cn.crazyrouter.com"],
     icon: "crazyrouter",
-    iconColor: "#000000",
   },
   {
     name: "SSSAiCode",

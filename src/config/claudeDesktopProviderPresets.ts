@@ -383,7 +383,6 @@ export const claudeDesktopProviderPresets: ClaudeDesktopProviderPreset[] = [
       "claude-haiku-4.5",
     ),
     icon: "github",
-    iconColor: "#000000",
   },
   {
     name: "Codex",
@@ -396,7 +395,6 @@ export const claudeDesktopProviderPresets: ClaudeDesktopProviderPreset[] = [
     requiresOAuth: true,
     modelRoutes: brandedRoutes("gpt-5.6", "gpt-5.6", "gpt-5.6-luna"),
     icon: "openai",
-    iconColor: "#000000",
   },
   {
     name: "DeepSeek",
@@ -482,7 +480,7 @@ export const claudeDesktopProviderPresets: ClaudeDesktopProviderPreset[] = [
     apiFormat: "anthropic",
     modelRoutes: passthroughRoutes(),
     icon: "bailian",
-    iconColor: "#624AFF",
+    iconColor: "#7B68FF",
   },
   {
     name: "Bailian For Coding",
@@ -493,7 +491,7 @@ export const claudeDesktopProviderPresets: ClaudeDesktopProviderPreset[] = [
     apiFormat: "anthropic",
     modelRoutes: passthroughRoutes(),
     icon: "bailian",
-    iconColor: "#624AFF",
+    iconColor: "#7B68FF",
   },
   {
     name: "Kimi",
@@ -936,7 +934,6 @@ export const claudeDesktopProviderPresets: ClaudeDesktopProviderPreset[] = [
     isPartner: true,
     partnerPromotionKey: "crazyrouter",
     icon: "crazyrouter",
-    iconColor: "#000000",
   },
   {
     name: "SSSAiCode",
@@ -1124,7 +1121,6 @@ export const claudeDesktopProviderPresets: ClaudeDesktopProviderPreset[] = [
       "mimo-v2.5-pro",
     ),
     icon: "xiaomimimo",
-    iconColor: "#000000",
   },
   {
     name: "Xiaomi MiMo Token Plan (China)",
@@ -1140,6 +1136,5 @@ export const claudeDesktopProviderPresets: ClaudeDesktopProviderPreset[] = [
       "mimo-v2.5-pro",
     ),
     icon: "xiaomimimo",
-    iconColor: "#000000",
   },
 ];

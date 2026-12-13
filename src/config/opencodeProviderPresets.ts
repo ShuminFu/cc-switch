@@ -798,7 +798,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
     },
     category: "cn_official",
     icon: "bailian",
-    iconColor: "#624AFF",
+    iconColor: "#7B68FF",
     templateValues: {
       baseURL: {
         label: "Base URL",
@@ -1200,7 +1200,6 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
     },
     category: "cn_official",
     icon: "xiaomimimo",
-    iconColor: "#000000",
     templateValues: {
       apiKey: {
         label: "API Key",
@@ -1236,7 +1235,6 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
     },
     category: "cn_official",
     icon: "xiaomimimo",
-    iconColor: "#000000",
     templateValues: {
       apiKey: {
         label: "Token Plan API Key",
@@ -1847,7 +1845,6 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
     isPartner: true,
     partnerPromotionKey: "crazyrouter",
     icon: "crazyrouter",
-    iconColor: "#000000",
     templateValues: {
       apiKey: {
         label: "API Key",

@@ -82,7 +82,7 @@ export const iconMetadata: Record<string, IconMetadata> = {
     displayName: "Amux",
     category: "ai-provider",
     keywords: ["amux", "amuxapi", "aggregator", "relay", "gateway", "gpt"],
-    defaultColor: "#000000",
+    defaultColor: "currentColor",
   },
   anthropic: {
     name: "anthropic",
@@ -117,7 +117,7 @@ export const iconMetadata: Record<string, IconMetadata> = {
     displayName: "Bailian",
     category: "ai-provider",
     keywords: ["bailian", "dashscope", "aliyun", "alibaba"],
-    defaultColor: "#624AFF",
+    defaultColor: "#7B68FF",
   },
   bytedance: {
     name: "bytedance",
@@ -325,7 +325,7 @@ export const iconMetadata: Record<string, IconMetadata> = {
     displayName: "GitHub",
     category: "tool",
     keywords: ["git", "version control"],
-    defaultColor: "#181717",
+    defaultColor: "currentColor",
   },
   githubcopilot: {
     name: "githubcopilot",
@@ -655,7 +655,7 @@ export const iconMetadata: Record<string, IconMetadata> = {
     displayName: "Xiaomi MiMo",
     category: "ai-provider",
     keywords: ["xiaomimimo", "xiaomi", "mimo"],
-    defaultColor: "#000000",
+    defaultColor: "currentColor",
   },
   novita: {
     name: "novita",

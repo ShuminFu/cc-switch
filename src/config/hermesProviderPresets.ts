@@ -648,7 +648,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     },
     category: "cn_official",
     icon: "bailian",
-    iconColor: "#624AFF",
+    iconColor: "#7B68FF",
     suggestedDefaults: {
       model: { default: "qwen3-coder-plus", provider: "bailian" },
     },
@@ -668,7 +668,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     },
     category: "cn_official",
     icon: "bailian",
-    iconColor: "#624AFF",
+    iconColor: "#7B68FF",
     suggestedDefaults: {
       model: { default: "qwen3-coder-plus", provider: "bailian_coding" },
     },
@@ -1259,7 +1259,6 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     isPartner: true,
     partnerPromotionKey: "crazyrouter",
     icon: "crazyrouter",
-    iconColor: "#000000",
     suggestedDefaults: {
       model: { default: "claude-opus-4-8", provider: "crazyrouter" },
     },
@@ -1498,7 +1497,6 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     },
     category: "cn_official",
     icon: "xiaomimimo",
-    iconColor: "#000000",
     suggestedDefaults: {
       model: { default: "mimo-v2.5-pro", provider: "xiaomi_mimo" },
     },
@@ -1519,7 +1517,6 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     },
     category: "cn_official",
     icon: "xiaomimimo",
-    iconColor: "#000000",
     suggestedDefaults: {
       model: { default: "mimo-v2.5-pro", provider: "xiaomi_mimo_token_plan" },
     },

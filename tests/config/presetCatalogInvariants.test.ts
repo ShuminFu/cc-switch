@@ -1,9 +1,42 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { providerPresets } from "@/config/claudeProviderPresets";
+import { claudeDesktopProviderPresets } from "@/config/claudeDesktopProviderPresets";
+import { codexProviderPresets } from "@/config/codexProviderPresets";
+import { geminiProviderPresets } from "@/config/geminiProviderPresets";
 import { hermesProviderPresets } from "@/config/hermesProviderPresets";
 import { openclawProviderPresets } from "@/config/openclawProviderPresets";
 import { opencodeProviderPresets } from "@/config/opencodeProviderPresets";
+import { universalProviderPresets } from "@/config/universalProviderPresets";
+import { getIcon, getIconMetadata } from "@/icons/extracted";
+import {
+  DARK_MUTED_BACKGROUND,
+  MIN_ICON_CONTRAST,
+  contrastRatio,
+} from "@/lib/iconContrast";
+
+interface CatalogEntry {
+  name: string;
+  icon?: string;
+  iconColor?: string;
+}
+
+/** Every provider preset catalog, keyed by app. */
+const CATALOGS: Record<string, readonly CatalogEntry[]> = {
+  claude: providerPresets,
+  claudeDesktop: claudeDesktopProviderPresets,
+  codex: codexProviderPresets,
+  gemini: geminiProviderPresets,
+  opencode: opencodeProviderPresets,
+  openclaw: openclawProviderPresets,
+  hermes: hermesProviderPresets,
+  universal: universalProviderPresets,
+};
+
+const allEntries = Object.entries(CATALOGS).flatMap(([app, presets]) =>
+  presets.map((preset) => ({ app, preset })),
+);
 
 const stripTrailingSlash = (url: string) => url.replace(/\/+$/, "");
 const endsWithV1 = (url: string) => /\/v1$/.test(stripTrailingSlash(url));
@@ -173,4 +206,26 @@ describe("OpenClaw preset costs (USD per 1M tokens)", () => {
       expect(model.id.startsWith("global.anthropic.")).toBe(true);
     }
   });
+});
+
+describe("preset catalogs: monochrome icon colors", () => {
+  const usesCurrentColor = (icon?: string) =>
+    !!icon && getIcon(icon).includes("currentColor");
+
+  it.each(
+    allEntries
+      .filter(({ preset }) => usesCurrentColor(preset.icon))
+      .map(({ app, preset }) => [
+        `${app} / ${preset.name}`,
+        preset.iconColor ?? getIconMetadata(preset.icon!)?.defaultColor,
+      ]),
+  )(
+    "%s: currentColor icon color is legible on the dark tile",
+    (_label, color) => {
+      const ratio = color ? contrastRatio(color, DARK_MUTED_BACKGROUND) : null;
+      if (ratio !== null) {
+        expect(ratio).toBeGreaterThanOrEqual(MIN_ICON_CONTRAST);
+      }
+    },
+  );
 });

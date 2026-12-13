@@ -7,11 +7,14 @@ import {
   isUrlIcon,
 } from "@/icons/extracted";
 import { cn } from "@/lib/utils";
+import { isLowContrastOnDarkTile } from "@/lib/iconContrast";
 
 interface ProviderIconProps {
   icon?: string; // 图标名称
   name: string; // 供应商名称（用于 fallback）
-  color?: string; // 自定义颜色 (Deprecated, kept for compatibility but ignored for SVG)
+  // 自定义颜色：作为 CSS color 驱动内联 SVG 的 currentColor（URL 图标忽略）。
+  // 深色主题下对比度不足 3:1 的颜色（如 #000000）会回退为 text-foreground。
+  color?: string;
   size?: number | string; // 尺寸
   className?: string;
   showFallback?: boolean; // 是否显示 fallback
@@ -66,12 +69,20 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({
     return undefined;
   }, [color, icon]);
 
+  // 深色主题下颜色过暗（如旧数据里保存的 #000000）时，用 !important 的
+  // foreground 覆盖内联 color，无需数据迁移即可保持可见。
+  const lowContrastInDark = useMemo(
+    () => isLowContrastOnDarkTile(effectiveColor),
+    [effectiveColor],
+  );
+
   // 内联 SVG 渲染（支持 CSS currentColor 着色）
   if (iconSvg) {
     return (
       <span
         className={cn(
           "inline-flex items-center justify-center flex-shrink-0",
+          lowContrastInDark && "dark:!text-foreground",
           className,
         )}
         title={name}
