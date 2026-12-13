@@ -795,4 +795,40 @@ mod tests {
         fs::remove_dir_all(&tmp).ok();
         Ok(())
     }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_sync_download_does_not_cause_session_reimport() -> Result<(), AppError> {
+        let _home = crate::test_support::TestHome::new();
+        let local = Database::memory()?;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let file = tmp.path().join("session.jsonl");
+        let line = r#"{"type":"assistant","message":{"id":"msg_once","model":"claude-opus-4-8","usage":{"input_tokens":10,"output_tokens":5},"stop_reason":"end_turn"},"timestamp":"2026-01-07T13:01:23Z","sessionId":"s1"}"#;
+        fs::write(&file, format!("{line}\n")).unwrap();
+
+        let (imported, _) = sync_single_file(&local, &file)?;
+        assert_eq!(imported, 1);
+
+        // 模拟 rollup_and_prune 已聚合并删除旧明细：此后只有扫描进度能阻止重复导入
+        {
+            let conn = lock_conn!(local.conn);
+            conn.execute("DELETE FROM proxy_request_logs", [])?;
+        }
+
+        // 下载另一台设备的快照（其 session_log_sync 为空）
+        let remote = Database::memory()?;
+        {
+            let conn = lock_conn!(remote.conn);
+            conn.execute(
+                "INSERT INTO providers (id, app_type, name, settings_config, meta)
+                 VALUES ('remote', 'claude', 'Remote', '{}', '{}')",
+                [],
+            )?;
+        }
+        local.import_sql_string_for_sync(&remote.export_sql_string_for_sync()?)?;
+
+        let (imported, _) = sync_single_file(&local, &file)?;
+        assert_eq!(imported, 0, "unchanged session log must not be re-imported");
+        Ok(())
+    }
 }

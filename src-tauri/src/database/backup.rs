@@ -2,6 +2,7 @@
 //!
 //! 提供 SQL 导出/导入和二进制快照备份功能。
 
+use super::sync_policy::{self, TransferKind};
 use super::{lock_conn, Database};
 use crate::config::get_app_config_dir;
 use crate::error::AppError;
@@ -15,24 +16,6 @@ use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
 const CC_SWITCH_SQL_EXPORT_HEADER: &str = "-- CC Switch SQLite 导出";
-
-/// Tables whose data rows are skipped when exporting for WebDAV sync.
-const SYNC_SKIP_TABLES: &[&str] = &[
-    "proxy_request_logs",
-    "stream_check_logs",
-    "provider_health",
-    "proxy_live_backup",
-    "usage_daily_rollups",
-];
-
-/// Tables whose local data is preserved (restored from local snapshot) during WebDAV import.
-/// Excludes ephemeral tables like provider_health that can safely rebuild at runtime.
-const SYNC_PRESERVE_TABLES: &[&str] = &[
-    "proxy_request_logs",
-    "stream_check_logs",
-    "proxy_live_backup",
-    "usage_daily_rollups",
-];
 
 /// 导入 SQL 时允许的 PRAGMA（与 dump_sql 的输出一致）
 const IMPORT_ALLOWED_PRAGMAS: &[&str] = &["foreign_keys", "user_version"];
@@ -91,13 +74,15 @@ impl Database {
     /// 导出为 SQLite 兼容的 SQL 文本（内存字符串，完整导出）
     pub fn export_sql_string(&self) -> Result<String, AppError> {
         let snapshot = self.snapshot_to_memory()?;
+        Self::strip_device_local_settings(&snapshot, TransferKind::Backup)?;
         Self::dump_sql(&snapshot, &[])
     }
 
     /// Export SQL for sync (WebDAV), skipping local-only tables' data
     pub fn export_sql_string_for_sync(&self) -> Result<String, AppError> {
         let snapshot = self.snapshot_to_memory()?;
-        Self::dump_sql(&snapshot, SYNC_SKIP_TABLES)
+        Self::strip_device_local_settings(&snapshot, TransferKind::Sync)?;
+        Self::dump_sql(&snapshot, &sync_policy::sync_skip_tables())
     }
 
     /// 导出为 SQLite 兼容的 SQL 文本
@@ -127,19 +112,19 @@ impl Database {
 
     /// 从 SQL 字符串导入，返回生成的备份 ID（若无备份则为空字符串）
     pub fn import_sql_string(&self, sql_raw: &str) -> Result<String, AppError> {
-        self.import_sql_string_inner(sql_raw, &[])
+        self.import_sql_string_inner(sql_raw, TransferKind::Backup)
     }
 
     /// Import SQL generated for sync, then restore local-only tables from the
     /// current device snapshot before replacing the main database.
     pub(crate) fn import_sql_string_for_sync(&self, sql_raw: &str) -> Result<String, AppError> {
-        self.import_sql_string_inner(sql_raw, SYNC_PRESERVE_TABLES)
+        self.import_sql_string_inner(sql_raw, TransferKind::Sync)
     }
 
     fn import_sql_string_inner(
         &self,
         sql_raw: &str,
-        preserve_tables: &[&str],
+        kind: TransferKind,
     ) -> Result<String, AppError> {
         let sql_content = sql_raw.trim_start_matches('\u{feff}');
         Self::validate_cc_switch_sql_export(sql_content)?;
@@ -147,11 +132,8 @@ impl Database {
         // 导入前备份现有数据库
         let backup_path = self.backup_database_file()?;
 
-        let local_snapshot = if preserve_tables.is_empty() {
-            None
-        } else {
-            Some(self.snapshot_to_memory()?)
-        };
+        // 本机快照：用于在导入后恢复本机专属的数据（同步保留表、本机 settings 键、代理运行状态列）
+        let local_snapshot = self.snapshot_to_memory()?;
 
         // 在临时数据库执行导入，确保失败不会污染主库
         let temp_file = NamedTempFile::new().map_err(|e| AppError::IoContext {
@@ -169,9 +151,15 @@ impl Database {
         Self::apply_schema_migrations_on_conn(&temp_conn)?;
         Self::validate_basic_state(&temp_conn)?;
         Self::ensure_only_tables_and_indexes(&temp_conn)?;
-        if let Some(local_snapshot) = local_snapshot.as_ref() {
-            Self::restore_tables(local_snapshot, &temp_conn, preserve_tables)?;
+        if kind == TransferKind::Sync {
+            Self::restore_tables(
+                &local_snapshot,
+                &temp_conn,
+                &sync_policy::sync_preserve_tables(),
+            )?;
+            Self::restore_proxy_config_local_columns(&local_snapshot, &temp_conn)?;
         }
+        Self::restore_device_local_settings(&local_snapshot, &temp_conn, kind)?;
 
         // 使用 Backup 将临时库原子写回主库
         {
@@ -205,6 +193,129 @@ impl Database {
         }
 
         Ok(snapshot)
+    }
+
+    fn settings_keys(conn: &Connection) -> Result<Vec<String>, AppError> {
+        if !Self::table_exists(conn, "settings")? {
+            return Ok(Vec::new());
+        }
+        let mut stmt = conn
+            .prepare("SELECT key FROM settings")
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        rows.collect::<Result<_, _>>()
+            .map_err(|e| AppError::Database(e.to_string()))
+    }
+
+    /// 从（快照）连接中删除本机专属的 settings 键，使其不进入导出文件
+    fn strip_device_local_settings(conn: &Connection, kind: TransferKind) -> Result<(), AppError> {
+        for key in Self::settings_keys(conn)? {
+            if sync_policy::is_device_local_setting(&key, kind) {
+                conn.execute("DELETE FROM settings WHERE key = ?1", [&key])
+                    .map_err(|e| AppError::Database(e.to_string()))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// 导入后恢复本机专属的 settings 键：丢弃导入数据中的同名键，写回本机原值
+    fn restore_device_local_settings(
+        local: &Connection,
+        target: &Connection,
+        kind: TransferKind,
+    ) -> Result<(), AppError> {
+        Self::strip_device_local_settings(target, kind)?;
+        for key in Self::settings_keys(local)? {
+            if !sync_policy::is_device_local_setting(&key, kind) {
+                continue;
+            }
+            let value: Option<String> = local
+                .query_row("SELECT value FROM settings WHERE key = ?1", [&key], |row| {
+                    row.get(0)
+                })
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            target
+                .execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+                    rusqlite::params![key, value],
+                )
+                .map_err(|e| AppError::Database(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// 同步导入后恢复 proxy_config 中属于本机运行状态的列（接管开关、监听地址/端口）
+    fn restore_proxy_config_local_columns(
+        local: &Connection,
+        target: &Connection,
+    ) -> Result<(), AppError> {
+        if !Self::table_exists(local, "proxy_config")?
+            || !Self::table_exists(target, "proxy_config")?
+        {
+            return Ok(());
+        }
+        let local_columns = Self::get_table_columns(local, "proxy_config")?;
+        let target_columns = Self::get_table_columns(target, "proxy_config")?;
+        if !local_columns.iter().any(|c| c == "app_type")
+            || !target_columns.iter().any(|c| c == "app_type")
+        {
+            return Ok(());
+        }
+        let columns: Vec<&str> = sync_policy::PROXY_CONFIG_LOCAL_COLUMNS
+            .iter()
+            .copied()
+            .filter(|c| {
+                local_columns.iter().any(|l| l == c) && target_columns.iter().any(|t| t == c)
+            })
+            .collect();
+        if columns.is_empty() {
+            return Ok(());
+        }
+
+        let select = format!(
+            "SELECT app_type, {} FROM proxy_config",
+            columns
+                .iter()
+                .map(|c| format!("\"{c}\""))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let update = format!(
+            "UPDATE proxy_config SET {} WHERE app_type = ?{}",
+            columns
+                .iter()
+                .enumerate()
+                .map(|(i, c)| format!("\"{c}\" = ?{}", i + 1))
+                .collect::<Vec<_>>()
+                .join(", "),
+            columns.len() + 1
+        );
+
+        let mut stmt = local
+            .prepare(&select)
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let mut rows = stmt
+            .query([])
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        while let Some(row) = rows.next().map_err(|e| AppError::Database(e.to_string()))? {
+            let mut values: Vec<rusqlite::types::Value> = Vec::with_capacity(columns.len() + 1);
+            for idx in 0..columns.len() {
+                values.push(
+                    row.get::<_, rusqlite::types::Value>(idx + 1)
+                        .map_err(|e| AppError::Database(e.to_string()))?,
+                );
+            }
+            values.push(
+                row.get::<_, rusqlite::types::Value>(0)
+                    .map_err(|e| AppError::Database(e.to_string()))?,
+            );
+            target
+                .execute(&update, rusqlite::params_from_iter(values))
+                .map_err(|e| AppError::Database(format!("恢复本机代理状态失败: {e}")))?;
+        }
+        Ok(())
     }
 
     /// 在受限的授权器下执行导入 SQL。
@@ -949,7 +1060,30 @@ mod tests {
             )?;
         }
 
+        {
+            let conn = crate::database::lock_conn!(local_db.conn);
+            conn.execute(
+                "INSERT INTO session_log_sync (file_path, last_modified, last_line_offset, last_synced_at)
+                 VALUES ('/local/session.jsonl', 123, 42, 456)",
+                [],
+            )?;
+        }
+
         local_db.import_sql_string_for_sync(&remote_sql)?;
+
+        let session_state: (String, i64, i64, i64) = {
+            let conn = crate::database::lock_conn!(local_db.conn);
+            conn.query_row(
+                "SELECT file_path, last_modified, last_line_offset, last_synced_at FROM session_log_sync",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )?
+        };
+        assert_eq!(
+            session_state,
+            ("/local/session.jsonl".to_string(), 123, 42, 456),
+            "local session_log_sync rows must survive sync import unchanged"
+        );
 
         let remote_provider_exists: i64 = {
             let conn = crate::database::lock_conn!(local_db.conn);
@@ -1550,6 +1684,155 @@ mod tests {
                 r.get(0)
             })?;
         assert_eq!(count, 1);
+        Ok(())
+    }
+
+    fn seed_device_state(
+        db: &Database,
+        token: &str,
+        profile: &str,
+        listen_port: i64,
+        enabled: i64,
+        first_byte_timeout: i64,
+        session_offset: i64,
+    ) -> Result<(), AppError> {
+        db.set_setting("proxy_caller_token", token)?;
+        db.set_current_profile_id("claude", Some(profile))?;
+        let conn = crate::database::lock_conn!(db.conn);
+        conn.execute(
+            "UPDATE proxy_config SET listen_port = ?1, enabled = ?2, proxy_enabled = ?2,
+                 listen_address = ?3, streaming_first_byte_timeout = ?4
+             WHERE app_type = 'claude'",
+            rusqlite::params![
+                listen_port,
+                enabled,
+                format!("10.0.0.{listen_port}"),
+                first_byte_timeout
+            ],
+        )?;
+        conn.execute(
+            "INSERT OR REPLACE INTO session_log_sync (file_path, last_modified, last_line_offset, last_synced_at)
+             VALUES (?1, 1, ?2, 1)",
+            rusqlite::params![format!("/device/{profile}/session.jsonl"), session_offset],
+        )?;
+        conn.execute(
+            "INSERT INTO providers (id, app_type, name, settings_config, meta)
+             VALUES (?1, 'claude', ?1, '{}', '{}')",
+            [format!("provider-{profile}")],
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn sync_import_keeps_device_local_state_and_syncs_tuning() -> Result<(), AppError> {
+        let _home = crate::test_support::TestHome::new();
+        let remote = Database::memory()?;
+        seed_device_state(
+            &remote,
+            "PROXY_MANAGED_remote",
+            "remote-work",
+            1111,
+            1,
+            33,
+            99,
+        )?;
+        let remote_sql = remote.export_sql_string_for_sync()?;
+
+        // 同步导出不含本机状态
+        assert!(!remote_sql.contains("INSERT INTO \"session_log_sync\""));
+        assert!(!remote_sql.contains("PROXY_MANAGED_remote"));
+        assert!(!remote_sql.contains("current_profile_id_claude"));
+
+        let local = Database::memory()?;
+        seed_device_state(
+            &local,
+            "PROXY_MANAGED_local",
+            "local-personal",
+            2222,
+            0,
+            44,
+            7,
+        )?;
+        local.import_sql_string_for_sync(&remote_sql)?;
+
+        assert_eq!(
+            local.get_setting("proxy_caller_token")?.as_deref(),
+            Some("PROXY_MANAGED_local")
+        );
+        assert_eq!(
+            local.get_current_profile_id("claude")?.as_deref(),
+            Some("local-personal")
+        );
+        let conn = crate::database::lock_conn!(local.conn);
+        let (port, enabled, proxy_enabled, address, first_byte): (i64, i64, i64, String, i64) =
+            conn.query_row(
+                "SELECT listen_port, enabled, proxy_enabled, listen_address, streaming_first_byte_timeout
+                 FROM proxy_config WHERE app_type = 'claude'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )?;
+        assert_eq!((port, enabled, proxy_enabled), (2222, 0, 0));
+        assert_eq!(address, "10.0.0.2222");
+        assert_eq!(first_byte, 33, "tuning columns still sync");
+
+        let sessions: Vec<(String, i64)> = conn
+            .prepare("SELECT file_path, last_line_offset FROM session_log_sync")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        assert_eq!(
+            sessions,
+            vec![("/device/local-personal/session.jsonl".to_string(), 7)]
+        );
+        let remote_provider: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM providers WHERE id = 'provider-remote-work'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(remote_provider, 1, "synced data is still imported");
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn sql_backup_never_carries_or_overwrites_the_caller_token() -> Result<(), AppError> {
+        let _home = crate::test_support::TestHome::new();
+        let other = Database::memory()?;
+        seed_device_state(&other, "PROXY_MANAGED_other", "other-work", 1111, 1, 33, 99)?;
+        let backup_sql = other.export_sql_string()?;
+        assert!(!backup_sql.contains("PROXY_MANAGED_other"));
+        // 手动备份仍然包含当前项目等本机状态（完整恢复）
+        assert!(backup_sql.contains("current_profile_id_claude"));
+
+        let local = Database::memory()?;
+        seed_device_state(
+            &local,
+            "PROXY_MANAGED_local",
+            "local-personal",
+            2222,
+            0,
+            44,
+            7,
+        )?;
+        // 即使导入文件里带了 token（例如旧版本导出），也不会覆盖本机 token
+        let crafted = {
+            let commit = backup_sql.rfind("COMMIT;").expect("commit");
+            format!(
+                "{}INSERT OR REPLACE INTO \"settings\" (\"key\", \"value\") VALUES ('proxy_caller_token', 'PROXY_MANAGED_other');\n{}",
+                &backup_sql[..commit],
+                &backup_sql[commit..]
+            )
+        };
+        local.import_sql_string(&crafted)?;
+        assert_eq!(
+            local.get_setting("proxy_caller_token")?.as_deref(),
+            Some("PROXY_MANAGED_local")
+        );
+        assert_eq!(
+            local.get_current_profile_id("claude")?.as_deref(),
+            Some("other-work"),
+            "manual restore brings back the backup's current project"
+        );
         Ok(())
     }
 }
