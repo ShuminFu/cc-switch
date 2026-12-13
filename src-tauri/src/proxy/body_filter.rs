@@ -9,7 +9,7 @@
 //! - JSON Schema 的 properties / patternProperties / definitions / $defs 名称
 //!   是用户定义的字段名，不按私有参数过滤
 //! - 用户数据载荷（工具调用参数、工具结果、Schema 取值）整体原样保留，不向内递归：
-//!   `input` / `args` / `response` / `arguments`（对象时）、`tool_result.content`、
+//!   `input` / `args` / `response` / `arguments`（对象时）、`*tool_result.content`（含 `mcp_tool_result` 等）、
 //!   以及 Schema 关键字 `default` / `const` / `examples` / `enum` 的值。
 //!   例如 MongoDB 的 `{"filter":{"_id":"..."}}` 必须按原样回传给上游。
 //!
@@ -84,7 +84,11 @@ fn filter_recursive_with_whitelist(
     match value {
         Value::Object(map) => {
             let is_schema_name_map = path.last().is_some_and(|key| matches_schema_name_map(key));
-            let is_tool_result = map.get("type").and_then(Value::as_str) == Some("tool_result");
+            // tool_result 及其变体（如 mcp_tool_result）的 content 为工具返回的用户数据
+            let is_tool_result = map
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.ends_with("tool_result"));
             let filtered: serde_json::Map<String, Value> = map
                 .into_iter()
                 .filter_map(|(key, val)| {
@@ -395,6 +399,33 @@ mod tests {
             output["messages"][1]["content"][0]["content"][0]["_meta"],
             json!({"_id": 1})
         );
+    }
+
+    #[test]
+    fn test_preserves_underscore_keys_in_tool_result_variants() {
+        let input = json!({
+            "messages": [{
+                "role": "assistant",
+                "content": [{
+                    "type": "mcp_tool_result",
+                    "tool_use_id": "mcptoolu_1",
+                    "_trace": "drop-me",
+                    "content": [{"type": "text", "text": "ok", "_meta": {"_id": 1}}]
+                }, {
+                    "type": "text",
+                    "content": {"_internal": "drop-me"}
+                }]
+            }]
+        });
+
+        let output = filter_private_params(input);
+
+        let block = &output["messages"][0]["content"][0];
+        assert!(block.get("_trace").is_none());
+        assert_eq!(block["content"][0]["_meta"], json!({"_id": 1}));
+        assert!(output["messages"][0]["content"][1]["content"]
+            .get("_internal")
+            .is_none());
     }
 
     #[test]

@@ -168,6 +168,7 @@ impl ProviderRouter {
             used_half_open_permit,
             success,
             error_msg,
+            || {},
         )
         .await
     }
@@ -263,6 +264,11 @@ impl ProviderRouter {
 }
 
 /// 更新熔断器与数据库健康状态
+///
+/// `after_breaker_update` 在熔断器状态更新之后、数据库写入之前同步调用，
+/// 供 [`ProviderPermit`] 在此时归还 HalfOpen 探测名额：探测失败时熔断器已转为 Open，
+/// 归还名额后不会再放行第二个探测。
+#[allow(clippy::too_many_arguments)]
 async fn record_outcome(
     db: &Database,
     breaker: &CircuitBreaker,
@@ -271,6 +277,7 @@ async fn record_outcome(
     used_half_open_permit: bool,
     success: bool,
     error_msg: Option<String>,
+    after_breaker_update: impl FnOnce(),
 ) -> Result<(), AppError> {
     // 1. 按应用独立获取熔断器配置
     let failure_threshold = match db.get_proxy_config_for_app(app_type).await {
@@ -284,6 +291,7 @@ async fn record_outcome(
     } else {
         breaker.record_failure(used_half_open_permit).await;
     }
+    after_breaker_update();
 
     // 3. 更新数据库健康状态（使用配置的阈值）
     db.update_provider_health_with_threshold(
@@ -321,12 +329,12 @@ impl ProviderPermit {
         self.probe.used_half_open_permit()
     }
 
-    /// 记录成功（探测名额在第一个 await 之前同步归还）
+    /// 记录成功（熔断器状态更新后才归还探测名额）
     pub async fn record_success(self) -> Result<(), AppError> {
         self.record(true, None).await
     }
 
-    /// 记录失败（探测名额在第一个 await 之前同步归还）
+    /// 记录失败（熔断器状态更新后才归还探测名额）
     pub async fn record_failure(self, error_msg: String) -> Result<(), AppError> {
         self.record(false, Some(error_msg)).await
     }
@@ -344,8 +352,9 @@ impl ProviderPermit {
             provider_id,
             app_type,
         } = self;
-        // 名额已在此同步归还，因此下面以 used_half_open_permit=false 更新计数
-        let _ = probe.settle();
+        // 先更新熔断器（探测失败 → Open），再同步归还名额，避免名额归还与状态更新之间
+        // 放行第二个 HalfOpen 探测。名额由守卫归还，因此以 used_half_open_permit=false 更新计数。
+        // 若在归还前被取消，守卫的 Drop 会中性归还名额。
         record_outcome(
             &db,
             &breaker,
@@ -354,6 +363,9 @@ impl ProviderPermit {
             false,
             success,
             error_msg,
+            move || {
+                let _ = probe.settle();
+            },
         )
         .await
     }
@@ -633,5 +645,59 @@ mod tests {
             .expect("probe allowed after drop");
         assert!(next.used_half_open_permit());
         next.release_neutral();
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_failed_probe_opens_breaker_before_slot_is_released() {
+        let _home = TestHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+
+        db.update_circuit_breaker_config(&CircuitBreakerConfig {
+            failure_threshold: 1,
+            timeout_seconds: 0,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        let provider_a =
+            Provider::with_id("a".to_string(), "Provider A".to_string(), json!({}), None);
+        db.save_provider("claude", &provider_a).unwrap();
+
+        let router = ProviderRouter::new(db.clone());
+        router
+            .record_result("a", "claude", false, false, Some("fail".to_string()))
+            .await
+            .unwrap();
+
+        let breaker = router.get_or_create_circuit_breaker("claude:a").await;
+        let probe = breaker
+            .acquire_permit("claude:a")
+            .await
+            .expect("probe allowed");
+        assert!(probe.used_half_open_permit());
+
+        // 归还名额的那一刻，熔断器必须已经因探测失败转为 Open
+        let state_at_release = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let observed = state_at_release.clone();
+        let observer = breaker.clone();
+        record_outcome(
+            &db,
+            &breaker,
+            "a",
+            "claude",
+            false,
+            false,
+            Some("probe failed".to_string()),
+            move || {
+                *observed.lock().unwrap() = Some(futures::executor::block_on(observer.get_state()));
+                let _ = probe.settle();
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(*state_at_release.lock().unwrap(), Some(CircuitState::Open));
     }
 }

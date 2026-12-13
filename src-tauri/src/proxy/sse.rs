@@ -4,7 +4,6 @@ pub(crate) fn strip_sse_field<'a>(line: &'a str, field: &str) -> Option<&'a str>
         .or_else(|| line.strip_prefix(&format!("{field}:")))
 }
 
-#[inline]
 /// SSE 事件名：优先取 `event:` 行，缺失时回退到 data 负载的 `type` 字段。
 ///
 /// 部分网关只发 `data:` 行（事件类型仅在 JSON 的 `type` 中），两处 Responses
@@ -20,6 +19,7 @@ pub(crate) fn sse_event_name<'a>(
         .unwrap_or("")
 }
 
+#[inline]
 pub(crate) fn take_sse_block(buffer: &mut String) -> Option<String> {
     let mut best: Option<(usize, usize)> = None;
 
