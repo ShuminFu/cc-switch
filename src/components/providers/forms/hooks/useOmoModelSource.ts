@@ -10,6 +10,8 @@ import { parseOpencodeConfigStrict } from "../helpers/opencodeFormUtils";
 interface UseOmoModelSourceParams {
   isOmoCategory: boolean;
   providerId?: string;
+  /** Whether the editor is for OpenCode; other apps skip the provider query. */
+  enabled?: boolean;
 }
 
 interface OmoModelBuild {
@@ -42,10 +44,13 @@ export interface OmoModelSourceResult {
 export function useOmoModelSource({
   isOmoCategory,
   providerId,
+  enabled = true,
 }: UseOmoModelSourceParams): OmoModelSourceResult {
   const { t } = useTranslation();
 
-  const { data: opencodeProvidersData } = useProvidersQuery("opencode");
+  const { data: opencodeProvidersData } = useProvidersQuery("opencode", {
+    enabled,
+  });
   const existingOpencodeKeys = useMemo(() => {
     if (!opencodeProvidersData?.providers) return [];
     return Object.keys(opencodeProvidersData.providers).filter(

@@ -59,7 +59,9 @@ export function useOpenclawFormState({
   getSettingsConfig,
 }: UseOpenclawFormStateParams): OpenclawFormState {
   // Query existing providers for duplicate key checking
-  const { data: openclawProvidersData } = useProvidersQuery("openclaw");
+  const { data: openclawProvidersData } = useProvidersQuery("openclaw", {
+    enabled: appId === "openclaw",
+  });
   const existingOpenclawKeys = useMemo(() => {
     if (!openclawProvidersData?.providers) return [];
     return Object.keys(openclawProvidersData.providers).filter(

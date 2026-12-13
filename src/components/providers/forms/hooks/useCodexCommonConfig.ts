@@ -38,6 +38,12 @@ interface UseCodexCommonConfigProps {
   };
   initialEnabled?: boolean;
   selectedPresetId?: string;
+  /**
+   * Whether this editor is for the owning app. When false nothing is loaded or
+   * merged (no get_common_config_snippet IPC, no backend merge) and the hook
+   * stays inert.
+   */
+  enabled?: boolean;
 }
 
 /**
@@ -50,6 +56,7 @@ export function useCodexCommonConfig({
   initialData,
   initialEnabled,
   selectedPresetId,
+  enabled = true,
 }: UseCodexCommonConfigProps) {
   const { t } = useTranslation();
   const [useCommonConfig, setUseCommonConfig] = useState(false);
@@ -119,6 +126,9 @@ export function useCodexCommonConfig({
 
   // 初始化：从 config.json 加载，支持从 localStorage 迁移
   useEffect(() => {
+    // Inert for other apps' editors: isLoading stays true, which also keeps the
+    // init effects below from merging anything.
+    if (!enabled) return;
     let mounted = true;
 
     const loadSnippet = async () => {
@@ -167,7 +177,7 @@ export function useCodexCommonConfig({
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [enabled]);
 
   // 初始化时检查通用配置片段（编辑模式）
   useEffect(() => {

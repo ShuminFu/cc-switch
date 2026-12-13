@@ -78,7 +78,9 @@ export function useHermesFormState({
   onSettingsConfigChange,
   getSettingsConfig,
 }: UseHermesFormStateParams): HermesFormState {
-  const { data: hermesProvidersData } = useProvidersQuery("hermes");
+  const { data: hermesProvidersData } = useProvidersQuery("hermes", {
+    enabled: appId === "hermes",
+  });
   const existingHermesKeys = useMemo(() => {
     if (!hermesProvidersData?.providers) return [];
     return Object.keys(hermesProvidersData.providers).filter(
