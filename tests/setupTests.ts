@@ -6,9 +6,10 @@ import { initReactI18next } from "react-i18next";
 import { server } from "./msw/server";
 import { resetProviderState } from "./msw/state";
 import "./msw/tauriMocks";
+import { takeUnhandledInvokes } from "./msw/unhandledInvokes";
 
 beforeAll(async () => {
-  server.listen({ onUnhandledRequest: "warn" });
+  server.listen({ onUnhandledRequest: "error" });
   await i18n.use(initReactI18next).init({
     lng: "zh",
     fallbackLng: "zh",
@@ -27,6 +28,13 @@ afterEach(() => {
   resetProviderState();
   server.resetHandlers();
   vi.clearAllMocks();
+  const unhandled = [...new Set(takeUnhandledInvokes())];
+  if (unhandled.length > 0) {
+    throw new Error(
+      `Test invoked Tauri command(s) without a mock: ${unhandled.join(", ")}. ` +
+        "Add a handler in tests/msw/handlers.ts or server.use()/mockInvokeError() in the test.",
+    );
+  }
 });
 
 afterAll(() => {
