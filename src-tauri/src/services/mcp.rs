@@ -2,7 +2,7 @@ use indexmap::IndexMap;
 use serde::Serialize;
 use std::collections::HashMap;
 
-use crate::app_config::{AppType, McpServer};
+use crate::app_config::{AppType, McpApps, McpServer};
 use crate::error::AppError;
 use crate::mcp;
 use crate::store::AppState;
@@ -38,6 +38,10 @@ impl McpService {
     }
 
     /// 添加或更新 MCP 服务器
+    ///
+    /// Best-effort per app: one app's broken live file does not stop the new spec
+    /// from reaching the others. Failures are aggregated into one error that
+    /// names only the failing apps.
     pub fn upsert_server(state: &AppState, server: McpServer) -> Result<(), AppError> {
         // 读取旧状态：用于处理“编辑时取消勾选某个应用”的场景（需要从对应 live 配置中移除）
         let prev_apps = state
@@ -49,45 +53,46 @@ impl McpService {
 
         state.db.save_mcp_server(&server)?;
 
+        let mut failures = Vec::new();
+
         // 处理禁用：若旧版本启用但新版本取消，则需要从该应用的 live 配置移除
-        if prev_apps.claude && !server.apps.claude {
-            Self::remove_server_from_app(state, &server.id, &AppType::Claude)?;
-        }
-        if prev_apps.codex && !server.apps.codex {
-            Self::remove_server_from_app(state, &server.id, &AppType::Codex)?;
-        }
-        if prev_apps.gemini && !server.apps.gemini {
-            Self::remove_server_from_app(state, &server.id, &AppType::Gemini)?;
-        }
-        if prev_apps.grokbuild && !server.apps.grokbuild {
-            Self::remove_server_from_app(state, &server.id, &AppType::GrokBuild)?;
-        }
-        if prev_apps.opencode && !server.apps.opencode {
-            Self::remove_server_from_app(state, &server.id, &AppType::OpenCode)?;
-        }
-        if prev_apps.hermes && !server.apps.hermes {
-            Self::remove_server_from_app(state, &server.id, &AppType::Hermes)?;
+        for app in prev_apps.enabled_apps() {
+            if !server.apps.is_enabled_for(&app) {
+                if let Err(err) = Self::remove_server_from_app(state, &server.id, &app) {
+                    failures.push((app, err));
+                }
+            }
         }
 
         // 同步到各个启用的应用
-        Self::sync_server_to_apps(state, &server)?;
+        failures.extend(Self::sync_server_to_apps(state, &server));
 
-        Ok(())
+        Self::per_app_result(&server.id, failures)
     }
 
     /// 删除 MCP 服务器
+    ///
+    /// 先从每个启用的应用移除（逐应用 best-effort），全部成功才删除数据库行。
+    /// 有应用失败时保留该行、只保留失败的应用为启用，并返回点名这些应用的
+    /// 错误：服务器仍在列表里，用户修好文件后可以再次删除重试。
     pub fn delete_server(state: &AppState, id: &str) -> Result<bool, AppError> {
-        let server = state.db.get_all_mcp_servers()?.shift_remove(id);
+        let Some(server) = state.db.get_all_mcp_servers()?.shift_remove(id) else {
+            return Ok(false);
+        };
 
-        if let Some(server) = server {
+        let failures = Self::remove_server_from_all_apps(state, id, &server);
+        if failures.is_empty() {
             state.db.delete_mcp_server(id)?;
-
-            // 从所有应用的 live 配置中移除
-            Self::remove_server_from_all_apps(state, id, &server)?;
-            Ok(true)
-        } else {
-            Ok(false)
+            return Ok(true);
         }
+
+        let mut narrowed = server.clone();
+        narrowed.apps = McpApps::default();
+        for (app, _) in &failures {
+            narrowed.apps.set_enabled_for(app, true);
+        }
+        state.db.save_mcp_server(&narrowed)?;
+        Self::per_app_result(id, failures).map(|_| false)
     }
 
     /// 切换指定应用的启用状态
@@ -104,23 +109,49 @@ impl McpService {
             state.db.save_mcp_server(server)?;
 
             // 同步到对应应用
-            if enabled {
-                Self::sync_server_to_app(state, server, &app)?;
+            let result = if enabled {
+                Self::sync_server_to_app(state, server, &app)
             } else {
-                Self::remove_server_from_app(state, server_id, &app)?;
+                Self::remove_server_from_app(state, server_id, &app)
+            };
+            if let Err(err) = result {
+                return Self::per_app_result(server_id, vec![(app, err)]);
             }
         }
 
         Ok(())
     }
 
-    /// 将 MCP 服务器同步到所有启用的应用
-    fn sync_server_to_apps(_state: &AppState, server: &McpServer) -> Result<(), AppError> {
-        for app in server.apps.enabled_apps() {
-            Self::sync_server_to_app_no_config(server, &app)?;
+    /// 把逐应用收集到的失败聚合成一个点名失败应用的错误。
+    fn per_app_result(id: &str, failures: Vec<(AppType, AppError)>) -> Result<(), AppError> {
+        if failures.is_empty() {
+            return Ok(());
         }
+        for (app, err) in &failures {
+            log::warn!("MCP 服务器 '{id}' 同步到 {} 失败: {err}", app.as_str());
+        }
+        let detail: Vec<String> = failures
+            .iter()
+            .map(|(app, err)| format!("{}: {err}", app.as_str()))
+            .collect();
+        Err(AppError::Message(format!(
+            "MCP 服务器 '{id}' 在以下应用同步失败: {}",
+            detail.join("; ")
+        )))
+    }
 
-        Ok(())
+    /// 将 MCP 服务器同步到所有启用的应用（逐应用 best-effort），返回失败的应用
+    fn sync_server_to_apps(state: &AppState, server: &McpServer) -> Vec<(AppType, AppError)> {
+        server
+            .apps
+            .enabled_apps()
+            .into_iter()
+            .filter_map(|app| {
+                Self::sync_server_to_app(state, server, &app)
+                    .err()
+                    .map(|err| (app, err))
+            })
+            .collect()
     }
 
     /// 将 MCP 服务器同步到指定应用
@@ -173,17 +204,22 @@ impl McpService {
         Ok(())
     }
 
-    /// 从所有曾启用过该服务器的应用中移除
+    /// 从所有曾启用过该服务器的应用中移除（逐应用 best-effort），返回失败的应用
     fn remove_server_from_all_apps(
         state: &AppState,
         id: &str,
         server: &McpServer,
-    ) -> Result<(), AppError> {
-        // 从所有曾启用的应用中移除
-        for app in server.apps.enabled_apps() {
-            Self::remove_server_from_app(state, id, &app)?;
-        }
-        Ok(())
+    ) -> Vec<(AppType, AppError)> {
+        server
+            .apps
+            .enabled_apps()
+            .into_iter()
+            .filter_map(|app| {
+                Self::remove_server_from_app(state, id, &app)
+                    .err()
+                    .map(|err| (app, err))
+            })
+            .collect()
     }
 
     /// 从该服务器曾启用的所有应用 live 配置中移除它（不改数据库）。
@@ -192,10 +228,8 @@ impl McpService {
         state: &AppState,
         server: &McpServer,
     ) -> Result<(), AppError> {
-        for app in server.apps.enabled_apps() {
-            Self::remove_server_from_app(state, &server.id, &app)?;
-        }
-        Ok(())
+        let failures = Self::remove_server_from_all_apps(state, &server.id, server);
+        Self::per_app_result(&server.id, failures)
     }
 
     fn remove_server_from_app(_state: &AppState, id: &str, app: &AppType) -> Result<(), AppError> {

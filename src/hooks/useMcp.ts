@@ -21,7 +21,9 @@ export function useUpsertMcpServer() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (server: McpServer) => mcpApi.upsertUnifiedServer(server),
-    onSuccess: () => {
+    // 后端逐应用 best-effort：部分应用失败时数据库已更新（删除时保留只剩
+    // 失败应用的行），失败时也要刷新列表。
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: mcpKeys.list });
     },
   });
@@ -42,7 +44,9 @@ export function useToggleMcpApp() {
       app: AppId;
       enabled: boolean;
     }) => mcpApi.toggleApp(serverId, app, enabled),
-    onSuccess: () => {
+    // 后端逐应用 best-effort：部分应用失败时数据库已更新（删除时保留只剩
+    // 失败应用的行），失败时也要刷新列表。
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: mcpKeys.list });
     },
   });
@@ -55,7 +59,9 @@ export function useDeleteMcpServer() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => mcpApi.deleteUnifiedServer(id),
-    onSuccess: () => {
+    // 后端逐应用 best-effort：部分应用失败时数据库已更新（删除时保留只剩
+    // 失败应用的行），失败时也要刷新列表。
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: mcpKeys.list });
     },
   });

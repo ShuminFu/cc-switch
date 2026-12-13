@@ -1200,3 +1200,117 @@ fn hermes_and_opencode_remote_servers_import_as_http_and_project_to_gemini_http_
 
     let _ = fs::remove_dir_all(&hermes_dir);
 }
+
+fn three_app_server(id: &str, command: &str) -> McpServer {
+    McpServer {
+        id: id.into(),
+        name: id.into(),
+        server: json!({ "type": "stdio", "command": command }),
+        apps: McpApps {
+            claude: true,
+            gemini: true,
+            opencode: true,
+            ..Default::default()
+        },
+        description: None,
+        homepage: None,
+        docs: None,
+        tags: Vec::new(),
+    }
+}
+
+fn seed_claude_gemini_opencode_dirs(home: &std::path::Path) {
+    fs::write(get_claude_mcp_path(), "{}").expect("seed ~/.claude.json");
+    fs::create_dir_all(home.join(".gemini")).expect("create gemini dir");
+    fs::create_dir_all(home.join(".config").join("opencode")).expect("create opencode dir");
+}
+
+fn read_json(path: &std::path::Path) -> serde_json::Value {
+    serde_json::from_str(&fs::read_to_string(path).expect("read json")).expect("parse json")
+}
+
+/// A broken Gemini file must not leave the other apps running a deleted server, nor
+/// make the server vanish from CC Switch before every app was cleaned.
+#[test]
+fn delete_server_is_best_effort_per_app_and_keeps_row_for_failed_apps() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+    seed_claude_gemini_opencode_dirs(home);
+
+    let state = create_test_state().expect("create test state");
+    McpService::upsert_server(&state, three_app_server("fs", "echo")).expect("seed server");
+
+    let gemini_path = home.join(".gemini").join("settings.json");
+    let opencode_path = home.join(".config").join("opencode").join("opencode.json");
+    assert!(read_json(&opencode_path)["mcp"].get("fs").is_some());
+    fs::write(&gemini_path, "{ broken").expect("break gemini settings");
+
+    let err = McpService::delete_server(&state, "fs").expect_err("gemini failure surfaces");
+    let message = err.to_string();
+    assert!(message.contains("gemini"), "{message}");
+    assert!(!message.contains("claude:"), "{message}");
+    assert!(!message.contains("opencode:"), "{message}");
+
+    assert!(read_json(&get_claude_mcp_path())["mcpServers"]
+        .get("fs")
+        .is_none());
+    assert!(read_json(&opencode_path)["mcp"].get("fs").is_none());
+
+    let servers = state.db.get_all_mcp_servers().expect("servers");
+    let row = servers.get("fs").expect("row kept for retry");
+    assert_eq!(
+        row.apps,
+        McpApps {
+            gemini: true,
+            ..Default::default()
+        }
+    );
+
+    // After the Gemini file is fixed, deleting again finishes the job.
+    fs::write(
+        &gemini_path,
+        r#"{ "mcpServers": { "fs": { "command": "echo" }, "keep": { "command": "k" } } }"#,
+    )
+    .expect("fix gemini settings");
+    assert!(McpService::delete_server(&state, "fs").expect("delete again"));
+    let gemini = read_json(&gemini_path);
+    assert!(gemini["mcpServers"].get("fs").is_none());
+    assert!(gemini["mcpServers"].get("keep").is_some());
+    assert!(!state
+        .db
+        .get_all_mcp_servers()
+        .expect("servers")
+        .contains_key("fs"));
+}
+
+/// Editing a server (e.g. rotating a secret) must reach every healthy app even if one
+/// app's live file is broken; the error names only the broken app.
+#[test]
+fn upsert_server_writes_other_apps_when_one_app_fails() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+    seed_claude_gemini_opencode_dirs(home);
+
+    let state = create_test_state().expect("create test state");
+    McpService::upsert_server(&state, three_app_server("gh", "old-cmd")).expect("seed server");
+
+    let gemini_path = home.join(".gemini").join("settings.json");
+    fs::write(&gemini_path, "{ broken").expect("break gemini settings");
+
+    let err = McpService::upsert_server(&state, three_app_server("gh", "new-cmd"))
+        .expect_err("gemini failure surfaces");
+    let message = err.to_string();
+    assert!(message.contains("gemini"), "{message}");
+    assert!(!message.contains("claude:"), "{message}");
+    assert!(!message.contains("opencode:"), "{message}");
+
+    assert_eq!(
+        read_json(&get_claude_mcp_path())["mcpServers"]["gh"]["command"],
+        "new-cmd"
+    );
+    let opencode = read_json(&home.join(".config").join("opencode").join("opencode.json"));
+    assert_eq!(opencode["mcp"]["gh"]["command"][0], "new-cmd");
+    assert_eq!(fs::read_to_string(&gemini_path).unwrap(), "{ broken");
+}
