@@ -2,6 +2,8 @@
 //!
 //! 实现 OpenAI SSE → Anthropic SSE 格式转换
 
+use super::codex_chat_common::error_event_message;
+use crate::proxy::error::UpstreamFailureKind;
 use crate::proxy::sse::{strip_sse_field, take_sse_block};
 use bytes::Bytes;
 use futures::stream::{Stream, StreamExt};
@@ -145,6 +147,128 @@ fn build_message_delta_event(stop_reason: Option<String>, usage_json: Option<Val
     })
 }
 
+/// An upstream failure detected inside an otherwise successful (2xx) stream.
+#[derive(Debug)]
+struct StreamFailure {
+    error_type: &'static str,
+    message: String,
+}
+
+impl StreamFailure {
+    fn from_error_value(error: &Value, fallback: &str) -> Self {
+        let message = error_event_message(error).unwrap_or_else(|| fallback.to_string());
+        let mut kind = UpstreamFailureKind::classify([
+            error.get("type").and_then(Value::as_str),
+            error.get("code").and_then(Value::as_str),
+            error.get("status").and_then(Value::as_str),
+        ]);
+        if kind == UpstreamFailureKind::Unknown {
+            if let Some(status) = error
+                .get("code")
+                .or_else(|| error.get("status"))
+                .and_then(Value::as_u64)
+            {
+                kind = UpstreamFailureKind::from_status(status);
+            }
+        }
+        Self {
+            error_type: kind.error_type(),
+            message,
+        }
+    }
+
+    /// `event: error` frame: the event name marks the failure; the data may be
+    /// `{"error":{...}}`, a bare error object, or plain text.
+    fn from_error_event(data: &str) -> Self {
+        const FALLBACK: &str = "upstream error event in SSE stream";
+        match serde_json::from_str::<Value>(data) {
+            Ok(value) => {
+                let error = value
+                    .get("error")
+                    .filter(|error| error.is_object() || error.is_string())
+                    .unwrap_or(&value);
+                Self::from_error_value(error, FALLBACK)
+            }
+            Err(_) => Self {
+                error_type: "api_error",
+                message: Some(data.trim())
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or(FALLBACK)
+                    .to_string(),
+            },
+        }
+    }
+
+    /// In-band failure in a `data:` chunk: a reportable top-level `error`
+    /// object (placeholder shapes such as `{}` / `null` are ignored, matching
+    /// the non-streaming aggregator) or `finish_reason: "error"`.
+    fn from_chunk(chunk: &Value) -> Option<Self> {
+        let error = chunk.get("error").filter(|error| !error.is_null());
+        if let Some(error) = error {
+            if error_event_message(error).is_some() {
+                return Some(Self::from_error_value(error, ""));
+            }
+        }
+        let finished_with_error = chunk
+            .get("choices")
+            .and_then(Value::as_array)
+            .and_then(|choices| choices.first())
+            .and_then(|choice| choice.get("finish_reason"))
+            .and_then(Value::as_str)
+            == Some("error");
+        finished_with_error.then(|| {
+            Self::from_error_value(
+                error.unwrap_or(&Value::Null),
+                "upstream stream finished with finish_reason \"error\"",
+            )
+        })
+    }
+
+    fn unfinished() -> Self {
+        Self {
+            error_type: "api_error",
+            message: "upstream stream ended before a finish_reason was received".to_string(),
+        }
+    }
+
+    fn to_sse(&self) -> Bytes {
+        let event = json!({
+            "type": "error",
+            "error": {
+                "type": self.error_type,
+                "message": self.message
+            }
+        });
+        Bytes::from(format!(
+            "event: error\ndata: {}\n\n",
+            serde_json::to_string(&event).unwrap_or_default()
+        ))
+    }
+}
+
+/// Close every content block that is still open, in index order.
+fn close_open_blocks(
+    current_non_tool_block_index: &mut Option<u32>,
+    open_tool_block_indices: &mut HashSet<u32>,
+) -> Vec<Bytes> {
+    let mut indices: Vec<u32> = open_tool_block_indices.drain().collect();
+    if let Some(index) = current_non_tool_block_index.take() {
+        indices.push(index);
+    }
+    indices.sort_unstable();
+    indices.dedup();
+    indices
+        .into_iter()
+        .map(|index| {
+            let event = json!({"type": "content_block_stop", "index": index});
+            Bytes::from(format!(
+                "event: content_block_stop\ndata: {}\n\n",
+                serde_json::to_string(&event).unwrap_or_default()
+            ))
+        })
+        .collect()
+}
+
 /// 创建 Anthropic SSE 流
 pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
     stream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
@@ -173,7 +297,7 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
 
         tokio::pin!(stream);
 
-        while let Some(chunk) = stream.next().await {
+        'outer: while let Some(chunk) = stream.next().await {
             match chunk {
                 Ok(bytes) => {
                     crate::proxy::sse::append_utf8_safe(&mut buffer, &mut utf8_remainder, &bytes);
@@ -183,19 +307,51 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
                             continue;
                         }
 
+                        // `event: error` frames carry the failure in the event
+                        // name; the data may not have an `error` key at all.
+                        let is_error_event = line
+                            .lines()
+                            .filter_map(|l| strip_sse_field(l, "event"))
+                            .any(|name| name.trim().eq_ignore_ascii_case("error"));
+                        if is_error_event {
+                            let data = line
+                                .lines()
+                                .filter_map(|l| strip_sse_field(l, "data"))
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            let failure = StreamFailure::from_error_event(&data);
+                            log::warn!("[Claude/OpenRouter] upstream error event: {}", failure.message);
+                            yield Ok(failure.to_sse());
+                            stream_ended_with_error = true;
+                            break 'outer;
+                        }
+
                         for l in line.lines() {
                             if let Some(data) = strip_sse_field(l, "data") {
                                 if data.trim() == "[DONE]" {
                                     log::debug!("[Claude/OpenRouter] <<< OpenAI SSE: [DONE]");
 
-                                    // 流正常结束，发出缓存的 message_delta（含完整 usage）。
-                                    if let Some((stop_reason, usage_json)) = pending_message_delta.take() {
-                                        let event = build_message_delta_event(stop_reason, usage_json);
-                                        let sse_data = format!("event: message_delta\ndata: {}\n\n",
-                                            serde_json::to_string(&event).unwrap_or_default());
-                                        log::debug!("[Claude/OpenRouter] >>> Anthropic SSE: message_delta (from pending)");
-                                        yield Ok(Bytes::from(sse_data));
+                                    // [DONE] 但从未收到 finish_reason：与流提前结束同规则，
+                                    // 只发 error，不伪装成功。
+                                    let Some((stop_reason, usage_json)) = pending_message_delta.take() else {
+                                        yield Ok(StreamFailure::unfinished().to_sse());
+                                        stream_ended_with_error = true;
+                                        break 'outer;
+                                    };
+
+                                    // 流正常结束：先关闭所有仍打开的 block，再发出缓存的
+                                    // message_delta（含完整 usage）与 message_stop。
+                                    for event in close_open_blocks(
+                                        &mut current_non_tool_block_index,
+                                        &mut open_tool_block_indices,
+                                    ) {
+                                        yield Ok(event);
                                     }
+                                    let event = build_message_delta_event(stop_reason, usage_json);
+                                    let sse_data = format!("event: message_delta\ndata: {}\n\n",
+                                        serde_json::to_string(&event).unwrap_or_default());
+                                    log::debug!("[Claude/OpenRouter] >>> Anthropic SSE: message_delta (from pending)");
+                                    yield Ok(Bytes::from(sse_data));
 
                                     let event = json!({"type": "message_stop"});
                                     let sse_data = format!("event: message_stop\ndata: {}\n\n",
@@ -203,10 +359,20 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
                                     log::debug!("[Claude/OpenRouter] >>> Anthropic SSE: message_stop");
                                     yield Ok(Bytes::from(sse_data));
                                     has_sent_message_stop = true;
-                                    continue;
+                                    break 'outer;
                                 }
 
-                                if let Ok(chunk) = serde_json::from_str::<OpenAIStreamChunk>(data) {
+                                let Ok(raw_chunk) = serde_json::from_str::<Value>(data) else {
+                                    continue;
+                                };
+                                if let Some(failure) = StreamFailure::from_chunk(&raw_chunk) {
+                                    log::warn!("[Claude/OpenRouter] upstream error in stream chunk: {}", failure.message);
+                                    yield Ok(failure.to_sse());
+                                    stream_ended_with_error = true;
+                                    break 'outer;
+                                }
+
+                                if let Ok(chunk) = serde_json::from_value::<OpenAIStreamChunk>(raw_chunk) {
                                     log::debug!("[Claude/OpenRouter] <<< SSE chunk received");
 
                                     if message_id.is_none() && !chunk.id.is_empty() {
@@ -644,28 +810,31 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
             }
         }
 
-        // 流自然结束但未收到 [DONE] 时，确保发送缓存的 message_delta 和 message_stop。
+        // 流自然结束但未收到 [DONE] 时：若已收到 finish_reason，补发 message_delta 和
+        // message_stop；否则只发 error（截断不能伪装成成功）。
         // 若上游已显式报错，则只保留 error 事件，避免把失败伪装成成功完成。
-        if !stream_ended_with_error {
-            let emitted_pending_message_delta = if let Some((stop_reason, usage_json)) =
-                pending_message_delta.take()
-            {
+        if !stream_ended_with_error && !has_sent_message_stop {
+            if let Some((stop_reason, usage_json)) = pending_message_delta.take() {
+                for event in close_open_blocks(
+                    &mut current_non_tool_block_index,
+                    &mut open_tool_block_indices,
+                ) {
+                    yield Ok(event);
+                }
                 let event = build_message_delta_event(stop_reason, usage_json);
                 let sse_data = format!("event: message_delta\ndata: {}\n\n",
                     serde_json::to_string(&event).unwrap_or_default());
                 log::debug!("[Claude/OpenRouter] >>> Anthropic SSE: message_delta (at stream end)");
                 yield Ok(Bytes::from(sse_data));
-                true
-            } else {
-                false
-            };
 
-            if emitted_pending_message_delta && !has_sent_message_stop {
                 let event = json!({"type": "message_stop"});
                 let sse_data = format!("event: message_stop\ndata: {}\n\n",
                     serde_json::to_string(&event).unwrap_or_default());
                 log::debug!("[Claude/OpenRouter] >>> Anthropic SSE: message_stop (at stream end)");
                 yield Ok(Bytes::from(sse_data));
+            } else {
+                log::warn!("[Claude/OpenRouter] stream ended without finish_reason");
+                yield Ok(StreamFailure::unfinished().to_sse());
             }
         }
     }
@@ -720,7 +889,7 @@ mod tests {
     use futures::stream;
     use futures::StreamExt;
     use serde_json::Value;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
 
     async fn collect_anthropic_events(input: &str) -> Vec<Value> {
         let upstream = stream::iter(vec![Ok::<_, std::io::Error>(Bytes::from(
@@ -1210,6 +1379,148 @@ mod tests {
         assert!(!events
             .iter()
             .any(|event| event_type(event) == Some("message_stop")));
+    }
+
+    fn assert_no_success_terminal_events(events: &[Value]) {
+        assert!(!events
+            .iter()
+            .any(|event| event_type(event) == Some("message_delta")));
+        assert!(!events
+            .iter()
+            .any(|event| event_type(event) == Some("message_stop")));
+    }
+
+    fn error_events(events: &[Value]) -> Vec<&Value> {
+        events
+            .iter()
+            .filter(|event| event_type(event) == Some("error"))
+            .collect()
+    }
+
+    /// Every converted stream: message_stop only after message_start, and
+    /// every content_block_start closed before message_delta.
+    fn assert_well_formed(events: &[Value]) {
+        let mut seen_start = false;
+        let mut open = HashSet::new();
+        for event in events {
+            match event_type(event) {
+                Some("message_start") => seen_start = true,
+                Some("content_block_start") => {
+                    open.insert(event["index"].as_u64().unwrap());
+                }
+                Some("content_block_stop") => {
+                    open.remove(&event["index"].as_u64().unwrap());
+                }
+                Some("message_delta") => assert!(open.is_empty(), "open blocks: {open:?}"),
+                Some("message_stop") => assert!(seen_start),
+                _ => {}
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn test_openrouter_mid_stream_error_chunk_emits_error_event() {
+        let input = concat!(
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"error\":{\"code\":502,\"message\":\"Provider disconnected\"},\"choices\":[{\"delta\":{\"content\":\"\"},\"finish_reason\":\"error\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let events = collect_anthropic_events(input).await;
+        assert_no_success_terminal_events(&events);
+        let errors = error_events(&events);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0]["error"]["message"], "Provider disconnected");
+        assert_eq!(errors[0]["error"]["type"], "api_error");
+    }
+
+    #[tokio::test]
+    async fn test_finish_reason_error_without_error_object_emits_error_event() {
+        let input = concat!(
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{},\"finish_reason\":\"error\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let events = collect_anthropic_events(input).await;
+        assert_no_success_terminal_events(&events);
+        assert_eq!(error_events(&events).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_rate_limit_error_chunk_maps_to_rate_limit_error() {
+        let input = "data: {\"error\":{\"code\":429,\"message\":\"slow down\"}}\n\n";
+        let events = collect_anthropic_events(input).await;
+        assert_no_success_terminal_events(&events);
+        let errors = error_events(&events);
+        assert_eq!(errors[0]["error"]["type"], "rate_limit_error");
+        assert_eq!(errors[0]["error"]["message"], "slow down");
+    }
+
+    #[tokio::test]
+    async fn test_placeholder_error_object_does_not_fail_stream() {
+        let input = concat!(
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"error\":{},\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"error\":null,\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let events = collect_anthropic_events(input).await;
+        assert!(error_events(&events).is_empty());
+        assert!(events
+            .iter()
+            .any(|event| event_type(event) == Some("message_stop")));
+        assert_well_formed(&events);
+    }
+
+    #[tokio::test]
+    async fn test_event_error_frame_emits_error_event_with_upstream_message() {
+        let input = concat!(
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n",
+            "event: error\ndata: {\"message\":\"quota exceeded\",\"type\":\"insufficient_quota\"}\n\n"
+        );
+        let events = collect_anthropic_events(input).await;
+        assert_no_success_terminal_events(&events);
+        let errors = error_events(&events);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0]["error"]["message"], "quota exceeded");
+        assert_eq!(errors[0]["error"]["type"], "rate_limit_error");
+    }
+
+    #[tokio::test]
+    async fn test_done_without_finish_reason_emits_error_not_success() {
+        let input = concat!(
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let events = collect_anthropic_events(input).await;
+        assert_no_success_terminal_events(&events);
+        assert_eq!(error_events(&events).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_done_without_any_chunk_has_no_bare_message_stop() {
+        let events = collect_anthropic_events("data: [DONE]\n\n").await;
+        assert_no_success_terminal_events(&events);
+        assert_eq!(error_events(&events).len(), 1);
+        assert!(!events
+            .iter()
+            .any(|event| event_type(event) == Some("message_start")));
+    }
+
+    #[tokio::test]
+    async fn test_blocks_opened_after_finish_are_closed_before_message_delta() {
+        let input = concat!(
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"a\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"late\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let events = collect_anthropic_events(input).await;
+        assert_well_formed(&events);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event_type(event) == Some("message_stop"))
+                .count(),
+            1
+        );
     }
 
     #[tokio::test]
