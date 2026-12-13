@@ -31,6 +31,8 @@ const OFFICIAL_UNIFY_MIGRATION_NAME: &str = "codex-official-history-unify-v1";
 const OFFICIAL_UNIFY_RESTORE_BACKUP_NAME: &str = "codex-official-history-unify-restore-v1";
 /// SQLite 变量上限保守值，IN 列表按此分块。
 const STATE_DB_ID_CHUNK: usize = 500;
+/// `skipped_reason` when some rollouts were deferred and no completion marker was written.
+const DEFERRED_ACTIVE_SESSIONS: &str = "deferred_active_sessions";
 
 /// 串行化官方历史的迁移与还原：开启迁移（启动重试 + 设置保存后台任务）和
 /// 关闭还原可能在毫秒级先后被触发，对同一批 jsonl / state DB 双向改写。
@@ -103,6 +105,8 @@ pub struct CodexHistoryProviderBucketMigrationOutcome {
     pub source_provider_ids: Vec<String>,
     pub migrated_jsonl_files: usize,
     pub migrated_state_rows: usize,
+    /// Rollouts left for a later run because Codex may still be writing them.
+    pub deferred_jsonl_files: usize,
     pub skipped_reason: Option<String>,
 }
 
@@ -142,12 +146,22 @@ pub fn maybe_migrate_codex_third_party_history_provider_bucket(
 
     let backup_root = migration_backup_root(MIGRATION_NAME);
     let codex_dir = get_codex_config_dir();
-    let migrated_jsonl_files =
-        migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root)?;
+    let jsonl = migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root)?;
+    let migrated_jsonl_files = jsonl.migrated;
     let migrated_state_rows =
         migrate_codex_state_dbs(&codex_dir, &source_provider_ids, &backup_root)?;
 
     let source_provider_ids_vec: Vec<String> = source_provider_ids.iter().cloned().collect();
+    if jsonl.deferred > 0 {
+        // No completion marker: the next startup retries the deferred rollouts.
+        return Ok(CodexHistoryProviderBucketMigrationOutcome {
+            source_provider_ids: source_provider_ids_vec,
+            migrated_jsonl_files,
+            migrated_state_rows,
+            deferred_jsonl_files: jsonl.deferred,
+            skipped_reason: Some(DEFERRED_ACTIVE_SESSIONS.to_string()),
+        });
+    }
     crate::settings::mark_codex_third_party_history_provider_bucket_migrated(
         CodexThirdPartyHistoryProviderBucketMigration {
             completed_at: Utc::now().to_rfc3339(),
@@ -163,6 +177,7 @@ pub fn maybe_migrate_codex_third_party_history_provider_bucket(
         source_provider_ids: source_provider_ids_vec,
         migrated_jsonl_files,
         migrated_state_rows,
+        deferred_jsonl_files: 0,
         skipped_reason: None,
     })
 }
@@ -236,8 +251,8 @@ pub fn maybe_migrate_codex_official_history_to_unified_bucket(
     let source_provider_ids: BTreeSet<String> =
         std::iter::once(OFFICIAL_OPENAI_CODEX_MODEL_PROVIDER_ID.to_string()).collect();
     let backup_root = migration_backup_root(OFFICIAL_UNIFY_MIGRATION_NAME);
-    let migrated_jsonl_files =
-        migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root)?;
+    let jsonl = migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root)?;
+    let migrated_jsonl_files = jsonl.migrated;
     let migrated_state_rows =
         migrate_codex_state_dbs(&codex_dir, &source_provider_ids, &backup_root)?;
     // 备份代际记录来源目录，restore 据此只取当前目录的账本。
@@ -247,8 +262,16 @@ pub fn maybe_migrate_codex_official_history_to_unified_bucket(
         source_provider_ids: source_provider_ids.into_iter().collect(),
         migrated_jsonl_files,
         migrated_state_rows,
+        deferred_jsonl_files: jsonl.deferred,
         skipped_reason: None,
     };
+    if jsonl.deferred > 0 {
+        // No completion marker: the next startup retries the deferred rollouts.
+        return Ok(CodexHistoryProviderBucketMigrationOutcome {
+            skipped_reason: Some(DEFERRED_ACTIVE_SESSIONS.to_string()),
+            ..outcome
+        });
+    }
 
     // 条件写入在 settings 写锁内原子完成："迁移期间开关被关掉"时不写完成标记，
     // 避免下一次开启被标记挡住而漏迁"关闭期间"新产生的 openai 桶会话。
@@ -393,9 +416,15 @@ fn restore_codex_official_history_inner(
     collect_jsonl_files(&codex_dir.join("archived_sessions"), &mut files, 0, 4);
     let mut restored_jsonl_files = 0;
     for file_path in files {
-        if rewrite_codex_session_file_lines(&file_path, codex_dir, restore_backup_root, |line| {
-            rewrite_codex_session_meta_line_for_restore(line, &official_session_ids)
-        })? {
+        let rewrite =
+            rewrite_codex_session_file_lines(&file_path, codex_dir, restore_backup_root, |line| {
+                session_meta_restore_target(line, &official_session_ids)
+            })?;
+        // "custom" -> "openai" has the same length, so restore always patches in place.
+        if matches!(
+            rewrite,
+            SessionFileRewrite::PatchedInPlace | SessionFileRewrite::Replaced
+        ) {
             restored_jsonl_files += 1;
         }
     }
@@ -564,18 +593,18 @@ fn collect_files_with_extension(
     }
 }
 
-fn rewrite_codex_session_meta_line_for_restore(
+fn session_meta_restore_target(
     line: &str,
     official_session_ids: &HashSet<String>,
-) -> Option<String> {
+) -> Option<&'static str> {
     if !line.contains("\"session_meta\"") || !line.contains("\"model_provider\"") {
         return None;
     }
-    let mut value: Value = serde_json::from_str(line).ok()?;
+    let value: Value = serde_json::from_str(line).ok()?;
     if value.get("type").and_then(Value::as_str) != Some("session_meta") {
         return None;
     }
-    let payload = value.get_mut("payload")?.as_object_mut()?;
+    let payload = value.get("payload")?;
     if payload.get("model_provider")?.as_str()? != CC_SWITCH_CODEX_MODEL_PROVIDER_ID {
         return None;
     }
@@ -583,11 +612,7 @@ fn rewrite_codex_session_meta_line_for_restore(
     if !official_session_ids.contains(session_id) {
         return None;
     }
-    payload.insert(
-        "model_provider".to_string(),
-        Value::String(OFFICIAL_OPENAI_CODEX_MODEL_PROVIDER_ID.to_string()),
-    );
-    serde_json::to_string(&value).ok()
+    Some(OFFICIAL_OPENAI_CODEX_MODEL_PROVIDER_ID)
 }
 
 fn restore_codex_state_db_official_threads(
@@ -958,28 +983,41 @@ fn rewrite_legacy_provider_profile_refs(doc: &mut DocumentMut, source_provider_i
     changed
 }
 
+/// Per-run tally of rollout files touched by a jsonl migration.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct JsonlMigrationCounts {
+    migrated: usize,
+    /// Files that need a longer provider id but were written to recently (Codex
+    /// may still be appending); left untouched so a later run can retry them.
+    deferred: usize,
+}
+
 fn migrate_codex_jsonl_files(
     codex_dir: &Path,
     source_provider_ids: &BTreeSet<String>,
     backup_root: &Path,
-) -> Result<usize, AppError> {
+) -> Result<JsonlMigrationCounts, AppError> {
     let mut files = Vec::new();
     collect_jsonl_files(&codex_dir.join("sessions"), &mut files, 0, 8);
     collect_jsonl_files(&codex_dir.join("archived_sessions"), &mut files, 0, 4);
 
     let source_provider_ids: HashSet<String> = source_provider_ids.iter().cloned().collect();
-    let mut migrated = 0;
+    let mut counts = JsonlMigrationCounts::default();
     for file_path in files {
-        if rewrite_codex_session_file_for_provider_bucket(
+        match rewrite_codex_session_file_for_provider_bucket(
             &file_path,
             codex_dir,
             &source_provider_ids,
             backup_root,
         )? {
-            migrated += 1;
+            SessionFileRewrite::Unchanged => {}
+            SessionFileRewrite::PatchedInPlace | SessionFileRewrite::Replaced => {
+                counts.migrated += 1
+            }
+            SessionFileRewrite::Deferred => counts.deferred += 1,
         }
     }
-    Ok(migrated)
+    Ok(counts)
 }
 
 fn collect_jsonl_files(dir: &Path, files: &mut Vec<PathBuf>, depth: u8, max_depth: u8) {
@@ -1013,48 +1051,209 @@ fn rewrite_codex_session_file_for_provider_bucket(
     codex_dir: &Path,
     source_provider_ids: &HashSet<String>,
     backup_root: &Path,
-) -> Result<bool, AppError> {
+) -> Result<SessionFileRewrite, AppError> {
     rewrite_codex_session_file_lines(path, codex_dir, backup_root, |line| {
-        rewrite_codex_session_meta_line(line, source_provider_ids)
+        session_meta_provider_target(line, source_provider_ids)
     })
 }
 
+/// What happened to one rollout file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionFileRewrite {
+    Unchanged,
+    /// Only the `model_provider` bytes were overwritten; same inode, same length.
+    PatchedInPlace,
+    /// The file was replaced (longer id, file idle for [`ROLLOUT_QUIET_PERIOD`]).
+    Replaced,
+    /// A longer id was needed but the file was modified recently; not touched.
+    Deferred,
+}
+
+/// A rollout counts as idle (safe to replace) once unmodified for this long.
+const ROLLOUT_QUIET_PERIOD: Duration = Duration::from_secs(10 * 60);
+
+/// One `model_provider` value to rewrite: byte span of the string literal
+/// (including quotes) within the file, and the replacement id.
+struct ProviderPatch {
+    offset: u64,
+    old_literal_len: usize,
+    new_id: &'static str,
+}
+
+impl ProviderPatch {
+    /// Bytes to write over the old literal when it fits: the new string literal,
+    /// padded with JSON whitespace after the closing quote.
+    fn in_place_bytes(&self) -> Option<Vec<u8>> {
+        let mut bytes = format!("\"{}\"", self.new_id).into_bytes();
+        if bytes.len() > self.old_literal_len {
+            return None;
+        }
+        bytes.resize(self.old_literal_len, b' ');
+        Some(bytes)
+    }
+}
+
+/// Rewrite `model_provider` in matching `session_meta` lines.
+///
+/// Codex keeps the rollout of a live session open for append, so the file is
+/// never replaced while it may be in use: the provider id is overwritten in
+/// place (positioned write, no truncate), which keeps the inode and leaves
+/// every other byte — including anything appended concurrently — untouched.
+/// Only when the new id is longer than the old one is a full rewrite needed;
+/// that happens only for files idle for [`ROLLOUT_QUIET_PERIOD`], otherwise
+/// the file is reported as deferred.
 fn rewrite_codex_session_file_lines(
     path: &Path,
     codex_dir: &Path,
     backup_root: &Path,
-    rewrite_line: impl Fn(&str) -> Option<String>,
-) -> Result<bool, AppError> {
+    target_provider: impl Fn(&str) -> Option<&'static str>,
+) -> Result<SessionFileRewrite, AppError> {
+    use std::io::{BufRead, BufReader};
+
     let metadata_before = fs::metadata(path).map_err(|e| AppError::io(path, e))?;
     let modified_before = metadata_before.modified().ok();
     let len_before = metadata_before.len();
-    let content = fs::read_to_string(path).map_err(|e| AppError::io(path, e))?;
 
-    let mut rewritten = String::with_capacity(content.len());
-    let mut changed = false;
-    for segment in content.split_inclusive('\n') {
-        let (line, newline) = segment
-            .strip_suffix('\n')
-            .map(|line| (line, "\n"))
-            .unwrap_or((segment, ""));
-        if let Some(next_line) = rewrite_line(line) {
-            rewritten.push_str(&next_line);
-            changed = true;
-        } else {
-            rewritten.push_str(line);
+    let file = fs::File::open(path).map_err(|e| AppError::io(path, e))?;
+    let mut reader = BufReader::new(file);
+    let mut patches = Vec::new();
+    let mut offset: u64 = 0;
+    let mut buf = Vec::new();
+    while offset < len_before {
+        buf.clear();
+        let read = reader
+            .read_until(b'\n', &mut buf)
+            .map_err(|e| AppError::io(path, e))?;
+        if read == 0 {
+            break;
         }
-        rewritten.push_str(newline);
+        let line_bytes = buf.strip_suffix(b"\n").unwrap_or(&buf);
+        if let Ok(line) = std::str::from_utf8(line_bytes) {
+            if let Some(new_id) = target_provider(line) {
+                if let Some((start, len)) = find_model_provider_literal(line, new_id) {
+                    patches.push(ProviderPatch {
+                        offset: offset + start as u64,
+                        old_literal_len: len,
+                        new_id,
+                    });
+                }
+            }
+        }
+        offset += read as u64;
     }
 
-    if !changed {
-        return Ok(false);
+    if patches.is_empty() {
+        return Ok(SessionFileRewrite::Unchanged);
+    }
+
+    let in_place: Option<Vec<(u64, Vec<u8>)>> = patches
+        .iter()
+        .map(|patch| patch.in_place_bytes().map(|bytes| (patch.offset, bytes)))
+        .collect();
+
+    if in_place.is_none() {
+        let idle = modified_before
+            .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+            .is_some_and(|age| age >= ROLLOUT_QUIET_PERIOD);
+        if !idle {
+            log::info!(
+                "Deferring Codex rollout migration for recently active file {}",
+                path.display()
+            );
+            return Ok(SessionFileRewrite::Deferred);
+        }
     }
 
     ensure_codex_session_file_unchanged(path, modified_before, len_before)?;
     backup_codex_jsonl_file(path, codex_dir, backup_root)?;
     ensure_codex_session_file_unchanged(path, modified_before, len_before)?;
-    atomic_write(path, rewritten.as_bytes())?;
-    Ok(true)
+
+    match in_place {
+        Some(writes) => {
+            use std::io::{Seek, SeekFrom, Write};
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .map_err(|e| AppError::io(path, e))?;
+            for (offset, bytes) in writes {
+                file.seek(SeekFrom::Start(offset))
+                    .map_err(|e| AppError::io(path, e))?;
+                file.write_all(&bytes).map_err(|e| AppError::io(path, e))?;
+            }
+            file.sync_data().map_err(|e| AppError::io(path, e))?;
+            Ok(SessionFileRewrite::PatchedInPlace)
+        }
+        None => {
+            // Idle file: splice in the longer literals and replace the file.
+            let content = fs::read(path).map_err(|e| AppError::io(path, e))?;
+            let mut rewritten = Vec::with_capacity(content.len() + 16 * patches.len());
+            let mut cursor = 0usize;
+            for patch in &patches {
+                let start = patch.offset as usize;
+                rewritten.extend_from_slice(&content[cursor..start]);
+                rewritten.extend_from_slice(format!("\"{}\"", patch.new_id).as_bytes());
+                cursor = start + patch.old_literal_len;
+            }
+            rewritten.extend_from_slice(&content[cursor..]);
+            atomic_write(path, &rewritten)?;
+            Ok(SessionFileRewrite::Replaced)
+        }
+    }
+}
+
+/// Locate the string literal (with quotes) holding `payload.model_provider` in a
+/// `session_meta` line. A candidate is accepted only if replacing it with
+/// `new_id` yields exactly the original JSON with that one field changed.
+fn find_model_provider_literal(line: &str, new_id: &str) -> Option<(usize, usize)> {
+    let original: Value = serde_json::from_str(line).ok()?;
+    let mut expected = original.clone();
+    *expected.get_mut("payload")?.get_mut("model_provider")? = Value::String(new_id.to_string());
+
+    let key = "\"model_provider\"";
+    let bytes = line.as_bytes();
+    let mut search_from = 0;
+    while let Some(found) = line[search_from..].find(key) {
+        let key_end = search_from + found + key.len();
+        search_from = key_end;
+
+        let mut i = key_end;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if bytes.get(i) != Some(&b':') {
+            continue;
+        }
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if bytes.get(i) != Some(&b'"') {
+            continue;
+        }
+        let literal_start = i;
+        let mut j = i + 1;
+        while j < bytes.len() && bytes[j] != b'"' {
+            if bytes[j] == b'\\' {
+                j += 1;
+            }
+            j += 1;
+        }
+        if j >= bytes.len() {
+            return None;
+        }
+        let literal_end = j + 1;
+
+        let candidate = format!(
+            "{}\"{}\"{}",
+            &line[..literal_start],
+            new_id,
+            &line[literal_end..]
+        );
+        if serde_json::from_str::<Value>(&candidate).ok().as_ref() == Some(&expected) {
+            return Some((literal_start, literal_end - literal_start));
+        }
+    }
+    None
 }
 
 fn ensure_codex_session_file_unchanged(
@@ -1072,30 +1271,27 @@ fn ensure_codex_session_file_unchanged(
     Ok(())
 }
 
-fn rewrite_codex_session_meta_line(
+/// New `model_provider` for a `session_meta` line whose provider is one of
+/// `source_provider_ids`; `None` when the line must stay as is.
+fn session_meta_provider_target(
     line: &str,
     source_provider_ids: &HashSet<String>,
-) -> Option<String> {
+) -> Option<&'static str> {
     if !line.contains("\"session_meta\"") || !line.contains("\"model_provider\"") {
         return None;
     }
 
-    let mut value: Value = serde_json::from_str(line).ok()?;
+    let value: Value = serde_json::from_str(line).ok()?;
     if value.get("type").and_then(Value::as_str) != Some("session_meta") {
         return None;
     }
 
-    let payload = value.get_mut("payload")?.as_object_mut()?;
-    let current_provider = payload.get("model_provider")?.as_str()?;
+    let current_provider = value.get("payload")?.get("model_provider")?.as_str()?;
     if !source_provider_ids.contains(current_provider) {
         return None;
     }
 
-    payload.insert(
-        "model_provider".to_string(),
-        Value::String(CC_SWITCH_CODEX_MODEL_PROVIDER_ID.to_string()),
-    );
-    serde_json::to_string(&value).ok()
+    Some(CC_SWITCH_CODEX_MODEL_PROVIDER_ID)
 }
 
 fn migrate_codex_state_dbs(
@@ -1453,7 +1649,7 @@ base_url = "https://proxy.example/v1"
         let migrated_jsonl =
             migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root)
                 .expect("migrate jsonl");
-        assert_eq!(migrated_jsonl, 1);
+        assert_eq!(migrated_jsonl.migrated, 1);
         let session_text = fs::read_to_string(&session_path).expect("read session");
         assert_eq!(
             session_text
@@ -1621,7 +1817,7 @@ base_url = "https://proxy.example/v1"
         let migrated_jsonl =
             migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root)
                 .expect("migrate jsonl");
-        assert_eq!(migrated_jsonl, 1);
+        assert_eq!(migrated_jsonl.migrated, 1);
         let session_text = fs::read_to_string(&session_path).expect("read session");
         assert_eq!(
             session_text
@@ -1641,7 +1837,7 @@ base_url = "https://proxy.example/v1"
         // 第二次执行应当无事可做（幂等）
         let rerun = migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root)
             .expect("rerun migrate jsonl");
-        assert_eq!(rerun, 0);
+        assert_eq!(rerun, JsonlMigrationCounts::default());
 
         let state_db_path = codex_dir.join(CODEX_STATE_DB_FILENAME);
         let conn = Connection::open(&state_db_path).expect("open state db");
@@ -1947,12 +2143,197 @@ base_url = "https://proxy.example/v1"
         )
         .expect("rewrite");
 
-        assert!(changed);
+        assert_eq!(changed, SessionFileRewrite::PatchedInPlace);
         let next = fs::read_to_string(&path).expect("read rewritten");
         assert!(next.contains("\"model_provider\":\"custom\""));
         assert!(backup_root
             .join("jsonl/sessions/2026/05/20/rollout-test.jsonl")
             .exists());
+    }
+
+    fn write_rollout(dir: &Path, name: &str, content: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let codex_dir = dir.join(".codex");
+        let session_dir = codex_dir.join("sessions/2026/07/01");
+        fs::create_dir_all(&session_dir).expect("create session dir");
+        let path = session_dir.join(name);
+        fs::write(&path, content).expect("write rollout");
+        (codex_dir, path, dir.join("backup"))
+    }
+
+    /// Bytes that differ between two equally long buffers.
+    fn differing_byte_positions(a: &[u8], b: &[u8]) -> Vec<usize> {
+        assert_eq!(a.len(), b.len());
+        a.iter()
+            .zip(b)
+            .enumerate()
+            .filter(|(_, (x, y))| x != y)
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    #[test]
+    fn unify_and_restore_change_only_model_provider_bytes() {
+        let dir = tempdir().expect("tempdir");
+        // Formatting serde_json would not reproduce: spaces, escapes, float text.
+        let original = concat!(
+            "{\"type\": \"session_meta\", \"payload\": {\"id\":\"s1\", \"model_provider\" : \"openai\", ",
+            "\"note\":\"caf\\u00e9\", \"t\": 1.50}}\n",
+            "{\"type\":\"response_item\",\"payload\":{\"text\":\"model_provider openai\"}}\n"
+        );
+        let (codex_dir, path, backup_root) = write_rollout(dir.path(), "rollout.jsonl", original);
+
+        let outcome = rewrite_codex_session_file_for_provider_bucket(
+            &path,
+            &codex_dir,
+            &HashSet::from([OFFICIAL_OPENAI_CODEX_MODEL_PROVIDER_ID.to_string()]),
+            &backup_root,
+        )
+        .expect("unify");
+        assert_eq!(outcome, SessionFileRewrite::PatchedInPlace);
+
+        let unified = fs::read(&path).unwrap();
+        let start = original.find("\"openai\"").unwrap() + 1;
+        assert_eq!(
+            differing_byte_positions(original.as_bytes(), &unified),
+            (start..start + 6).collect::<Vec<_>>()
+        );
+        assert_eq!(&unified[start..start + 6], b"custom");
+
+        let restored = rewrite_codex_session_file_lines(&path, &codex_dir, &backup_root, |line| {
+            session_meta_restore_target(line, &HashSet::from(["s1".to_string()]))
+        })
+        .expect("restore");
+        assert_eq!(restored, SessionFileRewrite::PatchedInPlace);
+        assert_eq!(fs::read(&path).unwrap(), original.as_bytes());
+    }
+
+    #[test]
+    fn shorter_provider_id_is_padded_in_place() {
+        let dir = tempdir().expect("tempdir");
+        let original = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s1\",\"model_provider\":\"rightcode\",\"x\":1}}\n";
+        let (codex_dir, path, backup_root) = write_rollout(dir.path(), "rollout.jsonl", original);
+
+        let outcome = rewrite_codex_session_file_for_provider_bucket(
+            &path,
+            &codex_dir,
+            &HashSet::from(["rightcode".to_string()]),
+            &backup_root,
+        )
+        .unwrap();
+        assert_eq!(outcome, SessionFileRewrite::PatchedInPlace);
+        let next = fs::read_to_string(&path).unwrap();
+        assert_eq!(next.len(), original.len());
+        assert!(
+            next.contains("\"model_provider\":\"custom\"   ,\"x\":1"),
+            "{next}"
+        );
+        let value: Value = serde_json::from_str(next.trim_end()).unwrap();
+        assert_eq!(value["payload"]["model_provider"], "custom");
+    }
+
+    #[test]
+    fn recently_modified_rollout_needing_longer_id_is_deferred() {
+        let dir = tempdir().expect("tempdir");
+        let original =
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s1\",\"model_provider\":\"aws\"}}\n";
+        let (codex_dir, path, backup_root) = write_rollout(dir.path(), "rollout.jsonl", original);
+
+        let counts = migrate_codex_jsonl_files(&codex_dir, &source_ids(&["aws"]), &backup_root)
+            .expect("migrate");
+        assert_eq!(
+            counts,
+            JsonlMigrationCounts {
+                migrated: 0,
+                deferred: 1
+            }
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        assert!(!backup_root.exists());
+
+        // Once idle long enough, the file is rewritten with the longer id.
+        let old = SystemTime::now() - ROLLOUT_QUIET_PERIOD - Duration::from_secs(60);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let counts = migrate_codex_jsonl_files(&codex_dir, &source_ids(&["aws"]), &backup_root)
+            .expect("migrate idle");
+        assert_eq!(counts.migrated, 1);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s1\",\"model_provider\":\"custom\"}}\n"
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn deferred_rollouts_block_the_completion_marker() {
+        let home = crate::test_support::TestHome::new();
+        crate::settings::update_settings(crate::settings::AppSettings::default()).unwrap();
+        let db = Database::memory().expect("memory db");
+        // "kimi" is a known legacy cc-switch provider id, shorter than "custom".
+        db.save_provider(
+            "codex",
+            &crate::provider::Provider::with_id(
+                "kimi".to_string(),
+                "Kimi".to_string(),
+                serde_json::json!({ "auth": {}, "config": "" }),
+                None,
+            ),
+        )
+        .unwrap();
+        let session_dir = home.path().join(".codex/sessions/2026/07/01");
+        fs::create_dir_all(&session_dir).unwrap();
+        let rollout = session_dir.join("rollout.jsonl");
+        fs::write(
+            &rollout,
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s1\",\"model_provider\":\"kimi\"}}\n",
+        )
+        .unwrap();
+
+        let outcome = maybe_migrate_codex_third_party_history_provider_bucket(&db).unwrap();
+        assert_eq!(outcome.source_provider_ids, vec!["kimi".to_string()]);
+        assert_eq!(outcome.deferred_jsonl_files, 1);
+        assert_eq!(
+            outcome.skipped_reason.as_deref(),
+            Some(DEFERRED_ACTIVE_SESSIONS)
+        );
+        assert!(!crate::settings::is_codex_third_party_history_provider_bucket_migrated());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn in_place_patch_keeps_inode_and_concurrent_appends() {
+        use std::io::Write;
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = tempdir().expect("tempdir");
+        let first = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s1\",\"model_provider\":\"openai\"}}\n";
+        let (codex_dir, path, backup_root) = write_rollout(dir.path(), "rollout.jsonl", first);
+        let inode_before = fs::metadata(&path).unwrap().ino();
+
+        // Codex keeps the rollout open for append for the whole session.
+        let mut codex_handle = fs::OpenOptions::new().append(true).open(&path).unwrap();
+
+        let counts = migrate_codex_jsonl_files(
+            &codex_dir,
+            &source_ids(&[OFFICIAL_OPENAI_CODEX_MODEL_PROVIDER_ID]),
+            &backup_root,
+        )
+        .expect("migrate");
+        assert_eq!(counts.migrated, 1);
+
+        let appended = "{\"type\":\"response_item\",\"payload\":{\"text\":\"after\"}}\n";
+        codex_handle.write_all(appended.as_bytes()).unwrap();
+        codex_handle.flush().unwrap();
+
+        assert_eq!(fs::metadata(&path).unwrap().ino(), inode_before);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("{}{appended}", first.replace("\"openai\"", "\"custom\""))
+        );
     }
 
     #[test]
@@ -1979,7 +2360,7 @@ base_url = "https://proxy.example/v1"
         )
         .expect("migrate jsonl");
 
-        assert_eq!(changed, 0);
+        assert_eq!(changed, JsonlMigrationCounts::default());
         let next = fs::read_to_string(&path).expect("read session");
         assert!(next.contains("\"model_provider\":\"rightcode\""));
         assert!(!backup_root.exists());
