@@ -204,7 +204,7 @@ pub fn import_from_codex(config: &mut MultiAppConfig) -> Result<usize, AppError>
 
                 if let Some(val) = json_val {
                     spec.insert(key.clone(), val);
-                    log::debug!("导入扩展字段 '{key}' = {toml_val:?}");
+                    log::debug!("导入扩展字段 '{key}'");
                 }
             }
 
@@ -474,7 +474,7 @@ fn json_value_to_toml_item(value: &Value, field_name: &str) -> Option<toml_edit:
             } else if let Some(f) = n.as_f64() {
                 Some(toml_edit::value(f))
             } else {
-                log::warn!("跳过字段 '{field_name}': 无法转换的数字类型 {n}");
+                log::warn!("跳过字段 '{field_name}': 无法转换的数字类型");
                 None
             }
         }
@@ -565,9 +565,10 @@ pub(super) fn json_server_to_toml_table(spec: &Value) -> Result<toml_edit::Table
     t["type"] = toml_edit::value(typ);
 
     // 定义核心字段（已在下方处理，跳过通用转换）
+    // `headers` 已在下方转换为 Codex 使用的 `http_headers`，不能再原样复制一份
     let core_fields = match typ {
         "stdio" => vec!["type", "command", "args", "env", "cwd"],
-        "http" | "sse" => vec!["type", "url", "http_headers"],
+        "http" | "sse" => vec!["type", "url", "headers", "http_headers"],
         _ => vec!["type"],
     };
 
@@ -664,15 +665,68 @@ pub(super) fn json_server_to_toml_table(spec: &Value) -> Result<toml_edit::Table
             if let Some(toml_item) = json_value_to_toml_item(value, key) {
                 t[&key[..]] = toml_item;
 
-                // 记录扩展字段的处理
+                // 记录扩展字段的处理（只记录字段名：值可能包含密钥）
                 if extended_fields.contains(&key.as_str()) {
-                    log::debug!("已转换扩展字段 '{key}' = {value:?}");
+                    log::debug!("已转换扩展字段 '{key}'");
                 } else {
-                    log::info!("已转换自定义字段 '{key}' = {value:?}");
+                    log::debug!("已转换自定义字段 '{key}'");
                 }
             }
         }
     }
 
     Ok(t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn http_headers_are_converted_once_without_duplicate_headers_key() {
+        for typ in ["http", "sse"] {
+            let table = json_server_to_toml_table(&json!({
+                "type": typ,
+                "url": "https://example.com/mcp",
+                "headers": { "Authorization": "Bearer ghp_secret" },
+                "startup_timeout_sec": 20
+            }))
+            .expect("convert server");
+
+            assert!(!table.contains_key("headers"), "{typ}: {table}");
+            assert_eq!(
+                table
+                    .get("http_headers")
+                    .and_then(toml_edit::Item::as_table)
+                    .and_then(|h| h.get("Authorization"))
+                    .and_then(toml_edit::Item::as_str),
+                Some("Bearer ghp_secret")
+            );
+            assert_eq!(
+                table
+                    .get("startup_timeout_sec")
+                    .and_then(toml_edit::Item::as_integer),
+                Some(20)
+            );
+        }
+    }
+
+    #[test]
+    fn no_log_statement_prints_field_values() {
+        let source = include_str!("codex.rs");
+        for (idx, line) in source.lines().enumerate() {
+            let trimmed = line.trim_start();
+            if !trimmed.starts_with("log::") {
+                continue;
+            }
+            for needle in ["{value", "{toml_val", "{v:", "{v}", "{n}"] {
+                assert!(
+                    !trimmed.contains(needle),
+                    "line {} logs a field value: {trimmed}",
+                    idx + 1
+                );
+            }
+        }
+    }
 }

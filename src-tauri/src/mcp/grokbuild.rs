@@ -198,6 +198,37 @@ http_headers = { Authorization = "Bearer token" }
         assert_eq!(spec["headers"]["Authorization"], "Bearer token");
     }
 
+    /// The Grok Build rendering of a remote server with headers and extra
+    /// fields must stay byte-for-byte the same (CCS-029 regression guard).
+    #[test]
+    fn grokbuild_remote_server_rendering_is_stable() {
+        let table = json_server_to_grokbuild_toml_table(&json!({
+            "type": "http",
+            "url": "https://example.com/mcp",
+            "headers": { "Authorization": "Bearer token", "X-Trace": "1" },
+            "startup_timeout_sec": 20,
+            "enabled_tools": ["a", "b"]
+        }))
+        .expect("convert server");
+        let mut doc = toml_edit::DocumentMut::new();
+        let mut servers = toml_edit::Table::new();
+        servers.set_implicit(true);
+        servers.insert("remote", toml_edit::Item::Table(table));
+        doc.insert("mcp_servers", toml_edit::Item::Table(servers));
+        assert_eq!(
+            doc.to_string(),
+            r#"[mcp_servers.remote]
+url = "https://example.com/mcp"
+startup_timeout_sec = 20
+enabled_tools = ["a", "b"]
+
+[mcp_servers.remote.headers]
+Authorization = "Bearer token"
+X-Trace = "1"
+"#
+        );
+    }
+
     #[test]
     fn writes_grokbuild_remote_server_without_codex_only_fields() {
         let table = json_server_to_grokbuild_toml_table(&json!({
