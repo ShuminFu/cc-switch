@@ -22,6 +22,46 @@ pub(crate) const INPUT_TOKEN_SEMANTICS_LEGACY: i64 = 0;
 pub(crate) const INPUT_TOKEN_SEMANTICS_TOTAL: i64 = 1;
 pub(crate) const INPUT_TOKEN_SEMANTICS_FRESH: i64 = 2;
 
+/// Whether `app_type` reports `input_tokens` including the cached portion.
+///
+/// Single source of truth for live pricing, request logging, cost backfill
+/// and SQL aggregation (all backed by [`CACHE_INCLUSIVE_APP_TYPES`]).
+pub(crate) fn input_includes_cache(app_type: &str) -> bool {
+    CACHE_INCLUSIVE_APP_TYPES.contains(&app_type)
+}
+
+/// `input_token_semantics` value stored for a freshly logged row of `app_type`.
+pub(crate) fn input_token_semantics_for_app(app_type: &str) -> i64 {
+    if input_includes_cache(app_type) {
+        INPUT_TOKEN_SEMANTICS_TOTAL
+    } else {
+        INPUT_TOKEN_SEMANTICS_FRESH
+    }
+}
+
+/// Input tokens billed at the input price for a row with the given semantics.
+///
+/// Mirrors [`fresh_input_sql`]: fresh rows and Claude-style apps are billed as
+/// stored; total rows subtract cache reads and writes; legacy (v12 and earlier)
+/// rows of cache-inclusive apps subtract cache reads only.
+pub(crate) fn billable_input_tokens(
+    app_type: &str,
+    input_token_semantics: i64,
+    input_tokens: u64,
+    cache_read_tokens: u64,
+    cache_creation_tokens: u64,
+) -> u64 {
+    if !input_includes_cache(app_type) || input_token_semantics == INPUT_TOKEN_SEMANTICS_FRESH {
+        input_tokens
+    } else if input_token_semantics == INPUT_TOKEN_SEMANTICS_TOTAL {
+        input_tokens
+            .saturating_sub(cache_read_tokens)
+            .saturating_sub(cache_creation_tokens)
+    } else {
+        input_tokens.saturating_sub(cache_read_tokens)
+    }
+}
+
 /// Build an SQL expression that returns the cache-normalized `input_tokens`
 /// for a single row in `proxy_request_logs` or `usage_daily_rollups`.
 ///

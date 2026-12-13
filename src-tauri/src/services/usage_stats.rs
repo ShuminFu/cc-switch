@@ -4,10 +4,9 @@
 
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
+use crate::proxy::usage::calculator::CostCalculator;
 use crate::proxy::usage::calculator::ModelPricing;
-use crate::services::sql_helpers::{
-    fresh_input_sql, INPUT_TOKEN_SEMANTICS_FRESH, INPUT_TOKEN_SEMANTICS_TOTAL,
-};
+use crate::services::sql_helpers::fresh_input_sql;
 use chrono::{Local, NaiveDate, TimeZone, Timelike};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -1811,37 +1810,28 @@ impl Database {
                 rust_decimal::Decimal::ONE
             });
 
-        let million = rust_decimal::Decimal::from(1_000_000u64);
-
-        // 与 CostCalculator::calculate_for_app 保持一致的计算逻辑：
-        // 1. 历史 Codex/Gemini 行只包含 cache read；新 total 行还包含 cache write。
-        // 2. Claude/Anthropic 的 input_tokens 已经是 fresh input，不能再次扣减
-        // 3. 各项成本是基础成本（不含倍率），倍率只作用于最终总价
-        let cache_inclusive_app = matches!(log.app_type.as_str(), "codex" | "gemini");
-        let billable_input_tokens =
-            if !cache_inclusive_app || log.input_token_semantics == INPUT_TOKEN_SEMANTICS_FRESH {
-                log.input_tokens as u64
-            } else if log.input_token_semantics == INPUT_TOKEN_SEMANTICS_TOTAL {
-                (log.input_tokens as u64)
-                    .saturating_sub(log.cache_read_tokens as u64)
-                    .saturating_sub(log.cache_creation_tokens as u64)
-            } else {
-                // v12 and earlier: input included cache reads but excluded cache writes.
-                (log.input_tokens as u64).saturating_sub(log.cache_read_tokens as u64)
-            };
-        let input_cost =
-            rust_decimal::Decimal::from(billable_input_tokens) * pricing.input / million;
-        let output_cost =
-            rust_decimal::Decimal::from(log.output_tokens as u64) * pricing.output / million;
-        let cache_read_cost = rust_decimal::Decimal::from(log.cache_read_tokens as u64)
-            * pricing.cache_read
-            / million;
-        let cache_creation_cost = rust_decimal::Decimal::from(log.cache_creation_tokens as u64)
-            * pricing.cache_creation
-            / million;
-        // 总成本 = 基础成本之和 × 倍率
-        let base_total = input_cost + output_cost + cache_read_cost + cache_creation_cost;
-        let total_cost = base_total * multiplier;
+        // 与实时计费共用同一实现（按行存储的 input_token_semantics 计算可计费输入）；
+        // 各项成本是基础成本（不含倍率），倍率只作用于最终总价。
+        let cost = CostCalculator::calculate_for_stored_usage(
+            &log.app_type,
+            log.input_token_semantics,
+            u64::from(log.input_tokens),
+            u64::from(log.output_tokens),
+            u64::from(log.cache_read_tokens),
+            u64::from(log.cache_creation_tokens),
+            &ModelPricing {
+                input_cost_per_million: pricing.input,
+                output_cost_per_million: pricing.output,
+                cache_read_cost_per_million: pricing.cache_read,
+                cache_creation_cost_per_million: pricing.cache_creation,
+            },
+            multiplier,
+        );
+        let input_cost = cost.input_cost;
+        let output_cost = cost.output_cost;
+        let cache_read_cost = cost.cache_read_cost;
+        let cache_creation_cost = cost.cache_creation_cost;
+        let total_cost = cost.total_cost;
 
         log.input_cost_usd = format!("{input_cost:.6}");
         log.output_cost_usd = format!("{output_cost:.6}");
@@ -2275,6 +2265,7 @@ fn should_try_pricing_prefix_match(model_id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::sql_helpers::INPUT_TOKEN_SEMANTICS_TOTAL;
 
     fn local_ts(year: i32, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> i64 {
         match Local.with_ymd_and_hms(year, month, day, hour, minute, second) {
@@ -2574,6 +2565,158 @@ mod tests {
             ]
         );
 
+        Ok(())
+    }
+
+    fn insert_ccs044_pricing(conn: &Connection, model: &str, prices: [&str; 4]) {
+        conn.execute(
+            "INSERT OR REPLACE INTO model_pricing (model_id, display_name, input_cost_per_million,
+                 output_cost_per_million, cache_read_cost_per_million, cache_creation_cost_per_million)
+             VALUES (?1, ?1, ?2, ?3, ?4, ?5)",
+            params![model, prices[0], prices[1], prices[2], prices[3]],
+        )
+        .expect("insert pricing");
+    }
+
+    #[test]
+    fn test_backfill_grokbuild_total_row_does_not_double_bill_cache() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            insert_ccs044_pricing(&conn, "ccs044-grok-model", ["10", "0", "1", "0"]);
+            insert_usage_log(
+                &conn,
+                "grok-total",
+                "grokbuild",
+                "p1",
+                "ccs044-grok-model",
+                "proxy",
+                1000,
+                1000,
+                0,
+                600,
+                0,
+                200,
+                "0",
+            )?;
+            conn.execute(
+                "UPDATE proxy_request_logs SET input_token_semantics = ?1
+                 WHERE request_id = 'grok-total'",
+                [INPUT_TOKEN_SEMANTICS_TOTAL],
+            )?;
+        }
+
+        db.backfill_missing_usage_costs()?;
+
+        let conn = lock_conn!(db.conn);
+        let total: String = conn.query_row(
+            "SELECT total_cost_usd FROM proxy_request_logs WHERE request_id = 'grok-total'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(total, "0.004600");
+        Ok(())
+    }
+
+    #[test]
+    fn test_backfill_matches_cost_calculator_for_all_apps_and_semantics() -> Result<(), AppError> {
+        use crate::proxy::usage::parser::TokenUsage;
+        use crate::services::sql_helpers::input_token_semantics_for_app;
+
+        let prices = ["10", "20", "1", "5"];
+        let pricing = ModelPricing::from_strings(prices[0], prices[1], prices[2], prices[3])
+            .expect("pricing");
+        let (input, output, cache_read, cache_creation) = (1_000_000u32, 100_000, 300_000, 200_000);
+        let db = Database::memory()?;
+
+        for app in ["claude", "codex", "gemini", "grokbuild"] {
+            for semantics in [0i64, 1, 2] {
+                let request_id = format!("{app}-{semantics}");
+                {
+                    let conn = lock_conn!(db.conn);
+                    insert_ccs044_pricing(&conn, "ccs044-model", prices);
+                    insert_usage_log(
+                        &conn,
+                        &request_id,
+                        app,
+                        "p1",
+                        "ccs044-model",
+                        "proxy",
+                        1000,
+                        input.into(),
+                        output.into(),
+                        cache_read.into(),
+                        cache_creation.into(),
+                        200,
+                        "0",
+                    )?;
+                    conn.execute(
+                        "UPDATE proxy_request_logs SET input_token_semantics = ?1
+                         WHERE request_id = ?2",
+                        params![semantics, request_id],
+                    )?;
+                }
+                db.backfill_missing_usage_costs()?;
+
+                let stored: [String; 5] = {
+                    let conn = lock_conn!(db.conn);
+                    conn.query_row(
+                        "SELECT input_cost_usd, output_cost_usd, cache_read_cost_usd,
+                                cache_creation_cost_usd, total_cost_usd
+                         FROM proxy_request_logs WHERE request_id = ?1",
+                        [&request_id],
+                        |row| {
+                            Ok([
+                                row.get(0)?,
+                                row.get(1)?,
+                                row.get(2)?,
+                                row.get(3)?,
+                                row.get(4)?,
+                            ])
+                        },
+                    )?
+                };
+                let format = |cost: &crate::proxy::usage::calculator::CostBreakdown| {
+                    [
+                        format!("{:.6}", cost.input_cost),
+                        format!("{:.6}", cost.output_cost),
+                        format!("{:.6}", cost.cache_read_cost),
+                        format!("{:.6}", cost.cache_creation_cost),
+                        format!("{:.6}", cost.total_cost),
+                    ]
+                };
+                let expected = CostCalculator::calculate_for_stored_usage(
+                    app,
+                    semantics,
+                    input.into(),
+                    output.into(),
+                    cache_read.into(),
+                    cache_creation.into(),
+                    &pricing,
+                    rust_decimal::Decimal::ONE,
+                );
+                assert_eq!(stored, format(&expected), "{app} semantics={semantics}");
+
+                // Rows written by the live logger use the app's semantics; for those the
+                // backfill must equal the live calculator exactly.
+                if semantics == input_token_semantics_for_app(app) {
+                    let usage = TokenUsage {
+                        input_tokens: input,
+                        output_tokens: output,
+                        cache_read_tokens: cache_read,
+                        cache_creation_tokens: cache_creation,
+                        ..Default::default()
+                    };
+                    let live = CostCalculator::calculate_for_app(
+                        app,
+                        &usage,
+                        &pricing,
+                        rust_decimal::Decimal::ONE,
+                    );
+                    assert_eq!(stored, format(&live), "{app} live vs backfill");
+                }
+            }
+        }
         Ok(())
     }
 

@@ -3,6 +3,7 @@
 //! 使用高精度 Decimal 类型避免浮点数精度问题
 
 use super::parser::TokenUsage;
+use crate::services::sql_helpers::{billable_input_tokens, input_token_semantics_for_app};
 use rust_decimal::Decimal;
 use std::str::FromStr;
 
@@ -46,12 +47,19 @@ impl CostCalculator {
         pricing: &ModelPricing,
         cost_multiplier: Decimal,
     ) -> CostBreakdown {
-        Self::calculate_with_cache_semantics(usage, pricing, cost_multiplier, false)
+        Self::breakdown(
+            u64::from(usage.input_tokens),
+            u64::from(usage.output_tokens),
+            u64::from(usage.cache_read_tokens),
+            u64::from(usage.cache_creation_tokens),
+            pricing,
+            cost_multiplier,
+        )
     }
 
     /// 按 app_type 选择输入 token 语义后计算成本。
     ///
-    /// Codex/OpenAI Responses 与 Gemini 的输入 token 字段包含 cache read 部分；
+    /// Codex/OpenAI Responses、Gemini 与 Grok Build 的输入 token 字段包含缓存部分；
     /// Claude/Anthropic 的 input_tokens 已经是 fresh input。
     pub fn calculate_for_app(
         app_type: &str,
@@ -59,42 +67,64 @@ impl CostCalculator {
         pricing: &ModelPricing,
         cost_multiplier: Decimal,
     ) -> CostBreakdown {
-        let input_includes_cache_read = matches!(app_type, "codex" | "gemini" | "grokbuild");
-        Self::calculate_with_cache_semantics(
-            usage,
+        Self::calculate_for_stored_usage(
+            app_type,
+            input_token_semantics_for_app(app_type),
+            u64::from(usage.input_tokens),
+            u64::from(usage.output_tokens),
+            u64::from(usage.cache_read_tokens),
+            u64::from(usage.cache_creation_tokens),
             pricing,
             cost_multiplier,
-            input_includes_cache_read,
         )
     }
 
-    fn calculate_with_cache_semantics(
-        usage: &TokenUsage,
+    /// 按已存储行的 `input_token_semantics` 计算成本（实时计费与历史回填共用）。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn calculate_for_stored_usage(
+        app_type: &str,
+        input_token_semantics: i64,
+        input_tokens: u64,
+        output_tokens: u64,
+        cache_read_tokens: u64,
+        cache_creation_tokens: u64,
         pricing: &ModelPricing,
         cost_multiplier: Decimal,
-        input_includes_cache_read: bool,
+    ) -> CostBreakdown {
+        let billable_input_tokens = billable_input_tokens(
+            app_type,
+            input_token_semantics,
+            input_tokens,
+            cache_read_tokens,
+            cache_creation_tokens,
+        );
+        Self::breakdown(
+            billable_input_tokens,
+            output_tokens,
+            cache_read_tokens,
+            cache_creation_tokens,
+            pricing,
+            cost_multiplier,
+        )
+    }
+
+    fn breakdown(
+        billable_input_tokens: u64,
+        output_tokens: u64,
+        cache_read_tokens: u64,
+        cache_creation_tokens: u64,
+        pricing: &ModelPricing,
+        cost_multiplier: Decimal,
     ) -> CostBreakdown {
         let million = Decimal::from(1_000_000);
-
-        // OpenAI/Gemini 风格的 input_tokens 包含缓存读取和写入，需要扣除后再按输入价计费；
-        // Claude/Anthropic 风格的 input_tokens 已经是 fresh input，不能再次扣减。
-        let billable_input_tokens = if input_includes_cache_read {
-            usage
-                .input_tokens
-                .saturating_sub(usage.cache_read_tokens)
-                .saturating_sub(usage.cache_creation_tokens)
-        } else {
-            usage.input_tokens
-        };
 
         // 各项基础成本（不含倍率）
         let input_cost =
             Decimal::from(billable_input_tokens) * pricing.input_cost_per_million / million;
-        let output_cost =
-            Decimal::from(usage.output_tokens) * pricing.output_cost_per_million / million;
+        let output_cost = Decimal::from(output_tokens) * pricing.output_cost_per_million / million;
         let cache_read_cost =
-            Decimal::from(usage.cache_read_tokens) * pricing.cache_read_cost_per_million / million;
-        let cache_creation_cost = Decimal::from(usage.cache_creation_tokens)
+            Decimal::from(cache_read_tokens) * pricing.cache_read_cost_per_million / million;
+        let cache_creation_cost = Decimal::from(cache_creation_tokens)
             * pricing.cache_creation_cost_per_million
             / million;
 
