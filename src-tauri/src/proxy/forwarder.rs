@@ -38,6 +38,11 @@ use tauri::Manager;
 use tokio::sync::RwLock;
 
 const PROXY_AUTH_PLACEHOLDER: &str = "PROXY_MANAGED";
+/// Upstream error bodies are only kept up to this size (the rest is dropped).
+const ERROR_BODY_MAX_BYTES: usize = 64 * 1024;
+/// Upstream error bodies that have not finished within this time are cut off so a
+/// trickling or never-ending 5xx body cannot stall failover.
+const ERROR_BODY_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn validate_codex_official_authorization(headers: &http::HeaderMap) -> Result<(), ProxyError> {
     let authorization = headers
@@ -2005,11 +2010,19 @@ impl RequestForwarder {
             }
         }
 
-        // 确定超时
+        // 确定本次尝试的超时预算（两种传输共用）：
+        // - overall：整次尝试的总时长（非流式的头 + body 共享同一个截止时间）
+        // - head：等待响应头的时长（流式用首包超时，非流式用总时长）
         let timeout = if self.non_streaming_timeout.is_zero() {
             std::time::Duration::from_secs(600) // 默认 600 秒
         } else {
             self.non_streaming_timeout
+        };
+        let attempt_deadline = tokio::time::Instant::now() + timeout;
+        let head_timeout = if request_is_streaming && !self.streaming_first_byte_timeout.is_zero() {
+            self.streaming_first_byte_timeout
+        } else {
+            timeout
         };
 
         // 获取全局代理 URL
@@ -2049,17 +2062,12 @@ impl RequestForwarder {
             }
             let send = request.body(body_bytes).send();
             let send_result = if request_is_streaming {
-                let header_timeout = if self.streaming_first_byte_timeout.is_zero() {
-                    timeout
-                } else {
-                    self.streaming_first_byte_timeout
-                };
-                tokio::time::timeout(header_timeout, send)
+                tokio::time::timeout(head_timeout, send)
                     .await
                     .map_err(|_| {
                         ProxyError::Timeout(format!(
                             "流式响应首包超时: {}s（上游未返回响应头）",
-                            header_timeout.as_secs()
+                            head_timeout.as_secs()
                         ))
                     })?
             } else {
@@ -2079,7 +2087,7 @@ impl RequestForwarder {
                 ordered_headers,
                 extensions.clone(),
                 body_bytes,
-                timeout,
+                head_timeout,
                 upstream_proxy_url.as_deref(),
             )
             .await?
@@ -2090,7 +2098,11 @@ impl RequestForwarder {
 
         if status.is_success() {
             let mut response = self
-                .prepare_success_response_for_failover(response, request_is_streaming)
+                .prepare_success_response_for_failover(
+                    response,
+                    request_is_streaming,
+                    attempt_deadline,
+                )
                 .await?;
             // Streaming requests normally return SSE. If a compatible gateway
             // explicitly returns JSON instead, buffer and validate it inside the retry
@@ -2125,7 +2137,11 @@ impl RequestForwarder {
             // 自动解压 feature，这里拿到的是原始字节；不解压的话，压缩过的错误体会
             // 在 from_utf8 处变成非 UTF-8 而被丢弃，隐藏掉上游的限流/鉴权等详情。
             let encoding = get_content_encoding(response.headers());
-            let raw = response.bytes().await?;
+            // 错误体只做有界读取：慢吞吞/永不结束的 body 不能阻塞故障转移，
+            // 超大的错误页也只保留前 ERROR_BODY_MAX_BYTES 字节。
+            let raw = response
+                .bytes_bounded(ERROR_BODY_MAX_BYTES, ERROR_BODY_READ_TIMEOUT)
+                .await;
             let decoded = match encoding {
                 Some(encoding) => match decompress_body(&encoding, &raw) {
                     Ok(Some(decompressed)) => decompressed,
@@ -2148,10 +2164,14 @@ impl RequestForwarder {
     ///
     /// - 非流式：先把完整 body 读到内存，读超时/连接中断会回到 retry loop 尝试下一家。
     /// - 流式：至少等首个 chunk 到达，避免上游返回 200 后一直不吐 SSE 时被误记成功。
+    ///
+    /// `attempt_deadline` is the end of this attempt's overall (non-streaming) budget;
+    /// the body only gets the time left after the response head arrived.
     async fn prepare_success_response_for_failover(
         &self,
         response: ProxyResponse,
         request_is_streaming: bool,
+        attempt_deadline: tokio::time::Instant,
     ) -> Result<ProxyResponse, ProxyError> {
         if request_is_streaming {
             return self.prime_streaming_response(response).await;
@@ -2163,13 +2183,13 @@ impl RequestForwarder {
 
         let status = response.status();
         let headers = response.headers().clone();
-        let body_timeout = self.non_streaming_timeout;
-        let body = tokio::time::timeout(body_timeout, response.bytes())
+        let overall_timeout = self.non_streaming_timeout;
+        let body = tokio::time::timeout_at(attempt_deadline, response.bytes())
             .await
             .map_err(|_| {
                 ProxyError::Timeout(format!(
-                    "响应体读取超时: {}s（上游发完响应头后 body 未到达）",
-                    body_timeout.as_secs()
+                    "响应体读取超时: 总超时 {}s 已用尽（上游发完响应头后 body 未到达）",
+                    overall_timeout.as_secs()
                 ))
             })??;
 
@@ -3679,6 +3699,125 @@ mod tests {
         upstream.abort();
     }
 
+    /// Mock upstream that accepts TCP, reads the request, then (optionally after
+    /// `head_after`) sends only a response head with a body that never arrives, or
+    /// nothing at all when `head_after` is None.
+    async fn spawn_stalling_upstream(
+        head_after: Option<Duration>,
+    ) -> (std::net::SocketAddr, Arc<std::sync::atomic::AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = hits.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = socket.read(&mut buf).await;
+                    if let Some(delay) = head_after {
+                        tokio::time::sleep(delay).await;
+                        let _ = socket
+                            .write_all(
+                                b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{",
+                            )
+                            .await;
+                    }
+                    // Hold the connection open without ever completing the response.
+                    tokio::time::sleep(Duration::from_secs(600)).await;
+                    drop(socket);
+                });
+            }
+        });
+        (addr, hits)
+    }
+
+    fn raw_path_extensions() -> Extensions {
+        let mut extensions = Extensions::new();
+        extensions.insert(super::super::hyper_client::OriginalHeaderCases {
+            cases: vec![("content-type".to_string(), b"Content-Type".to_vec())],
+        });
+        extensions
+    }
+
+    #[tokio::test]
+    async fn raw_path_streaming_head_stall_fails_over_after_first_byte_timeout() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let (stalled_addr, stalled_hits) = spawn_stalling_upstream(None).await;
+        let (backup_addr, backup_hits) =
+            spawn_json_upstream("200 OK", r#"{"type":"message","content":[]}"#).await;
+        let providers = vec![
+            claude_provider_with_base_url("stalled", &format!("http://{stalled_addr}")),
+            claude_provider_with_base_url("backup", &format!("http://{backup_addr}")),
+        ];
+
+        let mut forwarder = test_forwarder(Duration::from_secs(60), Duration::from_secs(1));
+        forwarder.max_attempts = 2;
+        let started = std::time::Instant::now();
+        let result = forwarder
+            .forward_with_retry(
+                &AppType::Claude,
+                http::Method::POST,
+                "/v1/messages",
+                json!({
+                    "model": "claude-test",
+                    "max_tokens": 16,
+                    "stream": true,
+                    "messages": [{"role": "user", "content": "hi"}]
+                }),
+                HeaderMap::new(),
+                raw_path_extensions(),
+                providers,
+            )
+            .await;
+        let elapsed = started.elapsed();
+
+        assert!(result.is_ok(), "backup provider should serve the request");
+        assert_eq!(stalled_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(backup_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "failover must happen after the 1s first-byte timeout, took {elapsed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn raw_path_non_streaming_head_and_body_share_one_deadline() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        // Head arrives at 0.9T, the body never completes: the attempt must end at ~T.
+        let (addr, _hits) = spawn_stalling_upstream(Some(Duration::from_millis(1800))).await;
+        let providers = vec![claude_provider_with_base_url(
+            "slow",
+            &format!("http://{addr}"),
+        )];
+
+        let forwarder = test_forwarder(Duration::from_secs(2), Duration::from_secs(1));
+        let started = std::time::Instant::now();
+        let result = forwarder
+            .forward_with_retry(
+                &AppType::Claude,
+                http::Method::POST,
+                "/v1/messages",
+                json!({
+                    "model": "claude-test",
+                    "max_tokens": 16,
+                    "messages": [{"role": "user", "content": "hi"}]
+                }),
+                HeaderMap::new(),
+                raw_path_extensions(),
+                providers,
+            )
+            .await;
+        let elapsed = started.elapsed();
+
+        assert!(result.is_err(), "an unfinished body must fail the attempt");
+        assert!(
+            elapsed >= Duration::from_millis(1800) && elapsed < Duration::from_millis(3200),
+            "attempt should fail at about T=2s, not 2T; took {elapsed:?}"
+        );
+    }
+
     #[test]
     fn single_provider_retryable_log_uses_single_provider_code() {
         let error = ProxyError::UpstreamError {
@@ -3989,7 +4128,11 @@ mod tests {
         );
 
         let prepared = forwarder
-            .prepare_success_response_for_failover(response, false)
+            .prepare_success_response_for_failover(
+                response,
+                false,
+                tokio::time::Instant::now() + Duration::from_secs(1),
+            )
             .await
             .expect("response should be buffered");
 
@@ -4011,7 +4154,11 @@ mod tests {
         );
 
         let err = match forwarder
-            .prepare_success_response_for_failover(response, false)
+            .prepare_success_response_for_failover(
+                response,
+                false,
+                tokio::time::Instant::now() + Duration::from_secs(1),
+            )
             .await
         {
             Ok(_) => panic!("body read errors should fail the attempt"),
@@ -4034,7 +4181,11 @@ mod tests {
         );
 
         let prepared = forwarder
-            .prepare_success_response_for_failover(response, true)
+            .prepare_success_response_for_failover(
+                response,
+                true,
+                tokio::time::Instant::now() + Duration::from_secs(1),
+            )
             .await
             .expect("stream should be primed");
 
@@ -4056,7 +4207,11 @@ mod tests {
         );
 
         let err = match forwarder
-            .prepare_success_response_for_failover(response, true)
+            .prepare_success_response_for_failover(
+                response,
+                true,
+                tokio::time::Instant::now() + Duration::from_secs(1),
+            )
             .await
         {
             Ok(_) => panic!("first chunk errors should fail the attempt"),

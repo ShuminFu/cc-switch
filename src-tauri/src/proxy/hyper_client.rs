@@ -59,11 +59,14 @@ type HyperClient = Client<
 fn global_hyper_client() -> &'static HyperClient {
     static CLIENT: OnceLock<HyperClient> = OnceLock::new();
     CLIENT.get_or_init(|| {
+        let mut http = hyper_util::client::legacy::connect::HttpConnector::new();
+        http.enforce_http(false);
+        http.set_connect_timeout(Some(CONNECT_TIMEOUT));
         let connector = HttpsConnectorBuilder::new()
             .with_webpki_roots()
             .https_or_http()
             .enable_http1()
-            .build();
+            .wrap_connector(http);
 
         Client::builder(TokioExecutor::new())
             .http1_preserve_header_case(true)
@@ -183,6 +186,41 @@ impl ProxyResponse {
         }
     }
 
+    /// Best-effort read of at most `max_bytes` of the body, giving up after `timeout`.
+    ///
+    /// Used for upstream error bodies: a trickling or never-ending body must not block
+    /// failover, and a huge error page must not be buffered whole. Whatever arrived
+    /// before the cap, the timeout or a read error is returned (truncated to the cap).
+    pub async fn bytes_bounded(self, max_bytes: usize, timeout: std::time::Duration) -> Bytes {
+        if let Self::Buffered { body, .. } = self {
+            return body.slice(..body.len().min(max_bytes));
+        }
+
+        let mut body = bytes::BytesMut::new();
+        let mut stream = Box::pin(self.bytes_stream());
+        let read = async {
+            while body.len() < max_bytes {
+                match stream.next().await {
+                    Some(Ok(chunk)) => body.extend_from_slice(&chunk),
+                    Some(Err(e)) => {
+                        log::debug!("[HyperClient] error body read stopped early: {e}");
+                        break;
+                    }
+                    None => break,
+                }
+            }
+        };
+        if tokio::time::timeout(timeout, read).await.is_err() {
+            log::debug!(
+                "[HyperClient] error body read timed out after {}s; using {} bytes",
+                timeout.as_secs(),
+                body.len()
+            );
+        }
+        body.truncate(max_bytes);
+        body.freeze()
+    }
+
     /// Consume the response and return a byte-chunk stream (for SSE pass-through).
     pub fn bytes_stream(self) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
         use futures::StreamExt;
@@ -226,6 +264,11 @@ impl ProxyResponse {
     }
 }
 
+/// Upper bound for establishing a connection on the raw transport: TCP dial (direct or
+/// to the upstream proxy), the proxy CONNECT exchange and the TLS handshake. Matches the
+/// reqwest client's `connect_timeout` so both transports fail over equally fast.
+pub(crate) const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Send an HTTP request with header-case preservation.
 ///
 /// Uses a two-tier strategy:
@@ -238,6 +281,10 @@ impl ProxyResponse {
 /// The caller is expected to include `Host` in the supplied `headers` at the
 /// correct position.
 ///
+/// `head_timeout` bounds the wait for the response head (status + headers) across
+/// both tiers: the fallback only gets whatever time the raw attempt left over.
+/// Connection setup is additionally capped by [`CONNECT_TIMEOUT`].
+///
 /// `proxy_url`: optional upstream HTTP proxy URL (e.g. `http://127.0.0.1:7890`).
 /// When set, the raw write path uses HTTP CONNECT tunneling through the proxy,
 /// so header-case preservation works even when an upstream proxy is configured.
@@ -247,9 +294,41 @@ pub async fn send_request(
     headers: http::HeaderMap,
     original_extensions: http::Extensions,
     body: Vec<u8>,
-    timeout: std::time::Duration,
+    head_timeout: std::time::Duration,
     proxy_url: Option<&str>,
 ) -> Result<ProxyResponse, ProxyError> {
+    send_request_with_connect_timeout(
+        uri,
+        method,
+        headers,
+        original_extensions,
+        body,
+        head_timeout,
+        CONNECT_TIMEOUT,
+        proxy_url,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn send_request_with_connect_timeout(
+    uri: http::Uri,
+    method: http::Method,
+    headers: http::HeaderMap,
+    original_extensions: http::Extensions,
+    body: Vec<u8>,
+    head_timeout: std::time::Duration,
+    connect_timeout: std::time::Duration,
+    proxy_url: Option<&str>,
+) -> Result<ProxyResponse, ProxyError> {
+    let head_deadline = tokio::time::Instant::now() + head_timeout;
+    let head_timeout_error = || {
+        ProxyError::Timeout(format!(
+            "请求超时: {}s（上游未返回响应头）",
+            head_timeout.as_secs()
+        ))
+    };
+
     // Extract our own OriginalHeaderCases if available
     let original_cases = original_extensions.get::<OriginalHeaderCases>().cloned();
     let has_cases = original_cases
@@ -270,18 +349,30 @@ pub async fn send_request(
         .filter(|cases| !cases.cases.is_empty())
     {
         // Primary path: use raw write + hyper handshake for exact header casing
-        let result = tokio::time::timeout(
-            timeout,
-            send_raw_request(&uri, &method, &headers, original_cases, &body, proxy_url),
+        let result = tokio::time::timeout_at(
+            head_deadline,
+            send_raw_request(
+                &uri,
+                &method,
+                &headers,
+                original_cases,
+                &body,
+                proxy_url,
+                connect_timeout,
+            ),
         )
         .await
-        .map_err(|_| ProxyError::Timeout(format!("请求超时: {}s", timeout.as_secs())))?;
+        .map_err(|_| head_timeout_error())?;
 
         match result {
             Ok(resp) => return Ok(resp),
             Err(e) => {
                 if proxy_url.is_some() {
                     // Don't bypass configured proxy with direct connect fallback
+                    return Err(e);
+                }
+                if matches!(e, ProxyError::Timeout(_)) {
+                    // A connect/TLS timeout would only repeat on the fallback client.
                     return Err(e);
                 }
                 log::warn!("[HyperClient] Raw write failed, falling back to hyper-util: {e}");
@@ -301,12 +392,29 @@ pub async fn send_request(
     *req.extensions_mut() = original_extensions;
 
     let client = global_hyper_client();
-    let resp = tokio::time::timeout(timeout, client.request(req))
+    let resp = tokio::time::timeout_at(head_deadline, client.request(req))
         .await
-        .map_err(|_| ProxyError::Timeout(format!("请求超时: {}s", timeout.as_secs())))?
+        .map_err(|_| head_timeout_error())?
         .map_err(|e| ProxyError::ForwardFailed(format!("上游请求失败: {e}")))?;
 
     Ok(ProxyResponse::Hyper(resp))
+}
+
+/// Run one connection-setup step (TCP dial, CONNECT exchange, TLS handshake) under the
+/// connect timeout, mapping expiry to a retryable [`ProxyError::Timeout`].
+async fn with_connect_timeout<T>(
+    connect_timeout: std::time::Duration,
+    what: &str,
+    fut: impl std::future::Future<Output = Result<T, ProxyError>>,
+) -> Result<T, ProxyError> {
+    tokio::time::timeout(connect_timeout, fut)
+        .await
+        .map_err(|_| {
+            ProxyError::Timeout(format!(
+                "{what} timed out after {}s",
+                connect_timeout.as_secs_f32()
+            ))
+        })?
 }
 
 /// TCP or TLS stream returned by `connect_via_proxy`.
@@ -377,6 +485,7 @@ async fn send_raw_request(
     original_cases: &OriginalHeaderCases,
     body: &[u8],
     proxy_url: Option<&str>,
+    connect_timeout: std::time::Duration,
 ) -> Result<ProxyResponse, ProxyError> {
     use tokio::io::AsyncWriteExt;
 
@@ -393,13 +502,23 @@ async fn send_raw_request(
     let raw = build_raw_request(method, path_and_query, headers, original_cases, body);
 
     // Establish TCP connection — either direct or through HTTP CONNECT proxy
+    // Establish TCP connection — either direct or through HTTP CONNECT proxy.
+    // The whole setup (dial, CONNECT, TLS) is bounded by the connect timeout.
     let stream = if let Some(proxy) = proxy_url {
-        connect_via_proxy(proxy, host, port).await?
+        with_connect_timeout(
+            connect_timeout,
+            "Proxy connect",
+            connect_via_proxy(proxy, host, port),
+        )
+        .await?
     } else {
         ProxyStream::Tcp(
-            tokio::net::TcpStream::connect((host, port))
-                .await
-                .map_err(|e| ProxyError::ForwardFailed(format!("TCP connect failed: {e}")))?,
+            with_connect_timeout(connect_timeout, "TCP connect", async {
+                tokio::net::TcpStream::connect((host, port))
+                    .await
+                    .map_err(|e| ProxyError::ForwardFailed(format!("TCP connect failed: {e}")))
+            })
+            .await?,
         )
     };
 
@@ -407,10 +526,13 @@ async fn send_raw_request(
         let tls_connector = global_tls_connector();
         let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
             .map_err(|e| ProxyError::ForwardFailed(format!("Invalid server name: {e}")))?;
-        let mut tls_stream = tls_connector
-            .connect(server_name, stream)
-            .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("TLS handshake failed: {e}")))?;
+        let mut tls_stream = with_connect_timeout(connect_timeout, "TLS handshake", async {
+            tls_connector
+                .connect(server_name, stream)
+                .await
+                .map_err(|e| ProxyError::ForwardFailed(format!("TLS handshake failed: {e}")))
+        })
+        .await?;
 
         tls_stream
             .write_all(&raw)
@@ -766,6 +888,117 @@ mod tests {
             );
         }
         ProxyResponse::buffered(http::StatusCode::OK, headers, Bytes::new())
+    }
+
+    fn endless_stream_response() -> ProxyResponse {
+        ProxyResponse::streamed(
+            http::StatusCode::INTERNAL_SERVER_ERROR,
+            http::HeaderMap::new(),
+            futures::stream::unfold((), |()| async {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                Some((Ok::<Bytes, std::io::Error>(Bytes::from_static(b"x")), ()))
+            }),
+        )
+    }
+
+    #[tokio::test]
+    async fn bounded_body_read_gives_up_on_never_ending_body() {
+        let started = std::time::Instant::now();
+        let body = endless_stream_response()
+            .bytes_bounded(1024 * 1024, std::time::Duration::from_millis(200))
+            .await;
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert!(!body.is_empty(), "partial body is kept");
+    }
+
+    #[tokio::test]
+    async fn bounded_body_read_truncates_at_cap() {
+        let big = ProxyResponse::streamed(
+            http::StatusCode::INTERNAL_SERVER_ERROR,
+            http::HeaderMap::new(),
+            futures::stream::repeat_with(|| {
+                Ok::<Bytes, std::io::Error>(Bytes::from(vec![b'a'; 4096]))
+            }),
+        );
+        let body = big
+            .bytes_bounded(10_000, std::time::Duration::from_secs(5))
+            .await;
+        assert_eq!(body.len(), 10_000);
+
+        let buffered = ProxyResponse::buffered(
+            http::StatusCode::BAD_GATEWAY,
+            http::HeaderMap::new(),
+            Bytes::from(vec![b'b'; 100]),
+        );
+        let body = buffered
+            .bytes_bounded(10, std::time::Duration::from_secs(5))
+            .await;
+        assert_eq!(body.len(), 10);
+    }
+
+    #[tokio::test]
+    async fn raw_tls_handshake_stall_fails_within_connect_timeout() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        // Accepts TCP but never answers the TLS ClientHello.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        });
+
+        let mut extensions = http::Extensions::new();
+        extensions.insert(OriginalHeaderCases {
+            cases: vec![("host".to_string(), b"Host".to_vec())],
+        });
+        let started = std::time::Instant::now();
+        let result = send_request_with_connect_timeout(
+            format!("https://localhost:{}/v1/messages", addr.port())
+                .parse()
+                .unwrap(),
+            http::Method::POST,
+            http::HeaderMap::new(),
+            extensions,
+            Vec::new(),
+            std::time::Duration::from_secs(60),
+            std::time::Duration::from_millis(300),
+            None,
+        )
+        .await;
+
+        assert!(matches!(result, Err(ProxyError::Timeout(_))));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "connect phase must be bounded by the connect timeout, not the request timeout"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn raw_dial_to_blackholed_address_fails_within_connect_timeout() {
+        let mut extensions = http::Extensions::new();
+        extensions.insert(OriginalHeaderCases {
+            cases: vec![("host".to_string(), b"Host".to_vec())],
+        });
+        let started = std::time::Instant::now();
+        // 10.255.255.1 is a non-routable address: the SYN is dropped (or rejected
+        // outright by sandboxed networks). Either way it must not wait for 60s.
+        let result = send_request_with_connect_timeout(
+            "http://10.255.255.1:81/v1/messages".parse().unwrap(),
+            http::Method::POST,
+            http::HeaderMap::new(),
+            extensions,
+            Vec::new(),
+            std::time::Duration::from_secs(60),
+            std::time::Duration::from_millis(500),
+            None,
+        )
+        .await;
+
+        assert!(result.is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]
