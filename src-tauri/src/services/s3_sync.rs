@@ -15,10 +15,10 @@ use crate::services::s3::{self, S3Credentials};
 use crate::settings::{update_s3_sync_status, S3SyncSettings, WebDavSyncStatus};
 
 use super::sync_protocol::{
-    apply_snapshot, build_local_snapshot, localized, persist_sync_success_best_effort, sha256_hex,
-    upload_unless_remote_diverged, validate_artifact_size_limit, validate_manifest_compat,
-    verify_artifact, ArtifactMeta, AutoUploadOutcome, RemoteLayout, SyncManifest,
-    DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES, PROTOCOL_VERSION,
+    apply_snapshot, build_local_snapshot, localized, persist_sync_success_best_effort,
+    remote_snapshot_dir_segments, sha256_hex, upload_unless_remote_diverged,
+    validate_artifact_size_limit, validate_manifest_compat, verify_artifact, ArtifactMeta,
+    AutoUploadOutcome, RemoteLayout, SyncManifest, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES,
     REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
 };
 
@@ -255,18 +255,26 @@ async fn download_and_verify(
 ///
 /// Format: `{remote_root}/v{PROTOCOL_VERSION}/db-v{DB_COMPAT_VERSION}/{profile}/{artifact}`
 /// Example: `cc-switch-sync/v2/db-v6/default/manifest.json`
+///
+/// Slashes in `remote_root`/`profile` are normalized exactly like WebDAV. The
+/// key is returned unencoded; the transport encodes each `/`-separated segment
+/// (so `#`, `?`, `+`, spaces … stay inside their segment).
 fn s3_key(settings: &S3SyncSettings, artifact: &str) -> String {
-    format!(
-        "{}/v{}/db-v{}/{}/{}",
-        settings.remote_root, PROTOCOL_VERSION, DB_COMPAT_VERSION, settings.profile, artifact
+    let mut segs = s3_dir_segments(settings);
+    segs.push(artifact.to_string());
+    segs.join("/")
+}
+
+fn s3_dir_segments(settings: &S3SyncSettings) -> Vec<String> {
+    remote_snapshot_dir_segments(
+        &settings.remote_root,
+        &settings.profile,
+        RemoteLayout::Current,
     )
 }
 
 fn s3_dir_display(settings: &S3SyncSettings) -> String {
-    format!(
-        "{}/v{}/db-v{}/{}",
-        settings.remote_root, PROTOCOL_VERSION, DB_COMPAT_VERSION, settings.profile
-    )
+    s3_dir_segments(settings).join("/")
 }
 
 fn creds_for(settings: &S3SyncSettings) -> S3Credentials {
@@ -322,6 +330,65 @@ mod tests {
         assert_eq!(parts[2], "db-v6");
         assert_eq!(parts[3], "default");
         assert_eq!(parts[4], "skills.zip");
+    }
+
+    #[test]
+    fn s3_keys_are_distinct_per_artifact_for_any_profile() {
+        for (root, profile) in [
+            ("cc-switch-sync", "work#2"),
+            ("root?x=1", "a+b (mac)#1"),
+            ("team/", "p?q"),
+            ("/a//b/", "#"),
+        ] {
+            let settings = S3SyncSettings {
+                remote_root: root.to_string(),
+                profile: profile.to_string(),
+                ..S3SyncSettings::default()
+            };
+            let keys: std::collections::BTreeSet<String> =
+                [REMOTE_DB_SQL, REMOTE_SKILLS_ZIP, REMOTE_MANIFEST]
+                    .into_iter()
+                    .map(|a| s3_key(&settings, a))
+                    .collect();
+            assert_eq!(keys.len(), 3, "keys collided for {root:?}/{profile:?}");
+            let creds = S3Credentials {
+                access_key_id: String::new(),
+                secret_access_key: String::new(),
+                region: "us-east-1".to_string(),
+                bucket: "b".to_string(),
+                endpoint: String::new(),
+            };
+            let urls: std::collections::BTreeSet<String> = keys
+                .iter()
+                .map(|key| {
+                    let url = url::Url::parse(&s3::object_url_for_test(&creds, key)).unwrap();
+                    assert!(url.query().is_none() && url.fragment().is_none(), "{url}");
+                    url.path().to_string()
+                })
+                .collect();
+            assert_eq!(
+                urls.len(),
+                3,
+                "request paths collided for {root:?}/{profile:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn s3_key_normalizes_slashes_like_webdav() {
+        let a = S3SyncSettings {
+            remote_root: "team/".to_string(),
+            profile: "/work/".to_string(),
+            ..S3SyncSettings::default()
+        };
+        let b = S3SyncSettings {
+            remote_root: "team".to_string(),
+            profile: "work".to_string(),
+            ..S3SyncSettings::default()
+        };
+        assert_eq!(s3_key(&a, "db.sql"), "team/v2/db-v6/work/db.sql");
+        assert_eq!(s3_key(&a, "db.sql"), s3_key(&b, "db.sql"));
+        assert_eq!(s3_dir_display(&a), "team/v2/db-v6/work");
     }
 
     #[test]

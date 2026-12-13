@@ -19,10 +19,10 @@ use crate::settings::{update_webdav_sync_status, WebDavSyncSettings, WebDavSyncS
 
 use super::sync_protocol::{
     apply_snapshot, build_local_snapshot, effective_db_compat_version, localized,
-    persist_sync_success_best_effort, sha256_hex, upload_unless_remote_diverged,
-    validate_artifact_size_limit, validate_manifest_compat, verify_artifact, ArtifactMeta,
-    AutoUploadOutcome, RemoteLayout, SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES,
-    MAX_SYNC_ARTIFACT_BYTES, PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    persist_sync_success_best_effort, remote_snapshot_dir_segments, sha256_hex,
+    upload_unless_remote_diverged, validate_artifact_size_limit, validate_manifest_compat,
+    verify_artifact, ArtifactMeta, AutoUploadOutcome, RemoteLayout, SyncManifest,
+    MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
 };
 
 pub(crate) mod archive;
@@ -310,14 +310,7 @@ async fn download_and_verify(
 // ─── Remote path helpers ─────────────────────────────────────
 
 fn remote_dir_segments(settings: &WebDavSyncSettings, layout: RemoteLayout) -> Vec<String> {
-    let mut segs = Vec::new();
-    segs.extend(path_segments(&settings.remote_root).map(str::to_string));
-    segs.push(format!("v{PROTOCOL_VERSION}"));
-    if layout == RemoteLayout::Current {
-        segs.push(format!("db-v{DB_COMPAT_VERSION}"));
-    }
-    segs.extend(path_segments(&settings.profile).map(str::to_string));
-    segs
+    remote_snapshot_dir_segments(&settings.remote_root, &settings.profile, layout)
 }
 
 fn remote_file_url(

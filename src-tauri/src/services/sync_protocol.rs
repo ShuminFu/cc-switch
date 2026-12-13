@@ -100,6 +100,27 @@ impl RemoteLayout {
     }
 }
 
+/// Remote snapshot directory as normalized path segments, shared by WebDAV and S3.
+///
+/// `remote_root` and `profile` are split on `/` with empty segments dropped, so
+/// `team/` and `team` (or `a//b`) address the same location.
+/// Layout: `{remote_root…}/v{PROTOCOL_VERSION}/[db-v{DB_COMPAT_VERSION}/]{profile…}`.
+pub(crate) fn remote_snapshot_dir_segments(
+    remote_root: &str,
+    profile: &str,
+    layout: RemoteLayout,
+) -> Vec<String> {
+    use crate::services::webdav::path_segments;
+    let mut segs = Vec::new();
+    segs.extend(path_segments(remote_root).map(str::to_string));
+    segs.push(format!("v{PROTOCOL_VERSION}"));
+    if layout == RemoteLayout::Current {
+        segs.push(format!("db-v{DB_COMPAT_VERSION}"));
+    }
+    segs.extend(path_segments(profile).map(str::to_string));
+    segs
+}
+
 // ─── Snapshot building ───────────────────────────────────────
 
 pub(crate) fn build_local_snapshot(

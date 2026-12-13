@@ -272,6 +272,36 @@ impl S3SyncSettings {
                 "S3 Secret Access Key is required.",
             ));
         }
+        let fields = [
+            ("bucket", &self.bucket),
+            ("region", &self.region),
+            ("access_key_id", &self.access_key_id),
+            ("secret_access_key", &self.secret_access_key),
+            ("endpoint", &self.endpoint),
+            ("remote_root", &self.remote_root),
+            ("profile", &self.profile),
+        ];
+        for (name, value) in fields {
+            if value.chars().any(char::is_control) {
+                return Err(crate::error::AppError::localized(
+                    "s3.field.control_chars",
+                    format!("S3 设置字段 {name} 包含控制字符"),
+                    format!("S3 setting {name} contains control characters."),
+                ));
+            }
+        }
+        for (name, value) in [
+            ("remote_root", &self.remote_root),
+            ("profile", &self.profile),
+        ] {
+            if value.split('/').any(|seg| seg == "." || seg == "..") {
+                return Err(crate::error::AppError::localized(
+                    "s3.path.dot_segment",
+                    format!("S3 设置字段 {name} 不能包含 \".\" 或 \"..\" 路径段"),
+                    format!("S3 setting {name} must not contain \".\" or \"..\" path segments."),
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -1307,6 +1337,43 @@ pub fn update_s3_sync_status(status: WebDavSyncStatus) -> Result<(), AppError> {
 mod tests {
     use super::*;
     use crate::app_config::AppType;
+
+    fn valid_s3_settings() -> S3SyncSettings {
+        S3SyncSettings {
+            region: "us-east-1".to_string(),
+            bucket: "b".to_string(),
+            access_key_id: "AKID".to_string(),
+            secret_access_key: "SECRET".to_string(),
+            ..S3SyncSettings::default()
+        }
+    }
+
+    #[test]
+    fn s3_validate_rejects_control_characters() {
+        assert!(valid_s3_settings().validate().is_ok());
+        let mut s = valid_s3_settings();
+        s.access_key_id = "AK\nID".to_string();
+        assert!(s.validate().is_err());
+        let mut s = valid_s3_settings();
+        s.region = "us-east-1\u{0}".to_string();
+        assert!(s.validate().is_err());
+        let mut s = valid_s3_settings();
+        s.profile = "work\t".to_string();
+        assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn s3_validate_rejects_dot_segments_but_allows_reserved_chars() {
+        let mut s = valid_s3_settings();
+        s.profile = "a+b (mac)#1".to_string();
+        s.remote_root = "root?x/".to_string();
+        assert!(s.validate().is_ok());
+        s.profile = "../other".to_string();
+        assert!(s.validate().is_err());
+        let mut s = valid_s3_settings();
+        s.remote_root = "a/./b".to_string();
+        assert!(s.validate().is_err());
+    }
 
     #[test]
     fn visible_apps_old_settings_default_claude_desktop_visible() {

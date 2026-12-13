@@ -12,7 +12,9 @@ use crate::url_redact::redact_url_for_log;
 
 use crate::error::AppError;
 use crate::proxy::http_client;
+use crate::services::webdav::path_segments;
 use futures::StreamExt;
+use reqwest::header::HeaderValue;
 
 const DEFAULT_TIMEOUT_SECS: u64 = 30;
 /// Timeout for large file transfers (PUT / GET of db.sql, skills.zip, etc.).
@@ -33,9 +35,47 @@ pub(crate) struct S3Credentials {
 
 // ─── URL construction ────────────────────────────────────────
 
-/// Returns `true` for AWS official endpoints (empty or contains `amazonaws.com`).
+/// Default S3 host suffix for an AWS region's partition.
+///
+/// China regions (`cn-*`) live in the `amazonaws.com.cn` partition; everything
+/// else uses the global `amazonaws.com` domain.
+fn aws_partition_suffix(region: &str) -> &'static str {
+    if region.starts_with("cn-") {
+        "amazonaws.com.cn"
+    } else {
+        "amazonaws.com"
+    }
+}
+
+/// Regional S3 service host for `region` (e.g. `s3.cn-north-1.amazonaws.com.cn`).
+fn aws_regional_host(region: &str) -> String {
+    format!("s3.{}.{}", region, aws_partition_suffix(region))
+}
+
+/// Returns `true` when the endpoint is a standard AWS S3 service host
+/// (`s3.<region>.amazonaws.com`, `s3.<region>.amazonaws.com.cn`, dual-stack, …)
+/// that supports virtual-hosted-style addressing.
+///
+/// VPC interface endpoints (`*.vpce.amazonaws.com`) and anything that is not an
+/// `s3.`/`s3-` host are treated as custom endpoints and used as given.
+fn is_aws_service_host(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    let host = host.split(':').next().unwrap_or_default();
+    (host.ends_with(".amazonaws.com") || host.ends_with(".amazonaws.com.cn"))
+        && (host.starts_with("s3.") || host.starts_with("s3-"))
+        && !host.contains(".vpce.")
+}
+
+/// Returns `true` for AWS official endpoints: empty (default AWS for the
+/// region's partition) or a standard AWS S3 service host.
+#[cfg(test)]
 fn is_aws_endpoint(endpoint: &str) -> bool {
-    endpoint.is_empty() || endpoint.contains("amazonaws.com")
+    if endpoint.is_empty() {
+        return true;
+    }
+    let (_, rest) = split_scheme_host(endpoint);
+    let authority = rest.split('/').next().unwrap_or_default();
+    is_aws_service_host(authority)
 }
 
 /// Split an endpoint into its scheme and host-with-port parts.
@@ -59,34 +99,136 @@ fn split_scheme_host(endpoint: &str) -> (&str, &str) {
     }
 }
 
-/// Build the full URL for an S3 object.
+/// Encode a slash-delimited object key as RFC 3986 path segments.
 ///
-/// - AWS endpoints use virtual-hosted style: `https://{bucket}.s3.{region}.amazonaws.com/{key}`
-/// - Custom endpoints use path style:       `https://{endpoint}/{bucket}/{key}`
-fn build_object_url(creds: &S3Credentials, key: &str) -> String {
-    let key = key.trim_start_matches('/');
-    if is_aws_endpoint(&creds.endpoint) {
-        format!(
-            "https://{}.s3.{}.amazonaws.com/{}",
-            creds.bucket, creds.region, key
-        )
-    } else {
-        let (scheme, host) = split_scheme_host(&creds.endpoint);
-        format!("{}://{}/{}/{}", scheme, host, creds.bucket, key)
+/// Empty segments are dropped (so `a//b/` becomes `a/b`, matching WebDAV), and
+/// every remaining segment is percent-encoded with the SigV4 rules. The result
+/// is used verbatim both on the wire and as the canonical URI.
+fn encode_key_path(key: &str) -> String {
+    path_segments(key)
+        .map(|seg| uri_encode(seg, true))
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Resolve the request origin (`scheme://authority`) and the encoded path
+/// prefix that precedes the object key.
+///
+/// - AWS endpoints use virtual-hosted style: origin `https://{bucket}.s3.{region}.{partition}`,
+///   empty prefix.
+/// - Custom endpoints use path style: origin `{scheme}://{host}`, prefix
+///   `/{endpoint path}/{bucket}`.
+fn origin_and_prefix(creds: &S3Credentials) -> (String, String) {
+    let bucket = uri_encode(&creds.bucket, true);
+    if creds.endpoint.is_empty() {
+        return (
+            format!("https://{}.{}", bucket, aws_regional_host(&creds.region)),
+            String::new(),
+        );
     }
+
+    let (scheme, rest) = split_scheme_host(&creds.endpoint);
+    let (authority, base_path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+
+    if base_path.trim_matches('/').is_empty() && is_aws_service_host(authority) {
+        let host = if authority.eq_ignore_ascii_case("s3.amazonaws.com") {
+            aws_regional_host(&creds.region)
+        } else {
+            authority.to_string()
+        };
+        return (format!("{scheme}://{bucket}.{host}"), String::new());
+    }
+
+    let mut prefix = String::new();
+    for seg in path_segments(base_path) {
+        prefix.push('/');
+        prefix.push_str(&uri_encode(seg, true));
+    }
+    prefix.push('/');
+    prefix.push_str(&bucket);
+    (format!("{scheme}://{authority}"), prefix)
+}
+
+/// Origin and encoded path (canonical URI) for an S3 object.
+fn object_url_parts(creds: &S3Credentials, key: &str) -> (String, String) {
+    let (origin, prefix) = origin_and_prefix(creds);
+    (origin, format!("{}/{}", prefix, encode_key_path(key)))
+}
+
+/// Origin and encoded path (canonical URI) for the bucket root.
+fn bucket_url_parts(creds: &S3Credentials) -> (String, String) {
+    let (origin, prefix) = origin_and_prefix(creds);
+    (origin, format!("{prefix}/"))
+}
+
+/// Build the full URL for an S3 object.
+#[cfg(test)]
+fn build_object_url(creds: &S3Credentials, key: &str) -> String {
+    let (origin, path) = object_url_parts(creds, key);
+    format!("{origin}{path}")
+}
+
+/// Full object URL, for tests in sibling modules.
+#[cfg(test)]
+pub(crate) fn object_url_for_test(creds: &S3Credentials, key: &str) -> String {
+    build_object_url(creds, key)
 }
 
 /// Build the bucket-level URL (for HEAD bucket / test connection).
+#[cfg(test)]
 fn build_bucket_url(creds: &S3Credentials) -> String {
-    if is_aws_endpoint(&creds.endpoint) {
-        format!(
-            "https://{}.s3.{}.amazonaws.com/",
-            creds.bucket, creds.region
-        )
-    } else {
-        let (scheme, host) = split_scheme_host(&creds.endpoint);
-        format!("{}://{}/{}/", scheme, host, creds.bucket)
+    let (origin, path) = bucket_url_parts(creds);
+    format!("{origin}{path}")
+}
+
+/// A request target: the URL sent on the wire and the canonical URI that is
+/// signed. Both are derived from the same encoded path string.
+struct S3Target {
+    url: Url,
+    url_str: String,
+    canonical_uri: String,
+}
+
+fn invalid_url_error(detail: impl std::fmt::Display) -> AppError {
+    AppError::localized(
+        "s3.url.invalid",
+        format!("S3 URL 无效: {detail}"),
+        format!("Invalid S3 URL: {detail}"),
+    )
+}
+
+/// Parse `origin + path` and make sure the URL crate kept the path exactly as
+/// encoded (e.g. it would collapse `.`/`..` segments), so the signed canonical
+/// URI and the request path can never diverge.
+fn make_target((origin, path): (String, String)) -> Result<S3Target, AppError> {
+    let url_str = format!("{origin}{path}");
+    let url = Url::parse(&url_str).map_err(invalid_url_error)?;
+    if url.path() != path || url.query().is_some() || url.fragment().is_some() {
+        return Err(invalid_url_error(format!(
+            "path {} cannot be addressed exactly",
+            redact_url_for_log(&url_str)
+        )));
     }
+    Ok(S3Target {
+        url,
+        url_str,
+        canonical_uri: path,
+    })
+}
+
+fn header_value(name: &str, value: &str) -> Result<HeaderValue, AppError> {
+    HeaderValue::from_str(value).map_err(|_| {
+        AppError::localized(
+            "s3.header.invalid",
+            format!("S3 请求头 {name} 包含无效字符，请检查凭据、区域和端点设置"),
+            format!(
+                "S3 request header {name} contains invalid characters. Please check the credentials, region and endpoint."
+            ),
+        )
+    })
 }
 
 // ─── Cryptographic helpers ───────────────────────────────────
@@ -128,14 +270,18 @@ fn uri_encode(input: &str, encode_slash: bool) -> String {
 ///
 /// Mutates `headers` by adding `host`, `x-amz-date`, `x-amz-content-sha256`,
 /// and the final `authorization` header.
+///
+/// `canonical_uri` must be the exact (already RFC 3986-encoded) path sent on
+/// the wire; it is signed verbatim.
 fn sign_request(
     method: &str,
     url: &Url,
+    canonical_uri: &str,
     headers: &mut reqwest::header::HeaderMap,
     body_hash: &str,
     creds: &S3Credentials,
     now: chrono::DateTime<chrono::Utc>,
-) {
+) -> Result<(), AppError> {
     let timestamp = now.format("%Y%m%dT%H%M%SZ").to_string();
     let datestamp = now.format("%Y%m%d").to_string();
 
@@ -144,14 +290,16 @@ fn sign_request(
         Some(port) => format!("{}:{}", url.host_str().unwrap_or_default(), port),
         None => url.host_str().unwrap_or_default().to_string(),
     };
-    headers.insert("host", host_value.parse().unwrap());
-    headers.insert("x-amz-date", timestamp.parse().unwrap());
-    headers.insert("x-amz-content-sha256", body_hash.parse().unwrap());
+    headers.insert("host", header_value("host", &host_value)?);
+    headers.insert("x-amz-date", header_value("x-amz-date", &timestamp)?);
+    headers.insert(
+        "x-amz-content-sha256",
+        header_value("x-amz-content-sha256", body_hash)?,
+    );
 
     // ── Step 2: Build canonical request ──
 
-    // Canonical URI (already percent-encoded by the url crate).
-    let canonical_uri = url.path();
+    // Canonical URI: the exact encoded path that is sent on the wire.
     let canonical_uri = if canonical_uri.is_empty() {
         "/"
     } else {
@@ -225,7 +373,11 @@ fn sign_request(
         "AWS4-HMAC-SHA256 Credential={}/{}, SignedHeaders={}, Signature={}",
         creds.access_key_id, scope, signed_headers, signature
     );
-    headers.insert("authorization", authorization.parse().unwrap());
+    headers.insert(
+        "authorization",
+        header_value("authorization", &authorization)?,
+    );
+    Ok(())
 }
 
 // ─── Error helpers ───────────────────────────────────────────
@@ -310,29 +462,23 @@ fn ensure_content_length_within_limit(
 
 /// Test S3 connectivity by sending HEAD to the bucket root.
 pub(crate) async fn test_connection(creds: &S3Credentials) -> Result<(), AppError> {
-    let url_str = build_bucket_url(creds);
-    let url = Url::parse(&url_str).map_err(|e| {
-        AppError::localized(
-            "s3.url.invalid",
-            format!("S3 URL 无效: {e}"),
-            format!("Invalid S3 URL: {e}"),
-        )
-    })?;
+    let target = make_target(bucket_url_parts(creds))?;
 
     let client = http_client::get();
     let body_hash = sha256_hex(b"");
     let mut headers = reqwest::header::HeaderMap::new();
     sign_request(
         "HEAD",
-        &url,
+        &target.url,
+        &target.canonical_uri,
         &mut headers,
         &body_hash,
         creds,
         chrono::Utc::now(),
-    );
+    )?;
 
     let resp = client
-        .head(url.as_str())
+        .head(target.url.as_str())
         .headers(headers)
         .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
         .send()
@@ -342,7 +488,11 @@ pub(crate) async fn test_connection(creds: &S3Credentials) -> Result<(), AppErro
     if resp.status().is_success() {
         return Ok(());
     }
-    Err(s3_status_error("HEAD bucket", resp.status(), &url_str))
+    Err(s3_status_error(
+        "HEAD bucket",
+        resp.status(),
+        &target.url_str,
+    ))
 }
 
 /// Upload bytes to an S3 object.
@@ -352,30 +502,24 @@ pub(crate) async fn put_object(
     bytes: Vec<u8>,
     content_type: &str,
 ) -> Result<(), AppError> {
-    let url_str = build_object_url(creds, key);
-    let url = Url::parse(&url_str).map_err(|e| {
-        AppError::localized(
-            "s3.url.invalid",
-            format!("S3 URL 无效: {e}"),
-            format!("Invalid S3 URL: {e}"),
-        )
-    })?;
+    let target = make_target(object_url_parts(creds, key))?;
 
     let client = http_client::get();
     let body_hash = sha256_hex(&bytes);
     let mut headers = reqwest::header::HeaderMap::new();
-    headers.insert("content-type", content_type.parse().unwrap());
+    headers.insert("content-type", header_value("content-type", content_type)?);
     sign_request(
         "PUT",
-        &url,
+        &target.url,
+        &target.canonical_uri,
         &mut headers,
         &body_hash,
         creds,
         chrono::Utc::now(),
-    );
+    )?;
 
     let resp = client
-        .put(url.as_str())
+        .put(target.url.as_str())
         .headers(headers)
         .body(bytes)
         .timeout(Duration::from_secs(TRANSFER_TIMEOUT_SECS))
@@ -386,7 +530,7 @@ pub(crate) async fn put_object(
     if resp.status().is_success() {
         return Ok(());
     }
-    Err(s3_status_error("PUT", resp.status(), &url_str))
+    Err(s3_status_error("PUT", resp.status(), &target.url_str))
 }
 
 /// Download an S3 object. Returns `None` if the object does not exist (404).
@@ -397,29 +541,23 @@ pub(crate) async fn get_object(
     key: &str,
     max_bytes: usize,
 ) -> Result<Option<(Vec<u8>, Option<String>)>, AppError> {
-    let url_str = build_object_url(creds, key);
-    let url = Url::parse(&url_str).map_err(|e| {
-        AppError::localized(
-            "s3.url.invalid",
-            format!("S3 URL 无效: {e}"),
-            format!("Invalid S3 URL: {e}"),
-        )
-    })?;
+    let target = make_target(object_url_parts(creds, key))?;
 
     let client = http_client::get();
     let body_hash = sha256_hex(b"");
     let mut headers = reqwest::header::HeaderMap::new();
     sign_request(
         "GET",
-        &url,
+        &target.url,
+        &target.canonical_uri,
         &mut headers,
         &body_hash,
         creds,
         chrono::Utc::now(),
-    );
+    )?;
 
     let resp = client
-        .get(url.as_str())
+        .get(target.url.as_str())
         .headers(headers)
         .timeout(Duration::from_secs(TRANSFER_TIMEOUT_SECS))
         .send()
@@ -430,9 +568,9 @@ pub(crate) async fn get_object(
         return Ok(None);
     }
     if !resp.status().is_success() {
-        return Err(s3_status_error("GET", resp.status(), &url_str));
+        return Err(s3_status_error("GET", resp.status(), &target.url_str));
     }
-    ensure_content_length_within_limit(resp.headers(), max_bytes, &url_str)?;
+    ensure_content_length_within_limit(resp.headers(), max_bytes, &target.url_str)?;
 
     let etag = resp
         .headers()
@@ -451,7 +589,7 @@ pub(crate) async fn get_object(
             )
         })?;
         if bytes.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(response_too_large_error(&url_str, max_bytes));
+            return Err(response_too_large_error(&target.url_str, max_bytes));
         }
         bytes.extend_from_slice(&chunk);
     }
@@ -463,29 +601,23 @@ pub(crate) async fn head_object(
     creds: &S3Credentials,
     key: &str,
 ) -> Result<Option<String>, AppError> {
-    let url_str = build_object_url(creds, key);
-    let url = Url::parse(&url_str).map_err(|e| {
-        AppError::localized(
-            "s3.url.invalid",
-            format!("S3 URL 无效: {e}"),
-            format!("Invalid S3 URL: {e}"),
-        )
-    })?;
+    let target = make_target(object_url_parts(creds, key))?;
 
     let client = http_client::get();
     let body_hash = sha256_hex(b"");
     let mut headers = reqwest::header::HeaderMap::new();
     sign_request(
         "HEAD",
-        &url,
+        &target.url,
+        &target.canonical_uri,
         &mut headers,
         &body_hash,
         creds,
         chrono::Utc::now(),
-    );
+    )?;
 
     let resp = client
-        .head(url.as_str())
+        .head(target.url.as_str())
         .headers(headers)
         .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
         .send()
@@ -496,7 +628,7 @@ pub(crate) async fn head_object(
         return Ok(None);
     }
     if !resp.status().is_success() {
-        return Err(s3_status_error("HEAD", resp.status(), &url_str));
+        return Err(s3_status_error("HEAD", resp.status(), &target.url_str));
     }
     Ok(resp
         .headers()
@@ -722,7 +854,7 @@ mod tests {
         let body_hash = sha256_hex(b"");
 
         let mut headers = reqwest::header::HeaderMap::new();
-        sign_request("GET", &url, &mut headers, &body_hash, &creds, now);
+        sign_request("GET", &url, "/", &mut headers, &body_hash, &creds, now).unwrap();
 
         let auth = headers.get("authorization").unwrap().to_str().unwrap();
 
@@ -763,7 +895,16 @@ mod tests {
 
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert("content-type", "application/json".parse().unwrap());
-        sign_request("PUT", &url, &mut headers, &body_hash, &creds, now);
+        sign_request(
+            "PUT",
+            &url,
+            url.path(),
+            &mut headers,
+            &body_hash,
+            &creds,
+            now,
+        )
+        .unwrap();
 
         let auth = headers.get("authorization").unwrap().to_str().unwrap();
         // content-type must appear in the signed headers
@@ -795,6 +936,219 @@ mod tests {
         let k_service2 = hmac_sha256(&k_region2, b"s3");
         let k_signing2 = hmac_sha256(&k_service2, b"aws4_request");
         assert_eq!(k_signing, k_signing2);
+    }
+
+    // ── Encoded keys: wire path == canonical URI (CCS-085) ──
+
+    #[test]
+    fn sig_v4_put_object_with_reserved_char_matches_aws_reference_vector() {
+        // AWS documentation example "PUT Object": key `test$file.text`, whose
+        // canonical URI is `/test%24file.text`.
+        let creds = S3Credentials {
+            access_key_id: "AKIAIOSFODNN7EXAMPLE".to_string(),
+            secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".to_string(),
+            region: "us-east-1".to_string(),
+            bucket: "examplebucket".to_string(),
+            endpoint: String::new(),
+        };
+        let path = format!("/{}", encode_key_path("test$file.text"));
+        assert_eq!(path, "/test%24file.text");
+        let target = make_target(("https://examplebucket.s3.amazonaws.com".to_string(), path))
+            .expect("target");
+        assert_eq!(target.url.path(), target.canonical_uri);
+
+        let now = chrono::Utc.with_ymd_and_hms(2013, 5, 24, 0, 0, 0).unwrap();
+        let body_hash = sha256_hex(b"Welcome to Amazon S3.");
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            "date",
+            HeaderValue::from_static("Fri, 24 May 2013 00:00:00 GMT"),
+        );
+        headers.insert(
+            "x-amz-storage-class",
+            HeaderValue::from_static("REDUCED_REDUNDANCY"),
+        );
+        sign_request(
+            "PUT",
+            &target.url,
+            &target.canonical_uri,
+            &mut headers,
+            &body_hash,
+            &creds,
+            now,
+        )
+        .unwrap();
+        let auth = headers.get("authorization").unwrap().to_str().unwrap();
+        assert!(
+            auth.contains(
+                "SignedHeaders=date;host;x-amz-content-sha256;x-amz-date;x-amz-storage-class"
+            ),
+            "unexpected signed headers in: {auth}"
+        );
+        assert!(
+            auth.contains(
+                "Signature=98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd"
+            ),
+            "signature mismatch in: {auth}"
+        );
+    }
+
+    #[test]
+    fn special_profile_request_path_equals_signed_canonical_uri() {
+        let creds = S3Credentials {
+            access_key_id: "AKIAIOSFODNN7EXAMPLE".to_string(),
+            secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".to_string(),
+            region: "us-east-1".to_string(),
+            bucket: "examplebucket".to_string(),
+            endpoint: String::new(),
+        };
+        let key = "cc-switch-sync/v2/db-v6/a+b (mac)#1/db.sql";
+        let target = make_target(object_url_parts(&creds, key)).expect("target");
+        let expected = "/cc-switch-sync/v2/db-v6/a%2Bb%20%28mac%29%231/db.sql";
+        assert_eq!(target.canonical_uri, expected);
+        assert_eq!(target.url.path(), expected);
+        assert_eq!(target.url.query(), None);
+        assert_eq!(target.url.fragment(), None);
+        assert_eq!(
+            target.url.host_str(),
+            Some("examplebucket.s3.us-east-1.amazonaws.com")
+        );
+
+        // Reference signature computed with an independent SigV4 implementation
+        // over the canonical URI above.
+        let now = chrono::Utc.with_ymd_and_hms(2013, 5, 24, 0, 0, 0).unwrap();
+        let body_hash = sha256_hex(b"Welcome to Amazon S3.");
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("content-type", HeaderValue::from_static("application/sql"));
+        sign_request(
+            "PUT",
+            &target.url,
+            &target.canonical_uri,
+            &mut headers,
+            &body_hash,
+            &creds,
+            now,
+        )
+        .unwrap();
+        let auth = headers.get("authorization").unwrap().to_str().unwrap();
+        assert!(
+            auth.contains(
+                "Signature=f9ab59a345e2a950a8669ac924e7e8e50e09a7edc12d75ca677fcb7d96d57817"
+            ),
+            "signature mismatch in: {auth}"
+        );
+    }
+
+    #[test]
+    fn encode_key_path_normalizes_slashes_and_encodes_reserved_chars() {
+        assert_eq!(encode_key_path("/team//v2/a b/"), "team/v2/a%20b");
+        assert_eq!(
+            encode_key_path("x/+=@:,()!$&'*;?#/y"),
+            "x/%2B%3D%40%3A%2C%28%29%21%24%26%27%2A%3B%3F%23/y"
+        );
+    }
+
+    #[test]
+    fn make_target_rejects_dot_segments() {
+        let creds = test_creds("", "us-east-1", "b");
+        assert!(make_target(object_url_parts(&creds, "root/../x")).is_err());
+        assert!(make_target(object_url_parts(&creds, "root/./x")).is_err());
+    }
+
+    #[test]
+    fn path_style_endpoint_with_base_path_is_encoded_and_signed_as_sent() {
+        let creds = test_creds("http://minio:9000/s3 api/", "us-east-1", "data");
+        let target = make_target(object_url_parts(&creds, "p/q r")).expect("target");
+        assert_eq!(target.canonical_uri, "/s3%20api/data/p/q%20r");
+        assert_eq!(target.url.path(), target.canonical_uri);
+        assert_eq!(
+            target.url.as_str(),
+            "http://minio:9000/s3%20api/data/p/q%20r"
+        );
+    }
+
+    // ── AWS partitions ──
+
+    #[test]
+    fn aws_china_endpoint_keeps_china_partition_host() {
+        let creds = test_creds(
+            "https://s3.cn-north-1.amazonaws.com.cn",
+            "cn-north-1",
+            "mybucket",
+        );
+        assert_eq!(
+            build_object_url(&creds, "k.json"),
+            "https://mybucket.s3.cn-north-1.amazonaws.com.cn/k.json"
+        );
+        assert_eq!(
+            build_bucket_url(&creds),
+            "https://mybucket.s3.cn-north-1.amazonaws.com.cn/"
+        );
+    }
+
+    #[test]
+    fn default_endpoint_derives_partition_from_region() {
+        let creds = test_creds("", "cn-northwest-1", "mybucket");
+        assert_eq!(
+            build_object_url(&creds, "k"),
+            "https://mybucket.s3.cn-northwest-1.amazonaws.com.cn/k"
+        );
+        let creds = test_creds("", "eu-west-1", "mybucket");
+        assert_eq!(
+            build_object_url(&creds, "k"),
+            "https://mybucket.s3.eu-west-1.amazonaws.com/k"
+        );
+    }
+
+    #[test]
+    fn vpc_endpoint_is_used_as_given() {
+        let creds = test_creds(
+            "https://bucket.vpce-0a1b2c3d-e4f5g6h7.s3.us-east-1.vpce.amazonaws.com",
+            "us-east-1",
+            "mybucket",
+        );
+        assert!(!is_aws_endpoint(&creds.endpoint));
+        assert_eq!(
+            build_object_url(&creds, "k"),
+            "https://bucket.vpce-0a1b2c3d-e4f5g6h7.s3.us-east-1.vpce.amazonaws.com/mybucket/k"
+        );
+    }
+
+    // ── Invalid header characters ──
+
+    #[test]
+    fn invalid_header_characters_return_error_instead_of_panicking() {
+        let mut creds = test_creds("", "us-east-1", "b");
+        creds.access_key_id = "AKID\nX".to_string();
+        let target = make_target(object_url_parts(&creds, "k")).unwrap();
+        let mut headers = reqwest::header::HeaderMap::new();
+        let err = sign_request(
+            "GET",
+            &target.url,
+            &target.canonical_uri,
+            &mut headers,
+            &sha256_hex(b""),
+            &creds,
+            chrono::Utc::now(),
+        )
+        .expect_err("control character in access key must be rejected");
+        assert!(err.to_string().contains("authorization"), "{err}");
+
+        let mut creds = test_creds("", "us-east-1", "b");
+        creds.region = "us-east-1\u{7f}".to_string();
+        let mut headers = reqwest::header::HeaderMap::new();
+        assert!(sign_request(
+            "GET",
+            &target.url,
+            &target.canonical_uri,
+            &mut headers,
+            &sha256_hex(b""),
+            &creds,
+            chrono::Utc::now(),
+        )
+        .is_err());
+
+        assert!(header_value("content-type", "application/json\r\nX: y").is_err());
     }
 
     // ── Content-length check ──
