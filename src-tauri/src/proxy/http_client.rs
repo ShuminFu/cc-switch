@@ -5,9 +5,8 @@
 
 use once_cell::sync::OnceCell;
 use reqwest::Client;
-use std::env;
 use std::net::IpAddr;
-use std::sync::RwLock;
+use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
 /// 全局 HTTP 客户端实例
@@ -261,16 +260,14 @@ fn build_client(proxy_url: Option<&str>) -> Result<Client, String> {
         builder = builder.proxy(proxy);
         log::debug!("[GlobalProxy] Proxy configured: {}", mask_url(url));
     } else {
-        // 未设置全局代理时，让 reqwest 自动检测系统代理（环境变量）
-        // 若系统代理指向本机，禁用系统代理避免自环
-        if system_proxy_points_to_loopback() {
-            builder = builder.no_proxy();
-            log::warn!(
-                "[GlobalProxy] System proxy points to localhost, bypassing to avoid recursion"
-            );
-        } else {
-            log::debug!("[GlobalProxy] Following system proxy (no explicit proxy configured)");
-        }
+        // 未设置全局代理时跟随系统代理（环境变量 + macOS/Windows 系统设置，遵守 NO_PROXY）。
+        // 与 hyper raw 通道共用同一个解析函数，逐目标判断；指向 CC Switch 自身端口的
+        // 系统代理会被忽略，避免自环。
+        builder = builder.proxy(reqwest::Proxy::custom(|url: &reqwest::Url| {
+            let target: http::Uri = url.as_str().parse().ok()?;
+            resolve_system_proxy(system_proxy_matcher(), &target)
+        }));
+        log::debug!("[GlobalProxy] Following system proxy (no explicit proxy configured)");
     }
 
     builder
@@ -278,21 +275,98 @@ fn build_client(proxy_url: Option<&str>) -> Result<Client, String> {
         .map_err(|e| format!("Failed to build HTTP client: {e}"))
 }
 
-fn system_proxy_points_to_loopback() -> bool {
-    const KEYS: [&str; 6] = [
-        "HTTP_PROXY",
-        "http_proxy",
-        "HTTPS_PROXY",
-        "https_proxy",
-        "ALL_PROXY",
-        "all_proxy",
-    ];
+/// 系统代理规则（环境变量 HTTP(S)_PROXY / ALL_PROXY / NO_PROXY，以及 macOS/Windows 系统设置），
+/// 进程内只读取一次，reqwest 与 hyper raw 两条通道共用。
+fn system_proxy_matcher() -> &'static hyper_util::client::proxy::matcher::Matcher {
+    static MATCHER: OnceLock<hyper_util::client::proxy::matcher::Matcher> = OnceLock::new();
+    MATCHER.get_or_init(hyper_util::client::proxy::matcher::Matcher::from_system)
+}
 
-    KEYS.iter()
-        .filter_map(|key| env::var(key).ok())
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .any(|value| proxy_points_to_loopback(&value))
+/// 为一次上游请求解析应使用的代理（两条传输通道共用）。
+///
+/// - 配置了显式全局代理：始终使用它；
+/// - 否则按系统代理规则匹配目标（遵守 NO_PROXY），指向 CC Switch 自身端口的代理被忽略；
+/// - 返回 None 表示直连。
+pub(crate) fn resolve_upstream_proxy(target: &http::Uri) -> Option<String> {
+    resolve_upstream_proxy_with(
+        get_current_proxy_url().as_deref(),
+        system_proxy_matcher(),
+        target,
+    )
+}
+
+fn resolve_upstream_proxy_with(
+    explicit: Option<&str>,
+    system: &hyper_util::client::proxy::matcher::Matcher,
+    target: &http::Uri,
+) -> Option<String> {
+    if let Some(url) = explicit.map(str::trim).filter(|url| !url.is_empty()) {
+        log::debug!(
+            "[GlobalProxy] {target}: using configured proxy {}",
+            mask_url(url)
+        );
+        return Some(url.to_string());
+    }
+    resolve_system_proxy(system, target)
+}
+
+fn resolve_system_proxy(
+    system: &hyper_util::client::proxy::matcher::Matcher,
+    target: &http::Uri,
+) -> Option<String> {
+    let Some(intercept) = system.intercept(target) else {
+        log::debug!("[GlobalProxy] {target}: no system proxy matched, connecting directly");
+        return None;
+    };
+    let url = intercept_to_url(&intercept)?;
+    if proxy_points_to_loopback(&url) {
+        log::debug!(
+            "[GlobalProxy] {target}: system proxy {} is CC Switch itself, ignoring",
+            mask_url(&url)
+        );
+        return None;
+    }
+    log::debug!(
+        "[GlobalProxy] {target}: using system proxy {}",
+        mask_url(&url)
+    );
+    Some(url)
+}
+
+/// 把 hyper-util 的匹配结果还原成带凭据的代理 URL（`scheme://user:pass@host:port`）。
+fn intercept_to_url(intercept: &hyper_util::client::proxy::matcher::Intercept) -> Option<String> {
+    use base64::Engine;
+
+    let mut url = url::Url::parse(&intercept.uri().to_string()).ok()?;
+    let credentials = if let Some((user, pass)) = intercept.raw_auth() {
+        Some((user.to_string(), pass.to_string()))
+    } else {
+        intercept
+            .basic_auth()
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Basic "))
+            .and_then(|encoded| {
+                base64::engine::general_purpose::STANDARD
+                    .decode(encoded.trim())
+                    .ok()
+            })
+            .and_then(|decoded| String::from_utf8(decoded).ok())
+            .and_then(|decoded| {
+                decoded
+                    .split_once(':')
+                    .map(|(user, pass)| (user.to_string(), pass.to_string()))
+            })
+    };
+    if let Some((user, pass)) = credentials {
+        let _ = url.set_username(&user);
+        let _ = url.set_password((!pass.is_empty()).then_some(pass.as_str()));
+    }
+    let mut url = url.to_string();
+    // url::Url 会给无路径的地址补 "/"；代理 URL 不需要它
+    if url.ends_with('/') {
+        url.pop();
+    }
+    Some(url)
 }
 
 fn proxy_points_to_loopback(value: &str) -> bool {
@@ -352,12 +426,6 @@ pub fn mask_url(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Mutex, OnceLock};
-
-    fn env_lock() -> &'static Mutex<()> {
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(()))
-    }
 
     #[test]
     fn test_mask_url() {
@@ -426,38 +494,132 @@ mod tests {
         assert!(!proxy_points_to_loopback("http://192.168.1.10:15721"));
     }
 
+    fn matcher(https: &str, no: &str) -> hyper_util::client::proxy::matcher::Matcher {
+        hyper_util::client::proxy::matcher::Matcher::builder()
+            .https(https.to_string())
+            .http(https.to_string())
+            .no(no.to_string())
+            .build()
+    }
+
     #[test]
-    fn test_system_proxy_points_to_loopback() {
-        let _guard = env_lock().lock().unwrap();
+    fn system_proxy_is_used_when_no_explicit_proxy_is_configured() {
+        let target: http::Uri = "https://api.anthropic.com/v1/messages".parse().unwrap();
+        let system = matcher("http://user:p%40ss@10.0.0.2:7890", "");
+        assert_eq!(
+            resolve_upstream_proxy_with(None, &system, &target).as_deref(),
+            Some("http://user:p%40ss@10.0.0.2:7890")
+        );
+        // Explicit configuration always wins.
+        assert_eq!(
+            resolve_upstream_proxy_with(Some("socks5://127.0.0.1:1080"), &system, &target)
+                .as_deref(),
+            Some("socks5://127.0.0.1:1080")
+        );
+    }
 
-        // 设置 CC Switch 代理端口
+    #[test]
+    fn no_proxy_covering_target_connects_directly() {
+        let target: http::Uri = "https://relay.internal.example/v1/messages"
+            .parse()
+            .unwrap();
+        let system = matcher("http://10.0.0.2:7890", "internal.example");
+        assert_eq!(resolve_upstream_proxy_with(None, &system, &target), None);
+    }
+
+    #[test]
+    fn system_proxy_pointing_at_cc_switch_itself_is_ignored() {
         set_proxy_port(15721);
+        let target: http::Uri = "https://api.anthropic.com/v1/messages".parse().unwrap();
+        let own = matcher("http://127.0.0.1:15721", "");
+        assert_eq!(resolve_upstream_proxy_with(None, &own, &target), None);
+        let other_local = matcher("http://127.0.0.1:7890", "");
+        assert_eq!(
+            resolve_upstream_proxy_with(None, &other_local, &target).as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+    }
 
-        let keys = [
-            "HTTP_PROXY",
-            "http_proxy",
-            "HTTPS_PROXY",
-            "https_proxy",
-            "ALL_PROXY",
-            "all_proxy",
-        ];
+    /// Mock CONNECT proxy: records the first request line of every connection and
+    /// rejects the tunnel with 502.
+    async fn spawn_rejecting_connect_proxy() -> (
+        std::net::SocketAddr,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let record = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let record = record.clone();
+                tokio::spawn(async move {
+                    let mut reader = BufReader::new(socket);
+                    let mut line = String::new();
+                    let _ = reader.read_line(&mut line).await;
+                    record.lock().unwrap().push(line.trim().to_string());
+                    let _ = reader
+                        .get_mut()
+                        .write_all(b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\n\r\n")
+                        .await;
+                });
+            }
+        });
+        (addr, seen)
+    }
 
-        // Drop 时恢复原值（含 CI/开发机上真实存在的代理变量）
-        let mut env = crate::test_support::EnvVarGuard::new();
-        for key in &keys {
-            env.remove(key);
-        }
+    #[tokio::test]
+    async fn raw_path_tunnels_through_system_proxy_without_direct_fallback() {
+        let (proxy_addr, seen) = spawn_rejecting_connect_proxy().await;
+        // Upstream that counts direct connections; it must never be dialled.
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream.local_addr().unwrap();
+        let direct_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = direct_hits.clone();
+        tokio::spawn(async move {
+            while let Ok((_socket, _)) = upstream.accept().await {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
 
-        // 指向 CC Switch 端口的代理应该被跳过
-        env.set("HTTP_PROXY", "http://127.0.0.1:15721");
-        assert!(system_proxy_points_to_loopback());
+        let target: http::Uri =
+            format!("http://upstream.test:{}/v1/messages", upstream_addr.port())
+                .parse()
+                .unwrap();
+        let system = matcher(&format!("http://{proxy_addr}"), "");
+        let proxy = resolve_upstream_proxy_with(None, &system, &target)
+            .expect("system proxy should match the target");
 
-        // 指向其他端口的本地代理不应该被跳过
-        env.set("HTTP_PROXY", "http://127.0.0.1:7890");
-        assert!(!system_proxy_points_to_loopback());
+        let mut extensions = http::Extensions::new();
+        extensions.insert(crate::proxy::hyper_client::OriginalHeaderCases {
+            cases: vec![("host".to_string(), b"Host".to_vec())],
+        });
+        let result = crate::proxy::hyper_client::send_request(
+            target,
+            http::Method::POST,
+            http::HeaderMap::new(),
+            extensions,
+            b"{}".to_vec(),
+            Duration::from_secs(10),
+            Some(&proxy),
+        )
+        .await;
 
-        // 非 loopback 地址不应该被跳过
-        env.set("HTTP_PROXY", "http://10.0.0.2:7890");
-        assert!(!system_proxy_points_to_loopback());
+        assert!(result.is_err(), "the proxy rejected the tunnel");
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [format!(
+                "CONNECT upstream.test:{} HTTP/1.1",
+                upstream_addr.port()
+            )],
+            "raw path must issue CONNECT to the system proxy"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            direct_hits.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "no direct-connection fallback when a proxy matched"
+        );
     }
 }

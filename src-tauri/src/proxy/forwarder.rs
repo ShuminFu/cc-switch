@@ -2025,13 +2025,17 @@ impl RequestForwarder {
             timeout
         };
 
-        // 获取全局代理 URL
-        let upstream_proxy_url: Option<String> = super::http_client::get_current_proxy_url();
+        // 解析本次目标应走的上游代理：显式全局代理优先，否则按系统代理规则（含 NO_PROXY）
+        // 匹配。两条传输通道共用同一结果，避免 raw 通道在仅有系统代理时直连。
+        let uri: http::Uri = url
+            .parse()
+            .map_err(|e| ProxyError::ForwardFailed(format!("Invalid URL '{url}': {e}")))?;
+        let upstream_proxy_url: Option<String> = super::http_client::resolve_upstream_proxy(&uri);
 
-        // SOCKS5 代理不支持 CONNECT 隧道，需要用 reqwest
+        // SOCKS 代理不支持 CONNECT 隧道，需要用 reqwest
         let is_socks_proxy = upstream_proxy_url
             .as_deref()
-            .map(|u| u.starts_with("socks5"))
+            .map(|u| u.starts_with("socks"))
             .unwrap_or(false);
 
         let preserve_exact_header_case = should_preserve_exact_header_case(
@@ -2077,10 +2081,8 @@ impl RequestForwarder {
             ProxyResponse::Reqwest(reqwest_resp)
         } else {
             // HTTP 代理或直连：走 hyper raw write（保持 header 大小写）
-            // 如果有 HTTP 代理，hyper_client 会用 CONNECT 隧道穿过代理
-            let uri: http::Uri = url
-                .parse()
-                .map_err(|e| ProxyError::ForwardFailed(format!("Invalid URL '{url}': {e}")))?;
+            // 如果有 HTTP 代理（显式或系统），hyper_client 会用 CONNECT 隧道穿过代理，
+            // 且失败时不会退回直连。
             super::hyper_client::send_request(
                 uri,
                 method.clone(),
