@@ -2232,6 +2232,11 @@
     "backup": {
       "location": "備份位置：{{path}}"
     },
+    "restore": {
+      "action": "還原",
+      "success": "環境變數已還原",
+      "error": "還原環境變數失敗"
+    },
     "confirm": {
       "title": "確認刪除環境變數",
       "message": "確定要刪除 {{count}} 個環境變數嗎？",

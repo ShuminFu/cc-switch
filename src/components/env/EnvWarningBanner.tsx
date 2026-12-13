@@ -4,7 +4,7 @@ import { AlertTriangle, ChevronDown, ChevronUp, X, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import type { EnvConflict } from "@/types/env";
-import { deleteEnvVars } from "@/lib/api/env";
+import { deleteEnvVars, restoreEnvBackup } from "@/lib/api/env";
 import { toast } from "sonner";
 import {
   Dialog,
@@ -78,8 +78,14 @@ export function EnvWarningBanner({
         description: t("env.backup.location", {
           path: backupInfo.backupPath,
         }),
-        duration: 5000,
+        duration: 10000,
         closeButton: true,
+        action: {
+          label: t("env.restore.action"),
+          onClick: () => {
+            void handleRestore(backupInfo.backupPath);
+          },
+        },
       });
 
       // 清空选择并通知父组件
@@ -92,6 +98,19 @@ export function EnvWarningBanner({
       });
     } finally {
       setIsDeleting(false);
+    }
+  };
+
+  const handleRestore = async (backupPath: string) => {
+    try {
+      await restoreEnvBackup(backupPath);
+      toast.success(t("env.restore.success"));
+      onDeleted();
+    } catch (error) {
+      console.error("恢复环境变量失败:", error);
+      toast.error(t("env.restore.error"), {
+        description: String(error),
+      });
     }
   };
 

@@ -2232,6 +2232,11 @@
     "backup": {
       "location": "バックアップ場所: {{path}}"
     },
+    "restore": {
+      "action": "復元",
+      "success": "環境変数を復元しました",
+      "error": "環境変数の復元に失敗しました"
+    },
     "confirm": {
       "title": "環境変数を削除しますか？",
       "message": "{{count}} 件の環境変数を削除してもよろしいですか？",
