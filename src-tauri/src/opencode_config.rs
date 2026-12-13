@@ -1,5 +1,5 @@
-use crate::config::write_json_file;
 use crate::error::AppError;
+use crate::jsonc_document::JsoncDocument;
 use crate::provider::OpenCodeProviderConfig;
 use crate::settings::get_opencode_override_dir;
 use indexmap::IndexMap;
@@ -103,9 +103,18 @@ pub fn read_opencode_config() -> Result<Value, AppError> {
     })
 }
 
+/// Write opencode.json as a JSONC document: only top-level keys whose value
+/// changed are rewritten, so comments and key order elsewhere are preserved.
 pub fn write_opencode_config(config: &Value) -> Result<(), AppError> {
     let path = get_opencode_config_path();
-    write_json_file(&path, config)?;
+    let Some(root) = config.as_object() else {
+        return Err(AppError::Config(
+            "OpenCode config root must be a JSON object".to_string(),
+        ));
+    };
+    let mut doc = JsoncDocument::load(&path)?;
+    doc.replace_root(root)?;
+    doc.save()?;
 
     log::debug!("OpenCode config written to {path:?}");
     Ok(())
@@ -264,4 +273,53 @@ pub fn remove_plugins_by_prefixes(prefixes: &[&str]) -> Result<(), AppError> {
     }
 
     write_opencode_config(&config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[serial_test::serial]
+    fn mcp_sync_keeps_comments_and_key_order_in_opencode_json() {
+        let _home = crate::test_support::TestHome::new();
+        let path = get_opencode_config_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let original = r#"{
+  "$schema": "https://opencode.ai/config.json",
+  // my favourite model
+  "model": "anthropic/claude-sonnet-4",
+  "mcp": {
+    "existing": { "type": "local", "command": ["node", "a.js"] }
+  },
+  /* keep this block comment */
+  "theme": "opencode"
+}
+"#;
+        std::fs::write(&path, original).unwrap();
+
+        set_mcp_server(
+            "fetch",
+            json!({ "type": "local", "command": ["uvx", "mcp-server-fetch"] }),
+        )
+        .expect("sync MCP server into opencode.json");
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("// my favourite model"), "{text}");
+        assert!(text.contains("/* keep this block comment */"), "{text}");
+        let schema = text.find("\"$schema\"").unwrap();
+        let model = text.find("\"model\"").unwrap();
+        let mcp = text.find("\"mcp\"").unwrap();
+        let theme = text.find("\"theme\"").unwrap();
+        assert!(schema < model && model < mcp && mcp < theme, "{text}");
+
+        let servers = get_mcp_servers().unwrap();
+        assert!(servers.contains_key("existing"));
+        assert_eq!(servers["fetch"]["command"][0], "uvx");
+
+        remove_mcp_server("fetch").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("// my favourite model"), "{text}");
+        assert!(!get_mcp_servers().unwrap().contains_key("fetch"));
+    }
 }

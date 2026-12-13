@@ -1,6 +1,7 @@
 use crate::config::{get_home_dir, write_text_file};
 use crate::error::AppError;
-use serde_json::Value;
+use crate::jsonc_document::JsoncDocument;
+use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -282,92 +283,95 @@ pub fn get_gemini_settings_path() -> PathBuf {
     get_gemini_dir().join("settings.json")
 }
 
-/// 更新 Gemini 目录 settings.json 中的 security.auth.selectedType 字段
+/// `security.auth.selectedType` for API-key providers.
+pub(crate) const GEMINI_AUTH_API_KEY: &str = "gemini-api-key";
+/// `security.auth.selectedType` for Google official (OAuth) providers.
+pub(crate) const GEMINI_AUTH_OAUTH_PERSONAL: &str = "oauth-personal";
+
+/// 读取 `~/.gemini/settings.json`（按 JSONC 解析，允许注释与尾逗号）
 ///
-/// 此函数会：
-/// 1. 读取现有的 settings.json（如果存在）
-/// 2. 只更新 `security.auth.selectedType` 字段，保留其他所有字段
-/// 3. 原子性写入文件
-///
-/// # 参数
-/// - `selected_type`: 要设置的 selectedType 值（如 "gemini-api-key" 或 "oauth-personal"）
-fn update_selected_type(selected_type: &str) -> Result<(), AppError> {
-    let settings_path = get_gemini_settings_path();
+/// 文件不存在时返回 `{}`；文件存在但无法解析时返回错误，绝不返回 `{}`，
+/// 以免调用方据此覆盖用户配置。
+pub fn read_gemini_settings() -> Result<Value, AppError> {
+    let doc = JsoncDocument::load(&get_gemini_settings_path())?;
+    Ok(Value::Object(doc.root().clone()))
+}
 
-    // 确保目录存在
-    if let Some(parent) = settings_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
-    }
-
-    // 读取现有的 settings.json（如果存在）
-    let mut settings_content = if settings_path.exists() {
-        let content =
-            fs::read_to_string(&settings_path).map_err(|e| AppError::io(&settings_path, e))?;
-        serde_json::from_str::<Value>(&content).unwrap_or_else(|_| serde_json::json!({}))
-    } else {
-        serde_json::json!({})
-    };
-
-    // 只更新 security.auth.selectedType 字段
-    if let Some(obj) = settings_content.as_object_mut() {
-        let security = obj
-            .entry("security")
-            .or_insert_with(|| serde_json::json!({}));
-
-        if let Some(security_obj) = security.as_object_mut() {
-            let auth = security_obj
-                .entry("auth")
-                .or_insert_with(|| serde_json::json!({}));
-
-            if let Some(auth_obj) = auth.as_object_mut() {
-                auth_obj.insert(
-                    "selectedType".to_string(),
-                    Value::String(selected_type.to_string()),
-                );
+/// 深度合并：对象逐键递归合并，其余类型（含数组）由 `patch` 整体替换。
+pub fn deep_merge_json(target: &mut Value, patch: &Value) {
+    match (target, patch) {
+        (Value::Object(target_obj), Value::Object(patch_obj)) => {
+            for (key, patch_value) in patch_obj {
+                match target_obj.get_mut(key) {
+                    Some(existing) if existing.is_object() && patch_value.is_object() => {
+                        deep_merge_json(existing, patch_value);
+                    }
+                    _ => {
+                        target_obj.insert(key.clone(), patch_value.clone());
+                    }
+                }
             }
         }
+        (target, patch) => *target = patch.clone(),
+    }
+}
+
+fn apply_selected_type(root: &mut Map<String, Value>, selected_type: &str) {
+    let security = root
+        .entry("security")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !security.is_object() {
+        *security = Value::Object(Map::new());
+    }
+    let Some(security_obj) = security.as_object_mut() else {
+        return;
+    };
+    let auth = security_obj
+        .entry("auth")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !auth.is_object() {
+        *auth = Value::Object(Map::new());
+    }
+    if let Some(auth_obj) = auth.as_object_mut() {
+        auth_obj.insert(
+            "selectedType".to_string(),
+            Value::String(selected_type.to_string()),
+        );
+    }
+}
+
+/// 计算写入后的 `~/.gemini/settings.json`，但暂不落盘。
+///
+/// 1. 以现有 settings.json（JSONC）为基础；无法解析时直接返回错误，文件保持不变；
+/// 2. 深度合并供应商 config（`mcpServers` 由 MCP 同步负责，这里跳过）；
+/// 3. 设置 `security.auth.selectedType`。
+///
+/// 返回的文档调用 `save()` 时只改写发生变化的顶层键，注释与键顺序保持不变。
+pub(crate) fn prepare_gemini_settings(
+    provider_config: Option<&Map<String, Value>>,
+    selected_type: Option<&str>,
+) -> Result<JsoncDocument, AppError> {
+    let mut doc = JsoncDocument::load(&get_gemini_settings_path())?;
+    let mut root = Value::Object(doc.root().clone());
+
+    if let Some(config) = provider_config {
+        let patch: Map<String, Value> = config
+            .iter()
+            .filter(|(key, _)| key.as_str() != "mcpServers")
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        deep_merge_json(&mut root, &Value::Object(patch));
     }
 
-    // 写入文件
-    crate::config::write_json_file(&settings_path, &settings_content)?;
+    let Value::Object(mut root) = root else {
+        unreachable!("deep merge of two objects yields an object");
+    };
+    if let Some(selected_type) = selected_type {
+        apply_selected_type(&mut root, selected_type);
+    }
 
-    Ok(())
-}
-
-/// 为 Packycode Gemini 供应商写入 settings.json
-///
-/// 设置 `~/.gemini/settings.json` 中的：
-/// ```json
-/// {
-///   "security": {
-///     "auth": {
-///       "selectedType": "gemini-api-key"
-///     }
-///   }
-/// }
-/// ```
-///
-/// 保留文件中的其他所有字段。
-pub fn write_packycode_settings() -> Result<(), AppError> {
-    update_selected_type("gemini-api-key")
-}
-
-/// 为 Google 官方 Gemini 供应商写入 settings.json（OAuth 模式）
-///
-/// 设置 `~/.gemini/settings.json` 中的：
-/// ```json
-/// {
-///   "security": {
-///     "auth": {
-///       "selectedType": "oauth-personal"
-///     }
-///   }
-/// }
-/// ```
-///
-/// 保留文件中的其他所有字段。
-pub fn write_google_oauth_settings() -> Result<(), AppError> {
-    update_selected_type("oauth-personal")
+    doc.replace_root(&root)?;
+    Ok(doc)
 }
 
 #[cfg(test)]
@@ -518,83 +522,147 @@ KEY_WITH-DASH=value";
         assert!(strict_result.is_err());
     }
 
-    #[test]
-    fn test_packycode_settings_structure() {
-        // 验证 Packycode settings.json 的结构正确
-        let settings_content = serde_json::json!({
-            "security": {
-                "auth": {
-                    "selectedType": "gemini-api-key"
-                }
-            }
-        });
+    const JSONC_FIXTURE: &str = r#"{
+  // keep my theme
+  "ui": { "theme": "GitHub" },
+  "mcpServers": {
+    "local": { "command": "node", "args": ["server.js"] }
+  },
+  "security": {
+    "folderTrust": { "enabled": true }
+  },
+  "model": { "name": "gemini-2.5-pro" },
+}
+"#;
 
-        assert_eq!(
-            settings_content["security"]["auth"]["selectedType"],
-            "gemini-api-key"
-        );
+    fn write_settings(text: &str) -> std::path::PathBuf {
+        let path = get_gemini_settings_path();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn set_selected_type(selected_type: &str) -> Result<(), AppError> {
+        prepare_gemini_settings(None, Some(selected_type))?.save()?;
+        Ok(())
     }
 
     #[test]
-    fn test_packycode_settings_merge() {
-        // 测试合并逻辑：应该保留其他字段
-        let mut existing_settings = serde_json::json!({
-            "otherField": "should-be-kept",
-            "security": {
-                "otherSetting": "also-kept",
-                "auth": {
-                    "otherAuth": "preserved"
-                }
-            }
-        });
+    #[serial_test::serial]
+    fn selected_type_update_keeps_jsonc_content_and_top_level_keys() {
+        let _home = crate::test_support::TestHome::new();
+        let path = write_settings(JSONC_FIXTURE);
 
-        // 模拟更新 selectedType
-        if let Some(obj) = existing_settings.as_object_mut() {
-            let security = obj
-                .entry("security")
-                .or_insert_with(|| serde_json::json!({}));
+        set_selected_type(GEMINI_AUTH_API_KEY).expect("update selectedType");
 
-            if let Some(security_obj) = security.as_object_mut() {
-                let auth = security_obj
-                    .entry("auth")
-                    .or_insert_with(|| serde_json::json!({}));
-
-                if let Some(auth_obj) = auth.as_object_mut() {
-                    auth_obj.insert(
-                        "selectedType".to_string(),
-                        Value::String("gemini-api-key".to_string()),
-                    );
-                }
-            }
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("// keep my theme"), "{text}");
+        let after = read_gemini_settings().unwrap();
+        for key in ["ui", "mcpServers", "security", "model"] {
+            assert!(after.get(key).is_some(), "lost top-level key {key}: {text}");
         }
+        assert_eq!(after["security"]["auth"]["selectedType"], "gemini-api-key");
+        assert_eq!(after["security"]["folderTrust"]["enabled"], true);
+        assert_eq!(after["mcpServers"]["local"]["command"], "node");
 
-        // 验证所有字段都被保留
-        assert_eq!(existing_settings["otherField"], "should-be-kept");
-        assert_eq!(existing_settings["security"]["otherSetting"], "also-kept");
+        set_selected_type(GEMINI_AUTH_OAUTH_PERSONAL).unwrap();
         assert_eq!(
-            existing_settings["security"]["auth"]["otherAuth"],
-            "preserved"
-        );
-        assert_eq!(
-            existing_settings["security"]["auth"]["selectedType"],
-            "gemini-api-key"
+            read_gemini_settings().unwrap()["security"]["auth"]["selectedType"],
+            "oauth-personal"
         );
     }
 
     #[test]
-    fn test_google_oauth_settings_structure() {
-        // 验证 Google OAuth settings.json 的结构正确
-        let settings_content = serde_json::json!({
-            "security": {
-                "auth": {
-                    "selectedType": "oauth-personal"
-                }
-            }
-        });
+    #[serial_test::serial]
+    fn selected_type_update_on_missing_file_creates_it() {
+        let _home = crate::test_support::TestHome::new();
+        set_selected_type(GEMINI_AUTH_API_KEY).unwrap();
+        let after: Value =
+            serde_json::from_str(&fs::read_to_string(get_gemini_settings_path()).unwrap()).unwrap();
+        assert_eq!(after["security"]["auth"]["selectedType"], "gemini-api-key");
+    }
 
+    #[test]
+    #[serial_test::serial]
+    fn selected_type_update_rejects_unparsable_file_without_touching_it() {
+        let _home = crate::test_support::TestHome::new();
+        let broken = "{ \"ui\": { \"theme\": \"GitHub\" }, oops }";
+        let path = write_settings(broken);
+
+        let err = set_selected_type(GEMINI_AUTH_API_KEY).expect_err("must fail");
+        assert!(matches!(
+            err,
+            AppError::Localized {
+                key: "jsonc.parse_failed",
+                ..
+            }
+        ));
+        assert_eq!(fs::read_to_string(&path).unwrap(), broken);
+        assert!(read_gemini_settings().is_err());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn non_object_root_is_an_error_not_a_panic() {
+        let _home = crate::test_support::TestHome::new();
+        let path = write_settings("[\"not\", \"an object\"]");
+        assert!(set_selected_type(GEMINI_AUTH_API_KEY).is_err());
+        assert!(read_gemini_settings().is_err());
         assert_eq!(
-            settings_content["security"]["auth"]["selectedType"],
-            "oauth-personal"
+            fs::read_to_string(path).unwrap(),
+            "[\"not\", \"an object\"]"
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn provider_config_is_deep_merged_and_skips_mcp_servers() {
+        let _home = crate::test_support::TestHome::new();
+        write_settings(JSONC_FIXTURE);
+
+        let provider_config = serde_json::json!({
+            "general": { "previewFeatures": true },
+            "mcpServers": {},
+            "security": { "auth": { "selectedType": "gemini-api-key" } },
+            "model": { "maxSessionTurns": 10 }
+        });
+        prepare_gemini_settings(provider_config.as_object(), Some(GEMINI_AUTH_API_KEY))
+            .unwrap()
+            .save()
+            .unwrap();
+
+        let after = read_gemini_settings().unwrap();
+        assert_eq!(after["security"]["folderTrust"]["enabled"], true);
+        assert_eq!(after["security"]["auth"]["selectedType"], "gemini-api-key");
+        assert_eq!(after["mcpServers"]["local"]["command"], "node");
+        assert_eq!(after["model"]["name"], "gemini-2.5-pro");
+        assert_eq!(after["model"]["maxSessionTurns"], 10);
+        assert_eq!(after["general"]["previewFeatures"], true);
+        assert_eq!(after["ui"]["theme"], "GitHub");
+    }
+
+    #[test]
+    fn deep_merge_keeps_sibling_objects() {
+        let mut base = serde_json::json!({
+            "security": { "folderTrust": { "enabled": true } },
+            "list": [1, 2]
+        });
+        deep_merge_json(
+            &mut base,
+            &serde_json::json!({
+                "security": { "auth": { "selectedType": "gemini-api-key" } },
+                "list": [3]
+            }),
+        );
+        assert_eq!(
+            base,
+            serde_json::json!({
+                "security": {
+                    "folderTrust": { "enabled": true },
+                    "auth": { "selectedType": "gemini-api-key" }
+                },
+                "list": [3]
+            })
         );
     }
 

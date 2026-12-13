@@ -2545,7 +2545,21 @@ impl ProviderService {
                 // no backfill needed (backfill is for exclusive mode apps like Claude/Codex/Gemini)
                 if !app_type.is_additive_mode() {
                     // Only backfill when switching to a different provider
-                    if let Ok(live_config) = read_live_settings(app_type.clone()) {
+                    let live_config = match read_live_settings(app_type.clone()) {
+                        Ok(live_config) => Some(live_config),
+                        // No live file yet: nothing to backfill.
+                        Err(AppError::Localized { key, .. }) if key.ends_with(".missing") => None,
+                        Err(e) => {
+                            // e.g. an unparsable live file: the user's manual edits can't be
+                            // saved back, so say so instead of skipping silently.
+                            log::warn!("Backfill skipped, failed to read live config: {e}");
+                            result
+                                .warnings
+                                .push(format!("backfill_read_failed:{current_id}"));
+                            None
+                        }
+                    };
+                    if let Some(live_config) = live_config {
                         if let Some(mut current_provider) = providers.get(&current_id).cloned() {
                             // 切走前先把 live 里的可共享改动（含用户直接在应用内
                             // 装插件/加 hook/改偏好）同步进通用配置片段，再做剥离回填。

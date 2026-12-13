@@ -1,32 +1,13 @@
 use serde_json::{Map, Value};
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use crate::config::atomic_write;
 use crate::error::AppError;
-use crate::gemini_config::get_gemini_settings_path;
+use crate::gemini_config::{get_gemini_settings_path, read_gemini_settings};
+use crate::jsonc_document::JsoncDocument;
 
 /// 获取 Gemini MCP 配置文件路径（~/.gemini/settings.json）
 fn user_config_path() -> PathBuf {
     get_gemini_settings_path()
-}
-
-fn read_json_value(path: &Path) -> Result<Value, AppError> {
-    if !path.exists() {
-        return Ok(serde_json::json!({}));
-    }
-    let content = fs::read_to_string(path).map_err(|e| AppError::io(path, e))?;
-    let value: Value = serde_json::from_str(&content).map_err(|e| AppError::json(path, e))?;
-    Ok(value)
-}
-
-fn write_json_value(path: &Path, value: &Value) -> Result<(), AppError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
-    }
-    let json =
-        serde_json::to_string_pretty(value).map_err(|e| AppError::JsonSerialize { source: e })?;
-    atomic_write(path, json.as_bytes())
 }
 
 /// 读取 Gemini settings.json 中的 mcpServers 映射
@@ -41,7 +22,7 @@ pub fn read_mcp_servers_map() -> Result<std::collections::HashMap<String, Value>
         return Ok(std::collections::HashMap::new());
     }
 
-    let root = read_json_value(&path)?;
+    let root = read_gemini_settings()?;
     let mut servers: std::collections::HashMap<String, Value> = root
         .get("mcpServers")
         .and_then(|v| v.as_object())
@@ -76,12 +57,9 @@ pub fn read_mcp_servers_map() -> Result<std::collections::HashMap<String, Value>
 pub fn set_mcp_servers_map(
     servers: &std::collections::HashMap<String, Value>,
 ) -> Result<(), AppError> {
-    let path = user_config_path();
-    let mut root = if path.exists() {
-        read_json_value(&path)?
-    } else {
-        serde_json::json!({})
-    };
+    // JSONC-aware: comments and unrelated keys in settings.json survive the sync,
+    // and an unparsable file is reported instead of being overwritten.
+    let mut doc = JsoncDocument::load(&user_config_path())?;
 
     // 构建 mcpServers 对象：移除 UI 辅助字段（enabled/source），仅保留实际 MCP 规范
     let mut out: Map<String, Value> = Map::new();
@@ -155,13 +133,58 @@ pub fn set_mcp_servers_map(
         out.insert(id.clone(), Value::Object(obj));
     }
 
-    {
-        let obj = root
-            .as_object_mut()
-            .ok_or_else(|| AppError::Config("~/.gemini/settings.json 根必须是对象".into()))?;
-        obj.insert("mcpServers".into(), Value::Object(out));
+    let mut root = doc.root().clone();
+    root.insert("mcpServers".into(), Value::Object(out));
+    doc.replace_root(&root)?;
+    doc.save()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    #[serial_test::serial]
+    fn mcp_sync_keeps_comments_in_jsonc_settings() {
+        let _home = crate::test_support::TestHome::new();
+        let path = user_config_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            "{\n  // my theme\n  \"ui\": { \"theme\": \"GitHub\" },\n  \"mcpServers\": {\n    \"old\": { \"command\": \"node\" }\n  }\n}\n",
+        )
+        .unwrap();
+
+        let existing = read_mcp_servers_map().expect("JSONC settings are readable");
+        assert_eq!(existing["old"]["type"], "stdio");
+
+        let mut servers = HashMap::new();
+        servers.insert(
+            "fetch".to_string(),
+            serde_json::json!({ "type": "stdio", "command": "uvx", "args": ["mcp-server-fetch"] }),
+        );
+        set_mcp_servers_map(&servers).expect("sync into JSONC settings");
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("// my theme"), "{text}");
+        let value: Value = json5::from_str(&text).unwrap();
+        assert_eq!(value["ui"]["theme"], "GitHub");
+        assert_eq!(value["mcpServers"]["fetch"]["command"], "uvx");
+        assert!(value["mcpServers"].get("old").is_none());
     }
 
-    write_json_value(&path, &root)?;
-    Ok(())
+    #[test]
+    #[serial_test::serial]
+    fn mcp_sync_refuses_to_overwrite_unparsable_settings() {
+        let _home = crate::test_support::TestHome::new();
+        let path = user_config_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "{ broken").unwrap();
+
+        assert!(set_mcp_servers_map(&HashMap::new()).is_err());
+        assert!(read_mcp_servers_map().is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ broken");
+    }
 }
