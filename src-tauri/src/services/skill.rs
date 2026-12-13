@@ -2397,7 +2397,7 @@ impl SkillService {
 
         let mut archive = zip::ZipArchive::new(archive_file)?;
         let extract_dest = dest.to_path_buf();
-        let symlinks = tokio::task::spawn_blocking(move || {
+        let extracted = tokio::task::spawn_blocking(move || {
             skill_archive::extract_zip_safely(
                 &mut archive,
                 &extract_dest,
@@ -2409,7 +2409,8 @@ impl SkillService {
         .map_err(|e| anyhow::anyhow!("extract task failed: {e}"))??;
 
         // 解析 symlink，将目标内容复制到 symlink 位置（仅限仓库内）
-        Self::resolve_symlinks_in_dir(dest, &symlinks)?;
+        let mut budget = extracted.budget;
+        Self::resolve_symlinks_in_dir(dest, &extracted.symlinks, &mut budget)?;
 
         Ok(())
     }
@@ -2649,7 +2650,11 @@ impl SkillService {
     /// GitHub ZIP 归档保留了 symlink 元数据，解压时可通过 `is_symlink()` 检测。
     /// 此方法将 symlink 解析为实际文件/目录内容（而非创建真实 symlink），
     /// 以确保跨平台兼容且 skill 内容自包含。
-    fn resolve_symlinks_in_dir(base_dir: &Path, symlinks: &[(PathBuf, String)]) -> Result<()> {
+    fn resolve_symlinks_in_dir(
+        base_dir: &Path,
+        symlinks: &[(PathBuf, String)],
+        budget: &mut skill_archive::ExtractBudget,
+    ) -> Result<()> {
         // 规范化 base_dir（macOS 上 /tmp → /private/tmp，需保持一致）
         let canonical_base = base_dir
             .canonicalize()
@@ -2685,14 +2690,55 @@ impl SkillService {
 
             // 复制目标内容到 symlink 位置
             if resolved.is_dir() {
-                Self::copy_dir_recursive(&resolved, link_path)?;
+                // 指向自身或祖先目录的目录 symlink 会把目录复制进自身（无限递归），跳过
+                let link_location = parent
+                    .canonicalize()
+                    .unwrap_or_else(|_| parent.to_path_buf())
+                    .join(link_path.file_name().unwrap_or_default());
+                if link_location.starts_with(&resolved) {
+                    log::warn!(
+                        "Symlink 指向自身或祖先目录，跳过: {} -> {}",
+                        link_path.display(),
+                        resolved.display()
+                    );
+                    continue;
+                }
+                Self::copy_dir_with_budget(&resolved, link_path, budget)?;
             } else if resolved.is_file() {
                 if let Some(parent) = link_path.parent() {
                     fs::create_dir_all(parent)?;
                 }
+                budget.charge_entry()?;
+                budget.charge_bytes(fs::metadata(&resolved)?.len())?;
                 fs::copy(&resolved, link_path)?;
             }
         }
+        Ok(())
+    }
+
+    /// 与 `copy_dir_recursive` 相同，但每个复制的条目与字节都记入解压预算。
+    fn copy_dir_with_budget(
+        src: &Path,
+        dest: &Path,
+        budget: &mut skill_archive::ExtractBudget,
+    ) -> Result<()> {
+        budget.charge_entry()?;
+        fs::create_dir_all(dest)?;
+
+        for entry in fs::read_dir(src)? {
+            let entry = entry?;
+            let path = entry.path();
+            let dest_path = dest.join(entry.file_name());
+
+            if path.is_dir() {
+                Self::copy_dir_with_budget(&path, &dest_path, budget)?;
+            } else {
+                budget.charge_entry()?;
+                budget.charge_bytes(entry.metadata()?.len())?;
+                fs::copy(&path, &dest_path)?;
+            }
+        }
+
         Ok(())
     }
 
@@ -2862,13 +2908,13 @@ impl SkillService {
             .prefix(SKILL_DOWNLOAD_TEMP_PREFIX)
             .tempdir()?;
 
-        let symlinks = skill_archive::extract_zip_safely(
+        let mut extracted = skill_archive::extract_zip_safely(
             &mut archive,
             temp_dir.path(),
             false,
             skill_archive::ExtractLimits::default(),
         )?;
-        Self::resolve_symlinks_in_dir(temp_dir.path(), &symlinks)?;
+        Self::resolve_symlinks_in_dir(temp_dir.path(), &extracted.symlinks, &mut extracted.budget)?;
 
         Ok(temp_dir.keep())
     }
@@ -3526,6 +3572,91 @@ mod tests {
             fs::read_to_string(Path::new(&backups[0].backup_path).join("skill/prompt.md")).unwrap(),
             "foreign content"
         );
+    }
+
+    fn budget(max_entries: usize, max_total_bytes: u64) -> skill_archive::ExtractBudget {
+        skill_archive::ExtractBudget::new(skill_archive::ExtractLimits {
+            max_entries,
+            max_total_bytes,
+        })
+    }
+
+    #[test]
+    fn resolve_symlinks_skips_links_to_self_or_ancestors() {
+        let temp = tempdir().unwrap();
+        let base = temp.path();
+        write_skill(&base.join("skill"), "s");
+        let links = vec![
+            (base.join("skill").join("up"), "..".to_string()),
+            (base.join("skill").join("self"), ".".to_string()),
+            (
+                base.join("skill").join("nested").join("root"),
+                "../..".to_string(),
+            ),
+        ];
+        SkillService::resolve_symlinks_in_dir(base, &links, &mut budget(1_000, 1 << 20))
+            .expect("ancestor links are skipped, not followed");
+        assert!(!base.join("skill/up").exists());
+        assert!(!base.join("skill/self").exists());
+        assert!(!base.join("skill/nested/root").exists());
+    }
+
+    #[test]
+    fn resolve_symlinks_copies_sibling_directories() {
+        let temp = tempdir().unwrap();
+        let base = temp.path();
+        write_skill(&base.join("shared"), "shared");
+        fs::create_dir_all(base.join("skill")).unwrap();
+        let links = vec![(base.join("skill").join("shared"), "../shared".to_string())];
+        SkillService::resolve_symlinks_in_dir(base, &links, &mut budget(1_000, 1 << 20)).unwrap();
+        assert!(base.join("skill/shared/SKILL.md").is_file());
+    }
+
+    #[test]
+    fn resolve_symlinks_counts_copies_against_extract_limits() {
+        let temp = tempdir().unwrap();
+        let base = temp.path();
+        fs::create_dir_all(base.join("data")).unwrap();
+        fs::write(base.join("data/big.bin"), vec![b'x'; 4096]).unwrap();
+        let links: Vec<(PathBuf, String)> = (0..4)
+            .map(|i| (base.join(format!("copy{i}")), "data".to_string()))
+            .collect();
+
+        let err = SkillService::resolve_symlinks_in_dir(base, &links, &mut budget(1_000, 10_000))
+            .expect_err("copied bytes must count against the byte limit");
+        assert!(err.to_string().contains("ARCHIVE_TOO_LARGE"), "{err}");
+
+        let file_links = vec![
+            (base.join("f1"), "data/big.bin".to_string()),
+            (base.join("f2"), "data/big.bin".to_string()),
+        ];
+        let err = SkillService::resolve_symlinks_in_dir(base, &file_links, &mut budget(1, 1 << 20))
+            .expect_err("copied entries must count against the entry limit");
+        assert!(
+            err.to_string().contains("ARCHIVE_TOO_MANY_ENTRIES"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn local_zip_with_ancestor_directory_symlink_extracts() {
+        use std::io::Write;
+        let temp = tempdir().unwrap();
+        let zip_path = temp.path().join("loop.zip");
+        {
+            let file = fs::File::create(&zip_path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            writer.start_file("skill/SKILL.md", opts).unwrap();
+            writer.write_all(b"---\nname: s\n---\n").unwrap();
+            writer.add_symlink("skill/loop", "..", opts).unwrap();
+            writer.finish().unwrap();
+        }
+        let dir = SkillService::extract_local_zip(&zip_path).expect("extract");
+        let _cleanup = RemoveDirOnDrop(dir.clone());
+        assert!(dir.join("skill/SKILL.md").is_file());
+        assert!(!dir.join("skill/loop").exists());
     }
 
     fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {

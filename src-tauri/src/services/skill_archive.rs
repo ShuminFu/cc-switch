@@ -39,6 +39,50 @@ impl Default for ExtractLimits {
 /// 解压结果：归档中的 symlink 条目（落地路径，目标文本），由调用方安全解析。
 pub(crate) type ExtractedSymlinks = Vec<(PathBuf, String)>;
 
+/// 解压过程中已消耗的条目数与字节数。symlink 解析时复制的内容继续记入同一预算，
+/// 使“解压 + 解析 symlink”整体不超过 [`ExtractLimits`]。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ExtractBudget {
+    limits: ExtractLimits,
+    entries: usize,
+    bytes: u64,
+}
+
+impl ExtractBudget {
+    pub(crate) fn new(limits: ExtractLimits) -> Self {
+        Self {
+            limits,
+            entries: 0,
+            bytes: 0,
+        }
+    }
+
+    pub(crate) fn charge_entry(&mut self) -> anyhow::Result<()> {
+        let next = self.entries.saturating_add(1);
+        if next > self.limits.max_entries {
+            return Err(too_many_entries_error(next, self.limits.max_entries));
+        }
+        self.entries = next;
+        Ok(())
+    }
+
+    pub(crate) fn charge_bytes(&mut self, n: u64) -> anyhow::Result<()> {
+        let next = self.bytes.saturating_add(n);
+        if next > self.limits.max_total_bytes {
+            return Err(too_large_error(self.limits.max_total_bytes));
+        }
+        self.bytes = next;
+        Ok(())
+    }
+}
+
+/// [`extract_zip_safely`] 的返回值。
+#[derive(Debug)]
+pub(crate) struct Extracted {
+    pub symlinks: ExtractedSymlinks,
+    pub budget: ExtractBudget,
+}
+
 fn mib(bytes: u64) -> String {
     (bytes / 1024 / 1024).to_string()
 }
@@ -83,7 +127,7 @@ fn safe_components(raw: &str) -> Option<Vec<String>> {
     if raw.contains('\0') {
         return None;
     }
-    if raw.starts_with('/') || raw.starts_with('\\') {
+    if raw.starts_with('/') || raw.starts_with('\\') || has_drive_prefix(raw) {
         return None;
     }
     let mut parts = Vec::new();
@@ -91,7 +135,11 @@ fn safe_components(raw: &str) -> Option<Vec<String>> {
         if piece.is_empty() || piece == "." {
             continue;
         }
-        if piece == ".." || piece.contains(':') {
+        if piece == ".." {
+            return None;
+        }
+        // `:` 在 Windows 上是盘符/备用数据流（ADS）语法，其他平台上是合法文件名字符
+        if cfg!(windows) && piece.contains(':') {
             return None;
         }
         // 再用 Path 组件做一次平台相关的兜底检查
@@ -103,6 +151,13 @@ fn safe_components(raw: &str) -> Option<Vec<String>> {
         parts.push(piece.to_string());
     }
     Some(parts)
+}
+
+/// `C:`、`C:\x`、`c:x` 之类的盘符前缀：在所有平台上都拒绝，
+/// 避免归档在 Windows 上被解释为指向其他盘符的路径。
+fn has_drive_prefix(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
 struct PlannedEntry {
@@ -122,7 +177,7 @@ pub(crate) fn extract_zip_safely<R: Read + Seek>(
     dest: &Path,
     strip_root: bool,
     limits: ExtractLimits,
-) -> anyhow::Result<ExtractedSymlinks> {
+) -> anyhow::Result<Extracted> {
     if archive.is_empty() {
         return Err(anyhow::anyhow!(format_skill_error(
             "EMPTY_ARCHIVE",
@@ -180,6 +235,7 @@ pub(crate) fn extract_zip_safely<R: Read + Seek>(
     // 第二遍：写入，按真实字节数累计限额
     fs::create_dir_all(dest)?;
     let mut written_total: u64 = 0;
+    let entries_written = plan.len();
     let mut symlinks = Vec::new();
     for item in plan {
         let outpath = dest.join(&item.relative);
@@ -213,7 +269,10 @@ pub(crate) fn extract_zip_safely<R: Read + Seek>(
         }
     }
 
-    Ok(symlinks)
+    let mut budget = ExtractBudget::new(limits);
+    budget.entries = entries_written;
+    budget.bytes = written_total;
+    Ok(Extracted { symlinks, budget })
 }
 
 fn copy_with_limit<R: Read, W: Write>(
@@ -401,6 +460,47 @@ mod tests {
             assert!(!dest.exists(), "{evil}: nothing may be written");
             assert!(!outer.path().join("evil").exists());
         }
+    }
+
+    #[test]
+    fn drive_prefixed_entries_are_rejected_on_every_platform() {
+        for evil in ["C:/evil", "c:evil", "D:\\evil", "C:"] {
+            assert!(safe_components(evil).is_none(), "{evil:?}");
+        }
+        for evil in ["../evil", "a/../../evil", "/abs", "\\abs"] {
+            assert!(safe_components(evil).is_none(), "{evil:?}");
+        }
+    }
+
+    #[test]
+    fn colon_in_entry_names_is_only_rejected_on_windows() {
+        let parsed = safe_components("root/docs/note: v1.md");
+        if cfg!(windows) {
+            assert!(parsed.is_none());
+        } else {
+            assert_eq!(
+                parsed.unwrap(),
+                vec![
+                    "root".to_string(),
+                    "docs".to_string(),
+                    "note: v1.md".to_string()
+                ]
+            );
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn colon_entries_extract_on_non_windows() {
+        let outer = tempfile::tempdir().unwrap();
+        let dest = outer.path().join("dest");
+        let mut archive = build_zip(&[
+            ("repo-main/", b""),
+            ("repo-main/skill/SKILL.md", b"hi"),
+            ("repo-main/skill/ref:12.txt", b"colon"),
+        ]);
+        extract_zip_safely(&mut archive, &dest, true, ExtractLimits::default()).unwrap();
+        assert_eq!(fs::read(dest.join("skill/ref:12.txt")).unwrap(), b"colon");
     }
 
     #[test]
