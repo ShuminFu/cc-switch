@@ -221,8 +221,11 @@ pub fn apply_current_proxy(
                 .map_err(|e| format!("Invalid proxy URL '{}': {}", mask_url(&url), e))?;
             Ok(builder.proxy(proxy))
         }
-        None if system_proxy_points_to_loopback() => Ok(builder.no_proxy()),
-        None => Ok(builder),
+        // 与 build_client 相同：跟随系统代理（遵守 NO_PROXY），忽略指向 CC Switch 自身端口的代理
+        None => Ok(builder.proxy(reqwest::Proxy::custom(|url: &reqwest::Url| {
+            let target: http::Uri = url.as_str().parse().ok()?;
+            resolve_system_proxy(system_proxy_matcher(), &target)
+        }))),
     }
 }
 

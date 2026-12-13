@@ -4188,7 +4188,7 @@ wire_api = "responses"
     #[tokio::test]
     #[serial]
     async fn quit_cleanup_and_ephemeral_port_keep_per_app_tuning() {
-        let _home = TempHome::new();
+        let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
 
         let db = Arc::new(Database::memory().expect("init db"));
