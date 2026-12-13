@@ -81,6 +81,8 @@ struct ChatToResponsesState {
     latest_usage: Option<Value>,
     finish_reason: Option<String>,
     tool_context: CodexToolContext,
+    /// 首个无法解析为 JSON 的 data 负载/裸文本，流无输出结束时作失败消息
+    non_json_data: Option<String>,
 }
 
 impl Default for ChatToResponsesState {
@@ -101,6 +103,7 @@ impl Default for ChatToResponsesState {
             latest_usage: None,
             finish_reason: None,
             tool_context: CodexToolContext::default(),
+            non_json_data: None,
         }
     }
 }
@@ -110,6 +113,18 @@ impl ChatToResponsesState {
         Self {
             tool_context,
             ..Self::default()
+        }
+    }
+
+    fn remember_non_json_data(&mut self, data: &str) {
+        const MAX_CHARS: usize = 500;
+        let trimmed = data.trim();
+        if self.non_json_data.is_none() && !trimmed.is_empty() {
+            let mut text: String = trimmed.chars().take(MAX_CHARS).collect();
+            if trimmed.chars().nth(MAX_CHARS).is_some() {
+                text.push('…');
+            }
+            self.non_json_data = Some(text);
         }
     }
 
@@ -825,47 +840,19 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
                 Ok(bytes) => {
                     crate::proxy::sse::append_utf8_safe(&mut buffer, &mut utf8_remainder, &bytes);
 
-                    while let Some(block) = take_sse_block(&mut buffer) {
-                        if block.trim().is_empty() {
-                            continue;
-                        }
-
-                        let mut event_name: Option<String> = None;
-                        let mut data_parts: Vec<String> = Vec::new();
-                        for line in block.lines() {
-                            if let Some(event) = strip_sse_field(line, "event") {
-                                event_name = Some(event.trim().to_string());
-                            }
-                            if let Some(data) = strip_sse_field(line, "data") {
-                                data_parts.push(data.to_string());
-                            }
-                        }
-
-                        if data_parts.is_empty() {
-                            continue;
-                        }
-
-                        let data = data_parts.join("\n");
-                        if data.trim() == "[DONE]" {
-                            for event in state.finalize() {
+                    // 部分网关忽略 stream:true 直接回一个 JSON 文档（chat.completion 或
+                    // 2xx 错误信封）。整段保留到 EOF 再转换，不能按 SSE 块切分（美化
+                    // 打印的 JSON 含空行）。
+                    if json_document_candidate(&buffer).is_none() {
+                        while let Some(block) = take_sse_block(&mut buffer) {
+                            let (events, failed) = process_chat_sse_block(&mut state, &block);
+                            for event in events {
                                 yield Ok(event);
                             }
-                            continue;
-                        }
-
-                        let chunk: Value = match serde_json::from_str(&data) {
-                            Ok(value) => value,
-                            Err(_) => continue,
-                        };
-
-                        if let Some(error) = chat_sse_chunk_error(event_name.as_deref(), &chunk) {
-                            yield Ok(state.failed_event_with_error(error));
-                            stream_failed = true;
-                            break;
-                        }
-
-                        for event in state.handle_chat_chunk(&chunk) {
-                            yield Ok(event);
+                            if failed {
+                                stream_failed = true;
+                                break;
+                            }
                         }
                     }
 
@@ -884,6 +871,28 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
             }
         }
 
+        // EOF 时处理残余 buffer：完整 JSON 文档整体转换；否则当作缺少结尾空行的
+        // 最后一帧（缓冲型反代常见），不能丢掉 finish_reason/usage/[DONE]。
+        if !stream_failed && !state.completed && !buffer.trim().is_empty() {
+            let json_body = if state.response_started {
+                None
+            } else {
+                json_document_candidate(&buffer)
+                    .and_then(|candidate| serde_json::from_str::<Value>(candidate).ok())
+            };
+            let (events, failed) = match json_body {
+                Some(body) => process_chat_json_body(&mut state, &body),
+                None => {
+                    let residual = std::mem::take(&mut buffer);
+                    process_chat_sse_block(&mut state, &residual)
+                }
+            };
+            for event in events {
+                yield Ok(event);
+            }
+            stream_failed = failed;
+        }
+
         if !stream_failed {
             if state.completed || state.finish_reason.is_some() {
                 for event in state.finalize() {
@@ -894,6 +903,9 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
                 for event in state.finalize() {
                     yield Ok(event);
                 }
+            } else if let Some(text) = state.non_json_data.take() {
+                // 上游只回了非 JSON 内容（纯文本/HTML 错误页等）：原文就是最好的诊断
+                yield Ok(state.failed_event(text, Some("upstream_error".to_string())));
             } else {
                 yield Ok(state.failed_event(
                     "Upstream Chat Completions stream ended before sending finish_reason".to_string(),
@@ -902,6 +914,83 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
             }
         }
     }
+}
+
+/// 处理一个 SSE 块，返回要下发的事件及是否已以失败结束。
+fn process_chat_sse_block(state: &mut ChatToResponsesState, block: &str) -> (Vec<Bytes>, bool) {
+    if block.trim().is_empty() {
+        return (Vec::new(), false);
+    }
+
+    let mut event_name: Option<String> = None;
+    let mut data_parts: Vec<String> = Vec::new();
+    for line in block.lines() {
+        if let Some(event) = strip_sse_field(line, "event") {
+            event_name = Some(event.trim().to_string());
+        }
+        if let Some(data) = strip_sse_field(line, "data") {
+            data_parts.push(data.to_string());
+        }
+    }
+
+    if data_parts.is_empty() {
+        // 既非 SSE 字段也非注释的裸文本（例如纯文本错误体）留作失败诊断
+        let is_sse_metadata = block.lines().any(|line| {
+            let line = line.trim_start();
+            line.starts_with(':')
+                || strip_sse_field(line, "id").is_some()
+                || strip_sse_field(line, "retry").is_some()
+        });
+        if event_name.is_none() && !is_sse_metadata {
+            state.remember_non_json_data(block);
+        }
+        return (Vec::new(), false);
+    }
+
+    let data = data_parts.join("\n");
+    if data.trim() == "[DONE]" {
+        return (state.finalize(), false);
+    }
+
+    let chunk: Value = match serde_json::from_str(&data) {
+        Ok(value) => value,
+        Err(_) => {
+            state.remember_non_json_data(&data);
+            return (Vec::new(), false);
+        }
+    };
+
+    if let Some(error) = chat_sse_chunk_error(event_name.as_deref(), &chunk) {
+        return (vec![state.failed_event_with_error(error)], true);
+    }
+
+    (state.handle_chat_chunk(&chunk), false)
+}
+
+/// 忽略 stream:true 的网关返回的整段 JSON：chat.completion 走与流式相同的状态机
+/// （message 快照路径）生成完整 Responses 事件序列；错误信封（error / base_resp）
+/// 转为携带原始 message/type/code 的 response.failed。
+fn process_chat_json_body(state: &mut ChatToResponsesState, body: &Value) -> (Vec<Bytes>, bool) {
+    if let Some(error) = chat_sse_chunk_error(None, body) {
+        return (vec![state.failed_event_with_error(error)], true);
+    }
+    if body.get("choices").and_then(Value::as_array).is_some() {
+        let mut events = state.handle_chat_chunk(body);
+        if state.finish_reason.is_some() {
+            events.extend(state.finalize());
+        }
+        return (events, false);
+    }
+    let error = chat_error_to_response_error(Some(body))
+        .get("error")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    (vec![state.failed_event_with_error(error)], true)
+}
+
+fn json_document_candidate(input: &str) -> Option<&str> {
+    let trimmed = input.trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}');
+    matches!(trimmed.as_bytes().first(), Some(b'{') | Some(b'[')).then_some(trimmed)
 }
 
 /// 判断一个 Chat SSE chunk 是否为错误，并规整为 Responses 错误对象。
@@ -919,7 +1008,13 @@ fn chat_sse_chunk_error(event_name: Option<&str>, chunk: &Value) -> Option<Value
         .and_then(error_event_message)
         .or_else(|| is_error_event.then(|| error_event_message(chunk)).flatten());
 
-    if !is_error_event && message.is_none() {
+    // MiniMax 等的 base_resp 信封：status_code 非 0 即错误（成功块常带 status_code 0）
+    let base_resp_failed = chunk
+        .pointer("/base_resp/status_code")
+        .and_then(Value::as_i64)
+        .is_some_and(|code| code != 0);
+
+    if !is_error_event && message.is_none() && !base_resp_failed {
         return None;
     }
 
@@ -1511,5 +1606,98 @@ mod tests {
         assert_eq!(response["status"], "failed");
         assert_eq!(response["error"]["message"], "insufficient balance");
         assert_eq!(response["error"]["code"], 1008);
+    }
+
+    #[tokio::test]
+    async fn json_chat_completion_body_converts_to_full_response_lifecycle() {
+        // 美化打印且含空行的 JSON，分多段到达：不能被按 SSE 块切开
+        let body = "{\n  \"id\": \"chatcmpl_json\",\n  \"object\": \"chat.completion\",\n  \"created\": 7,\n  \"model\": \"gpt-x\",\n\n  \"choices\": [{\n    \"index\": 0,\n    \"message\": {\"role\": \"assistant\", \"content\": \"Hello\\n\\nworld\"},\n\n    \"finish_reason\": \"stop\"\n  }],\n  \"usage\": {\"prompt_tokens\": 5, \"completion_tokens\": 3, \"total_tokens\": 8}\n}\n";
+        let (head, tail) = body.split_at(body.len() / 2);
+        let output = collect(vec![head, tail]).await;
+
+        let types: Vec<String> = parse_sse_events(&output)
+            .iter()
+            .filter_map(|event| event["type"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(types.first().map(String::as_str), Some("response.created"));
+        assert_eq!(types.last().map(String::as_str), Some("response.completed"));
+        assert!(!output.contains("event: response.failed"));
+
+        let response = terminal_response(&output);
+        assert_eq!(response["status"], "completed");
+        assert_eq!(output_text(&response), "Hello\n\nworld");
+        assert_eq!(response["usage"]["input_tokens"], 5);
+        assert_eq!(response["usage"]["output_tokens"], 3);
+    }
+
+    #[tokio::test]
+    async fn json_base_resp_error_envelope_emits_failed_with_code() {
+        let output = collect(vec![
+            "{\"base_resp\":{\"status_code\":1004,\"status_msg\":\"login fail: invalid api key\"}}",
+        ])
+        .await;
+
+        assert!(!output.contains("stream_truncated"));
+        assert!(!output.contains("event: response.completed"));
+        let response = terminal_response(&output);
+        assert_eq!(response["status"], "failed");
+        assert_eq!(response["error"]["message"], "login fail: invalid api key");
+        assert_eq!(response["error"]["code"], 1004);
+    }
+
+    #[tokio::test]
+    async fn json_error_envelope_emits_failed_with_type_and_code() {
+        let output = collect(vec![
+            "{\"error\":{\"message\":\"Insufficient balance\",\"type\":\"billing_error\",\"code\":\"insufficient_quota\"}}\n",
+        ])
+        .await;
+
+        let response = terminal_response(&output);
+        assert_eq!(response["status"], "failed");
+        assert_eq!(response["error"]["message"], "Insufficient balance");
+        assert_eq!(response["error"]["type"], "billing_error");
+        assert_eq!(response["error"]["code"], "insufficient_quota");
+    }
+
+    #[tokio::test]
+    async fn final_frame_without_trailing_blank_line_completes_with_usage() {
+        let output = collect(vec![
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2,\"total_tokens\":6}}",
+        ])
+        .await;
+
+        let response = terminal_response(&output);
+        assert_eq!(response["status"], "completed");
+        assert!(response.get("incomplete_details").is_none());
+        assert_eq!(output_text(&response), "Hi");
+        assert_eq!(response["usage"]["input_tokens"], 4);
+        assert_eq!(response["usage"]["output_tokens"], 2);
+    }
+
+    #[tokio::test]
+    async fn final_done_without_trailing_blank_line_completes() {
+        let output = collect(vec![
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n",
+            "data: [DONE]",
+        ])
+        .await;
+
+        let response = terminal_response(&output);
+        assert_eq!(response["status"], "completed");
+        assert_eq!(output.matches("event: response.completed").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn non_json_body_is_used_as_failure_message() {
+        let output = collect(vec!["Service temporarily unavailable"]).await;
+
+        let response = terminal_response(&output);
+        assert_eq!(response["status"], "failed");
+        assert_eq!(
+            response["error"]["message"],
+            "Service temporarily unavailable"
+        );
+        assert!(!output.contains("stream_truncated"));
     }
 }

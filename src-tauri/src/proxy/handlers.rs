@@ -994,6 +994,9 @@ async fn handle_codex_chat_to_responses_transform(
 ) -> Result<axum::response::Response, ProxyError> {
     let status = response.status();
 
+    // stream:true 的 2xx 一律走实时转换器：它会把整段 JSON 体（忽略 stream:true 的
+    // 网关返回的 chat.completion，或 error / base_resp 错误信封）缓存到 EOF 再转成
+    // 完整的 Responses 事件序列 / response.failed，客户端始终拿到 SSE。
     if is_stream || response.is_sse() {
         let stream = response.bytes_stream();
         let sse_stream = create_responses_sse_stream_from_chat_with_context(stream, tool_context);
