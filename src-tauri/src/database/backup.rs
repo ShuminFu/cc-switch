@@ -63,7 +63,7 @@ impl Database {
             fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
         }
 
-        crate::config::atomic_write(target_path, dump.as_bytes())
+        crate::config::atomic_write_private(target_path, dump.as_bytes())
     }
 
     /// 从 SQL 文件导入，返回生成的备份 ID（若无备份则为空字符串）
@@ -326,13 +326,22 @@ impl Database {
 
         {
             let conn = lock_conn!(self.conn);
-            let mut dest_conn =
-                Connection::open(&backup_path).map_err(|e| AppError::Database(e.to_string()))?;
-            let backup = Backup::new(&conn, &mut dest_conn)
-                .map_err(|e| AppError::Database(e.to_string()))?;
-            backup
-                .step(-1)
-                .map_err(|e| AppError::Database(e.to_string()))?;
+            // 备份含 API 密钥：以 0600 预先创建，SQLite 沿用该权限
+            crate::config::ensure_private_file(&backup_path)?;
+            let result = (|| -> Result<(), AppError> {
+                let mut dest_conn = Connection::open(&backup_path)
+                    .map_err(|e| AppError::Database(e.to_string()))?;
+                let backup = Backup::new(&conn, &mut dest_conn)
+                    .map_err(|e| AppError::Database(e.to_string()))?;
+                backup
+                    .step(-1)
+                    .map_err(|e| AppError::Database(e.to_string()))?;
+                Ok(())
+            })();
+            if let Err(e) = result {
+                let _ = fs::remove_file(&backup_path);
+                return Err(e);
+            }
         }
 
         Self::cleanup_db_backups(&backup_dir, keep)?;
@@ -1058,6 +1067,32 @@ mod tests {
         let meta = fs::metadata(&source).expect("source metadata");
         assert!(meta.len() > 0, "restore source must not be truncated");
         update_settings(AppSettings::default()).expect("reset settings");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn new_database_and_backups_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        crate::config::set_umask_022_for_tests();
+        let _home = TestHome::new();
+        update_settings(AppSettings::default()).expect("reset settings");
+        let db = Database::init().expect("init file db");
+        save_provider(&db, "secret");
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+
+        let db_path = crate::config::get_app_config_dir().join("cc-switch.db");
+        assert_eq!(mode(&db_path), 0o600);
+
+        let backup = db
+            .backup_database_file()
+            .expect("backup")
+            .expect("backup path");
+        assert_eq!(mode(&backup), 0o600);
+
+        let export = crate::config::get_app_config_dir().join("export.sql");
+        db.export_sql(&export).expect("export sql");
+        assert_eq!(mode(&export), 0o600);
     }
 
     #[test]

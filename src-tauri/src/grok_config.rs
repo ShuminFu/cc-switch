@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
 
-use crate::config::{get_home_dir, write_text_file};
+use crate::config::{get_home_dir, write_secret_text_file};
 use crate::error::AppError;
 use crate::provider::Provider;
 
@@ -360,7 +360,7 @@ pub fn write_grok_live_settings(settings: &Value) -> Result<(), AppError> {
             )
         })?;
     validate_config_toml(config)?;
-    write_text_file(&get_grok_config_path(), config)
+    write_secret_text_file(&get_grok_config_path(), config)
 }
 
 #[cfg(test)]
@@ -484,6 +484,8 @@ context_window = 500000
     #[serial]
     fn writes_and_reads_live_config() {
         let temp = crate::test_support::TestHome::new();
+        #[cfg(unix)]
+        crate::config::set_umask_022_for_tests();
 
         let provider = Provider::with_id(
             "grok".to_string(),
@@ -495,6 +497,14 @@ context_window = 500000
 
         let path = get_grok_config_path();
         assert_eq!(path, temp.path().join(".grok").join("config.toml"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
         assert_eq!(
             fs::read_to_string(path).expect("read config"),
             valid_config()

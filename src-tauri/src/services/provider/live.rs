@@ -7,7 +7,7 @@ use toml_edit::{DocumentMut, Item, TableLike};
 
 use crate::app_config::AppType;
 use crate::codex_config::{get_codex_auth_path, get_codex_config_path};
-use crate::config::{delete_file, get_claude_settings_path, read_json_file, write_json_file};
+use crate::config::{delete_file, get_claude_settings_path, read_json_file};
 use crate::database::Database;
 use crate::error::AppError;
 use crate::provider::Provider;
@@ -983,7 +983,7 @@ impl LiveSnapshot {
                 Some(bytes) => {
                     let unchanged = std::fs::read(path).is_ok_and(|current| &current == bytes);
                     if !unchanged {
-                        crate::config::atomic_write(path, bytes)?;
+                        crate::config::atomic_write_private(path, bytes)?;
                     }
                 }
                 None if path.exists() => delete_file(path)?,
@@ -1034,7 +1034,7 @@ pub(crate) fn write_live_snapshot(app_type: &AppType, provider: &Provider) -> Re
         AppType::Claude => {
             let path = get_claude_settings_path();
             let settings = sanitize_claude_settings_for_live(&provider.settings_config);
-            write_json_file(&path, &settings)?;
+            crate::config::write_secret_json_file(&path, &settings)?;
         }
         AppType::ClaudeDesktop => {
             return Err(AppError::localized(
@@ -1958,6 +1958,27 @@ pub fn remove_openclaw_provider_from_live(provider_id: &str) -> Result<(), AppEr
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn claude_settings_live_write_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        crate::config::set_umask_022_for_tests();
+        let _home = crate::test_support::TestHome::new();
+        let provider = Provider::with_id(
+            "p".to_string(),
+            "P".to_string(),
+            json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "sk-secret" } }),
+            None,
+        );
+        write_live_snapshot(&AppType::Claude, &provider).expect("write live");
+        let path = get_claude_settings_path();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
 
     #[test]
     fn kimi_for_coding_effective_settings_backfill_256k_context() {

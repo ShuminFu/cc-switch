@@ -1,10 +1,10 @@
-use crate::config::{get_home_dir, write_text_file};
+use crate::config::{get_home_dir, write_secret_text_file};
 use crate::error::AppError;
 use crate::jsonc_document::JsoncDocument;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// 获取 Gemini 配置目录路径（支持设置覆盖）
 pub fn get_gemini_dir() -> PathBuf {
@@ -153,6 +153,22 @@ pub fn read_gemini_env() -> Result<HashMap<String, String>, AppError> {
     Ok(parse_env_file(&content))
 }
 
+/// 尽力将目录权限设为 700（仅所有者可访问）；失败只记录警告，不中断切换。
+/// 返回是否设置成功。
+fn restrict_dir_best_effort(dir: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = fs::set_permissions(dir, fs::Permissions::from_mode(0o700)) {
+            log::warn!("无法将 Gemini 配置目录权限设为 700: {}: {e}", dir.display());
+            return false;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+    true
+}
+
 /// 写入 Gemini .env 文件（原子操作）
 pub fn write_gemini_env_atomic(map: &HashMap<String, String>) -> Result<(), AppError> {
     let path = get_gemini_env_path();
@@ -161,31 +177,12 @@ pub fn write_gemini_env_atomic(map: &HashMap<String, String>) -> Result<(), AppE
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
 
-        // 设置目录权限为 700（仅所有者可读写执行）
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = fs::metadata(parent)
-                .map_err(|e| AppError::io(parent, e))?
-                .permissions();
-            perms.set_mode(0o700);
-            fs::set_permissions(parent, perms).map_err(|e| AppError::io(parent, e))?;
-        }
+        restrict_dir_best_effort(parent);
     }
 
+    // 以 0600 创建临时文件后原子替换，.env 在最终路径上从不以 0644 出现
     let content = serialize_env_file(map);
-    write_text_file(&path, &content)?;
-
-    // 设置文件权限为 600（仅所有者可读写）
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = fs::metadata(&path)
-            .map_err(|e| AppError::io(&path, e))?
-            .permissions();
-        perms.set_mode(0o600);
-        fs::set_permissions(&path, perms).map_err(|e| AppError::io(&path, e))?;
-    }
+    write_secret_text_file(&path, &content)?;
 
     Ok(())
 }
@@ -377,6 +374,42 @@ pub(crate) fn prepare_gemini_settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn gemini_env_is_written_private() {
+        use std::os::unix::fs::PermissionsExt;
+        crate::config::set_umask_022_for_tests();
+        let _home = crate::test_support::TestHome::new();
+        let mut map = HashMap::new();
+        map.insert("GEMINI_API_KEY".to_string(), "secret".to_string());
+        write_gemini_env_atomic(&map).expect("write env");
+        let path = get_gemini_env_path();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(path.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+    }
+
+    #[test]
+    fn restrict_dir_failure_is_not_fatal() {
+        let dir = tempfile::tempdir().unwrap();
+        // 目录不存在时 chmod 失败，只返回 false 而不 panic / 报错
+        let missing = dir.path().join("missing");
+        if cfg!(unix) {
+            assert!(!restrict_dir_best_effort(&missing));
+        }
+        assert!(restrict_dir_best_effort(dir.path()));
+    }
 
     #[test]
     fn test_parse_env_file() {

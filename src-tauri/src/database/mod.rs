@@ -107,6 +107,8 @@ impl Database {
             std::fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
         }
 
+        // 数据库含 API 密钥：新建时以 0600 创建（SQLite 默认遵循 umask，通常为 0644）
+        crate::config::ensure_private_file(&db_path)?;
         let conn = Connection::open(&db_path).map_err(|e| AppError::Database(e.to_string()))?;
 
         // 启用外键约束

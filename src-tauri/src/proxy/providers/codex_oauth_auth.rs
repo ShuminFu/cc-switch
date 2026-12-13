@@ -20,7 +20,6 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
@@ -824,7 +823,9 @@ impl CodexOAuthManager {
     }
 
     fn write_store_atomic(&self, content: &str) -> Result<(), CodexOAuthError> {
-        write_file_durably(&self.storage_path, content, |from, to| fs::rename(from, to))
+        write_file_durably(&self.storage_path, content, &mut |from, to| {
+            fs::rename(from, to)
+        })
     }
 
     fn load_from_disk_sync(&self) -> Result<(), CodexOAuthError> {
@@ -877,59 +878,17 @@ impl CodexOAuthManager {
     }
 }
 
-/// Durably replace `path` with `content`: write a temp file in the same
-/// directory, fsync it, then rename it over the target (and fsync the
-/// directory on Unix). If any step fails the temp file is removed and the
-/// previous file is left untouched. `std::fs::rename` replaces an existing
-/// target on both Unix and Windows, so the old file is never deleted first.
+/// Durably replace `path` with `content` via the shared
+/// [`crate::config::atomic_write_private_with_rename`] (0600 on Unix, fsync,
+/// temp cleanup, no delete-before-rename). If any step fails the previous file
+/// is left untouched.
 fn write_file_durably(
     path: &std::path::Path,
     content: &str,
-    rename: impl FnOnce(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
+    rename: &mut dyn FnMut(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
 ) -> Result<(), CodexOAuthError> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| CodexOAuthError::IoError("无效的存储路径".to_string()))?;
-    fs::create_dir_all(parent)?;
-    let file_name = path
-        .file_name()
-        .ok_or_else(|| CodexOAuthError::IoError("无效的存储文件名".to_string()))?
-        .to_string_lossy()
-        .to_string();
-    let tmp_path = parent.join(format!("{file_name}.tmp.{}", uuid::Uuid::new_v4().simple()));
-
-    let result = (|| -> std::io::Result<()> {
-        let mut options = fs::OpenOptions::new();
-        options.create_new(true).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&tmp_path)?;
-        file.write_all(content.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-
-        rename(&tmp_path, path)?;
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-            // Best effort: persist the rename itself.
-            if let Ok(dir) = fs::File::open(parent) {
-                let _ = dir.sync_all();
-            }
-        }
-        Ok(())
-    })();
-
-    if let Err(e) = result {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(e.into());
-    }
-    Ok(())
+    crate::config::atomic_write_private_with_rename(path, content.as_bytes(), rename)
+        .map_err(|e| CodexOAuthError::IoError(e.to_string()))
 }
 
 /// Codex OAuth 状态摘要
@@ -1183,7 +1142,7 @@ mod tests {
         insert_account(&manager, "acct-a", None).await;
         manager.save_to_disk().await.unwrap();
 
-        let result = write_file_durably(&manager.storage_path, "{ not json", |_, _| {
+        let result = write_file_durably(&manager.storage_path, "{ not json", &mut |_, _| {
             Err(std::io::Error::other("rename failed"))
         });
         assert!(result.is_err());

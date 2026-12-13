@@ -3,7 +3,7 @@
 //! 提供代理服务器的启动、停止和配置管理
 
 use crate::app_config::AppType;
-use crate::config::{get_claude_settings_path, read_json_file, write_json_file};
+use crate::config::{get_claude_settings_path, read_json_file};
 use crate::database::Database;
 use crate::provider::Provider;
 use crate::proxy::server::ProxyServer;
@@ -2337,7 +2337,7 @@ impl ProxyService {
         // Clearing the token prevents a stale local route from looking usable.
         let updated = crate::grok_config::update_api_key(config_toml, "")
             .map_err(|e| format!("清理 Grok Build 接管占位符失败: {e}"))?;
-        crate::config::write_text_file(&crate::grok_config::get_grok_config_path(), &updated)
+        crate::config::write_secret_text_file(&crate::grok_config::get_grok_config_path(), &updated)
             .map_err(|e| format!("写入 Grok Build 配置失败: {e}"))
     }
 
@@ -3058,7 +3058,8 @@ impl ProxyService {
         let path = get_claude_settings_path();
         let config = &self.with_caller_token(config);
         let settings = crate::services::provider::sanitize_claude_settings_for_live(config);
-        write_json_file(&path, &settings).map_err(|e| format!("写入 Claude 配置失败: {e}"))
+        crate::config::write_secret_json_file(&path, &settings)
+            .map_err(|e| format!("写入 Claude 配置失败: {e}"))
     }
 
     fn read_codex_live(&self) -> Result<Value, String> {
@@ -3212,7 +3213,7 @@ impl ProxyService {
                     // switches from an API-key-backed official session to the
                     // built-in empty `codex-official` seed.
                     let config_path = get_codex_config_path();
-                    crate::config::write_text_file(&config_path, cfg)
+                    crate::config::write_secret_text_file(&config_path, cfg)
                         .map_err(|e| format!("写入 Codex config 失败: {e}"))?;
                 } else {
                     crate::codex_config::write_codex_live_atomic(auth, Some(cfg))
@@ -3221,12 +3222,12 @@ impl ProxyService {
             }
             (Some(auth), None) => {
                 let auth_path = get_codex_auth_path();
-                write_json_file(&auth_path, auth)
+                crate::config::write_secret_json_file(&auth_path, auth)
                     .map_err(|e| format!("写入 Codex auth 失败: {e}"))?;
             }
             (None, Some(cfg)) => {
                 let config_path = get_codex_config_path();
-                crate::config::write_text_file(&config_path, cfg)
+                crate::config::write_secret_text_file(&config_path, cfg)
                     .map_err(|e| format!("写入 Codex config 失败: {e}"))?;
             }
             (None, None) => {}
@@ -8012,7 +8013,7 @@ wire_api = "responses"
         let mut legacy = service.read_claude_live().unwrap();
         legacy["env"]["ANTHROPIC_API_KEY"] = json!(PROXY_TOKEN_PLACEHOLDER);
         let path = get_claude_settings_path();
-        write_json_file(&path, &legacy).unwrap();
+        crate::config::write_json_file(&path, &legacy).unwrap();
         assert!(service.detect_takeover_in_live_config_for_app(&AppType::Claude));
         assert!(!service
             .live_takeover_matches_current_proxy(&AppType::Claude)
@@ -8029,7 +8030,7 @@ wire_api = "responses"
         );
 
         // A bare legacy live file is still restored.
-        write_json_file(&path, &legacy).unwrap();
+        crate::config::write_json_file(&path, &legacy).unwrap();
         service.set_takeover_for_app("claude", false).await.unwrap();
         let restored = service.read_claude_live().unwrap();
         assert_eq!(

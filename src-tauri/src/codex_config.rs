@@ -2,8 +2,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::config::{
-    atomic_write, delete_file, get_home_dir, read_json_file, sanitize_provider_name,
-    write_json_file, write_text_file,
+    atomic_write_private, delete_file, get_home_dir, read_json_file, sanitize_provider_name,
+    write_json_file, write_secret_json_file, write_secret_text_file,
 };
 use crate::error::AppError;
 use crate::model_capabilities::{image_input_capability_from_modalities, ImageInputCapability};
@@ -240,13 +240,13 @@ pub fn write_codex_live_atomic(
     }
 
     // 第一步：写 auth.json
-    write_json_file(&auth_path, auth)?;
+    write_secret_json_file(&auth_path, auth)?;
 
     // 第二步：写 config.toml（失败则回滚 auth.json）
-    if let Err(e) = write_text_file(&config_path, &cfg_text) {
+    if let Err(e) = write_secret_text_file(&config_path, &cfg_text) {
         // 回滚 auth.json
         if let Some(bytes) = old_auth {
-            let _ = atomic_write(&auth_path, &bytes);
+            let _ = atomic_write_private(&auth_path, &bytes);
         } else {
             let _ = delete_file(&auth_path);
         }
@@ -315,7 +315,7 @@ pub fn write_codex_live_config_atomic(config_text_opt: Option<&str>) -> Result<(
         toml::from_str::<toml::Table>(&cfg_text).map_err(|e| AppError::toml(&config_path, e))?;
     }
 
-    write_text_file(&config_path, &cfg_text)
+    write_secret_text_file(&config_path, &cfg_text)
 }
 
 pub fn extract_codex_auth_api_key(auth: &Value) -> Option<String> {
@@ -1923,6 +1923,28 @@ pub fn remove_codex_toml_base_url_if(toml_str: &str, predicate: impl Fn(&str) ->
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn codex_auth_and_config_are_created_private() {
+        use std::os::unix::fs::PermissionsExt;
+        crate::config::set_umask_022_for_tests();
+        let _home = crate::test_support::TestHome::new();
+        write_codex_live_atomic(
+            &json!({ "OPENAI_API_KEY": "sk-secret" }),
+            Some("experimental_bearer_token = \"t\"\n"),
+        )
+        .expect("write codex live");
+        for path in [get_codex_auth_path(), get_codex_config_path()] {
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600,
+                "{}",
+                path.display()
+            );
+        }
+    }
 
     #[test]
     fn catalog_tool_profile_from_api_format() {

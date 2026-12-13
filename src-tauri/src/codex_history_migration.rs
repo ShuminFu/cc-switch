@@ -7,7 +7,7 @@ use crate::codex_config::{
     get_codex_config_dir, read_codex_config_text, CC_SWITCH_CODEX_MODEL_PROVIDER_ID,
 };
 use crate::codex_state_db::codex_state_db_paths;
-use crate::config::{atomic_write, copy_file, get_app_config_dir};
+use crate::config::{atomic_write, atomic_write_private, copy_file_private, get_app_config_dir};
 use crate::database::{is_official_seed_id, Database};
 use crate::error::AppError;
 use crate::settings::{
@@ -327,7 +327,7 @@ fn write_backup_generation_meta(backup_root: &Path, codex_dir_key: &str) -> Resu
     let payload = serde_json::json!({ "codexConfigDir": codex_dir_key });
     let bytes =
         serde_json::to_vec_pretty(&payload).map_err(|e| AppError::JsonSerialize { source: e })?;
-    atomic_write(&backup_root.join("meta.json"), &bytes)
+    atomic_write_private(&backup_root.join("meta.json"), &bytes)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1395,6 +1395,7 @@ fn backup_codex_state_db(
         fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
     }
 
+    crate::config::ensure_private_file(&backup_path)?;
     let mut backup_conn = Connection::open(&backup_path)
         .map_err(|e| AppError::Database(format!("创建 Codex state DB 备份失败: {e}")))?;
     let backup = Backup::new(source_conn, &mut backup_conn)
@@ -1423,7 +1424,7 @@ fn backup_provider_settings_config(
     });
     let bytes =
         serde_json::to_vec_pretty(&payload).map_err(|e| AppError::JsonSerialize { source: e })?;
-    atomic_write(&backup_path, &bytes)
+    atomic_write_private(&backup_path, &bytes)
 }
 
 fn provider_settings_backup_filename(provider_id: &str) -> String {
@@ -1455,7 +1456,7 @@ fn copy_existing_file(source: &Path, target: &Path) -> Result<(), AppError> {
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
     }
-    copy_file(source, target)
+    copy_file_private(source, target)
 }
 
 fn relative_backup_path(path: &Path, root: &Path) -> PathBuf {
@@ -1481,6 +1482,37 @@ mod tests {
     use crate::test_support::EnvVarGuard;
     use serial_test::serial;
     use tempfile::tempdir;
+
+    #[cfg(unix)]
+    #[test]
+    fn migration_backups_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        crate::config::set_umask_022_for_tests();
+        let dir = tempdir().unwrap();
+        let backup_root = dir.path().join("backups").join("m").join("ts");
+        backup_provider_settings_config(
+            "provider-1",
+            &serde_json::json!({ "auth": { "OPENAI_API_KEY": "sk-secret" } }),
+            &backup_root,
+        )
+        .expect("backup provider");
+        write_backup_generation_meta(&backup_root, "codex").expect("meta");
+
+        let source = dir.path().join("session.jsonl");
+        fs::write(&source, "{}\n").unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o644)).unwrap();
+        let copied = backup_root.join("jsonl").join("session.jsonl");
+        copy_existing_file(&source, &copied).expect("copy");
+
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let provider_backup = backup_root
+            .join("providers")
+            .join(provider_settings_backup_filename("provider-1"));
+        assert_eq!(mode(&provider_backup), 0o600);
+        assert_eq!(mode(&backup_root.join("meta.json")), 0o600);
+        assert_eq!(mode(&copied), 0o600);
+        assert_eq!(fs::read_to_string(&copied).unwrap(), "{}\n");
+    }
 
     fn source_ids(values: &[&str]) -> BTreeSet<String> {
         values.iter().map(|value| value.to_string()).collect()

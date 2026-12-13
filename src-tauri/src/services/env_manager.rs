@@ -230,34 +230,13 @@ fn plan_rc_deletions(targets: &[(String, usize, String)]) -> Result<Vec<RcFilePl
     Ok(plans)
 }
 
-/// Replace `path` through a temp file in the same directory: write, fsync, copy the
-/// original permissions, then rename over it, so a crash never leaves a truncated file.
+/// Replace `path` through the shared durable writer (temp file in the same directory,
+/// fsync, original permissions kept, rename over it), so a crash never leaves a
+/// truncated file. Callers pass already-resolved paths of existing rc files.
 #[cfg(not(target_os = "windows"))]
 fn write_rc_atomically(path: &Path, data: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    let dir = path
-        .parent()
-        .ok_or_else(|| format!("无效的文件路径: {}", path.display()))?;
-    let file_name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let io_err = |e: std::io::Error| format!("写入文件失败 {}: {e}", path.display());
-
-    let mut tmp = tempfile::Builder::new()
-        .prefix(&format!(".{file_name}.cc-switch-"))
-        .tempfile_in(dir)
-        .map_err(io_err)?;
-    tmp.write_all(data).map_err(io_err)?;
-    tmp.as_file().sync_all().map_err(io_err)?;
-    if let Ok(meta) = fs::metadata(path) {
-        fs::set_permissions(tmp.path(), meta.permissions()).map_err(io_err)?;
-    }
-    tmp.persist(path).map_err(|e| io_err(e.error))?;
-    if let Ok(dir_handle) = fs::File::open(dir) {
-        let _ = dir_handle.sync_all();
-    }
-    Ok(())
+    crate::config::atomic_write(path, data)
+        .map_err(|e| format!("写入文件失败 {}: {e}", path.display()))
 }
 
 /// Create backup file before deletion
@@ -292,13 +271,9 @@ fn create_backup(
     let json = serde_json::to_string_pretty(&backup_info)
         .map_err(|e| format!("序列化备份数据失败: {e}"))?;
 
-    fs::write(&backup_file, json).map_err(|e| format!("写入备份文件失败: {e}"))?;
-    // 备份含密钥与 rc 文件全文：仅当前用户可读
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&backup_file, fs::Permissions::from_mode(0o600));
-    }
+    // 备份含密钥与 rc 文件全文：仅当前用户可读（以 0600 创建，不经过 0644 窗口）
+    crate::config::atomic_write_private(&backup_file, json.as_bytes())
+        .map_err(|e| format!("写入备份文件失败: {e}"))?;
 
     Ok(backup_info)
 }
