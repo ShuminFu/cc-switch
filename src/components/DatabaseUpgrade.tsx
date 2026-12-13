@@ -171,7 +171,10 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
           )}
           {payload.path && (
             <p className="break-all">
-              {t("dbUpgrade.dbPath", "数据库文件")}：{payload.path}
+              {t("dbUpgrade.dbPath", {
+                path: payload.path,
+                defaultValue: "Database file: {{path}}",
+              })}
             </p>
           )}
         </div>
