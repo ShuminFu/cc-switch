@@ -1,7 +1,8 @@
 use std::fs;
 
 use cc_switch_lib::{
-    migrate_skills_to_ssot, AppType, ImportSkillSelection, InstalledSkill, SkillApps, SkillService,
+    migrate_skills_to_ssot, update_settings, AppSettings, AppType, ImportSkillSelection,
+    InstalledSkill, SkillApps, SkillService, SkillStorageLocation,
 };
 
 #[path = "support.rs"]
@@ -117,6 +118,112 @@ fn import_from_apps_does_not_rewrite_selected_app_directory() {
             .is_symlink(),
         "import should not replace the app skill directory with a managed symlink"
     );
+
+    // The imported SSOT copy must be the selected (live) one, so a later sync
+    // does not overwrite the app directory with the stale SSOT content.
+    assert_eq!(
+        fs::read_to_string(ssot_skill_dir.join("prompt.md")).expect("read ssot prompt"),
+        "live codex"
+    );
+    SkillService::sync_to_app(&state.db, &AppType::Codex).expect("sync to codex");
+    assert_eq!(
+        fs::read_to_string(codex_skill_dir.join("prompt.md")).expect("read codex prompt"),
+        "live codex",
+        "sync after import must not bring back the stale SSOT copy"
+    );
+    assert!(
+        SkillService::list_backups()
+            .expect("list backups")
+            .iter()
+            .any(|b| b.skill.directory == "codex-skill"),
+        "the displaced stale SSOT copy should be kept as a restorable backup"
+    );
+}
+
+fn write_skill_zip(path: &std::path::Path, dir: &str, body: &str) {
+    use std::io::Write;
+    let file = fs::File::create(path).expect("create zip");
+    let mut writer = zip::ZipWriter::new(file);
+    let options = zip::write::SimpleFileOptions::default();
+    writer
+        .start_file(format!("{dir}/SKILL.md"), options)
+        .expect("start SKILL.md");
+    writer
+        .write_all(format!("---\nname: {dir}\ndescription: zip\n---\n").as_bytes())
+        .expect("write SKILL.md");
+    writer
+        .start_file(format!("{dir}/prompt.md"), options)
+        .expect("start prompt.md");
+    writer.write_all(body.as_bytes()).expect("write prompt.md");
+    writer.finish().expect("finish zip");
+}
+
+#[test]
+fn unified_zip_install_backs_up_unmanaged_agents_skill_before_replacing() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+    let agents_dir = home.join(".agents");
+    let _ = fs::remove_dir_all(&agents_dir);
+    update_settings(AppSettings {
+        skill_storage_location: SkillStorageLocation::Unified,
+        ..AppSettings::default()
+    })
+    .expect("enable unified storage");
+
+    // Installed by another agent tool, not managed by CC Switch.
+    let foreign = agents_dir.join("skills").join("shared-name");
+    write_skill(&foreign, "Foreign");
+    fs::write(foreign.join("prompt.md"), "foreign content").expect("write foreign prompt");
+
+    let zip_path = home.join("shared-name.zip");
+    write_skill_zip(&zip_path, "shared-name", "zip content");
+
+    let state = create_test_state().expect("create test state");
+    let installed = SkillService::install_from_zip(&state.db, &zip_path, &AppType::Claude)
+        .expect("install from zip");
+    assert_eq!(installed.len(), 1);
+    assert_eq!(
+        fs::read_to_string(foreign.join("prompt.md")).expect("read ssot prompt"),
+        "zip content"
+    );
+
+    let backup = SkillService::list_backups()
+        .expect("list backups")
+        .into_iter()
+        .find(|b| b.skill.directory == "shared-name")
+        .expect("foreign skill must be backed up before being replaced");
+    assert_eq!(
+        fs::read_to_string(
+            std::path::Path::new(&backup.backup_path)
+                .join("skill")
+                .join("prompt.md")
+        )
+        .expect("read backup prompt"),
+        "foreign content"
+    );
+
+    // Identical content is adopted without another backup.
+    let installed_again_zip = home.join("same.zip");
+    write_skill_zip(&installed_again_zip, "same-skill", "same");
+    let same = agents_dir.join("skills").join("same-skill");
+    fs::create_dir_all(&same).unwrap();
+    fs::write(
+        same.join("SKILL.md"),
+        "---\nname: same-skill\ndescription: zip\n---\n",
+    )
+    .unwrap();
+    fs::write(same.join("prompt.md"), "same").unwrap();
+    SkillService::install_from_zip(&state.db, &installed_again_zip, &AppType::Claude)
+        .expect("install identical zip");
+    assert!(!SkillService::list_backups()
+        .expect("list backups")
+        .iter()
+        .any(|b| b.skill.directory == "same-skill"));
+
+    let _ = fs::remove_dir_all(&agents_dir);
+    let _ = fs::remove_file(&zip_path);
+    let _ = fs::remove_file(&installed_again_zip);
 }
 
 #[test]

@@ -660,10 +660,10 @@ impl SkillService {
 
         let dest = ssot_dir.join(&install_name);
 
-        let mut repo_branch = skill.repo_branch.clone();
+        let repo_branch;
 
-        // 如果已存在则跳过下载
-        if !dest.exists() {
+        // 始终下载：SSOT 中已存在的同名目录可能来自其他来源，不能未经校验直接认领
+        {
             let repo = SkillRepo {
                 owner: skill.repo_owner.clone(),
                 name: skill.repo_name.clone(),
@@ -719,8 +719,9 @@ impl SkillService {
                 )));
             }
 
-            Self::copy_dir_recursive(&canonical_source, &dest)?;
+            let placed = Self::materialize_into_ssot(&canonical_source, &dest, &install_name);
             let _ = fs::remove_dir_all(&temp_dir);
+            placed?;
 
             // 使用实际下载成功的分支，避免 readme_url / repo_branch 与真实分支不一致。
             if repo_branch != skill.repo_branch {
@@ -1214,7 +1215,13 @@ impl SkillService {
                 Ok(()) => result.migrated_count += 1,
                 Err(_) => match Self::copy_dir_recursive(&src, &dst) {
                     Ok(()) => {
-                        let _ = fs::remove_dir_all(&src);
+                        if let Err(e) = fs::remove_dir_all(&src) {
+                            log::warn!(
+                                "Skill {} copied to new storage but old copy {} could not be removed: {e}",
+                                skill.directory,
+                                src.display()
+                            );
+                        }
                         result.migrated_count += 1;
                     }
                     Err(e) => {
@@ -1344,14 +1351,14 @@ impl SkillService {
         restored_skill.content_hash = Self::compute_dir_hash(&restore_path).ok();
 
         if let Err(err) = db.save_skill(&restored_skill) {
-            let _ = fs::remove_dir_all(&restore_path);
+            Self::remove_ssot_dir_logged(&restore_path);
             return Err(err.into());
         }
 
         if !restored_skill.apps.is_empty() {
             if let Err(err) = Self::sync_to_app_dir(&restored_skill.directory, current_app) {
                 let _ = db.delete_skill(&restored_skill.id);
-                let _ = fs::remove_dir_all(&restore_path);
+                Self::remove_ssot_dir_logged(&restore_path);
                 return Err(err);
             }
         }
@@ -1514,11 +1521,10 @@ impl SkillService {
                 continue;
             }
 
-            // 复制到 SSOT
+            // 复制到 SSOT：以实际选中的来源为准（应用目录优先），
+            // SSOT 中内容不同的旧副本先备份再替换，避免陈旧副本在下次同步时覆盖应用目录
             let dest = ssot_dir.join(&dir_name);
-            if !dest.exists() {
-                Self::copy_dir_recursive(&source, &dest)?;
-            }
+            Self::materialize_into_ssot(&source, &dest, &dir_name)?;
 
             // 解析元数据
             let skill_md = dest.join("SKILL.md");
@@ -2457,6 +2463,83 @@ impl SkillService {
             return Ok(None);
         };
 
+        Self::create_skill_backup(&source_path, skill).map(Some)
+    }
+
+    /// Place `source` at the SSOT path `dest`, which no database row owns.
+    ///
+    /// - `dest` missing: copy `source`.
+    /// - `dest` is `source`, or has identical content: keep it (verified adoption).
+    /// - `dest` differs: back it up to skill-backups (restorable from the backup
+    ///   dialog), remove it — failing loudly if that fails — then copy `source`.
+    fn materialize_into_ssot(source: &Path, dest: &Path, install_name: &str) -> Result<()> {
+        if !dest.exists() && !Self::is_symlink(dest) {
+            return Self::copy_dir_recursive(source, dest);
+        }
+
+        let same_path = match (source.canonicalize(), dest.canonicalize()) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        };
+        if same_path {
+            return Ok(());
+        }
+
+        if let (Ok(existing), Ok(incoming)) =
+            (Self::compute_dir_hash(dest), Self::compute_dir_hash(source))
+        {
+            if existing == incoming {
+                log::info!("Skill {install_name}: SSOT 中已有内容相同的目录，直接沿用");
+                return Ok(());
+            }
+        }
+
+        let skill_md = dest.join("SKILL.md");
+        let (name, description) = Self::read_skill_name_desc(&skill_md, install_name);
+        let displaced = InstalledSkill {
+            id: format!("local:{install_name}"),
+            name,
+            description,
+            directory: install_name.to_string(),
+            repo_owner: None,
+            repo_name: None,
+            repo_branch: None,
+            readme_url: None,
+            apps: SkillApps::default(),
+            installed_at: Utc::now().timestamp(),
+            content_hash: Self::compute_dir_hash(dest).ok(),
+            updated_at: 0,
+        };
+        let backup_path = Self::create_skill_backup(dest, &displaced).with_context(|| {
+            format!(
+                "failed to back up existing skill directory {} before replacing it",
+                dest.display()
+            )
+        })?;
+        log::info!(
+            "Skill {install_name}: SSOT 中未受管理的同名目录内容不同，已备份到 {} 后替换",
+            backup_path.display()
+        );
+
+        if Self::is_symlink(dest) {
+            fs::remove_file(dest)
+        } else {
+            fs::remove_dir_all(dest)
+        }
+        .with_context(|| format!("failed to remove {}", dest.display()))?;
+        Self::copy_dir_recursive(source, dest)
+    }
+
+    /// Best-effort cleanup of an SSOT directory on an error path; failures are logged.
+    fn remove_ssot_dir_logged(path: &Path) {
+        if let Err(err) = fs::remove_dir_all(path) {
+            log::warn!("Failed to clean up {}: {err}", path.display());
+        }
+    }
+
+    /// Copy `source_path` into a new skill-backups entry described by `skill`.
+    fn create_skill_backup(source_path: &Path, skill: &InstalledSkill) -> Result<PathBuf> {
+        let source_path = source_path.to_path_buf();
         let backup_root = Self::get_backup_dir()?;
         let timestamp = Utc::now().format("%Y%m%d_%H%M%S");
         let slug = Self::sanitize_backup_segment(&skill.directory);
@@ -2493,13 +2576,9 @@ impl SkillService {
             log::warn!("清理旧 Skill 备份失败: {err:#}");
         }
 
-        log::info!(
-            "Skill {} 已在卸载前备份到 {}",
-            skill.name,
-            backup_path.display()
-        );
+        log::info!("Skill {} 已备份到 {}", skill.name, backup_path.display());
 
-        Ok(Some(backup_path))
+        Ok(backup_path)
     }
 
     /// 解析 ZIP 中的符号链接：将目标内容复制到 symlink 位置
@@ -2663,10 +2742,10 @@ impl SkillService {
 
             // 复制到 SSOT
             let dest = ssot_dir.join(&install_name);
-            if dest.exists() {
-                let _ = fs::remove_dir_all(&dest);
+            if let Err(err) = Self::materialize_into_ssot(&skill_dir, &dest, &install_name) {
+                let _ = fs::remove_dir_all(&temp_dir);
+                return Err(err);
             }
-            Self::copy_dir_recursive(&skill_dir, &dest)?;
 
             // 计算内容哈希
             let content_hash = Self::compute_dir_hash(&dest).ok();
@@ -3286,6 +3365,52 @@ mod tests {
         assert!(
             format!("{err:#}").contains("disallowed host"),
             "unexpected error: {err:#}"
+        );
+    }
+
+    fn write_skill_dir(dir: &Path, body: &str) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("SKILL.md"), "---\nname: demo\n---\n").unwrap();
+        fs::write(dir.join("prompt.md"), body).unwrap();
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn materialize_into_ssot_adopts_identical_and_backs_up_different_content() {
+        let _home = crate::test_support::TestHome::new();
+        let temp = tempdir().unwrap();
+        let source = temp.path().join("download").join("demo");
+        let dest = temp.path().join("ssot").join("demo");
+        write_skill_dir(&source, "repo content");
+
+        // Missing destination: plain copy.
+        SkillService::materialize_into_ssot(&source, &dest, "demo").unwrap();
+        assert_eq!(
+            fs::read_to_string(dest.join("prompt.md")).unwrap(),
+            "repo content"
+        );
+
+        // Identical content: adopted, no backup.
+        SkillService::materialize_into_ssot(&source, &dest, "demo").unwrap();
+        assert!(SkillService::list_backups().unwrap().is_empty());
+
+        // Same path (import from the SSOT itself): untouched.
+        SkillService::materialize_into_ssot(&dest, &dest, "demo").unwrap();
+        assert!(dest.join("prompt.md").exists());
+
+        // Different, unverified content is never kept as the repo's copy:
+        // it is backed up, then replaced by the downloaded content.
+        fs::write(dest.join("prompt.md"), "foreign content").unwrap();
+        SkillService::materialize_into_ssot(&source, &dest, "demo").unwrap();
+        assert_eq!(
+            fs::read_to_string(dest.join("prompt.md")).unwrap(),
+            "repo content"
+        );
+        let backups = SkillService::list_backups().unwrap();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(
+            fs::read_to_string(Path::new(&backups[0].backup_path).join("skill/prompt.md")).unwrap(),
+            "foreign content"
         );
     }
 
