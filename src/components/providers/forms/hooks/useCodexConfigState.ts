@@ -8,6 +8,7 @@ import {
   updateCodexExperimentalBearerToken,
 } from "@/utils/providerConfigUtils";
 import { normalizeTomlText } from "@/utils/textNormalization";
+import { parseJsonObjectEditor } from "../helpers/buildAppSettings";
 import type { CodexCatalogModel } from "@/types";
 
 interface UseCodexConfigStateProps {
@@ -168,18 +169,13 @@ export function useCodexConfigState({ initialData }: UseCodexConfigStateProps) {
     setCodexApiKey((prev) => (prev === extractedKey ? prev : extractedKey));
   }, [codexAuth, codexConfig]);
 
-  // 验证 Codex Auth JSON
+  // 验证 Codex Auth JSON（与提交时的 buildCodexSettings 共用解析规则：空内容视为 {}）
   const validateCodexAuth = useCallback((value: string): string => {
-    if (!value.trim()) return "";
-    try {
-      const parsed = JSON.parse(value);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        return "Auth JSON must be an object";
-      }
-      return "";
-    } catch {
-      return "Invalid JSON format";
-    }
+    const result = parseJsonObjectEditor(value);
+    if (result.ok) return "";
+    return result.error.code === "notObject"
+      ? "Auth JSON must be an object"
+      : "Invalid JSON format";
   }, []);
 
   // 设置 auth 并验证
