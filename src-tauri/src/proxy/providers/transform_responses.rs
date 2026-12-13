@@ -17,7 +17,7 @@ use super::reasoning_bridge::{
 
 pub(crate) const TOOL_RESULT_ERROR_MARKER: &str = "[cc-switch:tool-result-error]";
 
-fn anthropic_image_to_responses_part(block: &Value) -> Option<Value> {
+pub(crate) fn anthropic_image_to_responses_part(block: &Value) -> Option<Value> {
     let source = block.get("source")?;
     match source.get("type").and_then(Value::as_str) {
         Some("url") => source
