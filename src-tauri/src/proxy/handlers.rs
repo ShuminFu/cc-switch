@@ -981,6 +981,12 @@ async fn handle_codex_chat_to_responses_transform(
     // stream:true 的 2xx 一律走实时转换器：它会把整段 JSON 体（忽略 stream:true 的
     // 网关返回的 chat.completion，或 error / base_resp 错误信封）缓存到 EOF 再转成
     // 完整的 Responses 事件序列 / response.failed，客户端始终拿到 SSE。
+    //
+    // 与 Anthropic 路由的 `is_sse() || (is_stream && !is_json())` 不同是有意的：那边
+    // 需要先缓冲 JSON 再由 responses_sse_events_from_anthropic_message 合成事件，
+    // 而 Chat 转换器自身已能识别 JSON 文档（CCS-047），按 Content-Type 分流反而会让
+    // 显式 application/json 的 chat.completion 走非流分支、给 stream:true 的客户端
+    // 返回 JSON。由 codex_chat_stream_true_json_body_is_converted_to_sse 测试钉住。
     if is_stream || response.is_sse() {
         let stream = response.bytes_stream();
         let sse_stream = create_responses_sse_stream_from_chat_with_context(stream, tool_context);
@@ -3298,6 +3304,76 @@ mod route_error_tests {
         assert_eq!(headers.get("retry-after").unwrap(), "7");
         assert_eq!(headers.get("request-id").unwrap(), "req_123");
         assert_eq!(body["error"]["upstream_status"], 429);
+    }
+
+    fn json_200_response(body: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    async fn codex_chat_stream_request(upstream_body: &str) -> (axum::http::HeaderMap, String) {
+        let addr = spawn_canned_upstream(json_200_response(upstream_body)).await;
+        let provider = Provider::with_id(
+            "c1".to_string(),
+            "C1".to_string(),
+            json!({"base_url": format!("http://{addr}/v1"), "apiKey": "sk-test", "apiFormat": "openai_chat"}),
+            None,
+        );
+        let state = build_state("codex", provider).await;
+        let body = json!({"model": "gpt-test", "input": "hi", "stream": true});
+        let response = handle_responses(
+            State(state),
+            json_request("/v1/responses", body.to_string()),
+        )
+        .await
+        .expect("chat transform should succeed");
+        let (parts, body) = response.into_parts();
+        let bytes = body.collect().await.unwrap().to_bytes();
+        (parts.headers, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// CCS-047 follow-up: an upstream that ignores stream:true and answers with an
+    /// explicit `application/json` chat.completion must still reach the client as a
+    /// Responses SSE stream (the Chat converter buffers the JSON document to EOF),
+    /// unlike the Anthropic route which gates on `is_json()` and synthesises events.
+    #[tokio::test]
+    #[serial]
+    async fn codex_chat_stream_true_json_body_is_converted_to_sse() {
+        let _home = temp_home();
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let upstream = json!({
+            "id": "chatcmpl-1",
+            "object": "chat.completion",
+            "model": "gpt-test",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello there"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
+        })
+        .to_string();
+
+        let (headers, body) = codex_chat_stream_request(&upstream).await;
+
+        assert_eq!(headers.get("content-type").unwrap(), "text/event-stream");
+        assert!(body.contains("event: response.created"), "{body}");
+        assert!(body.contains("hello there"), "{body}");
+        assert!(body.contains("event: response.completed"), "{body}");
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn codex_chat_stream_true_json_error_envelope_becomes_response_failed() {
+        let _home = temp_home();
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let upstream =
+            json!({"error": {"message": "quota exhausted", "code": "insufficient_quota"}})
+                .to_string();
+
+        let (headers, body) = codex_chat_stream_request(&upstream).await;
+
+        assert_eq!(headers.get("content-type").unwrap(), "text/event-stream");
+        assert!(body.contains("event: response.failed"), "{body}");
+        assert!(body.contains("quota exhausted"), "{body}");
     }
 
     #[tokio::test]
