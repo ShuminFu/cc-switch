@@ -1,6 +1,10 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { DeepLinkImportRequest, deeplinkApi } from "@/lib/api/deeplink";
+import {
+  DeepLinkImportRequest,
+  PendingDeeplink,
+  deeplinkApi,
+} from "@/lib/api/deeplink";
 import {
   Dialog,
   DialogContent,
@@ -19,17 +23,23 @@ import { SkillConfirmation } from "./deeplink/SkillConfirmation";
 import { ProviderIcon } from "./ProviderIcon";
 import { mcpKeys, providerKeys, skillKeys } from "@/lib/query/keys";
 
-interface DeeplinkError {
-  url: string;
-  error: string;
+interface QueuedRequest {
+  id: number;
+  request: DeepLinkImportRequest;
+  /** False while config/configUrl is still being merged. */
+  ready: boolean;
 }
 
 export function DeepLinkImportDialog() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const [request, setRequest] = useState<DeepLinkImportRequest | null>(null);
+  // Requests are shown one at a time, oldest first; a newer link waits until
+  // the current one is imported or cancelled.
+  const [queue, setQueue] = useState<QueuedRequest[]>([]);
+  const nextId = useRef(0);
+  const current = queue[0]?.ready ? queue[0] : null;
+  const request = current?.request ?? null;
   const [isImporting, setIsImporting] = useState(false);
-  const [isOpen, setIsOpen] = useState(false);
   // MCP imports stay disabled until the backend preview parsed at least one server.
   const [mcpPreviewValid, setMcpPreviewValid] = useState(false);
   const handleMcpValidity = useCallback(
@@ -56,51 +66,75 @@ export function DeepLinkImportDialog() {
     );
   };
 
-  useEffect(() => {
-    // Listen for deep link import events
-    const unlistenImport = listen<DeepLinkImportRequest>(
-      "deeplink-import",
-      async (event) => {
-        // If config is present, merge it to get the complete configuration
-        if (event.payload.config || event.payload.configUrl) {
-          try {
-            const mergedRequest = await deeplinkApi.mergeDeeplinkConfig(
-              event.payload,
-            );
-            setRequest(mergedRequest);
-          } catch (error) {
-            console.error("Failed to merge config:", error);
-            toast.error(t("deeplink.configMergeError"), {
-              description:
-                error instanceof Error ? error.message : String(error),
-            });
-            // Fall back to original request
-            setRequest(event.payload);
-          }
-        } else {
-          setRequest(event.payload);
-        }
+  const tRef = useRef(t);
+  tRef.current = t;
 
-        setIsOpen(true);
-      },
-    );
+  const enqueue = useCallback((raw: DeepLinkImportRequest) => {
+    const id = ++nextId.current;
+    const needsMerge = !!(raw.config || raw.configUrl);
+    setQueue((q) => [...q, { id, request: raw, ready: !needsMerge }]);
+    if (!needsMerge) return;
 
-    // Listen for deep link error events
-    const unlistenError = listen<DeeplinkError>("deeplink-error", (event) => {
-      console.error("Deep link error:", event.payload);
-      toast.error(t("deeplink.parseError"), {
-        description: event.payload.error,
+    // Resolve into this entry only (by id): a merge that settles after its
+    // entry was dismissed, or while a newer one is shown, changes nothing else.
+    const resolve = (merged: DeepLinkImportRequest) =>
+      setQueue((q) =>
+        q.map((item) =>
+          item.id === id ? { ...item, request: merged, ready: true } : item,
+        ),
+      );
+    deeplinkApi.mergeDeeplinkConfig(raw).then(resolve, (error) => {
+      console.error("Failed to merge config:", error);
+      toast.error(tRef.current("deeplink.configMergeError"), {
+        description: error instanceof Error ? error.message : String(error),
       });
+      // Fall back to original request
+      resolve(raw);
     });
+  }, []);
+
+  const dismiss = useCallback((id: number) => {
+    setMcpPreviewValid(false);
+    setQueue((q) => q.filter((item) => item.id !== id));
+  }, []);
+
+  useEffect(() => {
+    // The backend queues every link (including ones that arrived before this
+    // component mounted); events are only hints to pull the queue.
+    const drain = async () => {
+      let entries: PendingDeeplink[];
+      try {
+        entries = await deeplinkApi.takePendingDeeplinks();
+      } catch (error) {
+        console.error("Failed to take pending deep links:", error);
+        return;
+      }
+      for (const entry of entries) {
+        if (entry.kind === "error") {
+          console.error("Deep link error:", entry.url, entry.error);
+          toast.error(tRef.current("deeplink.parseError"), {
+            description: entry.error,
+          });
+        } else {
+          enqueue(entry.request);
+        }
+      }
+    };
+
+    const unlistenImport = listen("deeplink-import", () => void drain());
+    const unlistenError = listen("deeplink-error", () => void drain());
+    // Drain once the listeners are in place, so nothing falls in between.
+    void Promise.all([unlistenImport, unlistenError]).then(() => drain());
 
     return () => {
       unlistenImport.then((fn) => fn());
       unlistenError.then((fn) => fn());
     };
-  }, [t]);
+  }, [enqueue]);
 
   const handleImport = async () => {
-    if (!request) return;
+    if (!request || !current) return;
+    const currentId = current.id;
 
     setIsImporting(true);
 
@@ -213,7 +247,7 @@ export function DeepLinkImportDialog() {
       }
 
       // Close dialog after all refreshes complete
-      setIsOpen(false);
+      dismiss(currentId);
     } catch (error) {
       console.error("Failed to import from deep link:", error);
       toast.error(t("deeplink.importError"), {
@@ -225,7 +259,7 @@ export function DeepLinkImportDialog() {
   };
 
   const handleCancel = () => {
-    setIsOpen(false);
+    if (current) dismiss(current.id);
   };
 
   // Mask API key for display (show first 4 chars + ***)
@@ -345,7 +379,12 @@ export function DeepLinkImportDialog() {
   };
 
   return (
-    <Dialog open={isOpen && !!request} onOpenChange={setIsOpen}>
+    <Dialog
+      open={!!request}
+      onOpenChange={(open) => {
+        if (!open) handleCancel();
+      }}
+    >
       <DialogContent className="sm:max-w-[500px]" zIndex="top">
         {request && (
           <>
@@ -356,7 +395,10 @@ export function DeepLinkImportDialog() {
             </DialogHeader>
 
             {/* 主体内容整体右移，略大于标题内边距，让内容看起来不贴边 */}
-            <div className="space-y-4 px-8 py-4 max-h-[60vh] overflow-y-auto [scrollbar-width:thin] [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar]:block [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-gray-200 dark:[&::-webkit-scrollbar-thumb]:bg-gray-700">
+            <div
+              key={current?.id}
+              className="space-y-4 px-8 py-4 max-h-[60vh] overflow-y-auto [scrollbar-width:thin] [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar]:block [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-gray-200 dark:[&::-webkit-scrollbar-thumb]:bg-gray-700"
+            >
               {request.resource === "prompt" && (
                 <PromptConfirmation request={request} />
               )}

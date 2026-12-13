@@ -95,7 +95,23 @@ export type ImportResult =
     }
   | { type: "skill"; key: string };
 
+/**
+ * A deep-link outcome queued by the backend until the dialog takes it.
+ * `url` in error entries is already redacted (query values removed).
+ */
+export type PendingDeeplink =
+  | { kind: "import"; request: DeepLinkImportRequest }
+  | { kind: "error"; url: string; error: string };
+
 export const deeplinkApi = {
+  /**
+   * Take every deep-link request the backend queued since the last call
+   * (oldest first), including links that arrived before the UI listened.
+   */
+  takePendingDeeplinks: async (): Promise<PendingDeeplink[]> => {
+    return invoke("take_pending_deeplinks");
+  },
+
   /**
    * Parse a deep link URL
    * @param url The ccswitch:// URL to parse

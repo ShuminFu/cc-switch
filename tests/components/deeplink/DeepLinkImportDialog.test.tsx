@@ -1,9 +1,18 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { http, HttpResponse } from "msw";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
-import type { DeepLinkImportRequest } from "@/lib/api/deeplink";
+import type {
+  DeepLinkImportRequest,
+  PendingDeeplink,
+} from "@/lib/api/deeplink";
 import { server } from "../../msw/server";
 import { emitTauriEvent } from "../../msw/tauriMocks";
 import { TAURI_ENDPOINT } from "../../msw/unhandledInvokes";
@@ -31,18 +40,138 @@ const mcpRequest: DeepLinkImportRequest = {
   config: URL_SAFE_CONFIG,
 };
 
-const renderDialog = async (payload: DeepLinkImportRequest) => {
+// Backend queue stand-in: take_pending_deeplinks returns and clears it.
+let pending: PendingDeeplink[] = [];
+
+beforeEach(() => {
+  pending = [];
+  server.use(
+    http.post(`${TAURI_ENDPOINT}/take_pending_deeplinks`, () =>
+      HttpResponse.json(pending.splice(0, pending.length)),
+    ),
+  );
+});
+
+const mount = async () => {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <DeepLinkImportDialog />
     </QueryClientProvider>,
   );
-  // Let the listen() registrations resolve before emitting.
+  // Let the listen() registrations and the mount-time drain resolve.
   await act(async () => {});
+};
+
+/** Like the backend: queue the request, then emit a payload-less hint. */
+const deliver = async (payload: DeepLinkImportRequest) => {
+  pending.push({ kind: "import", request: payload });
   await act(async () => {
-    emitTauriEvent("deeplink-import", payload);
+    emitTauriEvent("deeplink-import", null);
   });
 };
+
+const renderDialog = async (payload: DeepLinkImportRequest) => {
+  await mount();
+  await deliver(payload);
+};
+
+const providerRequest = (name: string): DeepLinkImportRequest => ({
+  version: "v1",
+  resource: "provider",
+  app: "claude",
+  name,
+  endpoint: "https://api.example.com",
+});
+
+const deferred = <T,>() => {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+};
+
+describe("DeepLinkImportDialog intake queue (CCS-025)", () => {
+  it("shows a link queued before the dialog mounted (cold start)", async () => {
+    pending.push({ kind: "import", request: providerRequest("Cold") });
+
+    await mount();
+
+    expect(await screen.findByText("Cold")).toBeInTheDocument();
+  });
+
+  it("shows two quick links one after the other without replacing the first", async () => {
+    await mount();
+    await deliver(providerRequest("First"));
+    await deliver(providerRequest("Second"));
+
+    expect(await screen.findByText("First")).toBeInTheDocument();
+    expect(screen.queryByText("Second")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+
+    expect(await screen.findByText("Second")).toBeInTheDocument();
+    expect(screen.queryByText("First")).not.toBeInTheDocument();
+  });
+
+  it("a merge that resolves late does not overwrite a newer request", async () => {
+    const merges = new Map<
+      string,
+      ReturnType<typeof deferred<DeepLinkImportRequest>>
+    >();
+    server.use(
+      http.post(
+        `${TAURI_ENDPOINT}/merge_deeplink_config`,
+        async ({ request }) => {
+          const req = ((await request.json()) as any)
+            .request as DeepLinkImportRequest;
+          const d = deferred<DeepLinkImportRequest>();
+          merges.set(req.name!, d);
+          return HttpResponse.json(await d.promise);
+        },
+      ),
+    );
+
+    await mount();
+    await deliver({ ...providerRequest("Old"), config: "e30" });
+    await deliver({ ...providerRequest("New"), config: "e30" });
+    await waitFor(() => expect(merges.size).toBe(2));
+
+    // The newer merge settles first, then the older one.
+    await act(async () => {
+      merges.get("New")!.resolve(providerRequest("New merged"));
+    });
+    await act(async () => {
+      merges.get("Old")!.resolve(providerRequest("Old merged"));
+    });
+
+    expect(await screen.findByText("Old merged")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+    expect(await screen.findByText("New merged")).toBeInTheDocument();
+    expect(screen.queryByText("Old merged")).not.toBeInTheDocument();
+  });
+
+  it("toasts queued parse errors with the backend's message", async () => {
+    const { toast } = await import("sonner");
+    const spy = vi.spyOn(toast, "error");
+    await mount();
+    pending.push({
+      kind: "error",
+      url: "ccswitch://v1/import?[keys:apiKey]",
+      error: "Invalid resource type",
+    });
+    await act(async () => {
+      emitTauriEvent("deeplink-error", null);
+    });
+
+    await waitFor(() =>
+      expect(spy).toHaveBeenCalledWith("deeplink.parseError", {
+        description: "Invalid resource type",
+      }),
+    );
+    spy.mockRestore();
+  });
+});
 
 describe("DeepLinkImportDialog MCP import gating (CCS-026)", () => {
   it("previews a URL-safe base64 config through the backend and enables Import", async () => {

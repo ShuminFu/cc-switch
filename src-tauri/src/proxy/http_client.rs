@@ -9,6 +9,8 @@ use std::net::IpAddr;
 use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
+use crate::url_redact::redact_url_for_log;
+
 /// 全局 HTTP 客户端实例
 static GLOBAL_CLIENT: OnceCell<RwLock<Client>> = OnceCell::new();
 
@@ -58,7 +60,7 @@ pub fn init(proxy_url: Option<&str>) -> Result<(), String> {
         log::warn!(
             "[GlobalProxy] [GP-003] Already initialized, updating instead: {}",
             effective_url
-                .map(mask_url)
+                .map(redact_url_for_log)
                 .unwrap_or_else(|| "direct connection".to_string())
         );
         // 已初始化，改用 apply_proxy 更新
@@ -71,7 +73,7 @@ pub fn init(proxy_url: Option<&str>) -> Result<(), String> {
     log::info!(
         "[GlobalProxy] Initialized: {}",
         effective_url
-            .map(mask_url)
+            .map(redact_url_for_log)
             .unwrap_or_else(|| "direct connection".to_string())
     );
 
@@ -130,7 +132,7 @@ pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
     log::info!(
         "[GlobalProxy] Applied: {}",
         effective_url
-            .map(mask_url)
+            .map(redact_url_for_log)
             .unwrap_or_else(|| "direct connection".to_string())
     );
 
@@ -174,7 +176,7 @@ pub fn update_proxy(proxy_url: Option<&str>) -> Result<(), String> {
     log::info!(
         "[GlobalProxy] Updated: {}",
         effective_url
-            .map(mask_url)
+            .map(redact_url_for_log)
             .unwrap_or_else(|| "direct connection".to_string())
     );
 
@@ -218,7 +220,7 @@ pub fn apply_current_proxy(
     match get_current_proxy_url() {
         Some(url) => {
             let proxy = reqwest::Proxy::all(&url)
-                .map_err(|e| format!("Invalid proxy URL '{}': {}", mask_url(&url), e))?;
+                .map_err(|e| format!("Invalid proxy URL '{}': {}", redact_url_for_log(&url), e))?;
             Ok(builder.proxy(proxy))
         }
         // 与 build_client 相同：跟随系统代理（遵守 NO_PROXY），忽略指向 CC Switch 自身端口的代理
@@ -247,21 +249,24 @@ fn build_client(proxy_url: Option<&str>) -> Result<Client, String> {
     if let Some(url) = proxy_url {
         // 先验证 URL 格式和 scheme
         let parsed = url::Url::parse(url)
-            .map_err(|e| format!("Invalid proxy URL '{}': {}", mask_url(url), e))?;
+            .map_err(|e| format!("Invalid proxy URL '{}': {}", redact_url_for_log(url), e))?;
 
         let scheme = parsed.scheme();
         if !["http", "https", "socks5", "socks5h"].contains(&scheme) {
             return Err(format!(
                 "Invalid proxy scheme '{}' in URL '{}'. Supported: http, https, socks5, socks5h",
                 scheme,
-                mask_url(url)
+                redact_url_for_log(url)
             ));
         }
 
         let proxy = reqwest::Proxy::all(url)
-            .map_err(|e| format!("Invalid proxy URL '{}': {}", mask_url(url), e))?;
+            .map_err(|e| format!("Invalid proxy URL '{}': {}", redact_url_for_log(url), e))?;
         builder = builder.proxy(proxy);
-        log::debug!("[GlobalProxy] Proxy configured: {}", mask_url(url));
+        log::debug!(
+            "[GlobalProxy] Proxy configured: {}",
+            redact_url_for_log(url)
+        );
     } else {
         // 未设置全局代理时跟随系统代理（环境变量 + macOS/Windows 系统设置，遵守 NO_PROXY）。
         // 与 hyper raw 通道共用同一个解析函数，逐目标判断；指向 CC Switch 自身端口的
@@ -306,7 +311,7 @@ fn resolve_upstream_proxy_with(
     if let Some(url) = explicit.map(str::trim).filter(|url| !url.is_empty()) {
         log::debug!(
             "[GlobalProxy] {target}: using configured proxy {}",
-            mask_url(url)
+            redact_url_for_log(url)
         );
         return Some(url.to_string());
     }
@@ -325,13 +330,13 @@ fn resolve_system_proxy(
     if proxy_points_to_loopback(&url) {
         log::debug!(
             "[GlobalProxy] {target}: system proxy {} is CC Switch itself, ignoring",
-            mask_url(&url)
+            redact_url_for_log(&url)
         );
         return None;
     }
     log::debug!(
         "[GlobalProxy] {target}: using system proxy {}",
-        mask_url(&url)
+        redact_url_for_log(&url)
     );
     Some(url)
 }
@@ -407,50 +412,9 @@ fn proxy_points_to_loopback(value: &str) -> bool {
     false
 }
 
-/// 隐藏 URL 中的敏感信息（用于日志）
-pub fn mask_url(url: &str) -> String {
-    if let Ok(parsed) = url::Url::parse(url) {
-        // 隐藏用户名和密码，保留 scheme、host 和端口
-        let host = parsed.host_str().unwrap_or("?");
-        match parsed.port() {
-            Some(port) => format!("{}://{}:{}", parsed.scheme(), host, port),
-            None => format!("{}://{}", parsed.scheme(), host),
-        }
-    } else {
-        // URL 解析失败，返回部分内容
-        if url.len() > 20 {
-            format!("{}...", &url[..20])
-        } else {
-            url.to_string()
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_mask_url() {
-        assert_eq!(mask_url("http://127.0.0.1:7890"), "http://127.0.0.1:7890");
-        assert_eq!(
-            mask_url("http://user:pass@127.0.0.1:7890"),
-            "http://127.0.0.1:7890"
-        );
-        assert_eq!(
-            mask_url("socks5://admin:secret@proxy.example.com:1080"),
-            "socks5://proxy.example.com:1080"
-        );
-        // 无端口的 URL 不应显示 ":?"
-        assert_eq!(
-            mask_url("http://proxy.example.com"),
-            "http://proxy.example.com"
-        );
-        assert_eq!(
-            mask_url("https://user:pass@proxy.example.com"),
-            "https://proxy.example.com"
-        );
-    }
 
     #[test]
     fn test_build_client_direct() {

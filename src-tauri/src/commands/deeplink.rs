@@ -1,16 +1,25 @@
 use crate::deeplink::{
     import_mcp_from_deeplink, import_prompt_from_deeplink, import_provider_from_deeplink,
     import_skill_from_deeplink, parse_deeplink_url, preview_mcp_deeplink as preview_mcp,
-    DeepLinkImportRequest, McpDeeplinkPreview,
+    DeepLinkImportRequest, McpDeeplinkPreview, PendingDeeplink, PendingDeeplinks,
 };
 use crate::store::AppState;
+use crate::url_redact::redact_url_for_log;
 use tauri::State;
 
 /// Parse a deep link URL and return the parsed request for frontend confirmation
 #[tauri::command]
 pub fn parse_deeplink(url: String) -> Result<DeepLinkImportRequest, String> {
-    log::info!("Parsing deep link URL: {url}");
+    log::info!("Parsing deep link URL: {}", redact_url_for_log(&url));
     parse_deeplink_url(&url).map_err(|e| e.to_string())
+}
+
+/// Take every deep-link request queued since the last call (oldest first).
+/// The import dialog calls this on mount and on each `deeplink-import` /
+/// `deeplink-error` hint, so links that arrived before it listened are shown.
+#[tauri::command]
+pub fn take_pending_deeplinks(pending: State<'_, PendingDeeplinks>) -> Vec<PendingDeeplink> {
+    pending.take_all()
 }
 
 /// Merge configuration from Base64/URL into a deep link request
