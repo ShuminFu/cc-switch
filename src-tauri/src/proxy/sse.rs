@@ -5,6 +5,21 @@ pub(crate) fn strip_sse_field<'a>(line: &'a str, field: &str) -> Option<&'a str>
 }
 
 #[inline]
+/// SSE 事件名：优先取 `event:` 行，缺失时回退到 data 负载的 `type` 字段。
+///
+/// 部分网关只发 `data:` 行（事件类型仅在 JSON 的 `type` 中），两处 Responses
+/// SSE 解析（转发层起流检查与非流聚合）共用此规则。
+pub(crate) fn sse_event_name<'a>(
+    named_event: Option<&'a str>,
+    data: &'a serde_json::Value,
+) -> &'a str {
+    named_event
+        .map(str::trim)
+        .filter(|event| !event.is_empty())
+        .or_else(|| data.get("type").and_then(serde_json::Value::as_str))
+        .unwrap_or("")
+}
+
 pub(crate) fn take_sse_block(buffer: &mut String) -> Option<String> {
     let mut best: Option<(usize, usize)> = None;
 

@@ -2850,11 +2850,7 @@ fn inspect_responses_start_event(block: &str) -> Option<Result<(), ProxyError>> 
         Ok(value) => value,
         Err(_) => return None,
     };
-    let event = named_event
-        .as_deref()
-        .filter(|event| !event.is_empty())
-        .or_else(|| value.get("type").and_then(Value::as_str))
-        .unwrap_or("");
+    let event = crate::proxy::sse::sse_event_name(named_event.as_deref(), &value);
 
     let response = value.get("response").unwrap_or(&value);
     if matches!(

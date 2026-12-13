@@ -37,7 +37,7 @@ use super::{
         usage_logging_enabled, SseUsageCollector,
     },
     server::ProxyState,
-    sse::{strip_sse_field, take_sse_block},
+    sse::{sse_event_name, strip_sse_field, take_sse_block},
     types::*,
     usage::parser::TokenUsage,
     ProxyError,
@@ -1768,13 +1768,13 @@ fn responses_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
         if !strict && completed_response.is_some() {
             return Ok(());
         }
-        let mut event_name = "";
+        let mut named_event: Option<&str> = None;
         let mut data_lines: Vec<&str> = Vec::new();
 
         for line in block.lines() {
             let line = line.trim_start();
             if let Some(evt) = strip_sse_field(line, "event") {
-                event_name = evt.trim();
+                named_event = Some(evt.trim());
             } else if let Some(d) = strip_sse_field(line, "data") {
                 data_lines.push(d);
             }
@@ -1799,13 +1799,17 @@ fn responses_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
             }
         };
 
-        match event_name {
+        // 事件名缺失（只有 data: 行）时回退到 data.type，与转发层起流检查一致
+        let event_name = sse_event_name(named_event, &data).to_string();
+        match event_name.as_str() {
             "response.output_item.done" => {
                 if let Some(item) = data.get("item") {
                     output_items.push(item.clone());
                 }
             }
-            "response.completed" => {
+            // response.incomplete（max_output_tokens / content_filter）同样是终态：
+            // 保留 status 与 incomplete_details，由 Anthropic 转换映射 stop_reason。
+            "response.completed" | "response.incomplete" => {
                 completed_response = Some(data.get("response").cloned().unwrap_or(data));
             }
             "response.failed" => {
@@ -1815,6 +1819,19 @@ fn responses_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
                     error,
                     None,
                     "response.failed event received",
+                    Default::default(),
+                ));
+            }
+            // `event: error` 帧（如限流）：保留上游错误码与消息
+            "error" => {
+                let error = data
+                    .get("error")
+                    .filter(|error| error.is_object())
+                    .unwrap_or(&data);
+                return Err(ProxyError::upstream_failure(
+                    error,
+                    None,
+                    "upstream error event in SSE stream",
                     Default::default(),
                 ));
             }
@@ -1832,7 +1849,9 @@ fn responses_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
     process_block(&buffer, false)?;
 
     let mut response = completed_response.ok_or_else(|| {
-        ProxyError::TransformError("No response.completed event in upstream SSE".to_string())
+        ProxyError::TransformError(
+            "No response.completed or response.incomplete event in upstream SSE".to_string(),
+        )
     })?;
 
     if !output_items.is_empty() {
@@ -1883,6 +1902,10 @@ fn aggregate_fallback_error(
     headers: &axum::http::HeaderMap,
     body: &str,
 ) -> ProxyError {
+    // 上游语义失败（限流、上游 error 事件等）原样保留，状态码与错误码不能被降级成 422
+    if matches!(err, ProxyError::UpstreamFailure { .. }) {
+        return err;
+    }
     let base = match &err {
         ProxyError::TransformError(m) => m.clone(),
         other => other.to_string(),
@@ -2397,7 +2420,7 @@ mod tests {
     use super::{
         body_looks_like_sse, body_snippet, chat_sse_to_response_value, codex_proxy_error_json,
         responses_sse_to_response_value, should_use_claude_transform_streaming, transform,
-        upstream_body_parse_error,
+        transform_responses, upstream_body_parse_error,
     };
     use crate::proxy::ProxyError;
 
@@ -2991,6 +3014,52 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_crlf\",\"stat
         assert_eq!(response["id"], "resp_crlf");
         assert_eq!(response["output"][0]["type"], "message");
         assert_eq!(response["output"][0]["content"][0]["text"], "hi");
+    }
+
+    #[test]
+    fn responses_sse_incomplete_aggregates_to_max_tokens_message() {
+        let sse = "event: response.output_item.done\n\
+data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"partial\"}]}}\n\n\
+event: response.incomplete\n\
+data: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_inc\",\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"model\":\"gpt-5.4\",\"output\":[],\"usage\":{\"input_tokens\":5,\"output_tokens\":16}}}\n\n";
+
+        let response = responses_sse_to_response_value(sse).unwrap();
+        assert_eq!(response["status"], "incomplete");
+        assert_eq!(response["output"][0]["content"][0]["text"], "partial");
+
+        let anthropic = transform_responses::responses_to_anthropic(response).unwrap();
+        assert_eq!(anthropic["stop_reason"], "max_tokens");
+        assert_eq!(anthropic["content"][0]["text"], "partial");
+    }
+
+    #[test]
+    fn responses_sse_without_event_lines_uses_data_type() {
+        let sse = "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hi\"}]}}\n\n\
+data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_data\",\"status\":\"completed\",\"model\":\"gpt-5.4\",\"output\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n";
+
+        let response = responses_sse_to_response_value(sse).unwrap();
+        assert_eq!(response["id"], "resp_data");
+        assert_eq!(response["output"][0]["content"][0]["text"], "hi");
+    }
+
+    #[test]
+    fn responses_sse_error_event_carries_upstream_code_and_message() {
+        let sse = "event: error\n\
+data: {\"type\":\"error\",\"code\":\"rate_limit_exceeded\",\"message\":\"Rate limit reached for gpt-5.4\",\"param\":null}\n\n";
+
+        match responses_sse_to_response_value(sse).unwrap_err() {
+            ProxyError::UpstreamFailure {
+                kind,
+                code,
+                message,
+                ..
+            } => {
+                assert_eq!(kind, crate::proxy::error::UpstreamFailureKind::RateLimit);
+                assert_eq!(code.as_deref(), Some("rate_limit_exceeded"));
+                assert_eq!(message, "Rate limit reached for gpt-5.4");
+            }
+            other => panic!("expected UpstreamFailure, got {other:?}"),
+        }
     }
 
     #[test]
