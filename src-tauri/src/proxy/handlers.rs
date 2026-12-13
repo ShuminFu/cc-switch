@@ -17,7 +17,7 @@ use super::{
     },
     handler_context::RequestContext,
     providers::{
-        codex_chat_common::extract_reasoning_field_text,
+        codex_chat_common::{error_event_message, extract_reasoning_field_text},
         codex_chat_history::record_responses_sse_stream,
         get_adapter, get_claude_api_format,
         streaming::create_anthropic_sse_stream,
@@ -1927,19 +1927,6 @@ fn body_diagnostics_suffix(headers: &axum::http::HeaderMap, body: &str) -> Strin
         header_str("content-encoding"),
         body_snippet(body, 120),
     )
-}
-
-/// 从 SSE chunk 的 error 字段提取可报告的错误消息。占位形状（空对象、空消息、
-/// false、空字符串等，常见于 OpenAI 兼容网关每 chunk 附带的 error 字段）返回
-/// None——不应据此判定整条流失败（否则会把成功流误杀成 422，C12/C2234 目标人群）。
-fn error_event_message(error: &Value) -> Option<String> {
-    if let Some(msg) = error.get("message").and_then(|m| m.as_str()) {
-        return (!msg.is_empty()).then(|| msg.to_string());
-    }
-    if let Some(s) = error.as_str() {
-        return (!s.is_empty()).then(|| s.to_string());
-    }
-    None
 }
 
 /// 取 body 前 `max_chars` 个字符的单行摘要：\r 丢弃、\n 折叠为字面 \n、

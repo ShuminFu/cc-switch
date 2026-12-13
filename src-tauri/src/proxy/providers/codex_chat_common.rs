@@ -3,6 +3,19 @@ use serde_json::{json, Map, Value};
 const THINK_OPEN_TAG: &str = "<think>";
 const THINK_CLOSE_TAG: &str = "</think>";
 
+/// 从 SSE chunk 的 error 字段提取可报告的错误消息。占位形状（空对象、空消息、
+/// false、空字符串等，常见于 OpenAI 兼容网关每 chunk 附带的 error 字段）返回
+/// None——不应据此判定整条流失败（否则会把成功流误杀成 422，C12/C2234 目标人群）。
+pub(crate) fn error_event_message(error: &Value) -> Option<String> {
+    if let Some(msg) = error.get("message").and_then(|m| m.as_str()) {
+        return (!msg.is_empty()).then(|| msg.to_string());
+    }
+    if let Some(s) = error.as_str() {
+        return (!s.is_empty()).then(|| s.to_string());
+    }
+    None
+}
+
 // 穷举上游可能的 reasoning 回传字段，优先级：reasoning_content > reasoning(字符串/对象) > reasoning_details。
 // 不依赖 provider meta 的 outputFormat 声明，因此对各家 Chat 兼容接口都能兜底提取。
 pub(crate) fn extract_reasoning_field_text(value: &Value) -> Option<String> {

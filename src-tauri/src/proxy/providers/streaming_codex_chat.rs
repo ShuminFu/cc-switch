@@ -3,13 +3,14 @@
 use super::codex_responses_sse as sse;
 use super::{
     codex_chat_common::{
-        extract_reasoning_field_text, split_leading_think_block, strip_leading_think_open_tag,
+        error_event_message, extract_reasoning_field_text, split_leading_think_block,
+        strip_leading_think_open_tag,
     },
     transform_codex_chat::{
-        chat_usage_to_responses_usage, custom_tool_input_from_chat_arguments,
-        response_id_from_chat_id, response_status_from_finish_reason,
-        response_tool_call_item_from_chat_name, response_tool_call_item_id_from_chat_name,
-        CodexToolContext,
+        chat_error_to_response_error, chat_usage_to_responses_usage,
+        custom_tool_input_from_chat_arguments, response_id_from_chat_id,
+        response_status_from_finish_reason, response_tool_call_item_from_chat_name,
+        response_tool_call_item_id_from_chat_name, CodexToolContext,
     },
 };
 use crate::proxy::json_canonical::canonicalize_tool_arguments_str;
@@ -141,26 +142,70 @@ impl ChatToResponsesState {
             return events;
         };
 
-        if let Some(delta) = choice.get("delta") {
-            if let Some(reasoning) = chat_delta_reasoning_text(delta) {
+        // payload 选择（与 handlers::chat_sse_to_response_value 一致，C3）：非空 delta
+        // 优先；假流式中转把完整 chat.completion 包成单帧时只有 message 快照（可能附带
+        // 空 delta:{}），此时改用 message；都没有内容时退回空 delta（纯收尾块）。
+        // 已流式输出过内容后再到的 message 快照不再采用：事件已发出无法撤回，
+        // 采用会把同一内容重复输出一遍（混合形态双计）。
+        let delta_nonempty = choice
+            .get("delta")
+            .and_then(|d| d.as_object())
+            .is_some_and(|o| !o.is_empty());
+        let payload = if delta_nonempty {
+            choice.get("delta")
+        } else if !self.has_substantive_output() {
+            choice.get("message").or_else(|| choice.get("delta"))
+        } else {
+            choice.get("delta")
+        };
+
+        if let Some(payload) = payload {
+            if let Some(reasoning) = chat_delta_reasoning_text(payload) {
                 events.extend(self.push_reasoning_delta(&reasoning));
                 self.append_reasoning_to_active_tools(&reasoning);
             }
 
-            if let Some(content) = delta.get("content").and_then(|v| v.as_str()) {
-                if !content.is_empty() {
-                    events.extend(self.push_content_delta(content));
-                }
+            let content = chat_payload_visible_text(payload);
+            if !content.is_empty() {
+                events.extend(self.push_content_delta(&content));
             }
 
-            if let Some(tool_calls) = delta.get("tool_calls").and_then(|v| v.as_array()) {
+            let tool_calls: Vec<(usize, Value)> =
+                if let Some(tool_calls) = payload.get("tool_calls").and_then(|v| v.as_array()) {
+                    // 缺 index 时退到所在数组中的位置：同一 delta 内的并行调用按 0
+                    // 处理会合并成一个调用、arguments 拼成非法 JSON
+                    tool_calls
+                        .iter()
+                        .enumerate()
+                        .map(|(pos, tool_call)| (pos, tool_call.clone()))
+                        .collect()
+                } else if let Some(function_call) =
+                    payload.get("function_call").filter(|v| !v.is_null())
+                {
+                    // legacy function_call（已弃用但仍有中转回传）→ index 0 的合成 tool_call（C17）
+                    vec![(
+                        0,
+                        json!({
+                            "index": 0,
+                            "id": function_call.get("id").cloned().unwrap_or(Value::Null),
+                            "type": "function",
+                            "function": function_call,
+                        }),
+                    )]
+                } else {
+                    Vec::new()
+                };
+
+            if !tool_calls.is_empty() {
                 events.extend(self.flush_inline_think_at_boundary());
                 let reasoning_for_tool_call = self.current_reasoning_text();
                 events.extend(self.finalize_reasoning());
-                for tool_call in tool_calls {
-                    events.extend(
-                        self.push_tool_call_delta(tool_call, reasoning_for_tool_call.as_deref()),
-                    );
+                for (pos, tool_call) in &tool_calls {
+                    events.extend(self.push_tool_call_delta(
+                        tool_call,
+                        *pos,
+                        reasoning_for_tool_call.as_deref(),
+                    ));
                 }
             }
         }
@@ -332,8 +377,17 @@ impl ChatToResponsesState {
         (!self.reasoning.text.trim().is_empty()).then(|| self.reasoning.text.trim().to_string())
     }
 
-    fn push_tool_call_delta(&mut self, tool_call: &Value, reasoning: Option<&str>) -> Vec<Bytes> {
-        let chat_index = tool_call.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    fn push_tool_call_delta(
+        &mut self,
+        tool_call: &Value,
+        fallback_index: usize,
+        reasoning: Option<&str>,
+    ) -> Vec<Bytes> {
+        let chat_index = tool_call
+            .get("index")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as usize)
+            .unwrap_or(fallback_index);
         let id_delta = tool_call
             .get("id")
             .and_then(|v| v.as_str())
@@ -343,11 +397,14 @@ impl ChatToResponsesState {
             .get("name")
             .and_then(|v| v.as_str())
             .map(str::to_string);
-        let args_delta = function
-            .get("arguments")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+        // message 快照常把 arguments 作对象回传（OpenAI 兼容偏差，C16）：序列化后使用
+        let args_delta = match function.get("arguments") {
+            Some(Value::String(args)) => args.clone(),
+            Some(v @ (Value::Object(_) | Value::Array(_))) => {
+                serde_json::to_string(v).unwrap_or_default()
+            }
+            _ => String::new(),
+        };
 
         let mut output_index = None;
         let mut item_id = String::new();
@@ -674,12 +731,16 @@ impl ChatToResponsesState {
     }
 
     fn failed_event(&mut self, message: String, error_type: Option<String>) -> Bytes {
-        self.completed = true;
         let mut error = json!({ "message": message });
         if let Some(error_type) = error_type.filter(|value| !value.is_empty()) {
             error["type"] = json!(error_type);
         }
+        self.failed_event_with_error(error)
+    }
 
+    /// 以 Responses 错误对象（message/type/code/param）结束响应
+    fn failed_event_with_error(&mut self, error: Value) -> Bytes {
+        self.completed = true;
         let mut response = self.base_response("failed", self.completed_output_items());
         response["error"] = error;
 
@@ -689,6 +750,29 @@ impl ChatToResponsesState {
 
 fn chat_delta_reasoning_text(delta: &Value) -> Option<String> {
     extract_reasoning_field_text(delta)
+}
+
+/// delta / message 中的可见文本：content（字符串或 text/refusal 分片数组）加上
+/// refusal 字符串。refusal 是 OpenAI 的拒绝形态，漏读会让拒绝变成空内容假成功（C15）。
+fn chat_payload_visible_text(payload: &Value) -> String {
+    let mut text = String::new();
+    match payload.get("content") {
+        Some(Value::String(content)) => text.push_str(content),
+        Some(Value::Array(parts)) => {
+            for part in parts {
+                if let Some(part_text) = part.get("text").and_then(|t| t.as_str()) {
+                    text.push_str(part_text);
+                } else if let Some(refusal) = part.get("refusal").and_then(|r| r.as_str()) {
+                    text.push_str(refusal);
+                }
+            }
+        }
+        _ => {}
+    }
+    if let Some(refusal) = payload.get("refusal").and_then(|r| r.as_str()) {
+        text.push_str(refusal);
+    }
+    text
 }
 
 enum ThinkPrefixDecision {
@@ -774,9 +858,8 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
                             Err(_) => continue,
                         };
 
-                        if event_name.as_deref() == Some("error") || chunk.get("error").is_some() {
-                            let (message, error_type) = extract_chat_sse_error(&chunk);
-                            yield Ok(state.failed_event(message, error_type));
+                        if let Some(error) = chat_sse_chunk_error(event_name.as_deref(), &chunk) {
+                            yield Ok(state.failed_event_with_error(error));
                             stream_failed = true;
                             break;
                         }
@@ -821,26 +904,36 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
     }
 }
 
-fn extract_chat_sse_error(value: &Value) -> (String, Option<String>) {
-    let error = value.get("error").unwrap_or(value);
-    let message = error
-        .as_str()
-        .map(ToString::to_string)
-        .or_else(|| {
-            error
-                .get("message")
-                .or_else(|| error.get("detail"))
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string)
-        })
-        .unwrap_or_else(|| error.to_string());
-    let error_type = error
-        .get("type")
-        .or_else(|| error.get("code"))
-        .and_then(|v| v.as_str())
-        .map(ToString::to_string);
+/// 判断一个 Chat SSE chunk 是否为错误，并规整为 Responses 错误对象。
+///
+/// - `event: error`：无论 data 形状如何都判失败（消息缺失时用兜底文案）
+/// - 普通 data chunk：仅当 `error` 含可报告消息时判失败。`null` / `{}` / `false` /
+///   `{"message":""}` 等占位形状（部分网关每个 chunk 都带）不算错误（C12）
+///
+/// 错误对象经 chat_error_to_response_error 构造，保留 type、code（字符串或数值，
+/// 含 base_resp.status_code）与 param，Codex 才能按 code 做针对性处理。
+fn chat_sse_chunk_error(event_name: Option<&str>, chunk: &Value) -> Option<Value> {
+    let error_value = chunk.get("error").filter(|e| !e.is_null());
+    let is_error_event = event_name.is_some_and(|name| name.eq_ignore_ascii_case("error"));
+    let message = error_value
+        .and_then(error_event_message)
+        .or_else(|| is_error_event.then(|| error_event_message(chunk)).flatten());
 
-    (message, error_type)
+    if !is_error_event && message.is_none() {
+        return None;
+    }
+
+    let source = error_value.filter(|e| e.is_object()).unwrap_or(chunk);
+    let mut error = chat_error_to_response_error(Some(source))
+        .get("error")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    if let Some(message) = message {
+        error["message"] = json!(message);
+    } else if is_error_event && error_event_message(&error).is_none() {
+        error["message"] = json!("upstream error event in SSE stream");
+    }
+    Some(error)
 }
 
 #[cfg(test)]
@@ -1252,5 +1345,171 @@ mod tests {
         assert!(output.contains("quota exceeded"));
         assert!(output.contains("rate_limit_exceeded"));
         assert!(!output.contains("event: response.completed"));
+    }
+
+    fn terminal_response(output: &str) -> Value {
+        parse_sse_events(output)
+            .into_iter()
+            .find(|event| {
+                matches!(
+                    event["type"].as_str(),
+                    Some("response.completed" | "response.failed")
+                )
+            })
+            .map(|event| event["response"].clone())
+            .expect("terminal response event")
+    }
+
+    fn function_call_items(response: &Value) -> Vec<Value> {
+        response["output"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["type"] == "function_call")
+            .cloned()
+            .collect()
+    }
+
+    fn output_text(response: &Value) -> String {
+        response["output"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["type"] == "message")
+            .flat_map(|item| item["content"].as_array().cloned().unwrap_or_default())
+            .filter_map(|part| part["text"].as_str().map(str::to_string))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn placeholder_error_fields_do_not_fail_the_stream() {
+        for placeholder in ["null", "{}", "false", "{\"message\":\"\"}"] {
+            let first = format!(
+                "data: {{\"id\":\"c\",\"model\":\"m\",\"error\":{placeholder},\"choices\":[{{\"delta\":{{\"content\":\"Hel\"}}}}]}}\n\n"
+            );
+            let second = format!(
+                "data: {{\"id\":\"c\",\"model\":\"m\",\"error\":{placeholder},\"choices\":[{{\"delta\":{{\"content\":\"lo\"}},\"finish_reason\":\"stop\"}}]}}\n\n"
+            );
+            let output = collect(vec![&first, &second, "data: [DONE]\n\n"]).await;
+
+            assert!(
+                !output.contains("event: response.failed"),
+                "placeholder {placeholder} failed the stream"
+            );
+            let response = terminal_response(&output);
+            assert_eq!(response["status"], "completed", "placeholder {placeholder}");
+            assert_eq!(output_text(&response), "Hello", "placeholder {placeholder}");
+        }
+    }
+
+    #[tokio::test]
+    async fn single_frame_message_fake_stream_yields_message_and_tool_calls() {
+        let output = collect(vec![
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"message\":{\"role\":\"assistant\",\"content\":\"Checking\",\"tool_calls\":[{\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"Tokyo\\\"}\"}},{\"id\":\"call_b\",\"type\":\"function\",\"function\":{\"name\":\"get_time\",\"arguments\":{\"tz\":\"JST\"}}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ])
+        .await;
+
+        let response = terminal_response(&output);
+        assert_eq!(response["status"], "completed");
+        assert_eq!(output_text(&response), "Checking");
+        let calls = function_call_items(&response);
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0]["call_id"], "call_a");
+        assert_eq!(calls[0]["name"], "get_weather");
+        assert_eq!(
+            serde_json::from_str::<Value>(calls[0]["arguments"].as_str().unwrap()).unwrap(),
+            json!({"city": "Tokyo"})
+        );
+        assert_eq!(calls[1]["call_id"], "call_b");
+        assert_eq!(
+            serde_json::from_str::<Value>(calls[1]["arguments"].as_str().unwrap()).unwrap(),
+            json!({"tz": "JST"})
+        );
+    }
+
+    #[tokio::test]
+    async fn refusal_delta_becomes_output_text() {
+        let output = collect(vec![
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"refusal\":\"I can't help \"}}]}\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"refusal\":\"with that.\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ])
+        .await;
+
+        let response = terminal_response(&output);
+        assert_eq!(response["status"], "completed");
+        assert_eq!(output_text(&response), "I can't help with that.");
+    }
+
+    #[tokio::test]
+    async fn legacy_function_call_delta_becomes_function_call_item() {
+        let output = collect(vec![
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"function_call\":{\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\"}}}]}\n\n",
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"function_call\":{\"arguments\":\"\\\"Paris\\\"}\"}},\"finish_reason\":\"function_call\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ])
+        .await;
+
+        let response = terminal_response(&output);
+        let calls = function_call_items(&response);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["name"], "get_weather");
+        assert_eq!(
+            serde_json::from_str::<Value>(calls[0]["arguments"].as_str().unwrap()).unwrap(),
+            json!({"city": "Paris"})
+        );
+    }
+
+    #[tokio::test]
+    async fn parallel_tool_calls_without_index_stay_separate() {
+        let output = collect(vec![
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"}},{\"id\":\"call_b\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"b\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ])
+        .await;
+
+        let response = terminal_response(&output);
+        let calls = function_call_items(&response);
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0]["call_id"], "call_a");
+        assert_eq!(
+            serde_json::from_str::<Value>(calls[0]["arguments"].as_str().unwrap()).unwrap(),
+            json!({"path": "a"})
+        );
+        assert_eq!(calls[1]["call_id"], "call_b");
+        assert_eq!(
+            serde_json::from_str::<Value>(calls[1]["arguments"].as_str().unwrap()).unwrap(),
+            json!({"path": "b"})
+        );
+    }
+
+    #[tokio::test]
+    async fn mid_stream_error_keeps_code_and_type() {
+        let output = collect(vec![
+            "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n",
+            "data: {\"error\":{\"message\":\"m\",\"type\":\"invalid_request_error\",\"code\":\"context_length_exceeded\"}}\n\n",
+        ])
+        .await;
+
+        assert!(!output.contains("event: response.completed"));
+        let response = terminal_response(&output);
+        assert_eq!(response["status"], "failed");
+        assert_eq!(response["error"]["message"], "m");
+        assert_eq!(response["error"]["type"], "invalid_request_error");
+        assert_eq!(response["error"]["code"], "context_length_exceeded");
+    }
+
+    #[tokio::test]
+    async fn mid_stream_error_keeps_numeric_code() {
+        let output = collect(vec![
+            "data: {\"error\":{\"message\":\"insufficient balance\",\"code\":1008}}\n\n",
+        ])
+        .await;
+
+        let response = terminal_response(&output);
+        assert_eq!(response["status"], "failed");
+        assert_eq!(response["error"]["message"], "insufficient balance");
+        assert_eq!(response["error"]["code"], 1008);
     }
 }
