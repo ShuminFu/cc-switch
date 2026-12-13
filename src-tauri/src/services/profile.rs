@@ -128,9 +128,17 @@ pub struct ProfilePayload {
     pub mcp: PerApp<Option<Vec<String>>>,
     /// 每 app 启用的 Skill id 集合
     pub skills: PerApp<Option<Vec<String>>>,
-    /// 每 app 激活的 prompt id
+    /// 每 app 激活的 prompt id；`Some("")`（[`NO_ACTIVE_PROMPT`]）= 拍快照时
+    /// 没有启用的提示词，应用时禁用当前启用项
     pub prompts: PerApp<Option<String>>,
 }
+
+/// Prompt slot value recorded when no prompt was enabled at snapshot time.
+///
+/// Serialized as `""`, distinct from `null` (never captured). Payloads from
+/// older versions never contain it, and an older version reading it only
+/// reports a missing prompt instead of failing to parse the payload.
+pub const NO_ACTIVE_PROMPT: &str = "";
 
 impl ProfilePayload {
     /// 用另一份快照覆盖本载荷中某分组的槽位，其余分组原样保留
@@ -225,12 +233,15 @@ impl ProfileService {
                 );
             }
             if let Some(slot) = payload.prompts.get_mut(app) {
-                *slot = state
-                    .db
-                    .get_prompts(app.as_str())?
-                    .values()
-                    .find(|p| p.enabled)
-                    .map(|p| p.id.clone());
+                *slot = Some(
+                    state
+                        .db
+                        .get_prompts(app.as_str())?
+                        .values()
+                        .find(|p| p.enabled)
+                        .map(|p| p.id.clone())
+                        .unwrap_or_else(|| NO_ACTIVE_PROMPT.to_string()),
+                );
             }
         }
         Ok(payload)
@@ -433,8 +444,15 @@ impl ProfileService {
                 }
             }
 
-            // 5. Prompt（None = 不动；已激活则幂等跳过，避免无谓的文件写与备份）
+            // 5. Prompt（None = 不动；NO_ACTIVE_PROMPT = 禁用当前启用项；
+            // 已激活则幂等跳过，避免无谓的文件写与备份）
             if let Some(Some(target_prompt)) = payload.prompts.get(app) {
+                if target_prompt == NO_ACTIVE_PROMPT {
+                    if let Err(e) = PromptService::disable_enabled_prompt(state, app.clone()) {
+                        warnings.push(format!("[{app_str}] disable prompt failed: {e}"));
+                    }
+                    continue;
+                }
                 let prompts = state.db.get_prompts(app_str)?;
                 match prompts.get(target_prompt) {
                     None => warnings.push(format!(

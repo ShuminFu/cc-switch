@@ -211,6 +211,23 @@ impl PromptService {
         Ok(())
     }
 
+    /// Disable the enabled prompt of `app`, if any, through [`Self::upsert_prompt`]
+    /// (external live edits are backfilled, the live file is cleared). When no
+    /// CC Switch prompt is enabled the live file is left alone.
+    pub fn disable_enabled_prompt(state: &AppState, app: AppType) -> Result<(), AppError> {
+        let Some(mut prompt) = state
+            .db
+            .get_prompts(app.as_str())?
+            .into_values()
+            .find(|p| p.enabled)
+        else {
+            return Ok(());
+        };
+        prompt.enabled = false;
+        let id = prompt.id.clone();
+        Self::upsert_prompt(state, app, &id, prompt)
+    }
+
     pub fn import_from_file(state: &AppState, app: AppType) -> Result<String, AppError> {
         let file_path = prompt_file_path(&app)?;
 

@@ -27,6 +27,7 @@ export interface ProfilePayload {
   providers: PerApp<string | null>;
   mcp: PerApp<string[] | null>;
   skills: PerApp<string[] | null>;
+  /** 激活的 prompt id；"" = 拍快照时没有启用的提示词（应用时禁用当前启用项） */
   prompts: PerApp<string | null>;
 }
 

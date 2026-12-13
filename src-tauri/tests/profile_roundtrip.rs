@@ -8,7 +8,7 @@ use serde_json::json;
 
 use cc_switch_lib::{
     AppType, InstalledSkill, McpServer, McpService, ProfilePayload, ProfileScope, ProfileService,
-    Prompt, PromptService, Provider, ProviderService, SkillApps, SkillService,
+    Prompt, PromptService, Provider, ProviderService, SkillApps, SkillService, NO_ACTIVE_PROMPT,
 };
 
 #[path = "support.rs"]
@@ -811,4 +811,112 @@ fn claude_desktop_profile_scope_is_independent() {
         Some(project.id.as_str()),
         "desktop scope marker set"
     );
+}
+
+#[test]
+fn profile_captured_without_active_prompt_disables_prompt_on_apply() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+    let state = create_test_state().expect("create test state");
+
+    state
+        .db
+        .save_prompt(AppType::Claude.as_str(), &prompt("pr1", false))
+        .expect("save prompt pr1");
+
+    // Project A is captured while no Claude prompt is enabled.
+    let project_a = ProfileService::create(&state, "Project A", ProfileScope::Claude)
+        .expect("create profile A");
+    let payload: ProfilePayload =
+        serde_json::from_str(&project_a.payload).expect("parse profile A payload");
+    assert_eq!(payload.prompts.claude.as_deref(), Some(NO_ACTIVE_PROMPT));
+    assert_eq!(payload.prompts.codex, None, "other scope never captured");
+
+    // The "none active" marker survives a JSON roundtrip and differs from null.
+    let json = serde_json::to_value(&payload).expect("serialize payload");
+    assert_eq!(json["prompts"]["claude"], json!(""));
+    assert_eq!(json["prompts"]["codex"], json!(null));
+    let back: ProfilePayload = serde_json::from_value(json).expect("deserialize payload");
+    assert_eq!(back, payload);
+
+    // Project B enables pr1, which writes ~/.claude/CLAUDE.md.
+    PromptService::enable_prompt(&state, AppType::Claude, "pr1").expect("enable pr1");
+    let live_path = home.join(".claude").join("CLAUDE.md");
+    assert_eq!(
+        fs::read_to_string(&live_path).expect("read CLAUDE.md"),
+        prompt("pr1", true).content
+    );
+
+    // Applying A again disables pr1 and clears the live prompt.
+    let (warnings, _) =
+        ProfileService::apply(&state, &project_a.id, ProfileScope::Claude).expect("apply A");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let prompts = state
+        .db
+        .get_prompts(AppType::Claude.as_str())
+        .expect("get prompts");
+    assert!(!prompts.get("pr1").expect("pr1").enabled, "pr1 disabled");
+    assert_eq!(
+        fs::read_to_string(&live_path).expect("read CLAUDE.md"),
+        "",
+        "live prompt cleared"
+    );
+}
+
+#[test]
+fn legacy_payload_without_prompt_slot_leaves_prompt_untouched() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+    let state = create_test_state().expect("create test state");
+
+    state
+        .db
+        .save_prompt(AppType::Claude.as_str(), &prompt("pr1", false))
+        .expect("save prompt pr1");
+    PromptService::enable_prompt(&state, AppType::Claude, "pr1").expect("enable pr1");
+
+    // Payloads stored by v3.17: a never-captured prompt slot is null or missing.
+    for (id, payload) in [
+        (
+            "legacy-null",
+            json!({
+                "providers": { "claude": null, "claude-desktop": null, "codex": null },
+                "mcp": { "claude": [], "claude-desktop": null, "codex": null },
+                "skills": { "claude": [], "claude-desktop": null, "codex": null },
+                "prompts": { "claude": null, "claude-desktop": null, "codex": null }
+            }),
+        ),
+        ("legacy-missing", json!({ "mcp": { "claude": [] } })),
+    ] {
+        let parsed: ProfilePayload =
+            serde_json::from_value(payload.clone()).expect("legacy payload parses");
+        assert_eq!(parsed.prompts.claude, None);
+        let profile = cc_switch_lib::Profile {
+            id: id.to_string(),
+            name: id.to_string(),
+            payload: payload.to_string(),
+            sort_order: None,
+            created_at: Some(1_000),
+            updated_at: Some(1_000),
+        };
+        state.db.save_profile(&profile).expect("save profile");
+
+        let (warnings, _) =
+            ProfileService::apply(&state, id, ProfileScope::Claude).expect("apply legacy");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let prompts = state
+            .db
+            .get_prompts(AppType::Claude.as_str())
+            .expect("get prompts");
+        assert!(
+            prompts.get("pr1").expect("pr1").enabled,
+            "pr1 still enabled"
+        );
+        assert_eq!(
+            fs::read_to_string(home.join(".claude").join("CLAUDE.md")).expect("read CLAUDE.md"),
+            prompt("pr1", true).content
+        );
+    }
 }
