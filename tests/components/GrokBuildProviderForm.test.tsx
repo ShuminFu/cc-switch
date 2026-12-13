@@ -2,7 +2,10 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { parse as parseToml } from "smol-toml";
 import { describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import { GrokBuildProviderForm } from "@/components/providers/forms/GrokBuildProviderForm";
+
+vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
 vi.mock("@/components/JsonEditor", () => ({
   default: ({
@@ -110,22 +113,93 @@ describe("GrokBuildProviderForm", () => {
     );
   });
 
-  it("renders localized validation feedback for malformed TOML", async () => {
-    const onSubmit = vi.fn();
+  const commentedConfig = `# hand-written Grok config
+[models]
+default = "existing-profile" # active
+
+[model."existing-profile"]
+# upstream
+model = "grok-upstream"
+base_url = "https://existing.example.com/v1" # primary
+name = "Existing Relay"
+api_key = "existing-key"
+api_backend = "responses"
+context_window = 250000
+
+[tools.web]
+enabled = false # keep off
+`;
+
+  const renderEditForm = (onSubmit = vi.fn()) =>
     render(
       <GrokBuildProviderForm
+        providerId="existing-provider"
         submitLabel="Save"
         onSubmit={onSubmit}
         onCancel={() => {}}
+        initialData={{
+          name: "Existing Relay",
+          settingsConfig: { config: commentedConfig },
+        }}
       />,
     );
+
+  it("blocks submit and shows an error when the raw config is malformed", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    vi.mocked(toast.error).mockClear();
+    renderEditForm(onSubmit);
 
     fireEvent.change(screen.getByLabelText("raw-config"), {
       target: { value: "[models" },
     });
 
     expect(screen.getByText(/Invalid config\.toml:/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
     expect(onSubmit).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(
+      expect.stringMatching(/config\.toml.*Invalid TOML document/),
+    );
+    expect(
+      (screen.getByLabelText("raw-config") as HTMLTextAreaElement).value,
+    ).toBe("[models");
+  });
+
+  it("keeps comments and unrelated tables when the base URL field changes", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    const { container } = renderEditForm(onSubmit);
+
+    fireEvent.change(container.querySelector("#codexBaseUrl")!, {
+      target: { value: "https://changed.example.com/v1" },
+    });
+    const expected = commentedConfig.replace(
+      "https://existing.example.com/v1",
+      "https://changed.example.com/v1",
+    );
+    expect(
+      (screen.getByLabelText("raw-config") as HTMLTextAreaElement).value,
+    ).toBe(expected);
+
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(onSubmit.mock.calls[0][0].settingsConfig).config).toBe(
+      expected,
+    );
+  });
+
+  it("submits the raw editor text byte-identical when nothing structured changed", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    renderEditForm(onSubmit);
+
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(onSubmit.mock.calls[0][0].settingsConfig).config).toBe(
+      commentedConfig,
+    );
   });
 
   it("loads edit-mode values and does not resubmit stale custom endpoints", async () => {

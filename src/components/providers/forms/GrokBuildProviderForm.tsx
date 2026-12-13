@@ -220,7 +220,12 @@ export function GrokBuildProviderForm({
       contextWindow: Number.parseInt(contextWindow, 10),
       ...overrides,
     };
-    setRawConfig((current) => updateGrokBuildConfig(current, next));
+    // Leave a raw config that does not parse untouched: the user must fix it
+    // in the editor rather than have it replaced by a generated config.
+    setRawConfig((current) => {
+      const result = updateGrokBuildConfig(current, next);
+      return result.ok ? result.config : current;
+    });
   };
 
   const handlePresetChange = (presetId: string) => {
@@ -316,7 +321,7 @@ export function GrokBuildProviderForm({
       return;
     }
 
-    const finalConfig = updateGrokBuildConfig(rawConfig, {
+    const updated = updateGrokBuildConfig(rawConfig, {
       model: profile,
       upstreamModel,
       baseUrl,
@@ -325,7 +330,10 @@ export function GrokBuildProviderForm({
       apiBackend,
       contextWindow: parsedContextWindow,
     });
-    const configError = validateGrokBuildConfig(finalConfig);
+    const finalConfig = updated.ok ? updated.config : rawConfig;
+    const configError = updated.ok
+      ? validateGrokBuildConfig(finalConfig)
+      : updated.error;
     if (configError) {
       toast.error(
         t("grokBuild.invalidToml", {
