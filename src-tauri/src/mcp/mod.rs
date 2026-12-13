@@ -40,8 +40,10 @@ pub use grokbuild::{
     sync_single_server_to_grokbuild,
 };
 pub use hermes::{
-    import_from_hermes_with_skips, remove_server_from_hermes, sync_single_server_to_hermes,
+    disable_server_in_hermes, import_from_hermes_with_skips, remove_server_from_hermes,
+    sync_single_server_to_hermes,
 };
 pub use opencode::{
-    import_from_opencode_with_skips, remove_server_from_opencode, sync_single_server_to_opencode,
+    disable_server_in_opencode, import_from_opencode_with_skips, remove_server_from_opencode,
+    sync_single_server_to_opencode,
 };

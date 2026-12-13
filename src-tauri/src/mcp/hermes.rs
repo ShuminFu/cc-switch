@@ -191,12 +191,17 @@ pub fn sync_single_server_to_hermes(
     hermes_config::update_mcp_servers_yaml(|servers| {
         let id_yaml = serde_yaml::Value::String(id_owned.clone());
 
-        let merged_json = if let Some(existing_yaml) = servers.get(&id_yaml) {
+        let mut merged_json = if let Some(existing_yaml) = servers.get(&id_yaml) {
             let existing_json = hermes_config::yaml_to_json(existing_yaml)?;
             merge_hermes_spec(&existing_json, &hermes_spec)
         } else {
             hermes_spec.clone()
         };
+        // CC Switch enables the server for Hermes: this overrides an on-disk
+        // `enabled: false` (the other Hermes-specific fields still win).
+        if let Some(obj) = merged_json.as_object_mut() {
+            obj.insert("enabled".into(), json!(true));
+        }
 
         let merged_yaml_value = hermes_config::json_to_yaml(&merged_json)?;
         servers.insert(id_yaml, merged_yaml_value);
@@ -235,9 +240,49 @@ fn merge_hermes_spec(existing: &Value, new_spec: &Value) -> Value {
     Value::Object(result)
 }
 
+/// Disable a server in Hermes via its native `enabled: false` flag, keeping the
+/// entry with its `auth`, `tools`, timeouts, etc. Does nothing when absent.
+pub fn disable_server_in_hermes(id: &str) -> Result<(), AppError> {
+    if !should_sync_hermes_mcp() {
+        return Ok(());
+    }
+
+    // Skip the write when there is nothing to change (absent or already off).
+    let id_yaml = serde_yaml::Value::String(id.to_string());
+    let enabled_key = serde_yaml::Value::String("enabled".into());
+    let needs_write = match hermes_config::get_mcp_servers_yaml()?.get(&id_yaml) {
+        Some(serde_yaml::Value::Mapping(entry)) => {
+            entry.get(&enabled_key) != Some(&serde_yaml::Value::Bool(false))
+        }
+        _ => false,
+    };
+    if !needs_write {
+        return Ok(());
+    }
+
+    let id_owned = id.to_string();
+    hermes_config::update_mcp_servers_yaml(|servers| {
+        let id_yaml = serde_yaml::Value::String(id_owned.clone());
+        if let Some(serde_yaml::Value::Mapping(entry)) = servers.get_mut(&id_yaml) {
+            entry.insert(
+                serde_yaml::Value::String("enabled".into()),
+                serde_yaml::Value::Bool(false),
+            );
+        }
+        Ok(())
+    })
+}
+
 /// Remove a single MCP server from Hermes live config
 pub fn remove_server_from_hermes(id: &str) -> Result<(), AppError> {
     if !should_sync_hermes_mcp() {
+        return Ok(());
+    }
+
+    // Nothing to remove: don't rewrite config.yaml.
+    if !hermes_config::get_mcp_servers_yaml()?
+        .contains_key(serde_yaml::Value::String(id.to_string()))
+    {
         return Ok(());
     }
 
@@ -308,9 +353,12 @@ pub fn import_from_hermes_with_skips(
             continue;
         }
 
+        // Hermes' own `enabled: false` means the user turned the server off.
+        let enabled = spec_json.get("enabled").and_then(|v| v.as_bool()) != Some(false);
+
         if let Some(existing) = servers.get_mut(&id) {
             // Existing server: just enable Hermes app
-            if !existing.apps.hermes {
+            if enabled && !existing.apps.hermes {
                 existing.apps.hermes = true;
                 changed += 1;
                 log::info!("MCP server '{id}' enabled for Hermes");
@@ -329,7 +377,7 @@ pub fn import_from_hermes_with_skips(
                         gemini: false,
                         grokbuild: false,
                         opencode: false,
-                        hermes: true,
+                        hermes: enabled,
                     },
                     description: None,
                     homepage: None,

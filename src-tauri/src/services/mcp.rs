@@ -58,7 +58,7 @@ impl McpService {
         // 处理禁用：若旧版本启用但新版本取消，则需要从该应用的 live 配置移除
         for app in prev_apps.enabled_apps() {
             if !server.apps.is_enabled_for(&app) {
-                if let Err(err) = Self::remove_server_from_app(state, &server.id, &app) {
+                if let Err(err) = Self::disable_server_in_app(state, &server.id, &app) {
                     failures.push((app, err));
                 }
             }
@@ -112,7 +112,7 @@ impl McpService {
             let result = if enabled {
                 Self::sync_server_to_app(state, server, &app)
             } else {
-                Self::remove_server_from_app(state, server_id, &app)
+                Self::disable_server_in_app(state, server_id, &app)
             };
             if let Err(err) = result {
                 return Self::per_app_result(server_id, vec![(app, err)]);
@@ -204,22 +204,33 @@ impl McpService {
         Ok(())
     }
 
-    /// 从所有曾启用过该服务器的应用中移除（逐应用 best-effort），返回失败的应用
+    /// 从所有曾启用过该服务器的应用中移除（逐应用 best-effort），返回失败的应用。
+    ///
+    /// OpenCode / Hermes 停用时只写 `enabled: false` 而保留条目，所以即使该应用
+    /// 未启用也要尝试移除；这些"顺带清理"的失败只记日志，不算失败的应用。
     fn remove_server_from_all_apps(
         state: &AppState,
         id: &str,
         server: &McpServer,
     ) -> Vec<(AppType, AppError)> {
-        server
-            .apps
-            .enabled_apps()
-            .into_iter()
-            .filter_map(|app| {
-                Self::remove_server_from_app(state, id, &app)
-                    .err()
-                    .map(|err| (app, err))
-            })
-            .collect()
+        let mut failures = Vec::new();
+        for app in server.apps.enabled_apps() {
+            if let Err(err) = Self::remove_server_from_app(state, id, &app) {
+                failures.push((app, err));
+            }
+        }
+        for app in [AppType::OpenCode, AppType::Hermes] {
+            if server.apps.is_enabled_for(&app) {
+                continue;
+            }
+            if let Err(err) = Self::remove_server_from_app(state, id, &app) {
+                log::warn!(
+                    "清理 {} 中已停用的 MCP 服务器 '{id}' 失败: {err}",
+                    app.as_str()
+                );
+            }
+        }
+        failures
     }
 
     /// 从该服务器曾启用的所有应用 live 配置中移除它（不改数据库）。
@@ -232,6 +243,20 @@ impl McpService {
         Self::per_app_result(&server.id, failures)
     }
 
+    /// 在某个应用中停用服务器（服务器本身仍存在）。
+    ///
+    /// OpenCode 和 Hermes 有原生的 `enabled` 开关：写 `enabled: false` 并保留
+    /// 条目及其应用专属字段（timeout、oauth/auth、tools…），重新启用时不丢配置。
+    /// 其他应用没有该开关，从 live 中移除条目。
+    fn disable_server_in_app(state: &AppState, id: &str, app: &AppType) -> Result<(), AppError> {
+        match app {
+            AppType::OpenCode => mcp::disable_server_in_opencode(id),
+            AppType::Hermes => mcp::disable_server_in_hermes(id),
+            _ => Self::remove_server_from_app(state, id, app),
+        }
+    }
+
+    /// 从某个应用的 live 配置中彻底移除服务器条目（删除服务器时使用）。
     fn remove_server_from_app(_state: &AppState, id: &str, app: &AppType) -> Result<(), AppError> {
         match app {
             AppType::Claude => mcp::remove_server_from_claude(id)?,
@@ -303,7 +328,7 @@ impl McpService {
             if server.apps.is_enabled_for(app) {
                 Self::sync_server_to_app(state, server, app)?;
             } else {
-                Self::remove_server_from_app(state, &server.id, app)?;
+                Self::disable_server_in_app(state, &server.id, app)?;
             }
         }
 
@@ -444,7 +469,10 @@ impl McpService {
         for server in live_servers {
             let to_save = if let Some(existing_server) = existing.get(&server.id) {
                 let mut merged = existing_server.clone();
-                merged.apps.set_enabled_for(app, true);
+                // live 里被用户关掉（OpenCode/Hermes 的 enabled: false）时不启用
+                if server.apps.is_enabled_for(app) {
+                    merged.apps.set_enabled_for(app, true);
+                }
                 merged
             } else {
                 new_count += 1;

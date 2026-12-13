@@ -1314,3 +1314,140 @@ fn upsert_server_writes_other_apps_when_one_app_fails() {
     assert_eq!(opencode["mcp"]["gh"]["command"][0], "new-cmd");
     assert_eq!(fs::read_to_string(&gemini_path).unwrap(), "{ broken");
 }
+
+fn seed_hermes_config(home: &std::path::Path, yaml: &str) -> std::path::PathBuf {
+    let hermes_dir = home.join(".hermes");
+    let _ = fs::remove_dir_all(&hermes_dir);
+    fs::create_dir_all(&hermes_dir).expect("create hermes dir");
+    let path = hermes_dir.join("config.yaml");
+    fs::write(&path, yaml).expect("seed hermes config");
+    path
+}
+
+fn read_yaml_servers(path: &std::path::Path) -> serde_json::Value {
+    let yaml: serde_yaml::Value =
+        serde_yaml::from_str(&fs::read_to_string(path).expect("read yaml")).expect("parse yaml");
+    serde_json::to_value(&yaml["mcp_servers"]).expect("yaml to json")
+}
+
+/// OpenCode-specific keys (timeout, oauth) belong to the live file and must survive
+/// CC Switch rewriting the entry.
+#[test]
+fn opencode_sync_keeps_timeout_and_oauth() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let opencode_dir = home.join(".config").join("opencode");
+    fs::create_dir_all(&opencode_dir).expect("create opencode dir");
+    let path = opencode_dir.join("opencode.json");
+    fs::write(
+        &path,
+        r#"{ "mcp": { "remote": {
+            "type": "remote", "url": "https://old/mcp", "enabled": true,
+            "timeout": 9000, "oauth": { "clientId": "abc" }
+        } } }"#,
+    )
+    .expect("seed opencode config");
+
+    let state = create_test_state().expect("create test state");
+    McpService::import_from_opencode(&state).expect("import");
+    let mut server = state.db.get_all_mcp_servers().expect("servers")["remote"].clone();
+    server.server["url"] = json!("https://new/mcp");
+    McpService::upsert_server(&state, server).expect("sync");
+
+    let entry = read_json(&path)["mcp"]["remote"].clone();
+    assert_eq!(entry["url"], "https://new/mcp");
+    assert_eq!(entry["timeout"], 9000);
+    assert_eq!(entry["oauth"]["clientId"], "abc");
+    assert_eq!(entry["enabled"], true);
+}
+
+/// A server the user turned off in OpenCode or Hermes imports as disabled, and the
+/// next projection keeps the entry (and its other keys) instead of re-enabling or
+/// deleting it.
+#[test]
+fn disabled_opencode_and_hermes_entries_import_disabled_and_stay_in_place() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let opencode_dir = home.join(".config").join("opencode");
+    fs::create_dir_all(&opencode_dir).expect("create opencode dir");
+    let opencode_path = opencode_dir.join("opencode.json");
+    fs::write(
+        &opencode_path,
+        r#"{ "mcp": { "oc_off": {
+            "type": "local", "command": ["node", "a.js"], "enabled": false, "timeout": 7000
+        } } }"#,
+    )
+    .expect("seed opencode config");
+    let hermes_path = seed_hermes_config(
+        home,
+        "mcp_servers:\n  hermes_off:\n    url: https://h/mcp\n    enabled: false\n    auth: oauth\n    timeout: 120\n",
+    );
+
+    let state = create_test_state().expect("create test state");
+    let report = McpService::import_from_all_apps_with_report(&state);
+    assert!(report.failed_apps.is_empty(), "{report:?}");
+
+    let servers = state.db.get_all_mcp_servers().expect("servers");
+    assert!(!servers["oc_off"].apps.opencode);
+    assert!(!servers["hermes_off"].apps.hermes);
+
+    McpService::sync_all_enabled(&state).expect("project");
+
+    let oc = read_json(&opencode_path)["mcp"]["oc_off"].clone();
+    assert_eq!(oc["enabled"], false);
+    assert_eq!(oc["timeout"], 7000);
+    assert_eq!(oc["command"][0], "node");
+    let hermes = read_yaml_servers(&hermes_path)["hermes_off"].clone();
+    assert_eq!(hermes["enabled"], false);
+    assert_eq!(hermes["auth"], "oauth");
+    assert_eq!(hermes["timeout"], 120);
+    assert_eq!(hermes["url"], "https://h/mcp");
+
+    // Deleting the server still removes the (disabled) live entries.
+    McpService::delete_server(&state, "oc_off").expect("delete oc_off");
+    McpService::delete_server(&state, "hermes_off").expect("delete hermes_off");
+    assert!(read_json(&opencode_path)["mcp"].get("oc_off").is_none());
+    assert!(read_yaml_servers(&hermes_path).get("hermes_off").is_none());
+
+    let _ = fs::remove_dir_all(home.join(".hermes"));
+}
+
+/// Toggling a Hermes server off and on must not lose its auth, tools or timeout.
+#[test]
+fn hermes_toggle_off_and_on_keeps_extra_fields() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let hermes_path = seed_hermes_config(
+        home,
+        "mcp_servers:\n  gh:\n    url: https://gh/mcp\n    enabled: true\n    auth: oauth\n    timeout: 90\n    tools:\n      include: [search]\n",
+    );
+
+    let state = create_test_state().expect("create test state");
+    McpService::import_from_hermes(&state).expect("import");
+    assert!(
+        state.db.get_all_mcp_servers().expect("servers")["gh"]
+            .apps
+            .hermes
+    );
+
+    McpService::toggle_app(&state, "gh", AppType::Hermes, false).expect("toggle off");
+    let entry = read_yaml_servers(&hermes_path)["gh"].clone();
+    assert_eq!(entry["enabled"], false);
+    assert_eq!(entry["auth"], "oauth");
+
+    McpService::toggle_app(&state, "gh", AppType::Hermes, true).expect("toggle on");
+    let entry = read_yaml_servers(&hermes_path)["gh"].clone();
+    assert_eq!(entry["enabled"], true);
+    assert_eq!(entry["auth"], "oauth");
+    assert_eq!(entry["timeout"], 90);
+    assert_eq!(entry["tools"]["include"][0], "search");
+    assert_eq!(entry["url"], "https://gh/mcp");
+
+    let _ = fs::remove_dir_all(home.join(".hermes"));
+}

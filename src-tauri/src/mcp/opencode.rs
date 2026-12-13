@@ -182,7 +182,31 @@ pub fn convert_from_opencode_format(spec: &Value) -> Result<Value, AppError> {
 // Public API: Sync Functions
 // ============================================================================
 
-/// Sync a single MCP server to OpenCode live config
+/// Keys CC Switch owns in an OpenCode MCP entry. Everything else (`timeout`,
+/// `oauth`, future fields) belongs to the live file and survives a sync.
+const OPENCODE_CORE_FIELDS: &[&str] = &["type", "command", "environment", "url", "headers"];
+
+/// Merge a freshly converted OpenCode spec into the existing live entry: core
+/// fields come from `new_spec`, every other existing key is kept, and the entry
+/// is marked `enabled: true` (CC Switch enables it for OpenCode).
+fn merge_opencode_spec(existing: Option<&Value>, new_spec: Value) -> Value {
+    let Some(existing_obj) = existing.and_then(|v| v.as_object()) else {
+        return new_spec;
+    };
+    let mut result = existing_obj.clone();
+    for key in OPENCODE_CORE_FIELDS {
+        result.remove(*key);
+    }
+    if let Value::Object(new_obj) = new_spec {
+        for (key, val) in new_obj {
+            result.insert(key, val);
+        }
+    }
+    result.insert("enabled".into(), json!(true));
+    Value::Object(result)
+}
+
+/// Sync a single MCP server to OpenCode live config (merge-on-write)
 pub fn sync_single_server_to_opencode(
     _config: &MultiAppConfig,
     id: &str,
@@ -194,9 +218,29 @@ pub fn sync_single_server_to_opencode(
 
     // Convert to OpenCode format
     let opencode_spec = convert_to_opencode_format(server_spec)?;
+    let existing = opencode_config::get_mcp_servers()?;
+    let merged = merge_opencode_spec(existing.get(id), opencode_spec);
 
     // Set in OpenCode config
-    opencode_config::set_mcp_server(id, opencode_spec)
+    opencode_config::set_mcp_server(id, merged)
+}
+
+/// Disable a server in OpenCode via its native `enabled: false` flag, keeping
+/// the entry and all its other keys. Does nothing when the entry is absent.
+pub fn disable_server_in_opencode(id: &str) -> Result<(), AppError> {
+    if !should_sync_opencode_mcp() {
+        return Ok(());
+    }
+    let existing = opencode_config::get_mcp_servers()?;
+    let Some(Value::Object(entry)) = existing.get(id) else {
+        return Ok(());
+    };
+    if entry.get("enabled") == Some(&json!(false)) {
+        return Ok(());
+    }
+    let mut entry = entry.clone();
+    entry.insert("enabled".into(), json!(false));
+    opencode_config::set_mcp_server(id, Value::Object(entry))
 }
 
 /// Remove a single MCP server from OpenCode live config
@@ -205,6 +249,10 @@ pub fn remove_server_from_opencode(id: &str) -> Result<(), AppError> {
         return Ok(());
     }
 
+    // Nothing to remove: don't touch (or create) opencode.json.
+    if !opencode_config::get_mcp_servers()?.contains_key(id) {
+        return Ok(());
+    }
     opencode_config::remove_mcp_server(id)
 }
 
@@ -249,9 +297,12 @@ pub fn import_from_opencode_with_skips(
             continue;
         }
 
+        // OpenCode's own `enabled: false` means the user turned the server off.
+        let enabled = spec.get("enabled").and_then(|v| v.as_bool()) != Some(false);
+
         if let Some(existing) = servers.get_mut(&id) {
             // Existing server: just enable OpenCode app
-            if !existing.apps.opencode {
+            if enabled && !existing.apps.opencode {
                 existing.apps.opencode = true;
                 changed += 1;
                 log::info!("MCP server '{id}' enabled for OpenCode");
@@ -269,7 +320,7 @@ pub fn import_from_opencode_with_skips(
                         codex: false,
                         gemini: false,
                         grokbuild: false,
-                        opencode: true,
+                        opencode: enabled,
                         hermes: false,
                     },
                     description: None,
