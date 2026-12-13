@@ -2,9 +2,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { AppId } from "@/lib/api/types";
 import type { UsageResult } from "@/types";
 import type { SubscriptionQuota } from "@/types/subscription";
-import { usageKeys } from "@/lib/query/usage";
-import { subscriptionKeys } from "@/lib/query/subscription";
 import { useTauriEvent } from "./useTauriEvent";
+import { subscriptionKeys, usageKeys } from "@/lib/query/keys";
 
 type UsageCacheUpdatedPayload =
   | {

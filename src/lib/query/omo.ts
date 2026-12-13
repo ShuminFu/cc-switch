@@ -1,23 +1,15 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { omoApi, omoSlimApi } from "@/lib/api/omo";
+import { omoKeys, omoSlimKeys, providerKeys } from "@/lib/query/keys";
 
 // ── Factory ────────────────────────────────────────────────────
 
-function createOmoQueryKeys(prefix: string) {
-  return {
-    all: [prefix] as const,
-    currentProviderId: () => [prefix, "current-provider-id"] as const,
-  };
-}
-
 function createOmoQueryHooks(
-  variant: "omo" | "omo-slim",
+  keys: typeof omoKeys | typeof omoSlimKeys,
   api: typeof omoApi | typeof omoSlimApi,
 ) {
-  const keys = createOmoQueryKeys(variant);
-
   function invalidateAll(queryClient: ReturnType<typeof useQueryClient>) {
-    queryClient.invalidateQueries({ queryKey: ["providers"] });
+    queryClient.invalidateQueries({ queryKey: providerKeys.all });
     queryClient.invalidateQueries({ queryKey: keys.currentProviderId() });
   }
 
@@ -50,7 +42,6 @@ function createOmoQueryHooks(
   }
 
   return {
-    keys,
     useCurrentProviderId,
     useReadLocalFile,
     useDisableCurrent,
@@ -59,13 +50,10 @@ function createOmoQueryHooks(
 
 // ── Instances ──────────────────────────────────────────────────
 
-const omoHooks = createOmoQueryHooks("omo", omoApi);
-const omoSlimHooks = createOmoQueryHooks("omo-slim", omoSlimApi);
+const omoHooks = createOmoQueryHooks(omoKeys, omoApi);
+const omoSlimHooks = createOmoQueryHooks(omoSlimKeys, omoSlimApi);
 
 // ── Backward-compatible exports ────────────────────────────────
-
-export const omoKeys = omoHooks.keys;
-export const omoSlimKeys = omoSlimHooks.keys;
 
 export const useCurrentOmoProviderId = omoHooks.useCurrentProviderId;
 export const useReadOmoLocalFile = omoHooks.useReadLocalFile;

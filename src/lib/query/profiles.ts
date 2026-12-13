@@ -4,6 +4,12 @@ import { toast } from "sonner";
 import { profilesApi, providersApi } from "@/lib/api";
 import type { ProfileScope } from "@/lib/api/profiles";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import {
+  mcpKeys,
+  profileKeys,
+  providerKeys,
+  skillKeys,
+} from "@/lib/query/keys";
 
 const updateTrayMenuSafely = async () => {
   try {
@@ -15,7 +21,7 @@ const updateTrayMenuSafely = async () => {
 
 export const useProfilesQuery = () => {
   return useQuery({
-    queryKey: ["profiles"],
+    queryKey: profileKeys.all,
     queryFn: () => profilesApi.list(),
   });
 };
@@ -28,7 +34,7 @@ export const useCreateProfileMutation = () => {
     mutationFn: ({ name, scope }: { name: string; scope: ProfileScope }) =>
       profilesApi.create(name, scope),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["profiles"] });
+      await queryClient.invalidateQueries({ queryKey: profileKeys.all });
       await updateTrayMenuSafely();
       toast.success(t("profiles.createSuccess"), { closeButton: true });
     },
@@ -58,7 +64,7 @@ export const useUpdateProfileMutation = () => {
       scope?: ProfileScope;
     }) => profilesApi.update(id, { name, resnapshot, scope }),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["profiles"] });
+      await queryClient.invalidateQueries({ queryKey: profileKeys.all });
       await updateTrayMenuSafely();
       toast.success(t("profiles.updateSuccess"), { closeButton: true });
     },
@@ -78,7 +84,7 @@ export const useDeleteProfileMutation = () => {
   return useMutation({
     mutationFn: (id: string) => profilesApi.delete(id),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["profiles"] });
+      await queryClient.invalidateQueries({ queryKey: profileKeys.all });
       await updateTrayMenuSafely();
       toast.success(t("profiles.deleteSuccess"), { closeButton: true });
     },
@@ -98,7 +104,7 @@ export const useClearProfileMutation = () => {
   return useMutation({
     mutationFn: (scope: ProfileScope) => profilesApi.clearCurrent(scope),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["profiles"] });
+      await queryClient.invalidateQueries({ queryKey: profileKeys.all });
       await updateTrayMenuSafely();
       toast.success(t("profiles.clearSuccess"), { closeButton: true });
     },
@@ -119,16 +125,18 @@ export const useApplyProfileMutation = () => {
     mutationFn: ({ id, scope }: { id: string; scope: ProfileScope }) =>
       profilesApi.apply(id, scope),
     onSuccess: async (warnings) => {
-      await queryClient.invalidateQueries({ queryKey: ["profiles"] });
+      await queryClient.invalidateQueries({ queryKey: profileKeys.all });
       await queryClient.invalidateQueries({
-        queryKey: ["providers", "claude"],
+        queryKey: providerKeys.list("claude"),
       });
       await queryClient.invalidateQueries({
-        queryKey: ["providers", "claude-desktop"],
+        queryKey: providerKeys.list("claude-desktop"),
       });
-      await queryClient.invalidateQueries({ queryKey: ["providers", "codex"] });
-      await queryClient.invalidateQueries({ queryKey: ["mcp", "all"] });
-      await queryClient.invalidateQueries({ queryKey: ["skills"] });
+      await queryClient.invalidateQueries({
+        queryKey: providerKeys.list("codex"),
+      });
+      await queryClient.invalidateQueries({ queryKey: mcpKeys.list });
+      await queryClient.invalidateQueries({ queryKey: skillKeys.all });
       await updateTrayMenuSafely();
 
       if (warnings.length > 0) {

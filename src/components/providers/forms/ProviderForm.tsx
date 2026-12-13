@@ -125,6 +125,7 @@ import {
 import { resolveManagedAccountId } from "@/lib/authBinding";
 import { useOpenClawLiveProviderIds } from "@/hooks/useOpenClaw";
 import { useHermesLiveProviderIds } from "@/hooks/useHermes";
+import { invalidateSettings, opencodeKeys } from "@/lib/query/keys";
 
 type PresetEntry = {
   id: string;
@@ -242,7 +243,7 @@ function ProviderFormFull({
       if (settingsData) {
         const { webdavSync: _, ...rest } = settingsData;
         await settingsApi.save({ ...rest, commonConfigConfirmed: true });
-        await queryClient.invalidateQueries({ queryKey: ["settings"] });
+        await invalidateSettings(queryClient);
       }
     } catch (error) {
       console.error("Failed to save commonConfigConfirmed:", error);
@@ -830,7 +831,7 @@ function ProviderFormFull({
     data: opencodeLiveProviderIds = [],
     isLoading: isOpencodeLiveProviderIdsLoading,
   } = useQuery({
-    queryKey: ["opencodeLiveProviderIds"],
+    queryKey: opencodeKeys.liveProviderIds,
     queryFn: () => providersApi.getOpenCodeLiveProviderIds(),
     enabled: appId === "opencode" && !isAnyOmoCategory,
   });

@@ -1,11 +1,11 @@
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { usageApi } from "@/lib/api/usage";
-import { usageKeys } from "@/lib/query/usage";
 import { Database, FileText, RefreshCw, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useState } from "react";
 import { toast } from "sonner";
+import { usageKeys } from "@/lib/query/keys";
 
 interface DataSourceBarProps {
   refreshIntervalMs: number;
@@ -26,7 +26,7 @@ export function DataSourceBar({ refreshIntervalMs }: DataSourceBarProps) {
   const [syncing, setSyncing] = useState(false);
 
   const { data: sources } = useQuery({
-    queryKey: [...usageKeys.all, "data-sources"],
+    queryKey: usageKeys.dataSources(),
     queryFn: usageApi.getDataSourceBreakdown,
     refetchInterval: refreshIntervalMs > 0 ? refreshIntervalMs : false,
     refetchIntervalInBackground: false,

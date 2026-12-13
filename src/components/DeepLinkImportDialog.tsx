@@ -17,6 +17,7 @@ import { PromptConfirmation } from "./deeplink/PromptConfirmation";
 import { McpConfirmation } from "./deeplink/McpConfirmation";
 import { SkillConfirmation } from "./deeplink/SkillConfirmation";
 import { ProviderIcon } from "./ProviderIcon";
+import { mcpKeys, providerKeys, skillKeys } from "@/lib/query/keys";
 
 interface DeeplinkError {
   url: string;
@@ -105,11 +106,11 @@ export function DeepLinkImportDialog() {
       }) => {
         // 强制刷新 MCP 相关缓存，确保管理页重新从数据库加载
         await queryClient.invalidateQueries({
-          queryKey: ["mcp", "all"],
+          queryKey: mcpKeys.list,
           refetchType: "all",
         });
         await queryClient.refetchQueries({
-          queryKey: ["mcp", "all"],
+          queryKey: mcpKeys.list,
           type: "all",
         });
 
@@ -134,7 +135,7 @@ export function DeepLinkImportDialog() {
       if ("type" in result) {
         if (result.type === "provider") {
           await queryClient.invalidateQueries({
-            queryKey: ["providers", request.app],
+            queryKey: providerKeys.list(request.app),
           });
           toast.success(t("deeplink.importSuccess"), {
             description: t("deeplink.importSuccessDescription", {
@@ -160,11 +161,11 @@ export function DeepLinkImportDialog() {
         } else if (result.type === "skill") {
           // Refresh Skills with aggressive strategy
           queryClient.invalidateQueries({
-            queryKey: ["skills"],
+            queryKey: skillKeys.all,
             refetchType: "all",
           });
           await queryClient.refetchQueries({
-            queryKey: ["skills"],
+            queryKey: skillKeys.all,
             type: "all",
           });
           toast.success(t("deeplink.skillImportSuccess"), {
@@ -180,7 +181,7 @@ export function DeepLinkImportDialog() {
       } else {
         // Legacy return type (string ID) - assume provider
         await queryClient.invalidateQueries({
-          queryKey: ["providers", request.app],
+          queryKey: providerKeys.list(request.app),
         });
         toast.success(t("deeplink.importSuccess"), {
           description: t("deeplink.importSuccessDescription", {

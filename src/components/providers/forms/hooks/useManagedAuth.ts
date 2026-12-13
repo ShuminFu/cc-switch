@@ -8,6 +8,7 @@ import type {
   ManagedAuthStatus,
   ManagedAuthDeviceCodeResponse,
 } from "@/lib/api";
+import { managedAuthKeys } from "@/lib/query/keys";
 
 type PollingState = "idle" | "polling" | "success" | "error";
 
@@ -17,7 +18,7 @@ export function useManagedAuth(
 ) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const queryKey = ["managed-auth-status", authProvider];
+  const queryKey = managedAuthKeys.status(authProvider);
 
   const [pollingState, setPollingState] = useState<PollingState>("idle");
   const [deviceCode, setDeviceCode] =

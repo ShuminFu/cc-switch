@@ -13,6 +13,7 @@ import {
   type ResolvedDirectories,
 } from "./useDirectorySettings";
 import { useSettingsMetadata } from "./useSettingsMetadata";
+import { settingsKeys } from "@/lib/query/keys";
 
 interface SaveResult {
   requiresRestart: boolean;
@@ -214,9 +215,9 @@ export function useSettings(): UseSettingsResult {
 
         // 在 mutate 之前从实时缓存捕获上一次持久化的插件集成状态，
         // 避免 closure 里的 data 因 React 尚未 re-render 而滞后
-        const prevPluginEnabled = queryClient.getQueryData<Settings>([
-          "settings",
-        ])?.enableClaudePluginIntegration;
+        const prevPluginEnabled = queryClient.getQueryData<Settings>(
+          settingsKeys.all,
+        )?.enableClaudePluginIntegration;
 
         // 保存到配置文件
         await saveMutation.mutateAsync(payload);
@@ -354,9 +355,9 @@ export function useSettings(): UseSettingsResult {
 
         // 在 mutate 之前从实时缓存捕获上一次持久化的插件集成状态，
         // 避免 closure 里的 data 因 React 尚未 re-render 而滞后
-        const prevPluginEnabled = queryClient.getQueryData<Settings>([
-          "settings",
-        ])?.enableClaudePluginIntegration;
+        const prevPluginEnabled = queryClient.getQueryData<Settings>(
+          settingsKeys.all,
+        )?.enableClaudePluginIntegration;
 
         await saveMutation.mutateAsync(payload);
 

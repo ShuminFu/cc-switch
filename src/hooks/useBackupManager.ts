@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { backupsApi, providersApi } from "@/lib/api";
+import { backupKeys } from "@/lib/query/keys";
 
 export function useBackupManager() {
   const queryClient = useQueryClient();
@@ -9,7 +10,7 @@ export function useBackupManager() {
     isLoading,
     refetch,
   } = useQuery({
-    queryKey: ["db-backups"],
+    queryKey: backupKeys.db,
     queryFn: () => backupsApi.listDbBackups(),
   });
 
