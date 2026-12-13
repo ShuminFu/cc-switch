@@ -5,10 +5,17 @@
 use super::log_codes::cb as log_cb;
 use super::types::AppProxyConfig;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
+
+/// HalfOpen 探测名额的最长占用时间（兜底回收）。
+///
+/// 探测名额在收到上游响应头（或请求失败）时就会被结算，正常情况下远小于此值。
+/// 超过该时长仍未结算的名额视为泄漏（例如持有者被意外遗忘），下一次
+/// `allow_request()` 会将其回收，避免 Provider 永久卡在 HalfOpen。
+pub const HALF_OPEN_PROBE_RECLAIM_AFTER: Duration = Duration::from_secs(600);
 
 /// 熔断器状态
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +97,12 @@ pub struct CircuitBreaker {
     config: Arc<RwLock<CircuitBreakerConfig>>,
     /// 半开状态已放行的请求数（用于限流）
     half_open_requests: Arc<AtomicU32>,
+    /// 探测名额代次：每次重置/回收名额时递增，使过期 permit 的释放成为 no-op
+    probe_generation: AtomicU64,
+    /// 当前探测名额被占用的时间点（用于兜底回收）
+    probe_taken_at: Mutex<Option<tokio::time::Instant>>,
+    /// 探测名额兜底回收阈值
+    probe_reclaim_after: Duration,
 }
 
 /// 熔断器放行结果
@@ -114,7 +127,34 @@ impl CircuitBreaker {
             last_opened_at: Arc::new(RwLock::new(None)),
             config: Arc::new(RwLock::new(config)),
             half_open_requests: Arc::new(AtomicU32::new(0)),
+            probe_generation: AtomicU64::new(0),
+            probe_taken_at: Mutex::new(None),
+            probe_reclaim_after: HALF_OPEN_PROBE_RECLAIM_AFTER,
         }
+    }
+
+    /// 获取放行许可，并以 RAII 守卫的形式返回。
+    ///
+    /// - `None`：熔断器拒绝本次请求
+    /// - `Some(permit)`：放行；若占用了 HalfOpen 探测名额，守卫在被结算或 drop 时归还名额
+    ///
+    /// 守卫未经结算就被 drop（例如客户端断连导致请求 future 被取消）时，
+    /// 名额会以中性方式同步归还（不影响健康统计），并记录一条 ClientAbort 日志。
+    pub async fn acquire_permit(self: &Arc<Self>, label: &str) -> Option<ProbePermit> {
+        let result = self.allow_request().await;
+        if !result.allowed {
+            return None;
+        }
+        if !result.used_half_open_permit {
+            return Some(ProbePermit::untracked());
+        }
+        Some(ProbePermit {
+            slot: Some(ProbeSlot {
+                breaker: self.clone(),
+                generation: self.probe_generation.load(Ordering::SeqCst),
+            }),
+            label: label.to_string(),
+        })
     }
 
     /// 更新熔断器配置（热更新，不重置状态）
@@ -318,17 +358,56 @@ impl CircuitBreaker {
         let current = self.half_open_requests.fetch_add(1, Ordering::SeqCst);
 
         if current < max_half_open_requests {
-            AllowResult {
+            self.mark_probe_taken();
+            return AllowResult {
                 allowed: true,
                 used_half_open_permit: true,
-            }
-        } else {
-            // 超过限额，回退计数，拒绝请求
-            self.half_open_requests.fetch_sub(1, Ordering::SeqCst);
-            AllowResult {
-                allowed: false,
-                used_half_open_permit: false,
-            }
+            };
+        }
+
+        // 超过限额，回退计数
+        self.half_open_requests.fetch_sub(1, Ordering::SeqCst);
+
+        // 兜底：名额被占用过久（持有者泄漏），回收并转交给本次请求
+        if self.probe_slot_is_stale() {
+            log::warn!(
+                "[{}] HalfOpen 探测名额占用超过 {}s 未结算，回收并重新放行探测",
+                log_cb::PROBE_RECLAIMED,
+                self.probe_reclaim_after.as_secs()
+            );
+            // 递增代次：旧持有者之后的释放将成为 no-op，不会误释放新名额
+            self.probe_generation.fetch_add(1, Ordering::SeqCst);
+            self.mark_probe_taken();
+            return AllowResult {
+                allowed: true,
+                used_half_open_permit: true,
+            };
+        }
+
+        AllowResult {
+            allowed: false,
+            used_half_open_permit: false,
+        }
+    }
+
+    fn mark_probe_taken(&self) {
+        if let Ok(mut taken_at) = self.probe_taken_at.lock() {
+            *taken_at = Some(tokio::time::Instant::now());
+        }
+    }
+
+    fn probe_slot_is_stale(&self) -> bool {
+        self.probe_taken_at
+            .lock()
+            .ok()
+            .and_then(|taken_at| *taken_at)
+            .is_some_and(|taken_at| taken_at.elapsed() >= self.probe_reclaim_after)
+    }
+
+    /// 释放指定代次的探测名额；代次不匹配（名额已被重置或回收）时不做任何事
+    fn release_probe_slot(&self, generation: u64) {
+        if self.probe_generation.load(Ordering::SeqCst) == generation {
+            self.release_half_open_permit();
         }
     }
 
@@ -372,7 +451,8 @@ impl CircuitBreaker {
 
         *state = CircuitState::HalfOpen;
         self.consecutive_successes.store(0, Ordering::SeqCst);
-        // 重置半开状态的请求限流计数
+        // 重置半开状态的请求限流计数；递增代次使上一轮遗留 permit 的释放成为 no-op
+        self.probe_generation.fetch_add(1, Ordering::SeqCst);
         self.half_open_requests.store(0, Ordering::SeqCst);
     }
 
@@ -384,6 +464,81 @@ impl CircuitBreaker {
         // 重置计数器
         self.total_requests.store(0, Ordering::SeqCst);
         self.failed_requests.store(0, Ordering::SeqCst);
+    }
+}
+
+struct ProbeSlot {
+    breaker: Arc<CircuitBreaker>,
+    generation: u64,
+}
+
+/// 熔断器放行许可（RAII 守卫）
+///
+/// 每次转发尝试持有恰好一个守卫，并且必须通过消费式方法结算：
+/// - [`ProbePermit::settle`]：交给调用方记录成功/失败前，同步归还探测名额
+/// - [`ProbePermit::release_neutral`]：结果不计入健康度，仅归还探测名额
+///
+/// 若守卫未结算就被 drop（请求 future 被取消，例如客户端在等待首包时断开），
+/// `Drop` 会同步、中性地归还 HalfOpen 探测名额，并记录 ClientAbort 日志，
+/// 避免 Provider 永久卡在 HalfOpen。
+#[must_use = "probe permits must be settled or released"]
+pub struct ProbePermit {
+    slot: Option<ProbeSlot>,
+    label: String,
+}
+
+impl std::fmt::Debug for ProbePermit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProbePermit")
+            .field("label", &self.label)
+            .field("used_half_open_permit", &self.used_half_open_permit())
+            .finish()
+    }
+}
+
+impl ProbePermit {
+    /// 不占用探测名额的许可（Closed 状态或跳过熔断器的场景）
+    pub fn untracked() -> Self {
+        Self {
+            slot: None,
+            label: String::new(),
+        }
+    }
+
+    /// 本许可是否占用了 HalfOpen 探测名额
+    pub fn used_half_open_permit(&self) -> bool {
+        self.slot.is_some()
+    }
+
+    /// 结算许可：同步归还探测名额，返回是否占用过名额。
+    ///
+    /// 调用方随后应以 `used_half_open_permit=false` 记录成功/失败（名额已归还）。
+    pub fn settle(mut self) -> bool {
+        match self.slot.take() {
+            Some(slot) => {
+                slot.breaker.release_probe_slot(slot.generation);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// 中性释放：不影响健康统计，仅归还探测名额
+    pub fn release_neutral(self) {
+        let _ = self.settle();
+    }
+}
+
+impl Drop for ProbePermit {
+    fn drop(&mut self) {
+        if let Some(slot) = self.slot.take() {
+            slot.breaker.release_probe_slot(slot.generation);
+            log::warn!(
+                "[{}] [ClientAbort] {} 的 HalfOpen 探测请求在结算前被取消，已中性归还探测名额",
+                log_cb::PROBE_ABANDONED,
+                self.label
+            );
+        }
     }
 }
 
@@ -491,5 +646,78 @@ mod tests {
         breaker.reset().await;
         assert_eq!(breaker.get_state().await, CircuitState::Closed);
         assert!(breaker.allow_request().await.allowed);
+    }
+
+    async fn half_open_breaker() -> Arc<CircuitBreaker> {
+        let breaker = Arc::new(CircuitBreaker::new(CircuitBreakerConfig {
+            timeout_seconds: 0,
+            ..Default::default()
+        }));
+        breaker.transition_to_open().await;
+        breaker
+    }
+
+    #[tokio::test]
+    async fn dropped_unsettled_permit_releases_half_open_slot() {
+        let breaker = half_open_breaker().await;
+
+        let permit = breaker
+            .acquire_permit("claude:p1")
+            .await
+            .expect("probe allowed");
+        assert!(permit.used_half_open_permit());
+        assert_eq!(breaker.get_state().await, CircuitState::HalfOpen);
+        assert!(breaker.acquire_permit("claude:p1").await.is_none());
+
+        // 请求被取消：守卫未结算即 drop
+        drop(permit);
+
+        assert_eq!(breaker.half_open_requests.load(Ordering::SeqCst), 0);
+        let next = breaker.allow_request().await;
+        assert!(next.allowed);
+        assert!(next.used_half_open_permit);
+        // 中性释放：健康计数不变
+        let stats = breaker.get_stats().await;
+        assert_eq!(stats.state, CircuitState::HalfOpen);
+        assert_eq!(stats.total_requests, 0);
+        assert_eq!(stats.failed_requests, 0);
+    }
+
+    #[tokio::test]
+    async fn settled_permit_is_not_released_twice() {
+        let breaker = half_open_breaker().await;
+        let permit = breaker.acquire_permit("claude:p1").await.unwrap();
+        assert!(permit.settle());
+        assert_eq!(breaker.half_open_requests.load(Ordering::SeqCst), 0);
+
+        let untracked = ProbePermit::untracked();
+        assert!(!untracked.used_half_open_permit());
+        assert!(!untracked.settle());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stale_probe_slot_is_reclaimed_after_bound() {
+        let breaker = half_open_breaker().await;
+
+        // 泄漏的持有者：一直不结算
+        let leaked = breaker.acquire_permit("claude:p1").await.unwrap();
+        assert!(breaker.acquire_permit("claude:p1").await.is_none());
+
+        tokio::time::advance(HALF_OPEN_PROBE_RECLAIM_AFTER - Duration::from_secs(1)).await;
+        assert!(breaker.acquire_permit("claude:p1").await.is_none());
+
+        tokio::time::advance(Duration::from_secs(2)).await;
+        let reclaimed = breaker
+            .acquire_permit("claude:p1")
+            .await
+            .expect("stale slot reclaimed");
+        assert!(reclaimed.used_half_open_permit());
+
+        // 旧持有者迟到的释放不能误释放新名额
+        drop(leaked);
+        assert!(breaker.acquire_permit("claude:p1").await.is_none());
+
+        drop(reclaimed);
+        assert!(breaker.acquire_permit("claude:p1").await.is_some());
     }
 }

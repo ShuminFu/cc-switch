@@ -6,7 +6,7 @@ use crate::app_config::AppType;
 use crate::database::Database;
 use crate::error::AppError;
 use crate::provider::Provider;
-use crate::proxy::circuit_breaker::{AllowResult, CircuitBreaker, CircuitBreakerConfig};
+use crate::proxy::circuit_breaker::{CircuitBreaker, CircuitBreakerConfig, ProbePermit};
 use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -114,15 +114,42 @@ impl ProviderRouter {
     /// - Open：超时到达后切到 HalfOpen 并放行一次探测
     /// - HalfOpen：按限流规则放行探测
     ///
-    /// 注意：调用方必须在请求结束后通过 `record_result()` 释放 HalfOpen 名额，
-    /// 否则会导致该 Provider 长时间无法进入探测状态。
-    pub async fn allow_provider_request(&self, provider_id: &str, app_type: &str) -> AllowResult {
+    /// 返回 `None` 表示熔断器拒绝本次请求。返回的 [`ProviderPermit`] 是 RAII 守卫：
+    /// 调用方应通过 `record_success` / `record_failure` / `release_neutral` 结算；
+    /// 未结算即被 drop（请求被取消）时会中性归还 HalfOpen 探测名额。
+    pub async fn allow_provider_request(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+    ) -> Option<ProviderPermit> {
         let circuit_key = format!("{app_type}:{provider_id}");
         let breaker = self.get_or_create_circuit_breaker(&circuit_key).await;
-        breaker.allow_request().await
+        let probe = breaker.acquire_permit(&circuit_key).await?;
+        Some(ProviderPermit {
+            probe,
+            breaker,
+            db: self.db.clone(),
+            provider_id: provider_id.to_string(),
+            app_type: app_type.to_string(),
+        })
     }
 
-    /// 记录供应商请求结果
+    /// 跳过熔断器检查时使用的许可（单 Provider 场景）：不占用探测名额，
+    /// 但结算时仍会记录健康度。
+    pub async fn bypass_permit(&self, provider_id: &str, app_type: &str) -> ProviderPermit {
+        let circuit_key = format!("{app_type}:{provider_id}");
+        let breaker = self.get_or_create_circuit_breaker(&circuit_key).await;
+        ProviderPermit {
+            probe: ProbePermit::untracked(),
+            breaker,
+            db: self.db.clone(),
+            provider_id: provider_id.to_string(),
+            app_type: app_type.to_string(),
+        }
+    }
+
+    /// 记录供应商请求结果（测试辅助；生产路径经由 [`ProviderPermit`] 结算）
+    #[cfg(test)]
     pub async fn record_result(
         &self,
         provider_id: &str,
@@ -131,34 +158,18 @@ impl ProviderRouter {
         success: bool,
         error_msg: Option<String>,
     ) -> Result<(), AppError> {
-        // 1. 按应用独立获取熔断器配置
-        let failure_threshold = match self.db.get_proxy_config_for_app(app_type).await {
-            Ok(app_config) => app_config.circuit_failure_threshold,
-            Err(_) => 5, // 默认值
-        };
-
-        // 2. 更新熔断器状态
         let circuit_key = format!("{app_type}:{provider_id}");
         let breaker = self.get_or_create_circuit_breaker(&circuit_key).await;
-
-        if success {
-            breaker.record_success(used_half_open_permit).await;
-        } else {
-            breaker.record_failure(used_half_open_permit).await;
-        }
-
-        // 3. 更新数据库健康状态（使用配置的阈值）
-        self.db
-            .update_provider_health_with_threshold(
-                provider_id,
-                app_type,
-                success,
-                error_msg.clone(),
-                failure_threshold,
-            )
-            .await?;
-
-        Ok(())
+        record_outcome(
+            &self.db,
+            &breaker,
+            provider_id,
+            app_type,
+            used_half_open_permit,
+            success,
+            error_msg,
+        )
+        .await
     }
 
     /// 重置熔断器（手动恢复）
@@ -173,24 +184,6 @@ impl ProviderRouter {
     pub async fn reset_provider_breaker(&self, provider_id: &str, app_type: &str) {
         let circuit_key = format!("{app_type}:{provider_id}");
         self.reset_circuit_breaker(&circuit_key).await;
-    }
-
-    /// 仅释放 HalfOpen permit，不影响健康统计（neutral 接口）
-    ///
-    /// 用于整流器等场景：请求结果不应计入 Provider 健康度，
-    /// 但仍需释放占用的探测名额，避免 HalfOpen 状态卡死
-    pub async fn release_permit_neutral(
-        &self,
-        provider_id: &str,
-        app_type: &str,
-        used_half_open_permit: bool,
-    ) {
-        if !used_half_open_permit {
-            return;
-        }
-        let circuit_key = format!("{app_type}:{provider_id}");
-        let breaker = self.get_or_create_circuit_breaker(&circuit_key).await;
-        breaker.release_half_open_permit();
     }
 
     /// 更新所有熔断器的配置（热更新）
@@ -269,10 +262,108 @@ impl ProviderRouter {
     }
 }
 
+/// 更新熔断器与数据库健康状态
+async fn record_outcome(
+    db: &Database,
+    breaker: &CircuitBreaker,
+    provider_id: &str,
+    app_type: &str,
+    used_half_open_permit: bool,
+    success: bool,
+    error_msg: Option<String>,
+) -> Result<(), AppError> {
+    // 1. 按应用独立获取熔断器配置
+    let failure_threshold = match db.get_proxy_config_for_app(app_type).await {
+        Ok(app_config) => app_config.circuit_failure_threshold,
+        Err(_) => 5, // 默认值
+    };
+
+    // 2. 更新熔断器状态
+    if success {
+        breaker.record_success(used_half_open_permit).await;
+    } else {
+        breaker.record_failure(used_half_open_permit).await;
+    }
+
+    // 3. 更新数据库健康状态（使用配置的阈值）
+    db.update_provider_health_with_threshold(
+        provider_id,
+        app_type,
+        success,
+        error_msg,
+        failure_threshold,
+    )
+    .await?;
+
+    Ok(())
+}
+
+/// 单次转发尝试的放行许可（RAII 守卫）
+///
+/// 所有结果都必须经由该守卫的消费式方法结算，保证每次尝试恰好结算一次：
+/// - `record_success` / `record_failure`：计入熔断器与数据库健康度
+/// - `release_neutral`：不计入健康度，仅归还 HalfOpen 探测名额
+///
+/// 未结算即被 drop 时（请求 future 被取消），内部的 [`ProbePermit`] 会同步、中性地
+/// 归还探测名额并记录 ClientAbort 日志，健康计数与数据库均不受影响。
+#[must_use = "provider permits must be settled"]
+pub struct ProviderPermit {
+    probe: ProbePermit,
+    breaker: Arc<CircuitBreaker>,
+    db: Arc<Database>,
+    provider_id: String,
+    app_type: String,
+}
+
+impl ProviderPermit {
+    /// 本许可是否占用了 HalfOpen 探测名额
+    pub fn used_half_open_permit(&self) -> bool {
+        self.probe.used_half_open_permit()
+    }
+
+    /// 记录成功（探测名额在第一个 await 之前同步归还）
+    pub async fn record_success(self) -> Result<(), AppError> {
+        self.record(true, None).await
+    }
+
+    /// 记录失败（探测名额在第一个 await 之前同步归还）
+    pub async fn record_failure(self, error_msg: String) -> Result<(), AppError> {
+        self.record(false, Some(error_msg)).await
+    }
+
+    /// 中性释放：不影响健康统计，仅归还探测名额
+    pub fn release_neutral(self) {
+        self.probe.release_neutral();
+    }
+
+    async fn record(self, success: bool, error_msg: Option<String>) -> Result<(), AppError> {
+        let Self {
+            probe,
+            breaker,
+            db,
+            provider_id,
+            app_type,
+        } = self;
+        // 名额已在此同步归还，因此下面以 used_half_open_permit=false 更新计数
+        let _ = probe.settle();
+        record_outcome(
+            &db,
+            &breaker,
+            &provider_id,
+            &app_type,
+            false,
+            success,
+            error_msg,
+        )
+        .await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::database::Database;
+    use crate::proxy::circuit_breaker::CircuitState;
     use serde_json::json;
     use serial_test::serial;
     use std::env;
@@ -465,7 +556,8 @@ mod tests {
         let providers = router.select_providers("claude").await.unwrap();
         assert_eq!(providers.len(), 2);
 
-        assert!(router.allow_provider_request("b", "claude").await.allowed);
+        let permit = router.allow_provider_request("b", "claude").await;
+        assert!(permit.is_some());
     }
 
     #[tokio::test]
@@ -502,22 +594,93 @@ mod tests {
             .unwrap();
 
         // 第一次请求：获取 HalfOpen 探测名额
-        let first = router.allow_provider_request("a", "claude").await;
-        assert!(first.allowed);
-        assert!(first.used_half_open_permit);
+        let first = router
+            .allow_provider_request("a", "claude")
+            .await
+            .expect("first probe allowed");
+        assert!(first.used_half_open_permit());
 
         // 第二次请求应被拒绝（名额已被占用）
-        let second = router.allow_provider_request("a", "claude").await;
-        assert!(!second.allowed);
+        assert!(router.allow_provider_request("a", "claude").await.is_none());
 
-        // 使用 release_permit_neutral 释放名额（不影响健康统计）
-        router
-            .release_permit_neutral("a", "claude", first.used_half_open_permit)
-            .await;
+        // 使用 release_neutral 释放名额（不影响健康统计）
+        first.release_neutral();
 
         // 第三次请求应被允许（名额已释放）
-        let third = router.allow_provider_request("a", "claude").await;
-        assert!(third.allowed);
-        assert!(third.used_half_open_permit);
+        let third = router
+            .allow_provider_request("a", "claude")
+            .await
+            .expect("third probe allowed");
+        assert!(third.used_half_open_permit());
+        third.release_neutral();
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_dropped_permit_is_released_neutrally() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+
+        db.update_circuit_breaker_config(&CircuitBreakerConfig {
+            failure_threshold: 1,
+            timeout_seconds: 0,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        let provider_a =
+            Provider::with_id("a".to_string(), "Provider A".to_string(), json!({}), None);
+        db.save_provider("claude", &provider_a).unwrap();
+
+        let router = ProviderRouter::new(db.clone());
+        router
+            .record_result("a", "claude", false, false, Some("fail".to_string()))
+            .await
+            .unwrap();
+
+        let stats_before = router
+            .get_circuit_breaker_stats("a", "claude")
+            .await
+            .unwrap();
+        let health_before = db.get_provider_health("a", "claude").await.unwrap();
+
+        let permit = router
+            .allow_provider_request("a", "claude")
+            .await
+            .expect("probe allowed");
+        assert!(permit.used_half_open_permit());
+        assert!(router.allow_provider_request("a", "claude").await.is_none());
+
+        // 模拟请求被取消：守卫未结算即被 drop
+        drop(permit);
+
+        // 健康计数与数据库健康行均不受影响（中性释放）
+        let stats_after = router
+            .get_circuit_breaker_stats("a", "claude")
+            .await
+            .unwrap();
+        assert_eq!(stats_after.state, CircuitState::HalfOpen);
+        assert_eq!(
+            stats_after.consecutive_failures,
+            stats_before.consecutive_failures
+        );
+        assert_eq!(stats_after.total_requests, stats_before.total_requests);
+        assert_eq!(stats_after.failed_requests, stats_before.failed_requests);
+        let health_after = db.get_provider_health("a", "claude").await.unwrap();
+        assert_eq!(
+            health_after.consecutive_failures,
+            health_before.consecutive_failures
+        );
+        assert_eq!(health_after.is_healthy, health_before.is_healthy);
+        assert_eq!(health_after.updated_at, health_before.updated_at);
+
+        // 名额已归还：下一次请求可以再次探测
+        let next = router
+            .allow_provider_request("a", "claude")
+            .await
+            .expect("probe allowed after drop");
+        assert!(next.used_half_open_permit());
+        next.release_neutral();
     }
 }
