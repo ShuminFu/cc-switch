@@ -305,6 +305,48 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn parse_session_reads_tail_metadata_from_large_cjk_session() {
+        let temp = tempdir().expect("tempdir");
+        let path = temp.path().join("cjk-session.jsonl");
+        let mut content = String::from(
+            "{\"sessionId\":\"cjk-1\",\"cwd\":\"/tmp/项目\",\"timestamp\":\"2026-03-06T10:00:00Z\"}\n",
+        );
+        let mut i = 0;
+        while content.len() < 60_000 {
+            content.push_str(&format!(
+                "{{\"message\":{{\"role\":\"user\",\"content\":\"第{i}条：这是一段用于测试的中文消息内容\"}},\"timestamp\":\"2026-03-06T10:01:00Z\"}}\n"
+            ));
+            i += 1;
+        }
+        content.push_str("{\"type\":\"custom-title\",\"customTitle\":\"我的会话标题\"}\n");
+        content.push_str(
+            "{\"message\":{\"role\":\"assistant\",\"content\":\"最后的回复\"},\"timestamp\":\"2026-03-07T08:00:00Z\"}\n",
+        );
+        // Make the 16 KB tail window start on a UTF-8 continuation byte.
+        let mut padded = content.clone();
+        for _ in 0..256 {
+            if (padded.as_bytes()[padded.len() - 16_384] & 0b1100_0000) == 0b1000_0000 {
+                break;
+            }
+            // JSON whitespace at the end of the last line shifts the window start.
+            padded.insert(padded.len() - 1, ' ');
+        }
+        assert_eq!(
+            padded.as_bytes()[padded.len() - 16_384] & 0b1100_0000,
+            0b1000_0000
+        );
+        std::fs::write(&path, padded).expect("write session");
+
+        let meta = parse_session(&path).expect("parse session");
+        assert_eq!(meta.title.as_deref(), Some("我的会话标题"));
+        assert_eq!(
+            meta.last_active_at,
+            parse_timestamp_to_ms(&serde_json::json!("2026-03-07T08:00:00Z"))
+        );
+        assert_eq!(meta.summary.as_deref(), Some("最后的回复"));
+    }
+
+    #[test]
     fn delete_session_removes_main_file_and_sidecar_directory() {
         let temp = tempdir().expect("tempdir");
         let path = temp.path().join("abc123-session.jsonl");
