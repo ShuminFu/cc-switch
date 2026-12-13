@@ -420,11 +420,53 @@ interface TomlAssignmentMatch {
   value: string;
 }
 
-const finalizeTomlText = (lines: string[]): string =>
-  lines
+// Placeholder for empty lines inside multi-line strings while blank runs are
+// collapsed (NUL cannot appear literally in valid TOML).
+const MULTILINE_EMPTY_LINE_PLACEHOLDER = "\u0000";
+
+/** Marks which lines start inside a multi-line (""" or ''') string. */
+const getLinesInsideMultilineString = (lines: string[]): boolean[] => {
+  let openDelimiter: string | null = null;
+  return lines.map((line) => {
+    const inside = openDelimiter !== null;
+    let index = 0;
+    while (index < line.length) {
+      if (openDelimiter) {
+        const close = line.indexOf(openDelimiter, index);
+        if (close < 0) break;
+        index = close + 3;
+        openDelimiter = null;
+        continue;
+      }
+      const basic = line.indexOf('"""', index);
+      const literal = line.indexOf("'''", index);
+      if (basic < 0 && literal < 0) break;
+      const useBasic = basic >= 0 && (literal < 0 || basic < literal);
+      openDelimiter = useBasic ? '"""' : "'''";
+      index = (useBasic ? basic : literal) + 3;
+    }
+    return inside;
+  });
+};
+
+/**
+ * Joins edited lines, collapsing runs of blank lines and dropping leading
+ * ones. Empty lines inside multi-line strings are content and are kept.
+ */
+const finalizeTomlText = (lines: string[]): string => {
+  const insideString = getLinesInsideMultilineString(lines);
+  return lines
+    .map((line, index) =>
+      insideString[index] && line === ""
+        ? MULTILINE_EMPTY_LINE_PLACEHOLDER
+        : line,
+    )
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
-    .replace(/^\n+/, "");
+    .replace(/^\n+/, "")
+    .split(MULTILINE_EMPTY_LINE_PLACEHOLDER)
+    .join("");
+};
 
 const getTomlSectionRange = (
   lines: string[],
@@ -821,6 +863,8 @@ export const setCodexWireApi = (
       : undefined;
 
     if (targetMatch) {
+      // Already set: keep the document byte-identical (comments, blank lines).
+      if (targetMatch.value === wireApi) return configText;
       lines[targetMatch.index] = replacementLine;
       return finalizeTomlText(lines);
     }
@@ -851,6 +895,7 @@ export const setCodexWireApi = (
     topLevelEndIndex,
   );
   if (topLevelMatch) {
+    if (topLevelMatch.value === wireApi) return configText;
     lines[topLevelMatch.index] = replacementLine;
     return finalizeTomlText(lines);
   }
