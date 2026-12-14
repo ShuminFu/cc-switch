@@ -2353,7 +2353,12 @@
     "switcherTooltip": {
       "claude": "项目：一键切换 Claude Code 的供应商 / MCP / Skills / 记忆文件",
       "claude-desktop": "项目：一键切换 Claude Desktop 的供应商",
-      "codex": "项目：一键切换 Codex 的供应商 / MCP / Skills / 记忆文件"
+      "codex": "项目：一键切换 Codex 的供应商 / MCP / Skills / 记忆文件",
+      "gemini": "项目：一键切换 Gemini 的供应商 / MCP / Skills / 记忆文件",
+      "grokbuild": "项目：一键切换 Grok Build 的供应商 / MCP / Skills / 记忆文件",
+      "opencode": "项目：一键切换 OpenCode 的 MCP / Skills / 记忆文件",
+      "openclaw": "项目：一键切换 OpenClaw 的记忆文件",
+      "hermes": "项目：一键切换 Hermes 的 MCP / Skills / 记忆文件"
     },
     "none": "不使用项目",
     "searchPlaceholder": "搜索项目",
@@ -2362,7 +2367,12 @@
     "createDescription": {
       "claude": "把 Claude Code 当前的供应商、MCP、Skills、记忆文件保存为一个项目，之后可一键切换。",
       "claude-desktop": "把 Claude Desktop 当前的供应商保存为一个项目，之后可一键切换。",
-      "codex": "把 Codex 当前的供应商、MCP、Skills 和记忆文件配置保存为一个项目，之后可一键切换。"
+      "codex": "把 Codex 当前的供应商、MCP、Skills 和记忆文件配置保存为一个项目，之后可一键切换。",
+      "gemini": "把 Gemini 当前的供应商、MCP、Skills、记忆文件保存为一个项目，之后可一键切换。",
+      "grokbuild": "把 Grok Build 当前的供应商、MCP、Skills、记忆文件保存为一个项目，之后可一键切换。",
+      "opencode": "把 OpenCode 当前的 MCP、Skills、记忆文件保存为一个项目，之后可一键切换。",
+      "openclaw": "把 OpenClaw 当前的记忆文件保存为一个项目，之后可一键切换。",
+      "hermes": "把 Hermes 当前的 MCP、Skills、记忆文件保存为一个项目，之后可一键切换。"
     },
     "manage": "管理项目…",
     "manageTitle": "管理项目",
@@ -2383,6 +2393,23 @@
     "applyFailed": "应用项目失败: {{detail}}",
     "applyWarnings": "项目已应用，{{warningCount}} 条警告：\n{{details}}",
     "clearSuccess": "已切换为不使用项目"
+  },
+  "projects": {
+    "missingProfile": "（已删除的项目）",
+    "actionFailed": "目录绑定失败：{{detail}}",
+    "bindSuccess": "已绑定 {{path}}",
+    "applyWarnings": "已应用，{{count}} 条警告：\n{{details}}",
+    "applySuccessFiles": "已应用。已更新的文件：\n{{details}}",
+    "applySuccess": "目录绑定已应用",
+    "bindingsTitle": "目录绑定",
+    "bindingsDescription": "将文件夹（其 git 仓库根目录）绑定到项目，然后一键应用。开启项目文件后，{{apps}} 仅在该文件夹内的文件中使用该项目的供应商，其他文件夹保留各自的供应商。",
+    "noBindings": "尚未绑定文件夹",
+    "projectFilesBadge": "项目文件",
+    "apply": "立即应用",
+    "unbind": "解除绑定",
+    "selectProfile": "要绑定的项目",
+    "projectLevel": "写入项目文件",
+    "bindFolder": "绑定文件夹…"
   },
   "workspace": {
     "title": "Workspace 文件管理",

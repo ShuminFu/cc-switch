@@ -2353,7 +2353,12 @@
     "switcherTooltip": {
       "claude": "プロジェクト：Claude Code のプロバイダー / MCP / Skills / メモリファイルをワンクリックで切り替え",
       "claude-desktop": "プロジェクト：Claude Desktop のプロバイダーをワンクリックで切り替え",
-      "codex": "プロジェクト：Codex のプロバイダー / MCP / Skills / メモリファイルをワンクリックで切り替え"
+      "codex": "プロジェクト：Codex のプロバイダー / MCP / Skills / メモリファイルをワンクリックで切り替え",
+      "gemini": "プロジェクト：Gemini のプロバイダー / MCP / Skills / メモリファイルをワンクリックで切り替え",
+      "grokbuild": "プロジェクト：Grok Build のプロバイダー / MCP / Skills / メモリファイルをワンクリックで切り替え",
+      "opencode": "プロジェクト：OpenCode の MCP / Skills / メモリファイルをワンクリックで切り替え",
+      "openclaw": "プロジェクト：OpenClaw のメモリファイルをワンクリックで切り替え",
+      "hermes": "プロジェクト：Hermes の MCP / Skills / メモリファイルをワンクリックで切り替え"
     },
     "none": "プロジェクトを使用しない",
     "searchPlaceholder": "プロジェクトを検索",
@@ -2362,7 +2367,12 @@
     "createDescription": {
       "claude": "Claude Code の現在のプロバイダー、MCP、Skills、メモリファイルをプロジェクトとして保存し、後からワンクリックで切り替えられます。",
       "claude-desktop": "Claude Desktop の現在のプロバイダーをプロジェクトとして保存し、後からワンクリックで切り替えられます。",
-      "codex": "Codex の現在のプロバイダー、MCP、Skills、メモリファイルの設定をプロジェクトとして保存し、後からワンクリックで切り替えられます。"
+      "codex": "Codex の現在のプロバイダー、MCP、Skills、メモリファイルの設定をプロジェクトとして保存し、後からワンクリックで切り替えられます。",
+      "gemini": "Gemini の現在のプロバイダー、MCP、Skills、メモリファイルをプロジェクトとして保存し、後からワンクリックで切り替えられます。",
+      "grokbuild": "Grok Build の現在のプロバイダー、MCP、Skills、メモリファイルをプロジェクトとして保存し、後からワンクリックで切り替えられます。",
+      "opencode": "OpenCode の現在の MCP、Skills、メモリファイルをプロジェクトとして保存し、後からワンクリックで切り替えられます。",
+      "openclaw": "OpenClaw の現在のメモリファイルをプロジェクトとして保存し、後からワンクリックで切り替えられます。",
+      "hermes": "Hermes の現在の MCP、Skills、メモリファイルをプロジェクトとして保存し、後からワンクリックで切り替えられます。"
     },
     "manage": "プロジェクトを管理…",
     "manageTitle": "プロジェクト管理",
@@ -2383,6 +2393,23 @@
     "applyFailed": "プロジェクトの適用に失敗しました: {{detail}}",
     "applyWarnings": "プロジェクトを適用しました（警告 {{warningCount}} 件）：\n{{details}}",
     "clearSuccess": "プロジェクトを使用しない状態に切り替えました"
+  },
+  "projects": {
+    "missingProfile": "（削除されたプロジェクト）",
+    "actionFailed": "ディレクトリのバインドに失敗しました: {{detail}}",
+    "bindSuccess": "{{path}} をバインドしました",
+    "applyWarnings": "適用しました（警告 {{count}} 件）:\n{{details}}",
+    "applySuccessFiles": "適用しました。更新されたファイル:\n{{details}}",
+    "applySuccess": "ディレクトリのバインドを適用しました",
+    "bindingsTitle": "ディレクトリのバインド",
+    "bindingsDescription": "フォルダー（その git リポジトリのルート）をプロジェクトにバインドし、ワンクリックで適用します。プロジェクトファイルをオンにすると、{{apps}} はそのフォルダー内のファイルでのみプロジェクトのプロバイダーを使用し、他のフォルダーはそれぞれのプロバイダーを維持します。",
+    "noBindings": "バインドされたフォルダーはまだありません",
+    "projectFilesBadge": "プロジェクトファイル",
+    "apply": "今すぐ適用",
+    "unbind": "バインドを解除",
+    "selectProfile": "バインドするプロジェクト",
+    "projectLevel": "プロジェクトファイルに書き込む",
+    "bindFolder": "フォルダーをバインド…"
   },
   "workspace": {
     "title": "ワークスペースファイル",
