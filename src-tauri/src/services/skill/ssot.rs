@@ -172,7 +172,7 @@ pub(crate) fn commit<T>(
         .unwrap_or_default();
 
     let previous = if exists_or_link(dest) {
-        let aside = sibling(root, &name, ".old-");
+        let aside = sibling(root, &name, ASIDE_MARKER);
         fs::rename(dest, &aside)
             .with_context(|| format!("failed to move {} aside", dest.display()))?;
         Some(aside)
@@ -234,16 +234,78 @@ pub(crate) fn replace(source: &Path, dest: &Path) -> Result<()> {
     commit(staged, dest, || Ok(()))
 }
 
-/// Remove leftover staging / set-aside directories under `root` (after a crash).
+const ASIDE_MARKER: &str = ".old-";
+
+/// `.name.old-<pid>-<nonce>` -> (`name`, sort key).
+fn parse_aside(entry_name: &str) -> Option<(String, String)> {
+    let rest = entry_name.strip_prefix('.')?;
+    let idx = rest.rfind(ASIDE_MARKER)?;
+    let (name, suffix) = rest.split_at(idx);
+    if name.is_empty() {
+        return None;
+    }
+    Some((name.to_string(), suffix[ASIDE_MARKER.len()..].to_string()))
+}
+
+/// Clean up after a crash under `root`.
+///
+/// - Staging copies are deleted (the source is untouched while staging).
+/// - A set-aside `.name.old-*` directory may be the only copy when the crash
+///   hit between moving it aside and renaming the new copy in. If `name` is
+///   missing it is moved back; otherwise it is a stale previous version and
+///   deleted.
 pub(crate) fn sweep_leftovers(root: &Path) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
+    let mut asides: std::collections::BTreeMap<String, Vec<(String, PathBuf)>> = Default::default();
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with('.') && (name.contains(STAGING_MARKER) || name.contains(".old-")) {
+        if !name.starts_with('.') {
+            continue;
+        }
+        if name.contains(STAGING_MARKER) {
             if let Err(e) = remove_any(&entry.path()) {
                 log::warn!("Failed to sweep {}: {e}", entry.path().display());
+            }
+        } else if let Some((skill, key)) = parse_aside(&name) {
+            asides.entry(skill).or_default().push((key, entry.path()));
+        }
+    }
+    for (skill, mut dirs) in asides {
+        // Newest first: the suffix is `<pid>-<nanos>`; compare by the nanos.
+        dirs.sort_by_key(|(key, _)| {
+            std::cmp::Reverse(
+                key.rsplit('-')
+                    .next()
+                    .and_then(|n| n.parse::<u128>().ok())
+                    .unwrap_or(0),
+            )
+        });
+        let target = root.join(&skill);
+        for (_, path) in dirs {
+            if !exists_or_link(&target) {
+                match fs::rename(&path, &target) {
+                    Ok(()) => {
+                        log::warn!(
+                            "Restored {} from interrupted swap {}",
+                            target.display(),
+                            path.display()
+                        );
+                        continue;
+                    }
+                    Err(e) => {
+                        log::error!(
+                            "Failed to restore {} from {}: {e}",
+                            target.display(),
+                            path.display()
+                        );
+                        continue;
+                    }
+                }
+            }
+            if let Err(e) = remove_any(&path) {
+                log::warn!("Failed to sweep {}: {e}", path.display());
             }
         }
     }
@@ -287,6 +349,33 @@ mod tests {
         })
         .is_err());
         assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn sweep_restores_an_aside_that_is_the_only_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        // Crash after moving `s` aside but before the new copy was renamed in.
+        write(&root.join(".s.old-1-100"), "only copy");
+        write(&root.join(".s.staging-1-101"), "half new");
+        // `t` was replaced successfully; its aside is stale.
+        write(&root.join("t"), "new");
+        write(&root.join(".t.old-1-200"), "old");
+
+        sweep_leftovers(root);
+
+        assert_eq!(
+            fs::read_to_string(root.join("s/SKILL.md")).unwrap(),
+            "only copy"
+        );
+        assert_eq!(fs::read_to_string(root.join("t/SKILL.md")).unwrap(), "new");
+        let mut names: Vec<String> = fs::read_dir(root)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["s".to_string(), "t".to_string()]);
     }
 
     #[test]
