@@ -129,7 +129,9 @@ pub async fn auth_poll_for_account(
                         map_account(auth_provider, account, default_account_id.as_deref())
                     }))
                 }
-                Err(CopilotAuthError::AuthorizationPending) => Ok(None),
+                Err(CopilotAuthError::AuthorizationPending | CopilotAuthError::SlowDown) => {
+                    Ok(None)
+                }
                 Err(e) => Err(e.to_string()),
             }
         }

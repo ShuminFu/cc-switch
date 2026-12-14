@@ -44,6 +44,7 @@ fn map_copilot_usage_error(
         E::NetworkError(_)
         | E::DeviceFlowNotStarted
         | E::AuthorizationPending
+        | E::SlowDown
         | E::AccessDenied
         | E::ExpiredToken
         | E::CopilotTokenFetchFailed(_)

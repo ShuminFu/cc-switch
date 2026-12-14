@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, RwLock};
 
 /// GitHub OAuth 客户端 ID（VS Code）- 用于 github.com
@@ -93,6 +94,38 @@ const COPILOT_HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 
 /// Token 刷新提前量（秒）
 const TOKEN_REFRESH_BUFFER_SECONDS: i64 = 60;
+
+/// How long a fetched `/models` list is reused before it is refetched.
+const MODELS_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+
+/// How long a failed `/copilot_internal/user` endpoint lookup is remembered,
+/// so requests use the default endpoint without repeating the call.
+const ENDPOINT_FAILURE_TTL: Duration = Duration::from_secs(60);
+
+/// RFC 8628: each `slow_down` adds 5 s to the device-flow poll interval.
+const SLOW_DOWN_STEP: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone)]
+struct CachedModels {
+    fetched_at: Instant,
+    models: Vec<CopilotModel>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PollBackoff {
+    last_poll: Instant,
+    min_gap: Duration,
+}
+
+/// Poll gap to enforce after a `slow_down`: the server-sent interval when
+/// present, otherwise the previous gap plus 5 s; never shrinks.
+fn next_poll_gap(previous: Option<Duration>, server_interval: Option<u64>) -> Duration {
+    let stepped = previous.unwrap_or(Duration::ZERO) + SLOW_DOWN_STEP;
+    match server_interval {
+        Some(secs) => Duration::from_secs(secs).max(previous.unwrap_or(Duration::ZERO)),
+        None => stepped,
+    }
+}
 
 /// 判断是否为 GitHub Enterprise Server（非 github.com）
 fn is_ghes(domain: &str) -> bool {
@@ -227,6 +260,10 @@ pub enum CopilotAuthError {
     #[error("等待用户授权中")]
     AuthorizationPending,
 
+    /// GitHub asked the device-flow poller to slow down (RFC 8628 `slow_down`).
+    #[error("slow_down: 轮询过于频繁，已延长轮询间隔")]
+    SlowDown,
+
     #[error("用户拒绝授权")]
     AccessDenied,
 
@@ -293,6 +330,9 @@ struct GitHubOAuthResponse {
     scope: Option<String>,
     error: Option<String>,
     error_description: Option<String>,
+    /// Minimum poll interval (seconds) GitHub sends along with `slow_down`.
+    #[serde(default)]
+    interval: Option<u64>,
 }
 
 /// Copilot Token
@@ -302,12 +342,19 @@ pub struct CopilotToken {
     pub token: String,
     /// 过期时间戳（Unix 秒）
     pub expires_at: i64,
+    /// Local time (Unix seconds) at which the server asked us to refresh,
+    /// derived from the relative `refresh_in`, so it is immune to clock skew.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_at: Option<i64>,
 }
 
 impl CopilotToken {
-    /// 检查令牌是否即将过期（提前 60 秒）
+    /// 检查令牌是否即将过期（提前 60 秒），或已到服务端建议的刷新时间
     pub fn is_expiring_soon(&self) -> bool {
         let now = chrono::Utc::now().timestamp();
+        if self.refresh_at.is_some_and(|refresh_at| now >= refresh_at) {
+            return true;
+        }
         self.expires_at - now < TOKEN_REFRESH_BUFFER_SECONDS
     }
 }
@@ -317,7 +364,6 @@ impl CopilotToken {
 struct CopilotTokenResponse {
     token: String,
     expires_at: i64,
-    #[allow(dead_code)]
     refresh_in: Option<i64>,
 }
 
@@ -420,10 +466,18 @@ pub struct CopilotAuthManager {
     refresh_locks: Arc<RwLock<HashMap<String, Arc<Mutex<()>>>>>,
     /// Copilot Token 缓存（key = GitHub user ID，内存缓存，自动刷新）
     copilot_tokens: Arc<RwLock<HashMap<String, CopilotToken>>>,
-    /// Copilot Models 缓存（key = GitHub user ID，仅进程内复用）
-    copilot_models: Arc<RwLock<HashMap<String, Vec<CopilotModel>>>>,
+    /// Copilot Models 缓存（key = GitHub user ID，仅进程内复用，TTL = MODELS_CACHE_TTL）
+    copilot_models: Arc<RwLock<HashMap<String, CachedModels>>>,
     /// Copilot API 端点缓存（key = GitHub user ID，从 /copilot_internal/user 获取）
     api_endpoints: Arc<RwLock<HashMap<String, String>>>,
+    /// 端点拉取失败的负缓存（key = GitHub user ID，值 = 失败时刻）
+    endpoint_failures: Arc<RwLock<HashMap<String, Instant>>>,
+    /// Device-flow slow_down back-off (key = device_code).
+    poll_backoff: Arc<RwLock<HashMap<String, PollBackoff>>>,
+    #[cfg(test)]
+    endpoint_fetch_attempts: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    models_fetch_attempts: std::sync::atomic::AtomicUsize,
     /// 每个账号的端点拉取锁，避免并发拉取重复打 GitHub API
     endpoint_locks: Arc<RwLock<HashMap<String, Arc<Mutex<()>>>>>,
     /// 存储路径
@@ -449,6 +503,12 @@ impl CopilotAuthManager {
             copilot_tokens: Arc::new(RwLock::new(HashMap::new())),
             copilot_models: Arc::new(RwLock::new(HashMap::new())),
             api_endpoints: Arc::new(RwLock::new(HashMap::new())),
+            endpoint_failures: Arc::new(RwLock::new(HashMap::new())),
+            poll_backoff: Arc::new(RwLock::new(HashMap::new())),
+            #[cfg(test)]
+            endpoint_fetch_attempts: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            models_fetch_attempts: std::sync::atomic::AtomicUsize::new(0),
             endpoint_locks: Arc::new(RwLock::new(HashMap::new())),
             storage_path,
             pending_migration: Arc::new(RwLock::new(None)),
@@ -508,6 +568,7 @@ impl CopilotAuthManager {
             let mut api_endpoints = self.api_endpoints.write().await;
             api_endpoints.remove(account_id);
         }
+        self.endpoint_failures.write().await.remove(account_id);
         {
             let mut endpoint_locks = self.endpoint_locks.write().await;
             endpoint_locks.remove(account_id);
@@ -650,6 +711,17 @@ impl CopilotAuthManager {
         };
         log::debug!("[CopilotAuth] 轮询 OAuth Token (domain: {domain})");
 
+        // Honour an earlier slow_down: skip the HTTP poll until the gap passed.
+        {
+            let mut backoff = self.poll_backoff.write().await;
+            if let Some(state) = backoff.get_mut(device_code) {
+                if state.last_poll.elapsed() < state.min_gap {
+                    return Err(CopilotAuthError::AuthorizationPending);
+                }
+                state.last_poll = Instant::now();
+            }
+        }
+
         let response = crate::proxy::http_client::get()
             .post(github_oauth_token_url(&domain))
             .timeout(COPILOT_HTTP_TIMEOUT)
@@ -670,9 +742,25 @@ impl CopilotAuthManager {
 
         // 检查错误
         if let Some(error) = oauth_response.error {
+            if error == "slow_down" {
+                let mut backoff = self.poll_backoff.write().await;
+                let previous = backoff.get(device_code).map(|b| b.min_gap);
+                let min_gap = next_poll_gap(previous, oauth_response.interval);
+                log::info!("[CopilotAuth] GitHub 要求降低轮询频率，最小间隔 {min_gap:?}");
+                backoff.insert(
+                    device_code.to_string(),
+                    PollBackoff {
+                        last_poll: Instant::now(),
+                        min_gap,
+                    },
+                );
+                return Err(CopilotAuthError::SlowDown);
+            }
+            if error != "authorization_pending" {
+                self.poll_backoff.write().await.remove(device_code);
+            }
             return match error.as_str() {
                 "authorization_pending" => Err(CopilotAuthError::AuthorizationPending),
-                "slow_down" => Err(CopilotAuthError::AuthorizationPending),
                 "expired_token" => Err(CopilotAuthError::ExpiredToken),
                 "access_denied" => Err(CopilotAuthError::AccessDenied),
                 _ => Err(CopilotAuthError::NetworkError(format!(
@@ -682,6 +770,8 @@ impl CopilotAuthManager {
                 ))),
             };
         }
+
+        self.poll_backoff.write().await.remove(device_code);
 
         // 获取 access_token
         let access_token = oauth_response
@@ -794,6 +884,21 @@ impl CopilotAuthManager {
         }
     }
 
+    /// Drop the cached Copilot token of an account (default account when
+    /// `None`) after the Copilot API rejected it with 401, so the next request
+    /// exchanges a fresh one instead of reusing a revoked/skewed token.
+    pub async fn invalidate_token(&self, account_id: Option<&str>) {
+        let account_id = match account_id {
+            Some(id) => Some(id.to_string()),
+            None => self.resolve_default_account_id().await,
+        };
+        if let Some(id) = account_id {
+            if self.copilot_tokens.write().await.remove(&id).is_some() {
+                log::info!("[CopilotAuth] 账号 {id} 的 Copilot Token 被上游拒绝(401)，已清除缓存");
+            }
+        }
+    }
+
     // ==================== 模型和使用量 ====================
 
     /// 获取指定账号的 Copilot 可用模型列表
@@ -803,25 +908,48 @@ impl CopilotAuthManager {
     ) -> Result<Vec<CopilotModel>, CopilotAuthError> {
         self.ensure_migration_complete().await?;
 
-        {
+        let stale = {
             let models = self.copilot_models.read().await;
-            if let Some(cached) = models.get(account_id) {
-                return Ok(cached.clone());
+            match models.get(account_id) {
+                Some(cached) if cached.fetched_at.elapsed() < MODELS_CACHE_TTL => {
+                    return Ok(cached.models.clone());
+                }
+                Some(cached) => Some(cached.models.clone()),
+                None => None,
             }
-        }
+        };
 
-        let models = self.fetch_models_for_account_uncached(account_id).await?;
-        {
-            let mut cache = self.copilot_models.write().await;
-            cache.insert(account_id.to_string(), models.clone());
+        match self.fetch_models_for_account_uncached(account_id).await {
+            Ok(models) => {
+                let mut cache = self.copilot_models.write().await;
+                cache.insert(
+                    account_id.to_string(),
+                    CachedModels {
+                        fetched_at: Instant::now(),
+                        models: models.clone(),
+                    },
+                );
+                Ok(models)
+            }
+            Err(e) => match stale {
+                Some(models) => {
+                    log::warn!(
+                        "[CopilotAuth] 刷新账号 {account_id} 的模型列表失败，沿用旧列表: {e}"
+                    );
+                    Ok(models)
+                }
+                None => Err(e),
+            },
         }
-        Ok(models)
     }
 
     async fn fetch_models_for_account_uncached(
         &self,
         account_id: &str,
     ) -> Result<Vec<CopilotModel>, CopilotAuthError> {
+        #[cfg(test)]
+        self.models_fetch_attempts
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let copilot_token = self.get_valid_token_for_account(account_id).await?;
 
         // 使用 get_api_endpoint() 动态解析 Copilot API 基础 URL。
@@ -1001,12 +1129,31 @@ impl CopilotAuthManager {
             }
         }
 
+        // 负缓存：最近一次拉取失败时，窗口期内直接使用默认端点，不再发请求
+        let recently_failed = self
+            .endpoint_failures
+            .read()
+            .await
+            .get(account_id)
+            .is_some_and(|failed_at| failed_at.elapsed() < ENDPOINT_FAILURE_TTL);
+        if recently_failed {
+            let domain = self.get_account_domain(account_id).await;
+            return copilot_api_base(&domain);
+        }
+
         match self.fetch_and_cache_endpoint(account_id).await {
-            Ok(endpoint) => endpoint,
+            Ok(endpoint) => {
+                self.endpoint_failures.write().await.remove(account_id);
+                endpoint
+            }
             Err(e) => {
                 log::debug!(
                     "[CopilotAuth] 获取账号 {account_id} 动态 API 端点失败: {e}，使用默认值"
                 );
+                self.endpoint_failures
+                    .write()
+                    .await
+                    .insert(account_id.to_string(), Instant::now());
                 let domain = self.get_account_domain(account_id).await;
                 copilot_api_base(&domain)
             }
@@ -1027,6 +1174,9 @@ impl CopilotAuthManager {
     }
 
     async fn fetch_and_cache_endpoint(&self, account_id: &str) -> Result<String, CopilotAuthError> {
+        #[cfg(test)]
+        self.endpoint_fetch_attempts
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let (github_token, domain) = {
             let accounts = self.accounts.read().await;
             let account = accounts
@@ -1165,6 +1315,7 @@ impl CopilotAuthManager {
             let mut api_endpoints = self.api_endpoints.write().await;
             api_endpoints.clear();
         }
+        self.endpoint_failures.write().await.clear();
         {
             let mut endpoint_locks = self.endpoint_locks.write().await;
             endpoint_locks.clear();
@@ -1339,6 +1490,10 @@ impl CopilotAuthManager {
         let copilot_token = CopilotToken {
             token: token_response.token,
             expires_at: token_response.expires_at,
+            refresh_at: token_response
+                .refresh_in
+                .filter(|secs| *secs > 0)
+                .map(|secs| chrono::Utc::now().timestamp() + secs),
         };
 
         let mut tokens = self.copilot_tokens.write().await;
@@ -1485,6 +1640,7 @@ mod tests {
         let token = CopilotToken {
             token: "test".to_string(),
             expires_at: now + 3600,
+            refresh_at: None,
         };
         assert!(!token.is_expiring_soon());
 
@@ -1492,6 +1648,7 @@ mod tests {
         let token = CopilotToken {
             token: "test".to_string(),
             expires_at: now + 30,
+            refresh_at: None,
         };
         assert!(token.is_expiring_soon());
 
@@ -1499,6 +1656,7 @@ mod tests {
         let token = CopilotToken {
             token: "test".to_string(),
             expires_at: now - 100,
+            refresh_at: None,
         };
         assert!(token.is_expiring_soon());
     }
@@ -1684,20 +1842,23 @@ mod tests {
             let mut models = manager.copilot_models.write().await;
             models.insert(
                 "12345".to_string(),
-                vec![
-                    CopilotModel {
-                        id: "gpt-5.4".to_string(),
-                        name: "GPT-5.4".to_string(),
-                        vendor: "OpenAI".to_string(),
-                        model_picker_enabled: true,
-                    },
-                    CopilotModel {
-                        id: "claude-sonnet-4".to_string(),
-                        name: "Claude Sonnet 4".to_string(),
-                        vendor: "Anthropic".to_string(),
-                        model_picker_enabled: true,
-                    },
-                ],
+                CachedModels {
+                    fetched_at: Instant::now(),
+                    models: vec![
+                        CopilotModel {
+                            id: "gpt-5.4".to_string(),
+                            name: "GPT-5.4".to_string(),
+                            vendor: "OpenAI".to_string(),
+                            model_picker_enabled: true,
+                        },
+                        CopilotModel {
+                            id: "claude-sonnet-4".to_string(),
+                            name: "Claude Sonnet 4".to_string(),
+                            vendor: "Anthropic".to_string(),
+                            model_picker_enabled: true,
+                        },
+                    ],
+                },
             );
         }
 
@@ -1709,6 +1870,182 @@ mod tests {
 
         let default_vendor = manager.get_model_vendor("claude-sonnet-4").await.unwrap();
         assert_eq!(default_vendor.as_deref(), Some("Anthropic"));
+    }
+
+    fn sample_models() -> Vec<CopilotModel> {
+        vec![CopilotModel {
+            id: "gpt-old".to_string(),
+            name: "GPT Old".to_string(),
+            vendor: "OpenAI".to_string(),
+            model_picker_enabled: true,
+        }]
+    }
+
+    #[tokio::test]
+    async fn fresh_model_list_is_served_from_cache() {
+        let temp_dir = tempdir().unwrap();
+        let manager = CopilotAuthManager::new(temp_dir.path().to_path_buf());
+        manager.copilot_models.write().await.insert(
+            "ghost".to_string(),
+            CachedModels {
+                fetched_at: Instant::now(),
+                models: sample_models(),
+            },
+        );
+
+        let models = manager.fetch_models_for_account("ghost").await.unwrap();
+        assert_eq!(models[0].id, "gpt-old");
+        assert_eq!(
+            manager
+                .models_fetch_attempts
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_model_list_is_refetched_and_kept_when_refetch_fails() {
+        let temp_dir = tempdir().unwrap();
+        let manager = CopilotAuthManager::new(temp_dir.path().to_path_buf());
+        let Some(stale_at) = Instant::now().checked_sub(MODELS_CACHE_TTL + Duration::from_secs(1))
+        else {
+            return; // monotonic clock too young on this host
+        };
+        manager.copilot_models.write().await.insert(
+            "ghost".to_string(),
+            CachedModels {
+                fetched_at: stale_at,
+                models: sample_models(),
+            },
+        );
+
+        // The account does not exist, so the refetch fails before any HTTP.
+        let models = manager.fetch_models_for_account("ghost").await.unwrap();
+        assert_eq!(models[0].id, "gpt-old");
+        assert_eq!(
+            manager
+                .models_fetch_attempts
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_endpoint_lookup_is_negatively_cached() {
+        let temp_dir = tempdir().unwrap();
+        let manager = CopilotAuthManager::new(temp_dir.path().to_path_buf());
+
+        for _ in 0..3 {
+            assert_eq!(
+                manager.get_api_endpoint("ghost").await,
+                "https://api.githubcopilot.com"
+            );
+        }
+        assert_eq!(
+            manager
+                .endpoint_fetch_attempts
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "lookups inside the negative-cache window must not retry"
+        );
+
+        // Once the window has passed, the lookup is attempted again.
+        if let Some(expired) =
+            Instant::now().checked_sub(ENDPOINT_FAILURE_TTL + Duration::from_secs(1))
+        {
+            manager
+                .endpoint_failures
+                .write()
+                .await
+                .insert("ghost".to_string(), expired);
+            manager.get_api_endpoint("ghost").await;
+            assert_eq!(
+                manager
+                    .endpoint_fetch_attempts
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                2
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn invalidate_token_forces_a_fresh_exchange() {
+        let temp_dir = tempdir().unwrap();
+        let manager = CopilotAuthManager::new(temp_dir.path().to_path_buf());
+        manager.copilot_tokens.write().await.insert(
+            "ghost".to_string(),
+            CopilotToken {
+                token: "revoked".to_string(),
+                expires_at: chrono::Utc::now().timestamp() + 3600,
+                refresh_at: None,
+            },
+        );
+        assert_eq!(
+            manager.get_valid_token_for_account("ghost").await.unwrap(),
+            "revoked"
+        );
+
+        manager.invalidate_token(Some("ghost")).await;
+
+        // No cached token any more: the manager must go back to GitHub (here it
+        // fails because the account is unknown) instead of reusing "revoked".
+        assert!(matches!(
+            manager.get_valid_token_for_account("ghost").await,
+            Err(CopilotAuthError::AccountNotFound(_))
+        ));
+    }
+
+    #[test]
+    fn refresh_in_triggers_refresh_before_expiry() {
+        let now = chrono::Utc::now().timestamp();
+        let token = CopilotToken {
+            token: "t".to_string(),
+            expires_at: now + 3600,
+            refresh_at: Some(now - 1),
+        };
+        assert!(token.is_expiring_soon());
+        let token = CopilotToken {
+            refresh_at: Some(now + 600),
+            ..token
+        };
+        assert!(!token.is_expiring_soon());
+    }
+
+    #[test]
+    fn slow_down_extends_poll_gap() {
+        assert_eq!(next_poll_gap(None, None), Duration::from_secs(5));
+        assert_eq!(
+            next_poll_gap(Some(Duration::from_secs(5)), None),
+            Duration::from_secs(10)
+        );
+        assert_eq!(next_poll_gap(None, Some(13)), Duration::from_secs(13));
+        assert_eq!(
+            next_poll_gap(Some(Duration::from_secs(20)), Some(13)),
+            Duration::from_secs(20)
+        );
+    }
+
+    #[tokio::test]
+    async fn poll_inside_slow_down_gap_makes_no_request() {
+        let temp_dir = tempdir().unwrap();
+        let manager = CopilotAuthManager::new(temp_dir.path().to_path_buf());
+        manager.poll_backoff.write().await.insert(
+            "dev-code".to_string(),
+            PollBackoff {
+                last_poll: Instant::now(),
+                min_gap: Duration::from_secs(60),
+            },
+        );
+        let result = tokio::time::timeout(
+            Duration::from_millis(500),
+            manager.poll_for_token("dev-code", None),
+        )
+        .await
+        .expect("gated poll must return without network I/O");
+        assert!(matches!(
+            result,
+            Err(CopilotAuthError::AuthorizationPending)
+        ));
     }
 
     #[tokio::test]
@@ -1813,6 +2150,7 @@ mod tests {
                 CopilotToken {
                     token: format!("copilot-{login}"),
                     expires_at: chrono::Utc::now().timestamp() + 3600,
+                    refresh_at: None,
                 },
             );
         }

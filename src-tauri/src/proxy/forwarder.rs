@@ -1298,6 +1298,10 @@ impl RequestForwarder {
         let mut codex_oauth_account_id: Option<String> = None;
         let mut should_send_codex_oauth_session_headers = false;
 
+        // Copilot account whose token was injected (inner None = default account),
+        // so an upstream 401 can invalidate exactly that cached token.
+        let mut copilot_token_account: Option<Option<String>> = None;
+
         // 获取认证头（提前准备，用于内联替换）
         let mut auth_headers = if let Some(mut auth) = adapter.extract_auth(provider) {
             // GitHub Copilot 特殊处理：从 CopilotAuthManager 获取真实 token
@@ -1327,6 +1331,7 @@ impl RequestForwarder {
                     match token_result {
                         Ok(token) => {
                             auth = AuthInfo::new(token, AuthStrategy::GitHubCopilot);
+                            copilot_token_account = Some(account_id.clone());
                             log::debug!(
                                 "[Copilot] 成功获取 Copilot token (account={})",
                                 account_id.as_deref().unwrap_or("default")
@@ -1950,6 +1955,17 @@ impl RequestForwarder {
             Ok((response, resolved_claude_api_format, outbound_model))
         } else {
             let status_code = status.as_u16();
+            if status_code == 401 {
+                if let (Some(account), Some(app_handle)) =
+                    (copilot_token_account.as_ref(), &self.app_handle)
+                {
+                    app_handle
+                        .state::<CopilotAuthState>()
+                        .0
+                        .invalidate_token(account.as_deref())
+                        .await;
+                }
+            }
             // 保留客户端退避/排障需要的上游头（retry-after、request-id、ratelimit 等）
             let relayed_headers = UpstreamHeaders::from_response(response.headers());
             // 错误响应同样可能被上游压缩（content-encoding）。reqwest 未启用任何
