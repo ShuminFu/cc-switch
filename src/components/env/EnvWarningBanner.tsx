@@ -38,6 +38,10 @@ export function EnvWarningBanner({
     return null;
   }
 
+  const conflictKey = (c: EnvConflict) => `${c.varName}:${c.sourcePath}`;
+  const isDeletable = (c: EnvConflict) => c.deletable !== false;
+  const deletableConflicts = conflicts.filter(isDeletable);
+
   const toggleSelection = (key: string) => {
     const newSelection = new Set(selectedConflicts);
     if (newSelection.has(key)) {
@@ -49,12 +53,10 @@ export function EnvWarningBanner({
   };
 
   const toggleSelectAll = () => {
-    if (selectedConflicts.size === conflicts.length) {
+    if (selectedConflicts.size === deletableConflicts.length) {
       setSelectedConflicts(new Set());
     } else {
-      setSelectedConflicts(
-        new Set(conflicts.map((c) => `${c.varName}:${c.sourcePath}`)),
-      );
+      setSelectedConflicts(new Set(deletableConflicts.map(conflictKey)));
     }
   };
 
@@ -63,8 +65,8 @@ export function EnvWarningBanner({
     setIsDeleting(true);
 
     try {
-      const conflictsToDelete = conflicts.filter((c) =>
-        selectedConflicts.has(`${c.varName}:${c.sourcePath}`),
+      const conflictsToDelete = deletableConflicts.filter((c) =>
+        selectedConflicts.has(conflictKey(c)),
       );
 
       if (conflictsToDelete.length === 0) {
@@ -74,19 +76,29 @@ export function EnvWarningBanner({
 
       const backupInfo = await deleteEnvVars(conflictsToDelete);
 
-      toast.success(t("env.delete.success"), {
-        description: t("env.backup.location", {
-          path: backupInfo.backupPath,
-        }),
-        duration: 10000,
-        closeButton: true,
-        action: {
-          label: t("env.restore.action"),
-          onClick: () => {
-            void handleRestore(backupInfo.backupPath);
+      // 删除了 rc 文件中的定义，但当前会话仍继承旧值：明确提示需要重启，
+      // 而不是报告“删除成功”后又在列表里看到同名变量
+      const notify = backupInfo.restartRequired ? toast.warning : toast.success;
+      notify(
+        t(
+          backupInfo.restartRequired
+            ? "env.delete.restartRequired"
+            : "env.delete.success",
+        ),
+        {
+          description: t("env.backup.location", {
+            path: backupInfo.backupPath,
+          }),
+          duration: 10000,
+          closeButton: true,
+          action: {
+            label: t("env.restore.action"),
+            onClick: () => {
+              void handleRestore(backupInfo.backupPath);
+            },
           },
         },
-      });
+      );
 
       // 清空选择并通知父组件
       setSelectedConflicts(new Set());
@@ -182,8 +194,12 @@ export function EnvWarningBanner({
                   <div className="flex items-center gap-2 pb-2 border-b border-yellow-200 dark:border-yellow-900/50">
                     <Checkbox
                       id="select-all"
-                      checked={selectedConflicts.size === conflicts.length}
+                      checked={
+                        deletableConflicts.length > 0 &&
+                        selectedConflicts.size === deletableConflicts.length
+                      }
                       onCheckedChange={toggleSelectAll}
+                      disabled={deletableConflicts.length === 0}
                     />
                     <label
                       htmlFor="select-all"
@@ -195,7 +211,8 @@ export function EnvWarningBanner({
 
                   <div className="max-h-96 overflow-y-auto space-y-2">
                     {conflicts.map((conflict) => {
-                      const key = `${conflict.varName}:${conflict.sourcePath}`;
+                      const key = conflictKey(conflict);
+                      const deletable = isDeletable(conflict);
                       return (
                         <div
                           key={key}
@@ -205,6 +222,7 @@ export function EnvWarningBanner({
                             id={key}
                             checked={selectedConflicts.has(key)}
                             onCheckedChange={() => toggleSelection(key)}
+                            disabled={!deletable}
                           />
 
                           <div className="flex-1 min-w-0">
@@ -221,6 +239,11 @@ export function EnvWarningBanner({
                               {t("env.field.source")}:{" "}
                               {getSourceDescription(conflict)}
                             </p>
+                            {!deletable && (
+                              <p className="text-xs text-yellow-800 dark:text-yellow-200 mt-1">
+                                {t("env.source.inheritedHint")}
+                              </p>
+                            )}
                           </div>
                         </div>
                       );

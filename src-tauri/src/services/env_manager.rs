@@ -21,6 +21,10 @@ pub struct BackupInfo {
     /// Full pre-edit copies of every rc file that was changed (Unix).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub file_snapshots: Vec<EnvFileSnapshot>,
+    /// A deleted variable is still set in the running session (inherited process
+    /// environment), so it stays in effect until the terminal/session restarts.
+    #[serde(default)]
+    pub restart_required: bool,
 }
 
 /// One rc-file line that was replaced by a no-op marker.
@@ -52,20 +56,59 @@ pub fn delete_env_vars(conflicts: Vec<EnvConflict>) -> Result<BackupInfo, String
     let backup_info = create_backup(&conflicts, Vec::new(), Vec::new())?;
 
     // Step 2: Delete variables
+    let mut result = Ok(());
+    let mut changed = false;
     for conflict in &conflicts {
         match delete_single_env(conflict) {
-            Ok(_) => {}
+            Ok(_) => {
+                changed = true;
+                // 当前进程也不再看到该变量
+                std::env::remove_var(&conflict.var_name);
+            }
             Err(e) => {
                 // If deletion fails, we keep the backup but return error
-                return Err(format!(
+                result = Err(format!(
                     "删除环境变量失败: {}. 备份已保存到: {}",
                     e, backup_info.backup_path
                 ));
+                break;
             }
         }
     }
 
-    Ok(backup_info)
+    // 通知 Explorer 等进程重新读取环境，之后从开始菜单启动的终端/IDE 不再继承旧值
+    if changed {
+        broadcast_environment_change();
+    }
+
+    result.map(|_| backup_info)
+}
+
+/// Broadcast `WM_SETTINGCHANGE("Environment")` so Explorer (and apps it starts
+/// afterwards) reload the user/system environment without a sign-out.
+#[cfg(target_os = "windows")]
+fn broadcast_environment_change() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE,
+    };
+    let area: Vec<u16> = "Environment"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut result: usize = 0;
+    // SAFETY: `area` is a NUL-terminated UTF-16 buffer that outlives the call, and
+    // `result` is a valid out pointer. SMTO_ABORTIFHUNG bounds the wait per window.
+    unsafe {
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            area.as_ptr() as isize,
+            SMTO_ABORTIFHUNG,
+            5000,
+            &mut result,
+        );
+    }
 }
 
 /// Delete environment variables with automatic backup.
@@ -87,8 +130,14 @@ pub fn delete_env_vars(conflicts: Vec<EnvConflict>) -> Result<BackupInfo, String
                     targets.push(target);
                 }
             }
-            // On Unix we can't delete the parent process environment
-            "system" => {}
+            // 进程环境继承自登录会话（shell profile / launchd），无法在此删除；
+            // 绝不对未改动的条目返回成功
+            "system" => {
+                return Err(format!(
+                    "{} 来自进程环境（继承自登录会话），CC Switch 无法删除。请在设置它的位置（如 ~/.profile 或 launchd）移除后重新登录。 / {} comes from the process environment inherited from your login session and cannot be deleted by CC Switch. Remove it where it is set (e.g. ~/.profile or launchd) and sign in again.",
+                    conflict.var_name, conflict.var_name
+                ))
+            }
             other => return Err(format!("未知的环境变量来源类型: {other}")),
         }
     }
@@ -106,7 +155,7 @@ pub fn delete_env_vars(conflicts: Vec<EnvConflict>) -> Result<BackupInfo, String
             )
         })
         .unzip();
-    let backup_info = create_backup(&conflicts, edits.concat(), snapshots)?;
+    let mut backup_info = create_backup(&conflicts, edits.concat(), snapshots)?;
 
     for plan in &plans {
         write_rc_atomically(&plan.resolved_path, plan.new_content.as_bytes()).map_err(|e| {
@@ -116,6 +165,11 @@ pub fn delete_env_vars(conflicts: Vec<EnvConflict>) -> Result<BackupInfo, String
             )
         })?;
     }
+
+    // rc 文件已改，但当前会话（及本进程）仍继承旧值：需要重启终端/会话才生效
+    backup_info.restart_required = conflicts
+        .iter()
+        .any(|c| std::env::var_os(&c.var_name).is_some());
 
     Ok(backup_info)
 }
@@ -265,6 +319,7 @@ fn create_backup(
         conflicts: conflicts.to_vec(),
         file_edits,
         file_snapshots,
+        restart_required: false,
     };
 
     // Write backup file
@@ -346,6 +401,13 @@ pub fn restore_from_backup(backup_path: String) -> Result<(), String> {
             continue; // 已通过 file_edits 精确恢复
         }
         restore_single_env(conflict)?;
+        #[cfg(target_os = "windows")]
+        std::env::set_var(&conflict.var_name, &conflict.var_value);
+    }
+
+    #[cfg(target_os = "windows")]
+    if !backup_info.conflicts.is_empty() {
+        broadcast_environment_change();
     }
 
     Ok(())
@@ -491,7 +553,51 @@ mod tests {
                 var_value: "ignored".to_string(),
                 source_type: "file".to_string(),
                 source_path: format!("{}:{line}", path.display()),
+                deletable: true,
             }
+        }
+
+        #[test]
+        #[serial]
+        fn process_env_entries_are_rejected_and_nothing_changes() {
+            let home = TestHome::new();
+            let rc = home.path().join(".bashrc");
+            fs::write(&rc, IF_BLOCK).unwrap();
+            let process_entry = EnvConflict {
+                var_name: "ANTHROPIC_API_KEY".to_string(),
+                var_value: "v".to_string(),
+                source_type: "system".to_string(),
+                source_path: "Process Environment".to_string(),
+                deletable: false,
+            };
+
+            let err = delete_env_vars(vec![
+                file_conflict(&rc, 3, "ANTHROPIC_API_KEY"),
+                process_entry,
+            ])
+            .unwrap_err();
+            assert!(err.contains("cannot be deleted"), "{err}");
+            assert_eq!(fs::read_to_string(&rc).unwrap(), IF_BLOCK);
+            assert!(!get_backup_dir().unwrap().exists());
+        }
+
+        #[test]
+        #[serial]
+        fn deleting_a_var_still_in_process_env_requires_restart() {
+            const NAME: &str = "CCS135_TEST_ANTHROPIC_KEY";
+            let home = TestHome::new();
+            let rc = home.path().join(".profile");
+            fs::write(&rc, format!("export {NAME}=x\nexport OTHER=y\n")).unwrap();
+
+            std::env::remove_var(NAME);
+            let info = delete_env_vars(vec![file_conflict(&rc, 1, NAME)]).unwrap();
+            assert!(!info.restart_required);
+
+            fs::write(&rc, format!("export {NAME}=x\n")).unwrap();
+            std::env::set_var(NAME, "x");
+            let info = delete_env_vars(vec![file_conflict(&rc, 1, NAME)]).unwrap();
+            std::env::remove_var(NAME);
+            assert!(info.restart_required);
         }
 
         const IF_BLOCK: &str = "# keys\nif [ -f ~/.keys ]; then\n  export ANTHROPIC_API_KEY=$(cat ~/.keys)\nfi\nexport PATH=\"$HOME/bin:$PATH\"\n";

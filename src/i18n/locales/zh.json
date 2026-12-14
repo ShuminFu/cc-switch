@@ -2246,11 +2246,13 @@
     "source": {
       "userRegistry": "用户环境变量 (注册表)",
       "systemRegistry": "系统环境变量 (注册表)",
-      "systemEnv": "系统环境变量"
+      "systemEnv": "系统环境变量",
+      "inheritedHint": "该变量继承自登录会话（shell 配置、launchd 或 systemd），无法在此删除。请在设置它的位置移除，然后重启终端或重新登录。"
     },
     "delete": {
       "success": "环境变量已成功删除",
-      "error": "删除环境变量失败"
+      "error": "删除环境变量失败",
+      "restartRequired": "已从配置文件中删除，但当前会话中该变量仍然存在。请重启终端（或注销后重新登录）使更改生效。"
     },
     "backup": {
       "location": "备份位置: {{path}}"

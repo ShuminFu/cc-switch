@@ -2246,11 +2246,13 @@
     "source": {
       "userRegistry": "使用者環境變數 (登錄檔)",
       "systemRegistry": "系統環境變數 (登錄檔)",
-      "systemEnv": "系統環境變數"
+      "systemEnv": "系統環境變數",
+      "inheritedHint": "此變數繼承自登入工作階段（shell 設定、launchd 或 systemd），無法在此刪除。請在設定它的位置移除，然後重新啟動終端機或重新登入。"
     },
     "delete": {
       "success": "環境變數已成功刪除",
-      "error": "刪除環境變數失敗"
+      "error": "刪除環境變數失敗",
+      "restartRequired": "已從設定檔中刪除，但目前工作階段中該變數仍然存在。請重新啟動終端機（或登出後重新登入）以套用變更。"
     },
     "backup": {
       "location": "備份位置：{{path}}"

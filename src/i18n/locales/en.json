@@ -2246,11 +2246,13 @@
     "source": {
       "userRegistry": "User Environment Variable (Registry)",
       "systemRegistry": "System Environment Variable (Registry)",
-      "systemEnv": "System Environment Variable"
+      "systemEnv": "System Environment Variable",
+      "inheritedHint": "This variable is inherited from your login session (shell profile, launchd or systemd) and cannot be deleted here. Remove it where it is set, then restart your terminal or sign in again."
     },
     "delete": {
       "success": "Environment variables deleted successfully",
-      "error": "Failed to delete environment variables"
+      "error": "Failed to delete environment variables",
+      "restartRequired": "Deleted from the config file, but the variable is still set in the current session. Restart your terminal (or sign out and back in) for the change to take effect."
     },
     "backup": {
       "location": "Backup location: {{path}}"

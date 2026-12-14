@@ -14,6 +14,11 @@ export interface EnvConflict {
   sourceType: "system" | "file";
   /** 来源路径 (注册表路径或文件路径:行号) */
   sourcePath: string;
+  /**
+   * CC Switch 能否删除该条目。Unix 上继承自登录会话的进程环境变量为 false。
+   * 缺省视为可删除（兼容旧数据）。
+   */
+  deletable?: boolean;
 }
 
 /**
@@ -26,4 +31,6 @@ export interface BackupInfo {
   timestamp: string;
   /** 被备份的环境变量冲突列表 */
   conflicts: EnvConflict[];
+  /** 已删除的变量仍存在于当前会话的进程环境中，需重启终端/会话才生效 */
+  restartRequired?: boolean;
 }

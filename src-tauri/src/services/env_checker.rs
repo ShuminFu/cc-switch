@@ -9,6 +9,15 @@ pub struct EnvConflict {
     pub var_value: String,
     pub source_type: String, // "system" | "file"
     pub source_path: String, // Registry path or file path
+    /// Whether CC Switch can remove this entry. Unix process-environment entries
+    /// are inherited from the login session (shell profile, launchd, systemd user
+    /// environment) and cannot be deleted from here.
+    #[serde(default = "default_deletable")]
+    pub deletable: bool,
+}
+
+fn default_deletable() -> bool {
+    true
 }
 
 #[cfg(target_os = "windows")]
@@ -55,6 +64,7 @@ fn check_system_env(keywords: &[&str]) -> Result<Vec<EnvConflict>, String> {
                     var_value: value.to_string(),
                     source_type: "system".to_string(),
                     source_path: "HKEY_CURRENT_USER\\Environment".to_string(),
+                    deletable: true,
                 });
             }
         }
@@ -71,6 +81,7 @@ fn check_system_env(keywords: &[&str]) -> Result<Vec<EnvConflict>, String> {
                     var_value: value.to_string(),
                     source_type: "system".to_string(),
                     source_path: "HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment".to_string(),
+                    deletable: true,
                 });
             }
         }
@@ -91,6 +102,8 @@ fn check_system_env(keywords: &[&str]) -> Result<Vec<EnvConflict>, String> {
                 var_value: value,
                 source_type: "system".to_string(),
                 source_path: "Process Environment".to_string(),
+                // 继承自登录会话，CC Switch 无法删除
+                deletable: false,
             });
         }
     }
@@ -137,6 +150,7 @@ fn check_shell_configs(keywords: &[&str]) -> Result<Vec<EnvConflict>, String> {
                         var_value: assignment.value,
                         source_type: "file".to_string(),
                         source_path: format!("{}:{}", file_path, line_num + 1),
+                        deletable: true,
                     });
                 }
             }
@@ -286,6 +300,27 @@ fn unquote_shell_word(word: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    #[serial_test::serial]
+    fn unix_process_env_entries_are_not_deletable() {
+        std::env::set_var("CCS135_PROBE_VALUE", "1");
+        let conflicts = check_system_env(&["CCS135_PROBE"]).unwrap();
+        std::env::remove_var("CCS135_PROBE_VALUE");
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].source_path, "Process Environment");
+        assert!(!conflicts[0].deletable);
+    }
+
+    #[test]
+    fn deletable_defaults_to_true_for_old_payloads() {
+        let c: EnvConflict = serde_json::from_str(
+            r#"{"varName":"A","varValue":"b","sourceType":"file","sourcePath":"/x:1"}"#,
+        )
+        .unwrap();
+        assert!(c.deletable);
+    }
 
     #[test]
     fn test_get_keywords() {
