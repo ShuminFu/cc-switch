@@ -9,11 +9,13 @@ use super::{
     handler_context::{RequestContext, StreamingTimeoutConfig},
     hyper_client::ProxyResponse,
     server::ProxyState,
-    sse::{strip_sse_field, take_sse_block},
+    sse::SseDecoder,
     usage::parser::TokenUsage,
     ProxyError,
 };
 use crate::database::PRICING_SOURCE_REQUEST;
+#[cfg(test)]
+use crate::proxy::sse::strip_sse_field;
 use axum::http::{header::HeaderMap, HeaderName};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
@@ -690,8 +692,7 @@ pub fn create_logged_passthrough_stream(
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
     async_stream::stream! {
         let _conn_guard = connection_guard;
-        let mut buffer = String::new();
-        let mut utf8_remainder: Vec<u8> = Vec::new();
+        let mut decoder = SseDecoder::new();
         let mut collector = usage_collector;
         let mut finish_guard = collector.clone().map(SseUsageFinishGuard::new);
         let inspect_sse_events =
@@ -747,36 +748,33 @@ pub fn create_logged_passthrough_stream(
                     }
                     is_first_chunk = false;
                     if inspect_sse_events {
-                        crate::proxy::sse::append_utf8_safe(&mut buffer, &mut utf8_remainder, &bytes);
+                        decoder.push(&bytes);
 
                         // 尝试解析并记录完整的 SSE 事件
-                        while let Some(event_text) = take_sse_block(&mut buffer) {
-                            if !event_text.trim().is_empty() {
-                                // 提取 data 部分；只有 usage collector 存在时才解析 JSON。
-                                for line in event_text.lines() {
-                                    if let Some(data) = strip_sse_field(line, "data") {
-                                        if data.trim() != "[DONE]" {
-                                            let collected = match &collector {
-                                                Some(c) if c.should_collect(data) => {
-                                                    match serde_json::from_str::<Value>(data) {
-                                                        Ok(json_value) => {
-                                                            c.push(json_value).await;
-                                                            true
-                                                        }
-                                                        Err(_) => false,
-                                                    }
-                                                }
-                                                _ => false,
-                                            };
-                                            if collected {
-                                                log::debug!("[{tag}] <<< SSE 事件: {data}");
-                                            } else {
-                                                log::debug!("[{tag}] <<< SSE 数据: {data}");
+                        while let Some(event) = decoder.next_event() {
+                            // 提取 data 部分；只有 usage collector 存在时才解析 JSON。
+                            for data in &event.data_lines {
+                                let data = data.as_str();
+                                if data.trim() == "[DONE]" {
+                                    log::debug!("[{tag}] <<< SSE: [DONE]");
+                                    continue;
+                                }
+                                let collected = match &collector {
+                                    Some(c) if c.should_collect(data) => {
+                                        match serde_json::from_str::<Value>(data) {
+                                            Ok(json_value) => {
+                                                c.push(json_value).await;
+                                                true
                                             }
-                                        } else {
-                                            log::debug!("[{tag}] <<< SSE: [DONE]");
+                                            Err(_) => false,
                                         }
                                     }
+                                    _ => false,
+                                };
+                                if collected {
+                                    log::debug!("[{tag}] <<< SSE 事件: {data}");
+                                } else {
+                                    log::debug!("[{tag}] <<< SSE 数据: {data}");
                                 }
                             }
                         }

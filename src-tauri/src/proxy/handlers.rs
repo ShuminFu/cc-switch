@@ -38,7 +38,7 @@ use super::{
         usage_logging_enabled, SseUsageCollector,
     },
     server::ProxyState,
-    sse::{sse_event_name, strip_sse_field, take_sse_block},
+    sse::{SseDecoder, SseEvent},
     types::*,
     usage::parser::TokenUsage,
     ProxyError,
@@ -1743,39 +1743,25 @@ fn should_use_claude_transform_streaming(
 /// 把 OpenAI Responses SSE 流聚合成一个完整的 Responses JSON 对象，供下游转成 Anthropic
 /// 非流响应。仅在 Codex OAuth 把 `stream:false` 强制升级为 SSE 的场景下调用。
 ///
-/// 复用 `proxy::sse` 的 `take_sse_block`/`strip_sse_field`：`take_sse_block` 同时支持
-/// `\n\n` 与 `\r\n\r\n` 两种分隔符，`strip_sse_field` 兼容带/不带空格的字段写法。
+/// 复用 `proxy::sse` 的共享解码器：同时支持 `\n\n` 与 `\r\n\r\n` 两种分隔符，
+/// 字段兼容带/不带空格的写法。
 fn responses_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
-    let mut buffer = body.trim_start_matches('\u{feff}').to_string();
+    let mut decoder = SseDecoder::from_body(body);
     let mut completed_response: Option<Value> = None;
     let mut output_items = Vec::new();
 
     // strict=false 用于残余尾块：截断的半截 JSON 忽略而非报错，避免破坏
     // 已聚合好的完整响应（codex_oauth 聚合路径也复用本函数）
-    let mut process_block = |block: &str, strict: bool| -> Result<(), ProxyError> {
+    let mut process_block = |block: &SseEvent, strict: bool| -> Result<(), ProxyError> {
         // 残余尾块（strict=false）在已拿到 completed 后整体跳过——codex_oauth 聚合
         // 路径也复用本函数，已完成后再执行残余里的完整 response.failed/杂事件会把
         // 成功响应翻成 422（C8）。
         if !strict && completed_response.is_some() {
             return Ok(());
         }
-        let mut named_event: Option<&str> = None;
-        let mut data_lines: Vec<&str> = Vec::new();
-
-        for line in block.lines() {
-            let line = line.trim_start();
-            if let Some(evt) = strip_sse_field(line, "event") {
-                named_event = Some(evt.trim());
-            } else if let Some(d) = strip_sse_field(line, "data") {
-                data_lines.push(d);
-            }
-        }
-
-        if data_lines.is_empty() {
+        let Some(data_str) = block.data() else {
             return Ok(());
-        }
-
-        let data_str = data_lines.join("\n");
+        };
         if data_str.trim() == "[DONE]" {
             return Ok(());
         }
@@ -1791,7 +1777,7 @@ fn responses_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
         };
 
         // 事件名缺失（只有 data: 行）时回退到 data.type，与转发层起流检查一致
-        let event_name = sse_event_name(named_event, &data).to_string();
+        let event_name = block.name(&data).to_string();
         match event_name.as_str() {
             "response.output_item.done" => {
                 if let Some(item) = data.get("item") {
@@ -1831,13 +1817,13 @@ fn responses_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
         Ok(())
     };
 
-    while let Some(block) = take_sse_block(&mut buffer) {
-        process_block(&block, true)?;
+    while let Some(block) = decoder.next_block() {
+        process_block(&SseEvent::parse_lenient(&block), true)?;
     }
     // 最后一个事件后可能没有空行分隔（错标 SSE 兜底/非规范上游常见）：
     // 残余 buffer 当最后一块处理，否则尾部的 response.completed 会被丢掉。
     // 已完成时的跳过判定在闭包内（C8）。
-    process_block(&buffer, false)?;
+    process_block(&SseEvent::parse_lenient(&decoder.take_remaining()), false)?;
 
     let mut response = completed_response.ok_or_else(|| {
         ProxyError::TransformError(
@@ -1942,17 +1928,9 @@ fn body_snippet(body: &str, max_chars: usize) -> String {
 /// 行首允许前导空白后再匹配字段名——与 body_looks_like_sse 的 trim 宽容度对齐，
 /// 否则缩进的 `  data:` 行被嗅探接受却在此静默丢失（C4）。返回 None 表示无 data 行。
 fn sse_block_parts(block: &str) -> Option<(String, String)> {
-    let mut event_name = String::new();
-    let mut data_lines: Vec<&str> = Vec::new();
-    for line in block.lines() {
-        let line = line.trim_start();
-        if let Some(evt) = strip_sse_field(line, "event") {
-            event_name = evt.trim().to_string();
-        } else if let Some(d) = strip_sse_field(line, "data") {
-            data_lines.push(d);
-        }
-    }
-    (!data_lines.is_empty()).then(|| (event_name, data_lines.join("\n")))
+    let event = SseEvent::parse_lenient(block);
+    let data = event.data()?;
+    Some((event.event.unwrap_or_default(), data))
 }
 
 /// 把 Chat Completions 流式 SSE 聚合为单个 chat.completion JSON（#2234 兜底）。
@@ -1967,9 +1945,9 @@ fn sse_block_parts(block: &str) -> Option<(String, String)> {
 /// finish_reason 首个非 null 即锁定（kimi-k2.6 会在 tool_use 后再发带
 /// finish_reason 的尾块，见 streaming.rs）。
 fn chat_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
-    // 剥 BOM：嗅探器接受 BOM 开头，但 strip_sse_field 按行首精确匹配，
+    // 解码器会剥掉 BOM：嗅探器接受 BOM 开头，但字段按行首匹配，
     // 不剥会让首个 data 行静默丢失
-    let mut buffer = body.trim_start_matches('\u{feff}').to_string();
+    let mut decoder = SseDecoder::from_body(body);
 
     let mut id = Value::Null;
     let mut created = Value::Null;
@@ -2151,14 +2129,14 @@ fn chat_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
             Ok(())
         };
 
-    while let Some(block) = take_sse_block(&mut buffer) {
+    while let Some(block) = decoder.next_block() {
         if let Some((event, data)) = sse_block_parts(&block) {
             process_event(&event, &data, true)?;
         }
     }
     // 最后一个事件后可能没有空行分隔（半截流/非规范上游）：残余 buffer 当最后一块
     // 处理，strict=false 容忍被掐断的尾块（C2）。
-    if let Some((event, data)) = sse_block_parts(&buffer) {
+    if let Some((event, data)) = sse_block_parts(&decoder.take_remaining()) {
         process_event(&event, &data, false)?;
     }
 

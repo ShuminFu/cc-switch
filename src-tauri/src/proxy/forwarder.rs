@@ -2071,8 +2071,7 @@ impl RequestForwarder {
         let headers = response.headers().clone();
         let mut stream = Box::pin(response.bytes_stream());
         let mut replay_chunks: Vec<Bytes> = Vec::new();
-        let mut parse_buffer = String::new();
-        let mut utf8_remainder = Vec::new();
+        let mut decoder = crate::proxy::sse::SseDecoder::new();
 
         loop {
             let next = if self.streaming_first_byte_timeout.is_zero() {
@@ -2089,6 +2088,7 @@ impl RequestForwarder {
             };
 
             let Some(chunk) = next else {
+                let parse_buffer = decoder.take_remaining();
                 if let Some(outcome) = inspect_responses_json_document(&parse_buffer) {
                     outcome?;
                     let replay = futures::stream::iter(replay_chunks.into_iter().map(Ok));
@@ -2111,20 +2111,20 @@ impl RequestForwarder {
                     "Failed while validating Responses stream start: {error}"
                 ))
             })?;
-            crate::proxy::sse::append_utf8_safe(&mut parse_buffer, &mut utf8_remainder, &chunk);
+            decoder.push(&chunk);
             replay_chunks.push(chunk);
 
             // Some compatible gateways ignore `stream:true` and return a complete
             // Responses JSON document without a JSON content-type. Recognize that
             // shape before looking for SSE delimiters; pretty-printed JSON may itself
             // contain blank lines and must stay intact.
-            if let Some(outcome) = inspect_responses_json_document(&parse_buffer) {
+            if let Some(outcome) = inspect_responses_json_document(decoder.pending()) {
                 outcome?;
                 let replay = futures::stream::iter(replay_chunks.into_iter().map(Ok)).chain(stream);
                 return Ok(ProxyResponse::streamed(status, headers, replay));
             }
 
-            while let Some(block) = crate::proxy::sse::take_sse_block(&mut parse_buffer) {
+            while let Some(block) = decoder.next_block() {
                 if let Some(outcome) = inspect_responses_start_event(&block) {
                     outcome?;
                     let replay =
@@ -2668,23 +2668,12 @@ fn inspect_responses_json_document(buffer: &str) -> Option<Result<(), ProxyError
 /// the retry loop. `None` means the event is lifecycle-only and priming should
 /// continue; `Some(Ok(()))` means it is safe to commit/replay the stream.
 fn inspect_responses_start_event(block: &str) -> Option<Result<(), ProxyError>> {
-    let mut named_event = None;
-    let mut data_lines = Vec::new();
-    for line in block.lines() {
-        if let Some(event) = crate::proxy::sse::strip_sse_field(line, "event") {
-            named_event = Some(event.trim().to_string());
-        } else if let Some(data) = crate::proxy::sse::strip_sse_field(line, "data") {
-            data_lines.push(data);
-        }
-    }
-    if data_lines.is_empty() {
-        return None;
-    }
-    let value: Value = match serde_json::from_str(&data_lines.join("\n")) {
+    let sse_event = crate::proxy::sse::SseEvent::parse(block);
+    let value: Value = match serde_json::from_str(&sse_event.data()?) {
         Ok(value) => value,
         Err(_) => return None,
     };
-    let event = crate::proxy::sse::sse_event_name(named_event.as_deref(), &value);
+    let event = sse_event.name(&value);
 
     let response = value.get("response").unwrap_or(&value);
     if matches!(

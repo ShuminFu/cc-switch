@@ -13,7 +13,9 @@ use super::transform_responses::{
     build_anthropic_usage_from_responses, map_responses_stop_reason, responses_to_anthropic,
     sanitize_anthropic_tool_use_input_json,
 };
-use crate::proxy::sse::{strip_sse_field, take_sse_block};
+#[cfg(test)]
+use crate::proxy::sse::strip_sse_field;
+use crate::proxy::sse::SseDecoder;
 use bytes::Bytes;
 use futures::stream::{Stream, StreamExt};
 use serde_json::{json, Value};
@@ -293,9 +295,8 @@ fn resolve_content_index(
 pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 'static>(
     stream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
-    async_stream::stream! {
-        let mut buffer = String::new();
-        let mut utf8_remainder: Vec<u8> = Vec::new();
+    let converted = async_stream::stream! {
+        let mut decoder = SseDecoder::new();
         let mut message_id: Option<String> = None;
         let mut current_model: Option<String> = None;
         let mut has_sent_message_start = false;
@@ -330,13 +331,14 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
         while let Some((chunk, is_eof)) = stream.next().await {
             match chunk {
                 Ok(bytes) => {
-                    crate::proxy::sse::append_utf8_safe(&mut buffer, &mut utf8_remainder, &bytes);
+                    decoder.push(&bytes);
 
                     // A few compatible gateways ignore stream:true and return one
                     // JSON document. Hold it intact until EOF, including any pretty-
                     // printed blank lines that would otherwise look like SSE separators.
                     let looks_like_json = matches!(
-                        buffer
+                        decoder
+                            .pending()
                             .trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}')
                             .as_bytes()
                             .first(),
@@ -346,7 +348,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                         continue;
                     }
                     if looks_like_json && is_eof {
-                        match serde_json::from_str::<Value>(buffer.trim()) {
+                        match serde_json::from_str::<Value>(decoder.take_remaining().trim()) {
                             Ok(body) => {
                                 for event in responses_json_to_anthropic_sse(body) {
                                     yield Ok(event);
@@ -361,37 +363,18 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                 terminated = true;
                             }
                         }
-                        buffer.clear();
                         continue;
                     }
 
-                    if is_eof && !buffer.trim().is_empty() {
-                        buffer.push_str("\n\n");
+                    if is_eof && !decoder.pending().trim().is_empty() {
+                        decoder.push_str("\n\n");
                     }
 
                     // SSE 事件由 \n\n 分隔
-                    while let Some(block) = take_sse_block(&mut buffer) {
-                        if block.trim().is_empty() {
+                    while let Some(sse_event) = decoder.next_event() {
+                        let Some(data_str) = sse_event.data() else {
                             continue;
-                        }
-
-                        // 解析 SSE 块：提取 event: 和 data: 行
-                        let mut event_type: Option<String> = None;
-                        let mut data_parts: Vec<String> = Vec::new();
-
-                        for line in block.lines() {
-                            if let Some(evt) = strip_sse_field(line, "event") {
-                                event_type = Some(evt.trim().to_string());
-                            } else if let Some(d) = strip_sse_field(line, "data") {
-                                data_parts.push(d.to_string());
-                            }
-                        }
-
-                        if data_parts.is_empty() {
-                            continue;
-                        }
-
-                        let data_str = data_parts.join("\n");
+                        };
 
                         // 解析 JSON 数据
                         let data: Value = match serde_json::from_str(&data_str) {
@@ -402,11 +385,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                         // Official streams use both a named SSE event and `type` in
                         // the JSON payload. Compatible gateways sometimes omit the
                         // `event:` line, so fall back to the payload type.
-                        let event_name = event_type
-                            .as_deref()
-                            .filter(|name| !name.is_empty())
-                            .or_else(|| data.get("type").and_then(Value::as_str))
-                            .unwrap_or("");
+                        let event_name = sse_event.name(&data);
 
                         log::debug!("[Claude/Responses] <<< SSE event: {event_name}");
 
@@ -1532,7 +1511,10 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                 ));
             }
         }
-    }
+    };
+    #[cfg(test)]
+    let converted = super::anthropic_sse::check_anthropic_sse_stream(converted);
+    converted
 }
 
 #[cfg(test)]

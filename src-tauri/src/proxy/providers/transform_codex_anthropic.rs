@@ -17,7 +17,7 @@ use super::transform_codex_chat::{
 use super::transform_responses::{sanitize_anthropic_tool_use_input, TOOL_RESULT_ERROR_MARKER};
 use crate::proxy::error::ProxyError;
 use crate::proxy::json_canonical::canonical_json_string;
-use crate::proxy::sse::{strip_sse_field, take_sse_block};
+use crate::proxy::sse::{SseDecoder, SseEvent};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -1265,8 +1265,8 @@ pub fn anthropic_sse_to_message_value(body: &str) -> Result<Value, ProxyError> {
     let mut delta_output_tokens: Option<u64> = None;
     let mut saw_message_stop = false;
 
-    let mut buffer = body.to_string();
-    let process_block = |block: &str,
+    let mut decoder = SseDecoder::from_body(body);
+    let process_block = |event: &SseEvent,
                          message: &mut Option<Value>,
                          blocks: &mut BTreeMap<u64, Value>,
                          json_accum: &mut BTreeMap<u64, String>,
@@ -1274,15 +1274,7 @@ pub fn anthropic_sse_to_message_value(body: &str) -> Result<Value, ProxyError> {
                          delta_output_tokens: &mut Option<u64>,
                          saw_message_stop: &mut bool|
      -> Result<(), ProxyError> {
-        let mut data = String::new();
-        for line in block.lines() {
-            if let Some(chunk) = strip_sse_field(line, "data") {
-                if !data.is_empty() {
-                    data.push('\n');
-                }
-                data.push_str(chunk);
-            }
-        }
+        let data = event.data().unwrap_or_default();
         if data.trim().is_empty() || data.trim() == "[DONE]" {
             return Ok(());
         }
@@ -1380,9 +1372,9 @@ pub fn anthropic_sse_to_message_value(body: &str) -> Result<Value, ProxyError> {
         Ok(())
     };
 
-    while let Some(block) = take_sse_block(&mut buffer) {
+    while let Some(event) = decoder.next_event() {
         process_block(
-            &block,
+            &event,
             &mut message,
             &mut blocks,
             &mut json_accum,
@@ -1392,9 +1384,9 @@ pub fn anthropic_sse_to_message_value(body: &str) -> Result<Value, ProxyError> {
         )?;
     }
     // Tolerate the last event missing a trailing blank line (truncated stream).
-    if !buffer.trim().is_empty() {
+    if let Some(event) = decoder.finish() {
         process_block(
-            &buffer.clone(),
+            &event,
             &mut message,
             &mut blocks,
             &mut json_accum,

@@ -19,22 +19,209 @@ pub(crate) fn sse_event_name<'a>(
         .unwrap_or("")
 }
 
-#[inline]
-pub(crate) fn take_sse_block(buffer: &mut String) -> Option<String> {
-    let mut best: Option<(usize, usize)> = None;
+/// Find the end of the first complete SSE block in `text[from..]`, scanning from
+/// `scan` (an offset in `text`, `>= from`) because everything before it is known to hold
+/// no delimiter.
+///
+/// Returns `(block_end, delimiter_len)` for the earliest `\n\n` or `\r\n\r\n`, or
+/// `Err(resume)` with the offset to resume scanning from once more text arrives.
+fn find_block_end(text: &str, from: usize, scan: usize) -> Result<(usize, usize), usize> {
+    let bytes = text.as_bytes();
+    let mut i = scan.max(from);
+    while let Some(offset) = bytes[i..].iter().position(|&b| b == b'\n') {
+        let nl = i + offset;
+        match bytes.get(nl + 1) {
+            None => return Err(nl),
+            Some(b'\n') => return Ok((nl, 2)),
+            Some(b'\r') => {
+                if nl > from && bytes[nl - 1] == b'\r' {
+                    match bytes.get(nl + 2) {
+                        None => return Err(nl),
+                        Some(b'\n') => return Ok((nl - 1, 4)),
+                        Some(_) => {}
+                    }
+                }
+            }
+            Some(_) => {}
+        }
+        i = nl + 1;
+    }
+    Err(bytes.len())
+}
 
-    for (delimiter, len) in [("\r\n\r\n", 4usize), ("\n\n", 2usize)] {
-        if let Some(pos) = buffer.find(delimiter) {
-            if best.is_none_or(|(best_pos, _)| pos < best_pos) {
-                best = Some((pos, len));
+/// One parsed SSE event (block): the `event:` name and the `data:` lines.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SseEvent {
+    /// The (trimmed) value of the last `event:` line, if any.
+    pub event: Option<String>,
+    /// Every `data:` line in order, with the one optional leading space removed.
+    pub data_lines: Vec<String>,
+}
+
+impl SseEvent {
+    /// Parse one block. Field names must start the line (as the SSE spec requires).
+    pub(crate) fn parse(block: &str) -> Self {
+        Self::parse_lines(block, false)
+    }
+
+    /// Like [`SseEvent::parse`], but also accepts fields indented by whitespace, for
+    /// sniffed bodies of mislabelled upstreams.
+    pub(crate) fn parse_lenient(block: &str) -> Self {
+        Self::parse_lines(block, true)
+    }
+
+    fn parse_lines(block: &str, lenient: bool) -> Self {
+        let mut event = Self::default();
+        for line in block.lines() {
+            let line = if lenient { line.trim_start() } else { line };
+            if let Some(name) = strip_sse_field(line, "event") {
+                event.event = Some(name.trim().to_string());
+            } else if let Some(data) = strip_sse_field(line, "data") {
+                event.data_lines.push(data.to_string());
+            }
+        }
+        event
+    }
+
+    /// `true` when the block carried at least one `data:` line.
+    pub(crate) fn has_data(&self) -> bool {
+        !self.data_lines.is_empty()
+    }
+
+    /// The data payload: the `data:` lines joined with `\n`, or `None` without any.
+    pub(crate) fn data(&self) -> Option<String> {
+        self.has_data().then(|| self.data_lines.join("\n"))
+    }
+
+    /// Whether the `event:` name equals `name` (ASCII case-insensitive).
+    pub(crate) fn is_named(&self, name: &str) -> bool {
+        self.event
+            .as_deref()
+            .is_some_and(|event| event.eq_ignore_ascii_case(name))
+    }
+
+    /// Event name with the `data.type` fallback, see [`sse_event_name`].
+    pub(crate) fn name<'a>(&'a self, data: &'a serde_json::Value) -> &'a str {
+        sse_event_name(self.event.as_deref(), data)
+    }
+}
+
+/// Incremental, linear-time SSE decoder shared by every converter and aggregator.
+///
+/// Bytes are appended with [`SseDecoder::push`] (UTF-8 sequences split across chunks
+/// are reassembled); complete blocks are taken with [`SseDecoder::next_block`] /
+/// [`SseDecoder::next_event`]. Blocks end at the earliest `\n\n` or `\r\n\r\n`;
+/// a leading BOM is dropped. Each byte is scanned once and consumed text is compacted
+/// in amortised O(1), so one huge chunk holding thousands of events decodes in linear
+/// time (the old `take_sse_block` re-scanned and shifted the whole buffer per event).
+#[derive(Debug, Default)]
+pub(crate) struct SseDecoder {
+    buffer: String,
+    /// Start of the unconsumed text in `buffer`.
+    start: usize,
+    /// Offset in `buffer` up to which no delimiter can start.
+    scan: usize,
+    utf8_remainder: Vec<u8>,
+    bom_checked: bool,
+    /// Bytes the delimiter search has advanced over (linear-time check in tests).
+    #[cfg(test)]
+    scanned_bytes: usize,
+}
+
+impl SseDecoder {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Decoder over a complete body (aggregators).
+    pub(crate) fn from_body(body: &str) -> Self {
+        let mut decoder = Self::new();
+        decoder.push_str(body);
+        decoder
+    }
+
+    /// Append raw upstream bytes.
+    pub(crate) fn push(&mut self, bytes: &[u8]) {
+        self.compact();
+        append_utf8_safe(&mut self.buffer, &mut self.utf8_remainder, bytes);
+        self.strip_bom();
+    }
+
+    /// Append already-decoded text.
+    pub(crate) fn push_str(&mut self, text: &str) {
+        self.compact();
+        self.buffer.push_str(text);
+        self.strip_bom();
+    }
+
+    fn strip_bom(&mut self) {
+        if self.bom_checked || self.buffer.is_empty() {
+            return;
+        }
+        self.bom_checked = true;
+        if self.buffer[self.start..].starts_with('\u{feff}') {
+            self.start += '\u{feff}'.len_utf8();
+            self.scan = self.scan.max(self.start);
+        }
+    }
+
+    /// Drop consumed text once it dominates the buffer (amortised O(1) per byte).
+    fn compact(&mut self) {
+        if self.start > 0 && self.start * 2 >= self.buffer.len() {
+            self.buffer.drain(..self.start);
+            self.scan -= self.start;
+            self.start = 0;
+        }
+    }
+
+    /// Take the next complete block (delimiter removed), or `None` until more arrives.
+    pub(crate) fn next_block(&mut self) -> Option<String> {
+        match find_block_end(&self.buffer, self.start, self.scan) {
+            Ok((end, delimiter_len)) => {
+                #[cfg(test)]
+                {
+                    self.scanned_bytes += end + delimiter_len - self.scan;
+                }
+                let block = self.buffer[self.start..end].to_string();
+                self.start = end + delimiter_len;
+                self.scan = self.start;
+                Some(block)
+            }
+            Err(resume) => {
+                #[cfg(test)]
+                {
+                    self.scanned_bytes += resume - self.scan;
+                }
+                self.scan = resume;
+                None
             }
         }
     }
 
-    let (pos, len) = best?;
-    let block = buffer[..pos].to_string();
-    buffer.drain(..pos + len);
-    Some(block)
+    /// Take and parse the next complete block.
+    pub(crate) fn next_event(&mut self) -> Option<SseEvent> {
+        self.next_block().map(|block| SseEvent::parse(&block))
+    }
+
+    /// Text received but not yet part of a complete block.
+    pub(crate) fn pending(&self) -> &str {
+        &self.buffer[self.start..]
+    }
+
+    /// Take the unterminated tail (a final event whose blank line never came).
+    pub(crate) fn take_remaining(&mut self) -> String {
+        let rest = self.buffer[self.start..].to_string();
+        self.buffer.clear();
+        self.start = 0;
+        self.scan = 0;
+        rest
+    }
+
+    /// Parse the unterminated tail as a last event, if it holds anything.
+    pub(crate) fn finish(&mut self) -> Option<SseEvent> {
+        let rest = self.take_remaining();
+        (!rest.trim().is_empty()).then(|| SseEvent::parse(&rest))
+    }
 }
 
 /// Append raw bytes to a UTF-8 `String` buffer, correctly handling multi-byte
@@ -102,7 +289,7 @@ pub(crate) fn append_utf8_safe(buffer: &mut String, remainder: &mut Vec<u8>, new
 
 #[cfg(test)]
 mod tests {
-    use super::{append_utf8_safe, strip_sse_field, take_sse_block};
+    use super::{append_utf8_safe, strip_sse_field, SseDecoder, SseEvent};
 
     #[test]
     fn strip_sse_field_accepts_optional_space() {
@@ -125,26 +312,121 @@ mod tests {
         assert_eq!(strip_sse_field("id:1", "data"), None);
     }
 
-    #[test]
-    fn take_sse_block_supports_lf_delimiters() {
-        let mut buffer = "data: {\"ok\":true}\n\nrest".to_string();
-
-        assert_eq!(
-            take_sse_block(&mut buffer),
-            Some("data: {\"ok\":true}".to_string())
-        );
-        assert_eq!(buffer, "rest");
+    fn blocks(decoder: &mut SseDecoder) -> Vec<String> {
+        std::iter::from_fn(|| decoder.next_block()).collect()
     }
 
     #[test]
-    fn take_sse_block_supports_crlf_delimiters() {
-        let mut buffer = "data: {\"ok\":true}\r\n\r\nrest".to_string();
+    fn decoder_supports_lf_delimiters() {
+        let mut decoder = SseDecoder::from_body("data: {\"ok\":true}\n\nrest");
+        assert_eq!(blocks(&mut decoder), ["data: {\"ok\":true}"]);
+        assert_eq!(decoder.pending(), "rest");
+    }
 
-        assert_eq!(
-            take_sse_block(&mut buffer),
-            Some("data: {\"ok\":true}".to_string())
+    #[test]
+    fn decoder_supports_crlf_delimiters() {
+        let mut decoder = SseDecoder::from_body("event: a\r\ndata: 1\r\n\r\ndata: 2\r\n\r\nrest");
+        let events: Vec<SseEvent> = std::iter::from_fn(|| decoder.next_event()).collect();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].event.as_deref(), Some("a"));
+        assert_eq!(events[0].data().as_deref(), Some("1"));
+        assert_eq!(events[1].data().as_deref(), Some("2"));
+        assert_eq!(decoder.pending(), "rest");
+    }
+
+    #[test]
+    fn decoder_takes_the_earliest_of_mixed_delimiters() {
+        let mut decoder = SseDecoder::from_body("data: a\r\n\r\ndata: b\n\ndata: c\r\n\n");
+        assert_eq!(blocks(&mut decoder), ["data: a", "data: b", "data: c\r"]);
+    }
+
+    #[test]
+    fn decoder_finds_delimiters_split_across_chunks() {
+        let mut decoder = SseDecoder::new();
+        for piece in ["data: 1\r", "\n", "\r", "\ndata: 2\n", "\n"] {
+            decoder.push(piece.as_bytes());
+        }
+        assert_eq!(blocks(&mut decoder), ["data: 1", "data: 2"]);
+    }
+
+    #[test]
+    fn decoder_strips_a_leading_bom_even_when_split() {
+        let body = "\u{feff}data: {\"a\":1}\n\n".as_bytes();
+        let mut decoder = SseDecoder::new();
+        decoder.push(&body[..1]);
+        decoder.push(&body[1..]);
+        let event = decoder.next_event().unwrap();
+        assert_eq!(event.data().as_deref(), Some("{\"a\":1}"));
+    }
+
+    #[test]
+    fn decoder_returns_a_final_event_without_trailing_blank_line() {
+        let mut decoder = SseDecoder::from_body("data: 1\n\nevent: done\ndata: 2\n");
+        assert_eq!(decoder.next_event().unwrap().data().as_deref(), Some("1"));
+        assert!(
+            decoder.next_event().is_none(),
+            "the tail is not a complete block"
         );
-        assert_eq!(buffer, "rest");
+        let last = decoder.finish().unwrap();
+        assert_eq!(last.event.as_deref(), Some("done"));
+        assert_eq!(last.data().as_deref(), Some("2"));
+        assert!(decoder.finish().is_none());
+    }
+
+    #[test]
+    fn decoder_joins_multi_line_data() {
+        let mut decoder =
+            SseDecoder::from_body("event: message\ndata: {\"a\":\ndata:1}\nid: 7\n: comment\n\n");
+        let event = decoder.next_event().unwrap();
+        assert_eq!(event.data_lines, ["{\"a\":", "1}"]);
+        assert_eq!(event.data().as_deref(), Some("{\"a\":\n1}"));
+        assert!(event.is_named("MESSAGE"));
+    }
+
+    #[test]
+    fn lenient_parse_accepts_indented_fields() {
+        let block = "  event: x\n  data: 1";
+        assert!(!SseEvent::parse(block).has_data());
+        let event = SseEvent::parse_lenient(block);
+        assert_eq!(event.event.as_deref(), Some("x"));
+        assert_eq!(event.data().as_deref(), Some("1"));
+    }
+
+    /// 5 MB in one chunk holding 50,000 events decodes in linear time: the delimiter
+    /// search advances over each byte once (operation count), and the run stays far
+    /// under a generous time limit that a per-event re-scan of the buffer would blow.
+    #[test]
+    fn decoder_is_linear_on_one_huge_chunk() {
+        const EVENTS: usize = 50_000;
+        let payload = "x".repeat(90);
+        let event = format!("data: {{\"p\":\"{payload}\"}}\n\n");
+        let body = event.repeat(EVENTS);
+        assert!(body.len() >= 5_000_000);
+
+        let started = std::time::Instant::now();
+        let mut decoder = SseDecoder::new();
+        decoder.push(body.as_bytes());
+        let mut count = 0usize;
+        let mut decoded_bytes = 0usize;
+        while let Some(event) = decoder.next_event() {
+            decoded_bytes += event.data_lines[0].len();
+            count += 1;
+        }
+        let elapsed = started.elapsed();
+
+        assert_eq!(count, EVENTS);
+        assert_eq!(decoded_bytes, EVENTS * (event.len() - "data: \n\n".len()));
+        assert!(decoder.pending().is_empty());
+        assert!(
+            decoder.scanned_bytes <= body.len(),
+            "scanned {} bytes for a {} byte body",
+            decoder.scanned_bytes,
+            body.len()
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "decoding took {elapsed:?}"
+        );
     }
 
     // ------------------------------------------------------------------

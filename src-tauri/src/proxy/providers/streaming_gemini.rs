@@ -3,17 +3,17 @@
 //! Converts Gemini `streamGenerateContent?alt=sse` chunks into Anthropic-style
 //! SSE events for Claude-compatible clients.
 
+use super::anthropic_sse::AnthropicSseWriter;
 use super::gemini_shadow::{GeminiShadowStore, GeminiToolCallMeta};
 use super::streaming::StreamFailure;
 use super::transform_gemini::{
     build_anthropic_usage, is_synthesized_tool_call_id, map_gemini_finish_reason,
     rectify_tool_call_parts, synthesize_tool_call_id, AnthropicToolSchemaHints,
 };
-use crate::proxy::sse::{append_utf8_safe, strip_sse_field, take_sse_block};
+use crate::proxy::sse::SseDecoder;
 use bytes::Bytes;
 use futures::stream::{Stream, StreamExt};
 use serde_json::{json, Value};
-use std::collections::HashSet;
 use std::sync::Arc;
 
 /// Final outcome of a Gemini stream: the Anthropic stop_reason, or a failure
@@ -233,13 +233,6 @@ fn build_shadow_assistant_parts(
     parts
 }
 
-fn encode_sse(event_name: &str, payload: &Value) -> Bytes {
-    Bytes::from(format!(
-        "event: {event_name}\ndata: {}\n\n",
-        serde_json::to_string(payload).unwrap_or_default()
-    ))
-}
-
 pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'static>(
     stream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
     shadow_store: Option<Arc<GeminiShadowStore>>,
@@ -247,16 +240,13 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
     session_id: Option<String>,
     tool_schema_hints: Option<AnthropicToolSchemaHints>,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
-    async_stream::stream! {
-        let mut buffer = String::new();
-        let mut utf8_remainder = Vec::new();
+    let converted = async_stream::stream! {
+        let mut decoder = SseDecoder::new();
+        let mut writer = AnthropicSseWriter::new();
         let mut message_id: Option<String> = None;
         let mut current_model: Option<String> = None;
-        let mut has_sent_message_start = false;
         let mut accumulated_text = String::new();
         let mut text_block_index: Option<u32> = None;
-        let mut next_content_index: u32 = 0;
-        let mut open_indices: HashSet<u32> = HashSet::new();
         let mut tool_call_snapshots: Vec<GeminiToolCallMeta> = Vec::new();
         let mut text_thought_signature: Option<String> = None;
         let mut latest_usage: Option<Value> = None;
@@ -267,25 +257,12 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
         while let Some(chunk) = stream.next().await {
             match chunk {
                 Ok(bytes) => {
-                    append_utf8_safe(&mut buffer, &mut utf8_remainder, &bytes);
+                    decoder.push(&bytes);
 
-                    while let Some(block) = take_sse_block(&mut buffer) {
-                        if block.trim().is_empty() {
+                    while let Some(event) = decoder.next_event() {
+                        let Some(data) = event.data() else {
                             continue;
-                        }
-
-                        let mut data_lines: Vec<String> = Vec::new();
-                        for line in block.lines() {
-                            if let Some(data) = strip_sse_field(line, "data") {
-                                data_lines.push(data.to_string());
-                            }
-                        }
-
-                        if data_lines.is_empty() {
-                            continue;
-                        }
-
-                        let data = data_lines.join("\n");
+                        };
                         if data.trim() == "[DONE]" {
                             break;
                         }
@@ -317,19 +294,12 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                             latest_usage = chunk_json.get("usageMetadata").cloned();
                         }
 
-                        if !has_sent_message_start {
-                            let event = json!({
-                                "type": "message_start",
-                                "message": {
-                                    "id": super::ensure_message_id(&mut message_id),
-                                    "type": "message",
-                                    "role": "assistant",
-                                    "model": current_model.clone().unwrap_or_default(),
-                                    "usage": build_anthropic_usage(chunk_json.get("usageMetadata"))
-                                }
-                            });
-                            yield Ok(encode_sse("message_start", &event));
-                            has_sent_message_start = true;
+                        if !writer.has_started() {
+                            yield Ok(writer.start(
+                                &mut message_id,
+                                &current_model.clone().unwrap_or_default(),
+                                build_anthropic_usage(chunk_json.get("usageMetadata")),
+                            ));
                         }
 
                         if let Some(reason) = chunk_json
@@ -375,34 +345,12 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                                     };
 
                                     if !delta.is_empty() {
-                                        let index = *text_block_index.get_or_insert_with(|| {
-                                            let assigned = next_content_index;
-                                            next_content_index += 1;
-                                            assigned
-                                        });
-
-                                        if !open_indices.contains(&index) {
-                                            let start_event = json!({
-                                                "type": "content_block_start",
-                                                "index": index,
-                                                "content_block": {
-                                                    "type": "text",
-                                                    "text": ""
-                                                }
-                                            });
-                                            yield Ok(encode_sse("content_block_start", &start_event));
-                                            open_indices.insert(index);
+                                        let index = *text_block_index
+                                            .get_or_insert_with(|| writer.allocate_index());
+                                        if !writer.is_open(index) {
+                                            yield Ok(writer.start_text(index));
                                         }
-
-                                        let delta_event = json!({
-                                            "type": "content_block_delta",
-                                            "index": index,
-                                            "delta": {
-                                                "type": "text_delta",
-                                                "text": delta
-                                            }
-                                        });
-                                        yield Ok(encode_sse("content_block_delta", &delta_event));
+                                        yield Ok(writer.text_delta(index, &delta));
                                         if is_cumulative {
                                             accumulated_text = visible_text;
                                         } else {
@@ -435,61 +383,26 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
             }
         };
 
-        if !has_sent_message_start {
-            let event = json!({
-                "type": "message_start",
-                "message": {
-                    "id": super::ensure_message_id(&mut message_id),
-                    "type": "message",
-                    "role": "assistant",
-                    "model": current_model.clone().unwrap_or_default(),
-                    "usage": build_anthropic_usage(latest_usage.as_ref())
-                }
-            });
-            yield Ok(encode_sse("message_start", &event));
+        if !writer.has_started() {
+            yield Ok(writer.start(
+                &mut message_id,
+                &current_model.clone().unwrap_or_default(),
+                build_anthropic_usage(latest_usage.as_ref()),
+            ));
         }
 
         if accumulated_text.is_empty() {
-            if let Some(blocked_text) = blocked_text.clone() {
-                let index = *text_block_index.get_or_insert_with(|| {
-                    let assigned = next_content_index;
-                    next_content_index += 1;
-                    assigned
-                });
-
-                if !open_indices.contains(&index) {
-                    let start_event = json!({
-                        "type": "content_block_start",
-                        "index": index,
-                        "content_block": {
-                            "type": "text",
-                            "text": ""
-                        }
-                    });
-                    yield Ok(encode_sse("content_block_start", &start_event));
-                    open_indices.insert(index);
+            if let Some(blocked_text) = blocked_text.as_deref() {
+                let index = *text_block_index.get_or_insert_with(|| writer.allocate_index());
+                if !writer.is_open(index) {
+                    yield Ok(writer.start_text(index));
                 }
-
-                let delta_event = json!({
-                    "type": "content_block_delta",
-                    "index": index,
-                    "delta": {
-                        "type": "text_delta",
-                        "text": blocked_text
-                    }
-                });
-                yield Ok(encode_sse("content_block_delta", &delta_event));
+                yield Ok(writer.text_delta(index, blocked_text));
             }
         }
 
-        if let Some(index) = text_block_index {
-            if open_indices.remove(&index) {
-                let stop_event = json!({
-                    "type": "content_block_stop",
-                    "index": index
-                });
-                yield Ok(encode_sse("content_block_stop", &stop_event));
-            }
+        if let Some(event) = text_block_index.and_then(|index| writer.close(index)) {
+            yield Ok(event);
         }
 
         if let (Some(store), Some(provider_id), Some(session_id)) = (
@@ -547,51 +460,23 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
         // ------------------------------------------------------------------
         let tool_calls = tool_call_snapshots;
         for tool_call in &tool_calls {
-            let index = next_content_index;
-            next_content_index += 1;
-
-            let start_event = json!({
-                "type": "content_block_start",
-                "index": index,
-                "content_block": {
-                    "type": "tool_use",
-                    "id": tool_call.id.clone().unwrap_or_default(),
-                    "name": tool_call.name
-                }
-            });
-            yield Ok(encode_sse("content_block_start", &start_event));
-
-            let delta_event = json!({
-                "type": "content_block_delta",
-                "index": index,
-                "delta": {
-                    "type": "input_json_delta",
-                    "partial_json": serde_json::to_string(&tool_call.args).unwrap_or_else(|_| "{}".to_string())
-                }
-            });
-            yield Ok(encode_sse("content_block_delta", &delta_event));
-
-            let stop_event = json!({
-                "type": "content_block_stop",
-                "index": index
-            });
-            yield Ok(encode_sse("content_block_stop", &stop_event));
+            let index = writer.allocate_index();
+            yield Ok(writer.start_tool(index, tool_call.id.as_deref().unwrap_or_default(), &tool_call.name));
+            let args = serde_json::to_string(&tool_call.args).unwrap_or_else(|_| "{}".to_string());
+            yield Ok(writer.input_json_delta(index, &args));
+            if let Some(event) = writer.close(index) {
+                yield Ok(event);
+            }
         }
 
         let usage = build_anthropic_usage(latest_usage.as_ref());
-        let message_delta = json!({
-            "type": "message_delta",
-            "delta": {
-                "stop_reason": stop_reason,
-                "stop_sequence": Value::Null
-            },
-            "usage": usage
-        });
-        yield Ok(encode_sse("message_delta", &message_delta));
-
-        let message_stop = json!({ "type": "message_stop" });
-        yield Ok(encode_sse("message_stop", &message_stop));
-    }
+        for event in writer.finish(Some(stop_reason), Some(usage)) {
+            yield Ok(event);
+        }
+    };
+    #[cfg(test)]
+    let converted = super::anthropic_sse::check_anthropic_sse_stream(converted);
+    converted
 }
 
 #[cfg(test)]

@@ -14,7 +14,7 @@ use super::{
     },
 };
 use crate::proxy::json_canonical::canonicalize_tool_arguments_str;
-use crate::proxy::sse::{strip_sse_field, take_sse_block};
+use crate::proxy::sse::{strip_sse_field, SseDecoder, SseEvent};
 use bytes::Bytes;
 use futures::stream::{Stream, StreamExt};
 use serde_json::{json, Value};
@@ -843,8 +843,7 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
     tool_context: CodexToolContext,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
     async_stream::stream! {
-        let mut buffer = String::new();
-        let mut utf8_remainder: Vec<u8> = Vec::new();
+        let mut decoder = SseDecoder::new();
         let mut state = ChatToResponsesState::with_tool_context(tool_context);
         let mut stream_failed = false;
 
@@ -853,13 +852,13 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
         while let Some(chunk) = stream.next().await {
             match chunk {
                 Ok(bytes) => {
-                    crate::proxy::sse::append_utf8_safe(&mut buffer, &mut utf8_remainder, &bytes);
+                    decoder.push(&bytes);
 
                     // 部分网关忽略 stream:true 直接回一个 JSON 文档（chat.completion 或
                     // 2xx 错误信封）。整段保留到 EOF 再转换，不能按 SSE 块切分（美化
                     // 打印的 JSON 含空行）。
-                    if json_document_candidate(&buffer).is_none() {
-                        while let Some(block) = take_sse_block(&mut buffer) {
+                    if json_document_candidate(decoder.pending()).is_none() {
+                        while let Some(block) = decoder.next_block() {
                             let (events, failed) = process_chat_sse_block(&mut state, &block);
                             for event in events {
                                 yield Ok(event);
@@ -888,6 +887,7 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
 
         // EOF 时处理残余 buffer：完整 JSON 文档整体转换；否则当作缺少结尾空行的
         // 最后一帧（缓冲型反代常见），不能丢掉 finish_reason/usage/[DONE]。
+        let mut buffer = decoder.take_remaining();
         if !stream_failed && !state.completed && !buffer.trim().is_empty() {
             let json_body = if state.response_started {
                 None
@@ -945,16 +945,10 @@ fn process_chat_sse_block(state: &mut ChatToResponsesState, block: &str) -> (Vec
         return (Vec::new(), false);
     }
 
-    let mut event_name: Option<String> = None;
-    let mut data_parts: Vec<String> = Vec::new();
-    for line in block.lines() {
-        if let Some(event) = strip_sse_field(line, "event") {
-            event_name = Some(event.trim().to_string());
-        }
-        if let Some(data) = strip_sse_field(line, "data") {
-            data_parts.push(data.to_string());
-        }
-    }
+    let SseEvent {
+        event: event_name,
+        data_lines: data_parts,
+    } = SseEvent::parse(block);
 
     if data_parts.is_empty() {
         // 既非 SSE 字段也非注释的裸文本（例如纯文本错误体）留作失败诊断
