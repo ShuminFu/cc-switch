@@ -11,58 +11,148 @@ use crate::proxy::sse::strip_sse_field;
 use crate::proxy::sse::SseDecoder;
 use bytes::Bytes;
 use futures::stream::{Stream, StreamExt};
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-/// OpenAI 流式响应数据结构
-#[derive(Debug, Deserialize)]
+/// OpenAI 流式响应数据结构。
+///
+/// Built leniently from a `serde_json::Value` (see [`OpenAIStreamChunk::from_value`])
+/// instead of a strict serde derive: relays mix reasoning keys, omit
+/// `tool_calls[].index` or `delta`, send object-valued reasoning or null usage
+/// fields, and a strict parse would drop the whole chunk with its text.
+#[derive(Debug, Default)]
 struct OpenAIStreamChunk {
-    #[serde(default)]
     id: String,
-    #[serde(default)]
     model: String,
-    #[serde(default)]
     choices: Vec<StreamChoice>,
-    #[serde(default)]
     usage: Option<Value>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default)]
 struct StreamChoice {
     delta: Delta,
-    #[serde(default)]
     finish_reason: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default)]
 struct Delta {
-    #[serde(default)]
     content: Option<String>,
-    // OpenRouter/Kimi/其它 使用 reasoning，DeepSeek 使用 reasoning_content
-    #[serde(default, alias = "reasoning_content")]
+    /// OpenRouter/Kimi 用 reasoning，DeepSeek 用 reasoning_content，部分网关用
+    /// reasoning_details 或对象形态；统一经 extract_reasoning_field_text 取一份。
     reasoning: Option<String>,
-    #[serde(default)]
-    tool_calls: Option<Vec<DeltaToolCall>>,
+    /// delta.refusal：拒答文本，按普通文本输出，避免出现"成功但空白"的回复。
+    refusal: Option<String>,
+    tool_calls: Vec<DeltaToolCall>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Default)]
 struct DeltaToolCall {
     index: usize,
-    #[serde(default)]
     id: Option<String>,
-    #[serde(rename = "type", default)]
-    call_type: Option<String>,
-    #[serde(default)]
     function: Option<DeltaFunction>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Default)]
 struct DeltaFunction {
-    #[serde(default)]
     name: Option<String>,
-    #[serde(default)]
     arguments: Option<String>,
+}
+
+/// Synthetic id for a legacy `delta.function_call` (it carries no id).
+const LEGACY_FUNCTION_CALL_ID: &str = "call_function_0";
+
+fn non_empty_str(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+impl DeltaFunction {
+    fn from_value(value: &Value) -> Self {
+        let arguments = match value.get("arguments") {
+            Some(Value::String(args)) => Some(args.clone()),
+            Some(v @ (Value::Object(_) | Value::Array(_))) => serde_json::to_string(v).ok(),
+            _ => None,
+        };
+        Self {
+            name: non_empty_str(value.get("name")),
+            arguments,
+        }
+    }
+}
+
+impl Delta {
+    fn from_value(value: &Value) -> Self {
+        let mut tool_calls: Vec<DeltaToolCall> = value
+            .get("tool_calls")
+            .and_then(Value::as_array)
+            .map(|calls| {
+                calls
+                    .iter()
+                    .enumerate()
+                    .map(|(position, call)| DeltaToolCall {
+                        // Missing index: fall back to the array position.
+                        index: call
+                            .get("index")
+                            .and_then(Value::as_u64)
+                            .map(|i| i as usize)
+                            .unwrap_or(position),
+                        id: non_empty_str(call.get("id")),
+                        function: call.get("function").map(DeltaFunction::from_value),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        // Legacy (pre-tools) streaming: delta.function_call → tool call #0.
+        if tool_calls.is_empty() {
+            if let Some(function_call) = value.get("function_call").filter(|v| v.is_object()) {
+                tool_calls.push(DeltaToolCall {
+                    index: 0,
+                    id: Some(LEGACY_FUNCTION_CALL_ID.to_string()),
+                    function: Some(DeltaFunction::from_value(function_call)),
+                });
+            }
+        }
+        Self {
+            content: value
+                .get("content")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            reasoning: super::codex_chat_common::extract_reasoning_field_text(value),
+            refusal: non_empty_str(value.get("refusal")),
+            tool_calls,
+        }
+    }
+}
+
+impl OpenAIStreamChunk {
+    fn from_value(value: &Value) -> Self {
+        let choices = value
+            .get("choices")
+            .and_then(Value::as_array)
+            .map(|choices| {
+                choices
+                    .iter()
+                    .map(|choice| StreamChoice {
+                        // A choice without delta (or with message) still carries finish_reason.
+                        delta: choice
+                            .get("delta")
+                            .or_else(|| choice.get("message"))
+                            .map(Delta::from_value)
+                            .unwrap_or_default(),
+                        finish_reason: non_empty_str(choice.get("finish_reason")),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            id: non_empty_str(value.get("id")).unwrap_or_default(),
+            model: non_empty_str(value.get("model")).unwrap_or_default(),
+            choices,
+            usage: value.get("usage").filter(|u| u.is_object()).cloned(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -209,6 +299,8 @@ struct ChatToAnthropicState {
     /// The open thinking/text block: its kind and index.
     non_tool_block: Option<(&'static str, u32)>,
     tool_blocks_by_index: HashMap<usize, ToolBlockState>,
+    /// Non-JSON data frames skipped so far (logged, not silently dropped).
+    unparseable_chunks: usize,
 }
 
 impl ChatToAnthropicState {
@@ -221,6 +313,12 @@ impl ChatToAnthropicState {
             };
         }
         let Ok(raw_chunk) = serde_json::from_str::<Value>(data) else {
+            self.unparseable_chunks += 1;
+            log::warn!(
+                "[Claude/OpenRouter] skipped unparseable SSE chunk #{} ({} bytes)",
+                self.unparseable_chunks,
+                data.len()
+            );
             return DataOutcome::Events(Vec::new());
         };
         if let Some(failure) = StreamFailure::from_chunk(&raw_chunk) {
@@ -230,13 +328,8 @@ impl ChatToAnthropicState {
             );
             return DataOutcome::Failed(failure);
         }
-        match serde_json::from_value::<OpenAIStreamChunk>(raw_chunk) {
-            Ok(chunk) => {
-                log::debug!("[Claude/OpenRouter] <<< SSE chunk received");
-                DataOutcome::Events(self.on_chunk(chunk))
-            }
-            Err(_) => DataOutcome::Events(Vec::new()),
-        }
+        log::debug!("[Claude/OpenRouter] <<< SSE chunk received");
+        DataOutcome::Events(self.on_chunk(OpenAIStreamChunk::from_value(&raw_chunk)))
     }
 
     /// End of the message (`[DONE]` or end of stream): close open blocks and emit the
@@ -313,21 +406,23 @@ impl ChatToAnthropicState {
         }
 
         // 处理 reasoning（thinking）
-        if let Some(reasoning) = &choice.delta.reasoning {
+        if let Some(reasoning) = choice.delta.reasoning.as_deref().filter(|r| !r.is_empty()) {
             let index = self.non_tool_block_index("thinking", &mut out);
             out.push(self.writer.thinking_delta(index, reasoning));
         }
 
         // 处理文本内容
-        if let Some(content) = choice.delta.content.as_deref().filter(|c| !c.is_empty()) {
-            let index = self.non_tool_block_index("text", &mut out);
-            out.push(self.writer.text_delta(index, content));
+        for text in [&choice.delta.content, &choice.delta.refusal] {
+            if let Some(text) = text.as_deref().filter(|c| !c.is_empty()) {
+                let index = self.non_tool_block_index("text", &mut out);
+                out.push(self.writer.text_delta(index, text));
+            }
         }
 
         // 处理工具调用
-        if let Some(tool_calls) = choice.delta.tool_calls.as_ref().filter(|t| !t.is_empty()) {
+        if !choice.delta.tool_calls.is_empty() {
             self.close_non_tool_block(&mut out);
-            for tool_call in tool_calls {
+            for tool_call in &choice.delta.tool_calls {
                 self.on_tool_call_delta(tool_call, &mut out);
             }
         }
@@ -584,6 +679,118 @@ mod tests {
 
     fn event_type(event: &Value) -> Option<&str> {
         event.get("type").and_then(|v| v.as_str())
+    }
+
+    fn deltas_of<'a>(events: &'a [Value], delta_type: &str) -> Vec<&'a Value> {
+        events
+            .iter()
+            .filter(|e| {
+                event_type(e) == Some("content_block_delta")
+                    && e.pointer("/delta/type").and_then(Value::as_str) == Some(delta_type)
+            })
+            .collect()
+    }
+
+    fn block_starts<'a>(events: &'a [Value], block_type: &str) -> Vec<&'a Value> {
+        events
+            .iter()
+            .filter(|e| {
+                event_type(e) == Some("content_block_start")
+                    && e.pointer("/content_block/type").and_then(Value::as_str) == Some(block_type)
+            })
+            .collect()
+    }
+
+    fn stop_reason(events: &[Value]) -> Option<&str> {
+        events
+            .iter()
+            .find(|e| event_type(e) == Some("message_delta"))
+            .and_then(|e| e.pointer("/delta/stop_reason"))
+            .and_then(Value::as_str)
+    }
+
+    #[tokio::test]
+    async fn legacy_function_call_delta_becomes_tool_use() {
+        let input = concat!(
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"role\":\"assistant\",\"function_call\":{\"name\":\"get_weather\",\"arguments\":\"\"}}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"function_call\":{\"arguments\":\"{\\\"city\\\":\"}}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"function_call\":{\"arguments\":\"\\\"Oslo\\\"}\"}}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{},\"finish_reason\":\"function_call\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let events = collect_anthropic_events(input).await;
+        let starts = block_starts(&events, "tool_use");
+        assert_eq!(starts.len(), 1);
+        assert_eq!(
+            starts[0]
+                .pointer("/content_block/name")
+                .and_then(Value::as_str),
+            Some("get_weather")
+        );
+        let args: String = deltas_of(&events, "input_json_delta")
+            .iter()
+            .filter_map(|e| e.pointer("/delta/partial_json").and_then(Value::as_str))
+            .collect();
+        assert_eq!(args, "{\"city\":\"Oslo\"}");
+        assert_eq!(stop_reason(&events), Some("tool_use"));
+    }
+
+    #[tokio::test]
+    async fn mixed_reasoning_keys_yield_one_thinking_delta_and_keep_content() {
+        let input = concat!(
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"reasoning\":\"think\",\"reasoning_content\":\"think\",\"content\":\"hi\"}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"more\"}],\"content\":\" there\"}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":null}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let events = collect_anthropic_events(input).await;
+        let thinking: Vec<&str> = deltas_of(&events, "thinking_delta")
+            .iter()
+            .filter_map(|e| e.pointer("/delta/thinking").and_then(Value::as_str))
+            .collect();
+        assert_eq!(thinking, vec!["think", "more"]);
+        let text: String = deltas_of(&events, "text_delta")
+            .iter()
+            .filter_map(|e| e.pointer("/delta/text").and_then(Value::as_str))
+            .collect();
+        assert_eq!(text, "hi there");
+        assert_eq!(stop_reason(&events), Some("end_turn"));
+    }
+
+    #[tokio::test]
+    async fn tool_calls_without_index_use_array_position() {
+        let input = concat!(
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_a\",\"function\":{\"name\":\"a\",\"arguments\":\"{}\"}},{\"id\":\"call_b\",\"function\":{\"name\":\"b\",\"arguments\":\"{}\"}}]}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let events = collect_anthropic_events(input).await;
+        let names: Vec<&str> = block_starts(&events, "tool_use")
+            .iter()
+            .filter_map(|e| e.pointer("/content_block/name").and_then(Value::as_str))
+            .collect();
+        assert_eq!(names, vec!["a", "b"]);
+        // A choice without delta still delivers its finish_reason.
+        assert_eq!(stop_reason(&events), Some("tool_use"));
+    }
+
+    #[tokio::test]
+    async fn empty_reasoning_opens_no_thinking_block_and_refusal_is_text() {
+        let input = concat!(
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"reasoning\":\"\",\"content\":\"a\"}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"reasoning\":\"\",\"content\":\"b\"}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"refusal\":\"I can't help with that.\"}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let events = collect_anthropic_events(input).await;
+        assert!(block_starts(&events, "thinking").is_empty());
+        assert_eq!(block_starts(&events, "text").len(), 1);
+        let text: String = deltas_of(&events, "text_delta")
+            .iter()
+            .filter_map(|e| e.pointer("/delta/text").and_then(Value::as_str))
+            .collect();
+        assert_eq!(text, "abI can't help with that.");
     }
 
     #[test]
