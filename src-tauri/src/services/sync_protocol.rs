@@ -1,6 +1,11 @@
 //! Transport-agnostic sync protocol layer.
 //!
 //! Shared by WebDAV, S3, and future transports. Artifact set: `db.sql` + `skills.zip`.
+//!
+//! Manifest v2 stores the artifacts under fixed names next to `manifest.json`.
+//! Manifest v3 (CCS-151) stores them content-addressed under
+//! `artifacts/<sha256>.<ext>`, so an upload never overwrites a file that the
+//! committed manifest references; see [`super::sync_artifacts`].
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -23,7 +28,20 @@ pub(crate) use super::webdav_sync::archive::{
 /// Wire-format identifier stored in remote manifests.
 /// Retains historic "webdav" naming for backward compatibility with existing remotes.
 pub(crate) const PROTOCOL_FORMAT: &str = "cc-switch-webdav-sync";
-pub(crate) const PROTOCOL_VERSION: u32 = 2;
+/// Manifest version written by this build.
+pub(crate) const PROTOCOL_VERSION: u32 = 3;
+/// Oldest manifest version this build can still download.
+pub(crate) const MIN_READABLE_PROTOCOL_VERSION: u32 = 2;
+/// First manifest version whose artifacts are content-addressed.
+pub(crate) const CONTENT_ADDRESSED_PROTOCOL_VERSION: u32 = 3;
+/// Version segment of the remote directory (`…/v2/db-v6/<profile>`). It stays at
+/// 2 so v3 manifests replace v2 ones in place and older clients see a clear
+/// "protocol version incompatible" error instead of a stale snapshot.
+pub(crate) const REMOTE_LAYOUT_VERSION: u32 = 2;
+/// Directory (relative to the snapshot directory) of content-addressed artifacts.
+pub(crate) const REMOTE_ARTIFACTS_DIR: &str = "artifacts";
+/// How many earlier snapshots keep their artifacts on the remote for rollback.
+pub(crate) const RETAINED_PREVIOUS_SNAPSHOTS: usize = 2;
 pub(crate) const DB_COMPAT_VERSION: u32 = 6;
 pub(crate) const LEGACY_DB_COMPAT_VERSION: u32 = 5;
 pub(crate) const REMOTE_DB_SQL: &str = "db.sql";
@@ -70,6 +88,10 @@ pub(crate) struct SyncManifest {
     pub created_at: String,
     pub artifacts: BTreeMap<String, ArtifactMeta>,
     pub snapshot_id: String,
+    /// Artifact sets of earlier snapshots (newest first) whose content-addressed
+    /// files are kept on the remote; everything else is garbage-collected.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<BTreeMap<String, ArtifactMeta>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,8 +103,8 @@ pub(crate) struct ArtifactMeta {
 pub(crate) struct LocalSnapshot {
     pub db_sql: Vec<u8>,
     pub skills_zip: Vec<u8>,
-    pub manifest_bytes: Vec<u8>,
-    pub manifest_hash: String,
+    /// Manifest without `history`; the uploader fills it from the remote.
+    pub manifest: SyncManifest,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,7 +126,7 @@ impl RemoteLayout {
 ///
 /// `remote_root` and `profile` are split on `/` with empty segments dropped, so
 /// `team/` and `team` (or `a//b`) address the same location.
-/// Layout: `{remote_root…}/v{PROTOCOL_VERSION}/[db-v{DB_COMPAT_VERSION}/]{profile…}`.
+/// Layout: `{remote_root…}/v{REMOTE_LAYOUT_VERSION}/[db-v{DB_COMPAT_VERSION}/]{profile…}`.
 pub(crate) fn remote_snapshot_dir_segments(
     remote_root: &str,
     profile: &str,
@@ -113,7 +135,7 @@ pub(crate) fn remote_snapshot_dir_segments(
     use crate::services::webdav::path_segments;
     let mut segs = Vec::new();
     segs.extend(path_segments(remote_root).map(str::to_string));
-    segs.push(format!("v{PROTOCOL_VERSION}"));
+    segs.push(format!("v{REMOTE_LAYOUT_VERSION}"));
     if layout == RemoteLayout::Current {
         segs.push(format!("db-v{DB_COMPAT_VERSION}"));
     }
@@ -169,17 +191,54 @@ pub(crate) fn build_local_snapshot(
         created_at: Utc::now().to_rfc3339(),
         artifacts,
         snapshot_id,
+        history: Vec::new(),
     };
-    let manifest_bytes =
-        serde_json::to_vec_pretty(&manifest).map_err(|e| AppError::JsonSerialize { source: e })?;
-    let manifest_hash = sha256_hex(&manifest_bytes);
 
     Ok(LocalSnapshot {
         db_sql,
         skills_zip,
-        manifest_bytes,
-        manifest_hash,
+        manifest,
     })
+}
+
+pub(crate) fn serialize_manifest(manifest: &SyncManifest) -> Result<Vec<u8>, AppError> {
+    serde_json::to_vec_pretty(manifest).map_err(|e| AppError::JsonSerialize { source: e })
+}
+
+/// Name (relative to the snapshot directory) under which `logical_name`
+/// (`db.sql`, `skills.zip`) of a manifest with `manifest_version` is stored.
+///
+/// v2 uses the fixed logical name; v3 uses `artifacts/<sha256>.<ext>`. The
+/// hash comes from a remote manifest, so it must be exactly 64 lowercase hex
+/// digits (no path tricks).
+pub(crate) fn artifact_object_name(
+    manifest_version: u32,
+    logical_name: &str,
+    meta: &ArtifactMeta,
+) -> Result<String, AppError> {
+    if manifest_version < CONTENT_ADDRESSED_PROTOCOL_VERSION {
+        return Ok(logical_name.to_string());
+    }
+    let valid_hash = meta.sha256.len() == 64
+        && meta
+            .sha256
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !valid_hash {
+        return Err(localized(
+            "sync.artifact_hash_invalid",
+            format!("manifest 中 artifact {logical_name} 的 SHA256 无效"),
+            format!("Manifest has an invalid SHA256 for artifact {logical_name}"),
+        ));
+    }
+    let ext = logical_name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext)
+        .filter(|ext| {
+            !ext.is_empty() && ext.len() <= 8 && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+        .unwrap_or("bin");
+    Ok(format!("{REMOTE_ARTIFACTS_DIR}/{}.{ext}", meta.sha256))
 }
 
 // ─── Manifest handling ───────────────────────────────────────
@@ -218,7 +277,7 @@ pub(crate) fn validate_manifest_compat(
             ),
         ));
     }
-    if manifest.version != PROTOCOL_VERSION {
+    if !(MIN_READABLE_PROTOCOL_VERSION..=PROTOCOL_VERSION).contains(&manifest.version) {
         return Err(localized(
             "sync.manifest_version_incompatible",
             format!(
@@ -838,6 +897,45 @@ mod tests {
             created_at: "2026-02-12T00:00:00Z".to_string(),
             artifacts,
             snapshot_id: "snap-1".to_string(),
+            history: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn validate_manifest_compat_still_accepts_v2_manifests() {
+        let manifest = manifest_with(PROTOCOL_FORMAT, 2, Some(DB_COMPAT_VERSION));
+        assert!(validate_manifest_compat(&manifest, RemoteLayout::Current).is_ok());
+        let manifest = manifest_with(PROTOCOL_FORMAT, 1, Some(DB_COMPAT_VERSION));
+        assert!(validate_manifest_compat(&manifest, RemoteLayout::Current).is_err());
+    }
+
+    #[test]
+    fn artifact_object_name_is_fixed_for_v2_and_content_addressed_for_v3() {
+        let hash = "a".repeat(64);
+        let meta = artifact(&hash, 1);
+        assert_eq!(artifact_object_name(2, "db.sql", &meta).unwrap(), "db.sql");
+        assert_eq!(
+            artifact_object_name(3, "db.sql", &meta).unwrap(),
+            format!("artifacts/{hash}.sql")
+        );
+        assert_eq!(
+            artifact_object_name(3, "skills.zip", &meta).unwrap(),
+            format!("artifacts/{hash}.zip")
+        );
+    }
+
+    #[test]
+    fn artifact_object_name_rejects_untrusted_hashes() {
+        for bad in [
+            "../../etc/passwd",
+            "ABC",
+            &"A".repeat(64),
+            &format!("{}/", "a".repeat(63)),
+        ] {
+            assert!(
+                artifact_object_name(3, "db.sql", &artifact(bad, 1)).is_err(),
+                "{bad:?} must be rejected"
+            );
         }
     }
 

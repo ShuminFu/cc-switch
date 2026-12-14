@@ -706,11 +706,11 @@ pub(crate) async fn get_object(
     Ok(Some((bytes, etag)))
 }
 
-/// Retrieve the ETag of an S3 object via HEAD. Returns `None` on 404.
-pub(crate) async fn head_object(
+/// HEAD an S3 object, returning `(etag, content_length)`. Returns `None` on 404.
+pub(crate) async fn head_object_meta(
     creds: &S3Credentials,
     key: &str,
-) -> Result<Option<String>, AppError> {
+) -> Result<Option<(Option<String>, Option<u64>)>, AppError> {
     let target = make_target(object_url_parts(creds, key))?;
 
     let client = http_client::get();
@@ -740,11 +740,48 @@ pub(crate) async fn head_object(
     if !resp.status().is_success() {
         return Err(s3_status_error("HEAD", resp.status(), &target.url_str));
     }
-    Ok(resp
+    let etag = resp
         .headers()
         .get("etag")
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string()))
+        .map(|s| s.to_string());
+    let size = resp
+        .headers()
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok());
+    Ok(Some((etag, size)))
+}
+
+/// Delete an S3 object. A missing object is not an error.
+pub(crate) async fn delete_object(creds: &S3Credentials, key: &str) -> Result<(), AppError> {
+    let target = make_target(object_url_parts(creds, key))?;
+
+    let client = http_client::get();
+    let body_hash = sha256_hex(b"");
+    let mut headers = reqwest::header::HeaderMap::new();
+    sign_request(
+        "DELETE",
+        &target.url,
+        &target.canonical_uri,
+        &mut headers,
+        &body_hash,
+        creds,
+        chrono::Utc::now(),
+    )?;
+
+    let resp = client
+        .delete(target.url.as_str())
+        .headers(headers)
+        .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
+        .send()
+        .await
+        .map_err(|e| s3_transport_error("s3.delete_failed", "DELETE 请求", "DELETE request", &e))?;
+
+    if resp.status().is_success() || resp.status() == StatusCode::NOT_FOUND {
+        return Ok(());
+    }
+    Err(s3_status_error("DELETE", resp.status(), &target.url_str))
 }
 
 // ─── Tests ───────────────────────────────────────────────────
@@ -1464,10 +1501,19 @@ mod integration_tests {
         println!("PASS: get_object {} bytes, etag={:?}", body.len(), etag);
 
         // HEAD
-        let r = head_object(&creds, key).await;
+        let r = head_object_meta(&creds, key).await;
         assert!(r.is_ok(), "HEAD failed: {:?}", r.err());
-        assert!(r.unwrap().is_some());
-        println!("PASS: head_object OK");
+        assert_eq!(
+            r.unwrap().and_then(|(_, size)| size),
+            Some(data.len() as u64)
+        );
+        println!("PASS: head_object_meta OK");
+
+        // DELETE (and deleting again is fine)
+        delete_object(&creds, key).await.expect("DELETE");
+        delete_object(&creds, key).await.expect("DELETE missing");
+        assert!(head_object_meta(&creds, key).await.unwrap().is_none());
+        println!("PASS: delete_object OK");
 
         // 404
         let r = get_object(&creds, "cc-switch-sync/_no_such_key", 1024).await;

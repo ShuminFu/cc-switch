@@ -1,9 +1,9 @@
-//! WebDAV v2 sync protocol layer with DB compatibility subdirectories.
+//! WebDAV sync protocol layer (v3 manifests, v2 directory layout) with DB
+//! compatibility subdirectories.
 //!
 //! Implements manifest-based synchronization on top of the HTTP transport
 //! primitives in [`super::webdav`]. Artifact set: `db.sql` + `skills.zip`.
 
-use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::OnceLock;
 
@@ -12,18 +12,20 @@ use serde_json::Value;
 
 use crate::error::AppError;
 use crate::services::webdav::{
-    auth_from_credentials, build_remote_url, ensure_remote_directories, get_bytes, head_etag,
-    path_segments, put_bytes, put_bytes_conditional, test_connection, WebDavAuth,
+    auth_from_credentials, build_remote_url, delete_resource, ensure_remote_directories, get_bytes,
+    head_meta, path_segments, put_bytes, put_bytes_conditional, test_connection, WebDavAuth,
 };
 use crate::settings::{update_webdav_sync_status, WebDavSyncSettings, WebDavSyncStatus};
 
+use super::sync_artifacts::{
+    commit_snapshot, download_artifact, CommitOutcome, ObjectHead, SnapshotStore,
+};
 use super::sync_protocol::{
     apply_snapshot, build_local_snapshot, effective_db_compat_version, localized,
     persist_sync_success_best_effort, remote_snapshot_dir_segments, sha256_hex,
-    upload_unless_remote_diverged, validate_artifact_size_limit, validate_manifest_compat,
-    verify_artifact, ArtifactMeta, AutoUploadOutcome, ConditionalPut, GuardedUpload,
-    PutPrecondition, RemoteLayout, RemoteManifest, SyncManifest, MAX_MANIFEST_BYTES,
-    MAX_SYNC_ARTIFACT_BYTES, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    upload_unless_remote_diverged, validate_manifest_compat, AutoUploadOutcome, ConditionalPut,
+    GuardedUpload, PutPrecondition, RemoteLayout, RemoteManifest, SyncManifest, MAX_MANIFEST_BYTES,
+    REMOTE_ARTIFACTS_DIR, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
 };
 
 pub(crate) mod archive;
@@ -70,12 +72,11 @@ pub async fn upload(
     Ok(serde_json::json!({ "status": "uploaded" }))
 }
 
-/// Upload the local snapshot. With `guard` (auto upload), the manifest this
-/// device read is first re-written under `If-Match` (a "claim" that makes a
-/// concurrent writer fail before any artifact is touched) and the final
-/// manifest PUT is conditional too; a 412 is reported as
-/// [`GuardedUpload::PreconditionFailed`]. Without `guard` (manual upload) the
-/// remote is overwritten unconditionally.
+/// Upload the local snapshot (content-addressed artifacts, manifest last as
+/// the commit point; see [`super::sync_artifacts`]). With `guard` (auto
+/// upload) every manifest write is conditional on the manifest that was read
+/// and a 412 is reported as [`GuardedUpload::PreconditionFailed`]. Without
+/// `guard` (manual upload) the remote manifest is overwritten unconditionally.
 async fn upload_snapshot(
     db: &crate::database::Database,
     settings: &mut WebDavSyncSettings,
@@ -83,88 +84,73 @@ async fn upload_snapshot(
 ) -> Result<GuardedUpload, AppError> {
     settings.validate()?;
     let auth = auth_for(settings);
-    let dir_segs = remote_dir_segments(settings, RemoteLayout::Current);
+    let mut dir_segs = remote_dir_segments(settings, RemoteLayout::Current);
+    dir_segs.push(REMOTE_ARTIFACTS_DIR.to_string());
     ensure_remote_directories(&settings.base_url, &dir_segs, &auth).await?;
 
     let snapshot = build_local_snapshot(db)?;
-    let manifest_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_MANIFEST)?;
-
-    let mut precondition = guard
-        .as_ref()
-        .and_then(|remote| PutPrecondition::for_remote(remote.as_ref()));
-    if let (Some(PutPrecondition::IfMatch(_)), Some(Some((remote_bytes, _)))) =
-        (&precondition, &guard)
-    {
-        match put_bytes_conditional(
-            &manifest_url,
-            &auth,
-            remote_bytes.clone(),
-            "application/json",
-            precondition.as_ref(),
-        )
-        .await?
-        {
-            ConditionalPut::PreconditionFailed => return Ok(GuardedUpload::PreconditionFailed),
-            ConditionalPut::Written(etag) => {
-                precondition = next_if_match(etag, &manifest_url, &auth).await;
-            }
-        }
-    }
-
-    // Upload order: artifacts first, manifest last (best-effort consistency)
-    let db_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_DB_SQL)?;
-    put_bytes(&db_url, &auth, snapshot.db_sql, "application/sql").await?;
-
-    let skills_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_SKILLS_ZIP)?;
-    put_bytes(&skills_url, &auth, snapshot.skills_zip, "application/zip").await?;
-
-    let written = put_bytes_conditional(
-        &manifest_url,
-        &auth,
-        snapshot.manifest_bytes,
-        "application/json",
-        precondition.as_ref(),
-    )
-    .await?;
-    let response_etag = match written {
-        ConditionalPut::PreconditionFailed => return Ok(GuardedUpload::PreconditionFailed),
-        ConditionalPut::Written(etag) => etag,
-    };
-
-    // Fetch etag (best-effort, don't fail the upload)
-    let etag = match response_etag {
-        Some(etag) => Some(etag),
-        None => match head_etag(&manifest_url, &auth).await {
-            Ok(e) => e,
-            Err(e) => {
-                log::debug!("[WebDAV] Failed to fetch ETag after upload: {e}");
-                None
-            }
-        },
-    };
-
-    let _persisted = persist_sync_success_best_effort(
+    let store = DavStore {
         settings,
-        snapshot.manifest_hash,
-        etag,
-        persist_sync_success,
-    );
+        auth: &auth,
+        layout: RemoteLayout::Current,
+    };
+    let (manifest_hash, etag) = match commit_snapshot(&store, snapshot, guard).await? {
+        CommitOutcome::PreconditionFailed => return Ok(GuardedUpload::PreconditionFailed),
+        CommitOutcome::Committed {
+            manifest_hash,
+            etag,
+        } => (manifest_hash, etag),
+    };
+
+    let _persisted =
+        persist_sync_success_best_effort(settings, manifest_hash, etag, persist_sync_success);
     Ok(GuardedUpload::Uploaded)
 }
 
-/// `If-Match` for the next write after a successful conditional write; falls
-/// back to a HEAD when the PUT response carried no ETag. `None` (unconditional)
-/// when the server exposes no strong ETag.
-async fn next_if_match(
-    etag: Option<String>,
-    url: &str,
-    auth: &WebDavAuth,
-) -> Option<PutPrecondition> {
-    let etag = match etag {
-        Some(etag) => Some(etag),
-        None => head_etag(url, auth).await.ok().flatten(),
-    };
-    PutPrecondition::for_remote(Some(&(Vec::new(), etag)))
+/// One WebDAV snapshot directory as a [`SnapshotStore`].
+struct DavStore<'a> {
+    settings: &'a WebDavSyncSettings,
+    auth: &'a WebDavAuth,
+    layout: RemoteLayout,
+}
+
+impl SnapshotStore for DavStore<'_> {
+    async fn get(
+        &self,
+        name: &str,
+        max_bytes: usize,
+    ) -> Result<Option<(Vec<u8>, Option<String>)>, AppError> {
+        let url = remote_file_url(self.settings, self.layout, name)?;
+        get_bytes(&url, self.auth, max_bytes).await
+    }
+
+    async fn head(&self, name: &str) -> Result<Option<ObjectHead>, AppError> {
+        let url = remote_file_url(self.settings, self.layout, name)?;
+        Ok(head_meta(&url, self.auth)
+            .await?
+            .map(|(etag, size)| ObjectHead { etag, size }))
+    }
+
+    async fn put(&self, name: &str, bytes: Vec<u8>, content_type: &str) -> Result<(), AppError> {
+        let url = remote_file_url(self.settings, self.layout, name)?;
+        put_bytes(&url, self.auth, bytes, content_type).await
+    }
+
+    async fn put_conditional(
+        &self,
+        name: &str,
+        bytes: Vec<u8>,
+        content_type: &str,
+        precondition: Option<&PutPrecondition>,
+    ) -> Result<ConditionalPut, AppError> {
+        let url = remote_file_url(self.settings, self.layout, name)?;
+        put_bytes_conditional(&url, self.auth, bytes, content_type, precondition).await
+    }
+
+    async fn delete(&self, name: &str) -> Result<(), AppError> {
+        let url = remote_file_url(self.settings, self.layout, name)?;
+        delete_resource(&url, self.auth).await
+    }
 }
 
 /// Auto-sync upload: skip (and report a conflict) when the remote manifest is not
@@ -211,22 +197,13 @@ pub async fn download(
     validate_manifest_compat(&snapshot.manifest, snapshot.layout)?;
 
     // Download and verify artifacts
-    let db_sql = download_and_verify(
+    let store = DavStore {
         settings,
-        &auth,
-        snapshot.layout,
-        REMOTE_DB_SQL,
-        &snapshot.manifest.artifacts,
-    )
-    .await?;
-    let skills_zip = download_and_verify(
-        settings,
-        &auth,
-        snapshot.layout,
-        REMOTE_SKILLS_ZIP,
-        &snapshot.manifest.artifacts,
-    )
-    .await?;
+        auth: &auth,
+        layout: snapshot.layout,
+    };
+    let db_sql = download_artifact(&store, &snapshot.manifest, REMOTE_DB_SQL).await?;
+    let skills_zip = download_artifact(&store, &snapshot.manifest, REMOTE_SKILLS_ZIP).await?;
 
     // Apply snapshot
     apply_snapshot(db, &db_sql, &skills_zip)?;
@@ -336,39 +313,6 @@ async fn fetch_remote_snapshot(
         manifest_etag,
     }))
 }
-// ─── Download & verify ───────────────────────────────────────
-
-async fn download_and_verify(
-    settings: &WebDavSyncSettings,
-    auth: &WebDavAuth,
-    layout: RemoteLayout,
-    artifact_name: &str,
-    artifacts: &BTreeMap<String, ArtifactMeta>,
-) -> Result<Vec<u8>, AppError> {
-    let meta = artifacts.get(artifact_name).ok_or_else(|| {
-        localized(
-            "webdav.sync.manifest_missing_artifact",
-            format!("manifest 中缺少 artifact: {artifact_name}"),
-            format!("Manifest missing artifact: {artifact_name}"),
-        )
-    })?;
-    validate_artifact_size_limit(artifact_name, meta.size)?;
-
-    let url = remote_file_url(settings, layout, artifact_name)?;
-    let (bytes, _) = get_bytes(&url, auth, MAX_SYNC_ARTIFACT_BYTES as usize)
-        .await?
-        .ok_or_else(|| {
-            localized(
-                "webdav.sync.remote_missing_artifact",
-                format!("远端缺少 artifact 文件: {artifact_name}"),
-                format!("Remote artifact file missing: {artifact_name}"),
-            )
-        })?;
-
-    verify_artifact(&bytes, artifact_name, meta)?;
-    Ok(bytes)
-}
-
 // ─── Remote path helpers ─────────────────────────────────────
 
 fn remote_dir_segments(settings: &WebDavSyncSettings, layout: RemoteLayout) -> Vec<String> {
@@ -442,6 +386,7 @@ mod tests {
         pub(super) struct State {
             pub files: HashMap<String, (Vec<u8>, u64)>,
             pub puts: Vec<String>,
+            pub deletes: Vec<String>,
             pub next_version: u64,
             /// After the first manifest GET, replace the manifest with these bytes
             /// (another device uploading between fetch and PUT).
@@ -513,6 +458,7 @@ mod tests {
                         }
                         let body = buf[body_start..].to_vec();
 
+                        let mut head_len = None;
                         let (status, etag_header, resp_body) = {
                             let mut st = state.lock().unwrap();
                             match method.as_str() {
@@ -525,7 +471,12 @@ mod tests {
                                                 st.put_file(&path, next);
                                             }
                                         }
-                                        let body = if method == "GET" { bytes } else { Vec::new() };
+                                        let body = if method == "GET" {
+                                            bytes
+                                        } else {
+                                            head_len = Some(bytes.len());
+                                            Vec::new()
+                                        };
                                         ("200 OK", Some(etag(version)), body)
                                     }
                                     None => ("404 Not Found", None, Vec::new()),
@@ -549,12 +500,19 @@ mod tests {
                                         ("201 Created", Some(etag(version)), Vec::new())
                                     }
                                 }
+                                "DELETE" => {
+                                    st.deletes.push(path.clone());
+                                    match st.files.remove(&path) {
+                                        Some(_) => ("204 No Content", None, Vec::new()),
+                                        None => ("404 Not Found", None, Vec::new()),
+                                    }
+                                }
                                 _ => ("405 Method Not Allowed", None, Vec::new()),
                             }
                         };
                         let mut resp = format!(
                             "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n",
-                            resp_body.len()
+                            head_len.unwrap_or(resp_body.len())
                         );
                         if let Some(etag) = etag_header {
                             resp.push_str(&format!("etag: {etag}\r\n"));
@@ -640,8 +598,14 @@ mod tests {
             let (outcome, state) = run_auto_upload_with_concurrent_remote_change(mode).await;
             assert_eq!(outcome, AutoUploadOutcome::Uploaded);
             let st = state.lock().unwrap();
-            assert!(st.puts.iter().any(|p| p.ends_with("db.sql")));
-            assert!(st.puts.iter().any(|p| p.ends_with("skills.zip")));
+            assert!(st
+                .puts
+                .iter()
+                .any(|p| p.contains("/artifacts/") && p.ends_with(".sql")));
+            assert!(st
+                .puts
+                .iter()
+                .any(|p| p.contains("/artifacts/") && p.ends_with(".zip")));
             let manifest = st
                 .files
                 .iter()
@@ -653,5 +617,67 @@ mod tests {
                 "fallback uploads unconditionally, as before"
             );
         }
+    }
+
+    /// CCS-151 end to end over HTTP: content-addressed artifacts, an unchanged
+    /// skills.zip is not uploaded again, and the result downloads.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn manual_uploads_skip_unchanged_artifacts_and_download_back() {
+        let _home = crate::test_support::TestHome::new();
+        let _no_proxy = crate::test_support::loopback::ensure_no_proxy_for_loopback();
+        let state = std::sync::Arc::new(std::sync::Mutex::new(fake_dav::State::default()));
+        let (base_url, server) =
+            fake_dav::spawn(fake_dav::Conditional::Supported, state.clone()).await;
+        let mut settings = WebDavSyncSettings {
+            enabled: true,
+            base_url,
+            username: "u".to_string(),
+            password: "p".to_string(),
+            ..WebDavSyncSettings::default()
+        };
+        settings.normalize();
+
+        let db = crate::database::Database::memory().expect("db");
+        let save_provider = |id: &str| {
+            let provider = crate::provider::Provider::with_id(
+                id.to_string(),
+                format!("Provider {id}"),
+                serde_json::json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "k" } }),
+                None,
+            );
+            db.save_provider("claude", &provider)
+                .expect("save provider");
+        };
+        save_provider("first");
+        upload(&db, &mut settings).await.expect("first upload");
+        save_provider("second");
+        upload(&db, &mut settings).await.expect("second upload");
+
+        {
+            let st = state.lock().unwrap();
+            let zip_puts = st.puts.iter().filter(|p| p.ends_with(".zip")).count();
+            let sql_puts = st.puts.iter().filter(|p| p.ends_with(".sql")).count();
+            assert_eq!(
+                zip_puts, 1,
+                "unchanged skills.zip uploaded again: {:?}",
+                st.puts
+            );
+            assert_eq!(sql_puts, 2, "{:?}", st.puts);
+            assert!(
+                !st.files.keys().any(|p| p.ends_with("/db.sql")),
+                "v3 never writes fixed artifact names"
+            );
+        }
+
+        let fresh = crate::database::Database::memory().expect("db");
+        download(&fresh, &mut settings).await.expect("download");
+        let ids: Vec<String> = fresh
+            .get_all_providers("claude")
+            .expect("providers")
+            .into_keys()
+            .collect();
+        assert!(ids.contains(&"second".to_string()), "{ids:?}");
+        server.abort();
     }
 }

@@ -397,8 +397,11 @@ pub async fn get_bytes(
     Ok(Some((bytes, etag)))
 }
 
-/// HEAD request to retrieve the ETag. Returns `None` on 404.
-pub async fn head_etag(url: &str, auth: &WebDavAuth) -> Result<Option<String>, AppError> {
+/// HEAD request returning `(etag, content_length)`. Returns `None` on 404.
+pub async fn head_meta(
+    url: &str,
+    auth: &WebDavAuth,
+) -> Result<Option<(Option<String>, Option<u64>)>, AppError> {
     let client = http_client::get();
     let resp = apply_auth(
         client
@@ -418,11 +421,43 @@ pub async fn head_etag(url: &str, auth: &WebDavAuth) -> Result<Option<String>, A
     if !resp.status().is_success() {
         return Err(webdav_status_error("HEAD", resp.status(), url));
     }
-    Ok(resp
+    let etag = resp
         .headers()
         .get("etag")
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string()))
+        .map(|s| s.to_string());
+    let size = resp
+        .headers()
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok());
+    Ok(Some((etag, size)))
+}
+
+/// DELETE a remote resource. A missing resource (404) is not an error.
+pub async fn delete_resource(url: &str, auth: &WebDavAuth) -> Result<(), AppError> {
+    let client = http_client::get();
+    let resp = apply_auth(
+        client
+            .delete(url)
+            .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS)),
+        auth,
+    )
+    .send()
+    .await
+    .map_err(|e| {
+        webdav_transport_error(
+            "webdav.delete_failed",
+            "DELETE 请求",
+            "DELETE request",
+            url,
+            &e,
+        )
+    })?;
+    if resp.status().is_success() || resp.status() == StatusCode::NOT_FOUND {
+        return Ok(());
+    }
+    Err(webdav_status_error("DELETE", resp.status(), url))
 }
 
 // ─── Internal helpers ────────────────────────────────────────

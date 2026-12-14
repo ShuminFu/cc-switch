@@ -1,9 +1,8 @@
-//! S3 v2 sync protocol layer.
+//! S3 sync protocol layer (v3 manifests, v2 key layout).
 //!
 //! Implements manifest-based synchronization on top of the S3 transport
 //! primitives in [`super::s3`]. Artifact set: `db.sql` + `skills.zip`.
 
-use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::OnceLock;
 
@@ -14,13 +13,15 @@ use crate::error::AppError;
 use crate::services::s3::{self, S3Credentials};
 use crate::settings::{update_s3_sync_status, S3SyncSettings, WebDavSyncStatus};
 
+use super::sync_artifacts::{
+    commit_snapshot, download_artifact, CommitOutcome, ObjectHead, SnapshotStore,
+};
 use super::sync_protocol::{
     apply_snapshot, build_local_snapshot, localized, persist_sync_success_best_effort,
     remote_snapshot_dir_segments, sha256_hex, upload_unless_remote_diverged,
-    validate_artifact_size_limit, validate_manifest_compat, verify_artifact, ArtifactMeta,
-    AutoUploadOutcome, ConditionalPut, GuardedUpload, PutPrecondition, RemoteLayout,
-    RemoteManifest, SyncManifest, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES, REMOTE_DB_SQL,
-    REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    validate_manifest_compat, AutoUploadOutcome, ConditionalPut, GuardedUpload, PutPrecondition,
+    RemoteLayout, RemoteManifest, SyncManifest, MAX_MANIFEST_BYTES, REMOTE_DB_SQL, REMOTE_MANIFEST,
+    REMOTE_SKILLS_ZIP,
 };
 
 // ─── Sync lock ───────────────────────────────────────────────
@@ -56,12 +57,12 @@ pub async fn upload(
     Ok(serde_json::json!({ "status": "uploaded" }))
 }
 
-/// Upload the local snapshot. With `guard` (auto upload), the manifest this
-/// device read is first re-written under `If-Match` (a "claim" so a concurrent
-/// writer fails before any artifact is touched) and the final manifest PUT is
-/// conditional too (S3 conditional writes); a 412 is reported as
+/// Upload the local snapshot (content-addressed artifacts, manifest last as
+/// the commit point; see [`super::sync_artifacts`]). With `guard` (auto
+/// upload) every manifest write is conditional on the manifest that was read
+/// (S3 conditional writes) and a 412 is reported as
 /// [`GuardedUpload::PreconditionFailed`]. Without `guard` (manual upload) the
-/// remote is overwritten unconditionally.
+/// remote manifest is overwritten unconditionally.
 async fn upload_snapshot(
     db: &crate::database::Database,
     settings: &mut S3SyncSettings,
@@ -71,73 +72,76 @@ async fn upload_snapshot(
     let creds = creds_for(settings);
 
     let snapshot = build_local_snapshot(db)?;
-    let manifest_key = s3_key(settings, REMOTE_MANIFEST);
+    let store = S3Store {
+        settings,
+        creds: &creds,
+    };
+    let (manifest_hash, etag) = match commit_snapshot(&store, snapshot, guard).await? {
+        CommitOutcome::PreconditionFailed => return Ok(GuardedUpload::PreconditionFailed),
+        CommitOutcome::Committed {
+            manifest_hash,
+            etag,
+        } => (manifest_hash, etag),
+    };
 
-    let mut precondition = guard
-        .as_ref()
-        .and_then(|remote| PutPrecondition::for_remote(remote.as_ref()));
-    if let (Some(PutPrecondition::IfMatch(_)), Some(Some((remote_bytes, _)))) =
-        (&precondition, &guard)
-    {
-        match s3::put_object_conditional(
-            &creds,
-            &manifest_key,
-            remote_bytes.clone(),
-            "application/json",
-            precondition.as_ref(),
-        )
-        .await?
-        {
-            ConditionalPut::PreconditionFailed => return Ok(GuardedUpload::PreconditionFailed),
-            ConditionalPut::Written(etag) => {
-                let etag = match etag {
-                    Some(etag) => Some(etag),
-                    None => s3::head_object(&creds, &manifest_key).await.ok().flatten(),
-                };
-                precondition = PutPrecondition::for_remote(Some(&(Vec::new(), etag)));
-            }
-        }
+    let _persisted =
+        persist_sync_success_best_effort(settings, manifest_hash, etag, persist_sync_success);
+    Ok(GuardedUpload::Uploaded)
+}
+
+/// The S3 snapshot prefix as a [`SnapshotStore`].
+struct S3Store<'a> {
+    settings: &'a S3SyncSettings,
+    creds: &'a S3Credentials,
+}
+
+impl SnapshotStore for S3Store<'_> {
+    async fn get(
+        &self,
+        name: &str,
+        max_bytes: usize,
+    ) -> Result<Option<(Vec<u8>, Option<String>)>, AppError> {
+        s3::get_object(self.creds, &s3_key(self.settings, name), max_bytes).await
     }
 
-    // Upload order: artifacts first, manifest last (best-effort consistency)
-    let db_key = s3_key(settings, REMOTE_DB_SQL);
-    s3::put_object(&creds, &db_key, snapshot.db_sql, "application/sql").await?;
+    async fn head(&self, name: &str) -> Result<Option<ObjectHead>, AppError> {
+        Ok(
+            s3::head_object_meta(self.creds, &s3_key(self.settings, name))
+                .await?
+                .map(|(etag, size)| ObjectHead { etag, size }),
+        )
+    }
 
-    let skills_key = s3_key(settings, REMOTE_SKILLS_ZIP);
-    s3::put_object(&creds, &skills_key, snapshot.skills_zip, "application/zip").await?;
+    async fn put(&self, name: &str, bytes: Vec<u8>, content_type: &str) -> Result<(), AppError> {
+        s3::put_object(
+            self.creds,
+            &s3_key(self.settings, name),
+            bytes,
+            content_type,
+        )
+        .await
+    }
 
-    let written = s3::put_object_conditional(
-        &creds,
-        &manifest_key,
-        snapshot.manifest_bytes,
-        "application/json",
-        precondition.as_ref(),
-    )
-    .await?;
-    let response_etag = match written {
-        ConditionalPut::PreconditionFailed => return Ok(GuardedUpload::PreconditionFailed),
-        ConditionalPut::Written(etag) => etag,
-    };
+    async fn put_conditional(
+        &self,
+        name: &str,
+        bytes: Vec<u8>,
+        content_type: &str,
+        precondition: Option<&PutPrecondition>,
+    ) -> Result<ConditionalPut, AppError> {
+        s3::put_object_conditional(
+            self.creds,
+            &s3_key(self.settings, name),
+            bytes,
+            content_type,
+            precondition,
+        )
+        .await
+    }
 
-    // Fetch etag (best-effort, don't fail the upload)
-    let etag = match response_etag {
-        Some(etag) => Some(etag),
-        None => match s3::head_object(&creds, &manifest_key).await {
-            Ok(e) => e,
-            Err(e) => {
-                log::debug!("[S3] Failed to fetch ETag after upload: {e}");
-                None
-            }
-        },
-    };
-
-    let _persisted = persist_sync_success_best_effort(
-        settings,
-        snapshot.manifest_hash,
-        etag,
-        persist_sync_success,
-    );
-    Ok(GuardedUpload::Uploaded)
+    async fn delete(&self, name: &str) -> Result<(), AppError> {
+        s3::delete_object(self.creds, &s3_key(self.settings, name)).await
+    }
 }
 
 /// Auto-sync upload: skip (and report a conflict) when the remote manifest is not
@@ -189,9 +193,12 @@ pub async fn download(
     validate_manifest_compat(&manifest, RemoteLayout::Current)?;
 
     // Download and verify artifacts
-    let db_sql = download_and_verify(settings, &creds, REMOTE_DB_SQL, &manifest.artifacts).await?;
-    let skills_zip =
-        download_and_verify(settings, &creds, REMOTE_SKILLS_ZIP, &manifest.artifacts).await?;
+    let store = S3Store {
+        settings,
+        creds: &creds,
+    };
+    let db_sql = download_artifact(&store, &manifest, REMOTE_DB_SQL).await?;
+    let skills_zip = download_artifact(&store, &manifest, REMOTE_SKILLS_ZIP).await?;
 
     // Apply snapshot
     apply_snapshot(db, &db_sql, &skills_zip)?;
@@ -266,43 +273,11 @@ fn persist_sync_success(
     update_s3_sync_status(status)
 }
 
-// ─── Download & verify ───────────────────────────────────────
-
-async fn download_and_verify(
-    settings: &S3SyncSettings,
-    creds: &S3Credentials,
-    artifact_name: &str,
-    artifacts: &BTreeMap<String, ArtifactMeta>,
-) -> Result<Vec<u8>, AppError> {
-    let meta = artifacts.get(artifact_name).ok_or_else(|| {
-        localized(
-            "s3.sync.manifest_missing_artifact",
-            format!("manifest 中缺少 artifact: {artifact_name}"),
-            format!("Manifest missing artifact: {artifact_name}"),
-        )
-    })?;
-    validate_artifact_size_limit(artifact_name, meta.size)?;
-
-    let key = s3_key(settings, artifact_name);
-    let (bytes, _) = s3::get_object(creds, &key, MAX_SYNC_ARTIFACT_BYTES as usize)
-        .await?
-        .ok_or_else(|| {
-            localized(
-                "s3.sync.remote_missing_artifact",
-                format!("远端缺少 artifact 文件: {artifact_name}"),
-                format!("Remote artifact file missing: {artifact_name}"),
-            )
-        })?;
-
-    verify_artifact(&bytes, artifact_name, meta)?;
-    Ok(bytes)
-}
-
 // ─── S3 key helpers ──────────────────────────────────────────
 
 /// Build the S3 object key for a given artifact.
 ///
-/// Format: `{remote_root}/v{PROTOCOL_VERSION}/db-v{DB_COMPAT_VERSION}/{profile}/{artifact}`
+/// Format: `{remote_root}/v{REMOTE_LAYOUT_VERSION}/db-v{DB_COMPAT_VERSION}/{profile}/{artifact}`
 /// Example: `cc-switch-sync/v2/db-v6/default/manifest.json`
 ///
 /// Slashes in `remote_root`/`profile` are normalized exactly like WebDAV. The
