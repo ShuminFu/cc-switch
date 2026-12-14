@@ -16,7 +16,7 @@ use tauri_plugin_opener::OpenerExt;
 use std::os::windows::process::CommandExt;
 
 #[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x08000000;
+use crate::process_util::CREATE_NO_WINDOW;
 
 /// 打开外部链接
 #[tauri::command]

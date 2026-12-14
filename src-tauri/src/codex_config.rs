@@ -632,15 +632,31 @@ fn find_codex_model_template(catalog: &Value) -> Option<Value> {
         .cloned()
 }
 
-fn load_codex_model_template_from_cache() -> Result<Option<Value>, AppError> {
-    let path = get_codex_config_dir().join("models_cache.json");
+/// Read the gpt-5.5 template from Codex's `models_cache.json`.
+///
+/// The cache is written by Codex itself and may be truncated (Codex killed
+/// mid-write) or reformatted; any read/parse failure is treated as a miss so
+/// the CLI and static fallbacks still apply.
+fn load_codex_model_template_from_cache_in(dir: &Path) -> Option<Value> {
+    let path = dir.join("models_cache.json");
     if !path.exists() {
-        return Ok(None);
+        return None;
     }
 
-    let text = fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))?;
-    let catalog: Value = serde_json::from_str(&text).map_err(|e| AppError::json(&path, e))?;
-    Ok(find_codex_model_template(&catalog))
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) => {
+            log::warn!("Ignoring unreadable {}: {e}", path.display());
+            return None;
+        }
+    };
+    match serde_json::from_str::<Value>(&text) {
+        Ok(catalog) => find_codex_model_template(&catalog),
+        Err(e) => {
+            log::warn!("Ignoring unparsable {}: {e}", path.display());
+            None
+        }
+    }
 }
 
 /// Fixed candidates for locating the `codex` CLI when it is not on the process
@@ -803,18 +819,44 @@ fn codex_cli_candidates() -> Vec<PathBuf> {
     candidates
 }
 
-fn load_codex_model_template_from_bundled() -> Result<Option<Value>, AppError> {
-    for candidate in codex_cli_candidates() {
+/// Deadline for one `codex debug models --bundled` run. A CLI stuck on a
+/// first-run or update prompt must not block a provider switch.
+const CODEX_CLI_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Run one CLI candidate with `CREATE_NO_WINDOW` (no console flash on Windows)
+/// and a deadline. Returns `None` if it cannot be spawned or times out (the
+/// child is killed).
+fn run_codex_cli_candidate(
+    candidate: &Path,
+    timeout: std::time::Duration,
+) -> Option<std::process::Output> {
+    let label = candidate.to_string_lossy();
+    let mut cmd = Command::new(candidate);
+    cmd.args(["debug", "models", "--bundled"]);
+    crate::process_util::hide_console_window(&mut cmd);
+    match crate::process_util::output_with_deadline(cmd, timeout) {
+        Ok(Some(output)) => Some(output),
+        Ok(None) => {
+            log::warn!("`{label} debug models --bundled` timed out after {timeout:?}; killed");
+            None
+        }
+        Err(err) => {
+            log::debug!("failed to run `{label} debug models --bundled`: {err}");
+            None
+        }
+    }
+}
+
+/// Probe CLI candidates in order. Probing stops at the first candidate that
+/// runs successfully, even if its output lacks the template slug.
+fn load_codex_model_template_from_bundled_with(
+    candidates: Vec<PathBuf>,
+    mut run: impl FnMut(&Path) -> Option<std::process::Output>,
+) -> Option<Value> {
+    for candidate in candidates {
         let candidate_label = candidate.to_string_lossy();
-        let output = match Command::new(&candidate)
-            .args(["debug", "models", "--bundled"])
-            .output()
-        {
-            Ok(output) => output,
-            Err(err) => {
-                log::debug!("failed to run `{candidate_label} debug models --bundled`: {err}");
-                continue;
-            }
+        let Some(output) = run(&candidate) else {
+            continue;
         };
 
         if !output.status.success() {
@@ -823,22 +865,28 @@ fn load_codex_model_template_from_bundled() -> Result<Option<Value>, AppError> {
             continue;
         }
 
-        let catalog: Value = match serde_json::from_slice(&output.stdout) {
-            Ok(catalog) => catalog,
+        return match serde_json::from_slice::<Value>(&output.stdout) {
+            Ok(catalog) => find_codex_model_template(&catalog),
             Err(e) => {
                 log::debug!(
                     "Failed to parse `{candidate_label} debug models --bundled` output: {e}"
                 );
-                continue;
+                None
             }
         };
-        if let Some(template) = find_codex_model_template(&catalog) {
-            return Ok(Some(template));
-        }
     }
 
-    Ok(None)
+    None
 }
+
+fn load_codex_model_template_from_bundled() -> Option<Value> {
+    load_codex_model_template_from_bundled_with(codex_cli_candidates(), |candidate| {
+        run_codex_cli_candidate(candidate, CODEX_CLI_TIMEOUT)
+    })
+}
+
+/// Process-wide memo of the CLI lookup so the CLI runs at most once per process.
+static CODEX_CLI_TEMPLATE: std::sync::OnceLock<Option<Value>> = std::sync::OnceLock::new();
 
 fn load_codex_model_template_static() -> Option<Value> {
     let text = include_str!("resources/gpt5_5_template.json");
@@ -864,13 +912,25 @@ fn load_codex_native_responses_template() -> Value {
 }
 
 fn load_codex_model_catalog_template() -> Result<Value, AppError> {
+    load_codex_model_catalog_template_with(
+        &get_codex_config_dir(),
+        &CODEX_CLI_TEMPLATE,
+        load_codex_model_template_from_bundled,
+    )
+}
+
+fn load_codex_model_catalog_template_with(
+    codex_dir: &Path,
+    cli_memo: &std::sync::OnceLock<Option<Value>>,
+    cli_lookup: impl FnOnce() -> Option<Value>,
+) -> Result<Value, AppError> {
     // ① models_cache.json (created by Codex when it connects to OpenAI)
-    if let Some(template) = load_codex_model_template_from_cache()? {
+    if let Some(template) = load_codex_model_template_from_cache_in(codex_dir) {
         return Ok(template);
     }
-    // ② codex CLI (PATH + platform-specific common paths)
-    if let Some(template) = load_codex_model_template_from_bundled()? {
-        return Ok(template);
+    // ② codex CLI (PATH + platform-specific common paths), memoized
+    if let Some(template) = cli_memo.get_or_init(cli_lookup) {
+        return Ok(template.clone());
     }
     // ③ Static fallback bundled at compile time
     if let Some(template) = load_codex_model_template_static() {
@@ -3523,5 +3583,103 @@ model_catalog_json = "cc-switch-model-catalog.json"
             parsed.get("model_catalog_json").is_none(),
             "None arm should remove relative cc-switch-owned field"
         );
+    }
+
+    // ── CCS-130: catalog template lookup tolerates bad caches, memoizes the CLI ──
+
+    #[test]
+    fn corrupt_models_cache_falls_through_to_next_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("models_cache.json"), "{\"models\": [").unwrap();
+        let memo = std::sync::OnceLock::new();
+        let template = load_codex_model_catalog_template_with(dir.path(), &memo, || None)
+            .expect("corrupt cache must not be fatal");
+        assert_eq!(Some(template), load_codex_model_template_static());
+
+        // CLI result wins over the static template when the cache is unusable.
+        let memo = std::sync::OnceLock::new();
+        let cli = json!({ "slug": CODEX_MODEL_CATALOG_TEMPLATE_SLUG, "from": "cli" });
+        let cli_clone = cli.clone();
+        let template =
+            load_codex_model_catalog_template_with(dir.path(), &memo, move || Some(cli_clone))
+                .unwrap();
+        assert_eq!(template, cli);
+    }
+
+    #[test]
+    fn valid_models_cache_is_used_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = json!({ "models": [
+            { "slug": "other" },
+            { "slug": CODEX_MODEL_CATALOG_TEMPLATE_SLUG, "from": "cache" }
+        ]});
+        std::fs::write(dir.path().join("models_cache.json"), catalog.to_string()).unwrap();
+        let memo = std::sync::OnceLock::new();
+        let template = load_codex_model_catalog_template_with(dir.path(), &memo, || {
+            panic!("CLI must not run when the cache has the template")
+        })
+        .unwrap();
+        assert_eq!(template["from"], "cache");
+    }
+
+    #[test]
+    fn cli_lookup_runs_once_per_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let memo = std::sync::OnceLock::new();
+        let calls = std::cell::Cell::new(0);
+        for _ in 0..3 {
+            load_codex_model_catalog_template_with(dir.path(), &memo, || {
+                calls.set(calls.get() + 1);
+                None
+            })
+            .unwrap();
+        }
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_probing_stops_at_first_successful_candidate() {
+        use std::os::unix::process::ExitStatusExt;
+        let ok = |stdout: &str| std::process::Output {
+            status: std::process::ExitStatus::from_raw(0),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: Vec::new(),
+        };
+        let mut probed = Vec::new();
+        let result = load_codex_model_template_from_bundled_with(
+            vec![PathBuf::from("a"), PathBuf::from("b"), PathBuf::from("c")],
+            |candidate| {
+                probed.push(candidate.to_path_buf());
+                match candidate.to_str() {
+                    Some("a") => None,
+                    Some("b") => Some(ok(r#"{"models":[{"slug":"other"}]}"#)),
+                    _ => panic!("must stop after the first successful run"),
+                }
+            },
+        );
+        assert!(result.is_none());
+        assert_eq!(probed.len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hanging_cli_candidate_is_killed_and_static_template_is_used() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("codex");
+        std::fs::write(&script, "#!/bin/sh\nexec sleep 10\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let started = std::time::Instant::now();
+        let memo = std::sync::OnceLock::new();
+        let template = load_codex_model_catalog_template_with(dir.path(), &memo, || {
+            load_codex_model_template_from_bundled_with(vec![script.clone()], |candidate| {
+                run_codex_cli_candidate(candidate, std::time::Duration::from_millis(300))
+            })
+        })
+        .unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+        assert_eq!(Some(template), load_codex_model_template_static());
     }
 }

@@ -3,9 +3,6 @@
 //! GUI 进程里调用外部 CLI（`security`、`codex` 等）时，子进程可能因为
 //! 授权弹窗、首次运行/更新提示而永远不退出。这里统一提供“超时即杀”的执行方式。
 
-// 目前仅 macOS 钥匙串读取在用，其他平台上的调用方随后接入。
-#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
-
 use std::io::{self, Read};
 use std::process::{Command, Output, Stdio};
 use std::thread;
