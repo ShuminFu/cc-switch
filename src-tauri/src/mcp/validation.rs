@@ -131,13 +131,10 @@ pub fn normalize_and_validate(spec: &Value) -> Result<Value, AppError> {
                 format!("A {typ} MCP server needs a url"),
             ));
         }
-        match url::Url::parse(url) {
-            Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => {}
-            _ => {
-                return Err(AppError::McpValidation(format!(
-                    "{typ} 类型的 MCP 服务器 url 必须是 http(s) 地址: {url}"
-                )))
-            }
+        if !is_acceptable_remote_url(url) {
+            return Err(AppError::McpValidation(format!(
+                "{typ} 类型的 MCP 服务器 url 必须是 http(s) 地址: {url}"
+            )));
         }
         if let Some(headers) = obj.get("headers") {
             out.insert("headers".into(), string_map(headers, "headers")?);
@@ -145,6 +142,34 @@ pub fn normalize_and_validate(spec: &Value) -> Result<Value, AppError> {
     }
 
     Ok(Value::Object(out))
+}
+
+/// A remote server url is acceptable when it is http(s). Urls that hold
+/// `${VAR}` placeholders (expanded by the client at runtime) cannot be parsed
+/// yet; they are accepted unless they start with an explicit non-http scheme.
+fn is_acceptable_remote_url(url: &str) -> bool {
+    if let Ok(parsed) = url::Url::parse(url) {
+        if matches!(parsed.scheme(), "http" | "https") {
+            return true;
+        }
+        if !url.contains("${") {
+            return false;
+        }
+    } else if !url.contains("${") {
+        return false;
+    }
+    match url.split_once(':') {
+        Some((scheme, _))
+            if !scheme.is_empty()
+                && scheme
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+                && scheme.starts_with(|c: char| c.is_ascii_alphabetic()) =>
+        {
+            scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+        }
+        _ => true,
+    }
 }
 
 /// Coerce a scalar to a string: strings as-is, numbers/bools stringified.
@@ -371,6 +396,32 @@ mod tests {
             assert!(
                 keyed || matches!(err, AppError::McpValidation(_)),
                 "{bad}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn remote_urls_with_placeholders_are_accepted_unless_the_scheme_is_not_http() {
+        for ok in [
+            "${MCP_BASE_URL}/mcp",
+            "https://${HOST}/sse",
+            "http://localhost:${PORT}/mcp",
+            "${SCHEME}://${HOST}:${PORT}",
+        ] {
+            assert!(
+                normalize_and_validate(&json!({ "type": "http", "url": ok })).is_ok(),
+                "{ok} should be accepted"
+            );
+        }
+        for bad in [
+            "ftp://${HOST}/x",
+            "file:///${HOME}/x",
+            "javascript:${X}",
+            "not a url",
+        ] {
+            assert!(
+                normalize_and_validate(&json!({ "type": "sse", "url": bad })).is_err(),
+                "{bad} should be rejected"
             );
         }
     }

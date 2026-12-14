@@ -1894,7 +1894,9 @@
       "deleted": "削除しました",
       "enabled": "有効化しました",
       "disabled": "無効化しました",
-      "templateAdded": "テンプレートを追加しました"
+      "templateAdded": "テンプレートを追加しました",
+      "projectionSkipped": "MCP サーバー「{{id}}」は {{app}} に書き込まれませんでした：{{reason}}",
+      "projectionSkippedMany": "無効な MCP サーバー {{count}} 件が各アプリに書き込まれませんでした：{{list}}"
     },
     "error": {
       "idRequired": "識別子を入力してください",

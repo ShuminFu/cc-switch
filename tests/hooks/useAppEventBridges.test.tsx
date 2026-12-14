@@ -81,3 +81,32 @@ describe("useAppEventBridges tray failures", () => {
     ).toBeInTheDocument();
   });
 });
+
+describe("useAppEventBridges MCP projection skips", () => {
+  beforeEach(() => {
+    handlers.clear();
+  });
+
+  it("warns the user about servers skipped while writing live config", async () => {
+    renderBridges();
+    const handler = handlers.get("mcp-projection-skipped");
+    expect(handler).toBeDefined();
+
+    await act(async () => {
+      await handler!([{ app: "claude", id: "broken", reason: "bad spec" }]);
+    });
+    expect(
+      await screen.findByText("mcp.msg.projectionSkipped"),
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      await handler!([
+        { app: "claude", id: "a", reason: "x" },
+        { app: "codex", id: "b", reason: "y" },
+      ]);
+    });
+    expect(
+      await screen.findByText("mcp.msg.projectionSkippedMany"),
+    ).toBeInTheDocument();
+  });
+});

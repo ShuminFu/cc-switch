@@ -1894,7 +1894,9 @@
       "deleted": "已刪除",
       "enabled": "已啟用",
       "disabled": "已停用",
-      "templateAdded": "已新增範本"
+      "templateAdded": "已新增範本",
+      "projectionSkipped": "MCP 伺服器「{{id}}」未寫入 {{app}}：{{reason}}",
+      "projectionSkippedMany": "{{count}} 個無效的 MCP 伺服器未寫入對應應用：{{list}}"
     },
     "error": {
       "idRequired": "請填寫標識",

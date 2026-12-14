@@ -29,6 +29,10 @@ pub struct McpImportReport {
     pub failed_apps: Vec<McpImportIssue>,
 }
 
+/// Emitted with a `Vec<McpImportIssue>` when servers enabled for an app could
+/// not be written to its live config because their stored spec is invalid.
+pub const EVENT_MCP_PROJECTION_SKIPPED: &str = "mcp-projection-skipped";
+
 /// MCP 相关业务逻辑（v3.7.0 统一结构）
 pub struct McpService;
 
@@ -324,6 +328,21 @@ impl McpService {
         target: &dyn McpTarget,
         servers: &IndexMap<String, McpServer>,
     ) -> Result<bool, AppError> {
+        let mut skipped = Vec::new();
+        let result = Self::project_servers_to_target_reporting(target, servers, &mut skipped);
+        if !skipped.is_empty() {
+            crate::usage_events::emit_app_event(EVENT_MCP_PROJECTION_SKIPPED, skipped);
+        }
+        result
+    }
+
+    /// [`Self::project_servers_to_target`] without the event: invalid servers
+    /// that could not be written are appended to `skipped`.
+    fn project_servers_to_target_reporting(
+        target: &dyn McpTarget,
+        servers: &IndexMap<String, McpServer>,
+        skipped: &mut Vec<McpImportIssue>,
+    ) -> Result<bool, AppError> {
         let app = target.app();
         mcp::edit_target(target, |doc| {
             let foreign = Self::foreign_live_entries(doc, &app, servers);
@@ -332,11 +351,18 @@ impl McpService {
                     // 单条无效定义（旧数据）只跳过自身，不阻断其余服务器的投影
                     match mcp::normalize_and_validate(&server.server) {
                         Ok(spec) => doc.upsert(&server.id, &spec)?,
-                        Err(err) => log::warn!(
-                            "跳过向 {} 投影无效的 MCP 服务器 '{}': {err}",
-                            app.as_str(),
-                            server.id
-                        ),
+                        Err(err) => {
+                            log::warn!(
+                                "跳过向 {} 投影无效的 MCP 服务器 '{}': {err}",
+                                app.as_str(),
+                                server.id
+                            );
+                            skipped.push(McpImportIssue {
+                                app: app.as_str().to_string(),
+                                id: server.id.clone(),
+                                reason: err.to_string(),
+                            });
+                        }
                     }
                 } else if foreign.contains(&server.id) {
                     // 该应用里同 id 的条目是用户自己的另一份定义（导入冲突），
@@ -659,6 +685,24 @@ mod tests {
         assert!(McpService::project_servers_to_target(&target, &none).unwrap());
         assert_eq!(counters.writes.load(Ordering::SeqCst), 2);
         assert!(counters.live.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn projection_reports_invalid_servers_it_skipped() {
+        let target = CountingTarget::default();
+        let counters = Arc::clone(&target.0);
+        let mut all = servers(3, |_| true);
+        all.get_mut("srv-01").unwrap().server = json!({"type": "stdio", "command": " "});
+
+        let mut skipped = Vec::new();
+        assert!(
+            McpService::project_servers_to_target_reporting(&target, &all, &mut skipped).unwrap()
+        );
+        assert_eq!(counters.live.lock().unwrap().len(), 2);
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].id, "srv-01");
+        assert_eq!(skipped[0].app, "claude");
+        assert!(!skipped[0].reason.is_empty());
     }
 
     #[cfg(unix)]

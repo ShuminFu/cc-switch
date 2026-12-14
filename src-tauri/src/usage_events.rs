@@ -92,6 +92,17 @@ pub fn notify_log_recorded() {
     });
 }
 
+/// Emit any app-level event to the frontend through the shared AppHandle.
+/// No-op before setup (and in unit tests); failures are only logged.
+pub(crate) fn emit_app_event<S: serde::Serialize + Clone>(event: &str, payload: S) {
+    let Some(handle) = APP_HANDLE.get() else {
+        return;
+    };
+    if let Err(e) = handle.emit(event, payload) {
+        log::warn!("emit {event} 失败: {e}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

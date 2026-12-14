@@ -1894,7 +1894,9 @@
       "deleted": "Deleted",
       "enabled": "Enabled",
       "disabled": "Disabled",
-      "templateAdded": "Template added"
+      "templateAdded": "Template added",
+      "projectionSkipped": "MCP server \"{{id}}\" was not written to {{app}}: {{reason}}",
+      "projectionSkippedMany": "{{count}} invalid MCP servers were not written to their apps: {{list}}"
     },
     "error": {
       "idRequired": "Please enter identifier",

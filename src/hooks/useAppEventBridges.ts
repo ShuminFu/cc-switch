@@ -12,6 +12,12 @@ import {
   skillKeys,
 } from "@/lib/query/keys";
 
+interface McpProjectionSkip {
+  app: string;
+  id: string;
+  reason: string;
+}
+
 interface SyncStatusUpdatedPayload {
   source?: string;
   status?: string;
@@ -120,6 +126,23 @@ export function useAppEventBridges(
         }),
         { duration: 8000 },
       );
+    },
+  );
+
+  // Servers whose stored definition is invalid are skipped when the backend
+  // writes an app's live MCP config; tell the user instead of only logging.
+  useTauriEvent<McpProjectionSkip[] | null | undefined>(
+    "mcp-projection-skipped",
+    (skips) => {
+      if (!Array.isArray(skips) || skips.length === 0) return;
+      const message =
+        skips.length === 1
+          ? t("mcp.msg.projectionSkipped", { ...skips[0] })
+          : t("mcp.msg.projectionSkippedMany", {
+              count: skips.length,
+              list: skips.map((s) => `${s.id} (${s.app})`).join(", "),
+            });
+      toast.warning(message, { id: "mcp-projection-skipped", duration: 8000 });
     },
   );
 
