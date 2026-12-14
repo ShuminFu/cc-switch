@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   Download,
   Copy,
@@ -196,6 +202,76 @@ let toolVersionsCache: { data: ToolVersion[]; at: number } | null = null;
 // 应用自身版本（getVersion，本地毫秒级、无网络）也缓存一份，纯为重挂时免去 loading 闪烁。
 let appVersionCache: string | null = null;
 
+// 安装/升级锁同样放在模块级：一轮 npm/pip 全局安装可能持续数十秒，期间用户切走
+// 设置页再切回会重挂 AboutSection。锁若是组件 state 就会随卸载丢失，重挂后按钮
+// 全部恢复可点，第二次点击便与仍在跑的循环并发写全局安装。组件经
+// useSyncExternalStore 订阅这份状态，重挂后仍显示进行中并禁用按钮。
+type ToolActionMap = Partial<Record<ToolName, ToolLifecycleAction>>;
+interface ToolLifecycleLocks {
+  /** 正在执行的单个工具及其动作 */
+  toolActions: ToolActionMap;
+  /** 批量执行中的动作（多工具一轮） */
+  batchAction: ToolLifecycleAction | null;
+  /** 升级前 probe 阶段（executeRun 之前）的工具 */
+  preflightTools: ReadonlySet<ToolName>;
+}
+let lifecycleLocks: ToolLifecycleLocks = {
+  toolActions: {},
+  batchAction: null,
+  preflightTools: new Set(),
+};
+const lifecycleLockListeners = new Set<() => void>();
+
+function updateLifecycleLocks(
+  update: (prev: ToolLifecycleLocks) => ToolLifecycleLocks,
+) {
+  lifecycleLocks = update(lifecycleLocks);
+  lifecycleLockListeners.forEach((listener) => listener());
+}
+
+function subscribeLifecycleLocks(listener: () => void) {
+  lifecycleLockListeners.add(listener);
+  return () => {
+    lifecycleLockListeners.delete(listener);
+  };
+}
+
+const getLifecycleLocks = () => lifecycleLocks;
+
+function isLifecycleBusy(locks: ToolLifecycleLocks): boolean {
+  return (
+    locks.batchAction !== null ||
+    Object.keys(locks.toolActions).length > 0 ||
+    locks.preflightTools.size > 0
+  );
+}
+
+const setToolActions = (update: (prev: ToolActionMap) => ToolActionMap) =>
+  updateLifecycleLocks((prev) => ({
+    ...prev,
+    toolActions: update(prev.toolActions),
+  }));
+
+const setBatchAction = (batchAction: ToolLifecycleAction | null) =>
+  updateLifecycleLocks((prev) => ({ ...prev, batchAction }));
+
+const setPreflightTools = (
+  update: (prev: ReadonlySet<ToolName>) => ReadonlySet<ToolName>,
+) =>
+  updateLifecycleLocks((prev) => ({
+    ...prev,
+    preflightTools: update(prev.preflightTools),
+  }));
+
+/** Test-only: drop all lifecycle locks (module state outlives a test). */
+export function resetToolLifecycleLocksForTests() {
+  updateLifecycleLocks(() => ({
+    toolActions: {},
+    batchAction: null,
+    preflightTools: new Set(),
+  }));
+}
+
 // 把探测结果按 name 合并进已有列表：替换同名项、追加新项；空列表时直接采用新结果。
 // 组件 state 与模块缓存共用同一套合并语义（单工具与全量探测都经此函数）。
 function mergeToolVersions(
@@ -230,12 +306,11 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
   const [isLoadingTools, setIsLoadingTools] = useState(
     () => toolVersionsCache === null,
   );
-  const [toolActions, setToolActions] = useState<
-    Partial<Record<ToolName, ToolLifecycleAction>>
-  >({});
-  const [batchAction, setBatchAction] = useState<ToolLifecycleAction | null>(
-    null,
+  const lifecycleLockState = useSyncExternalStore(
+    subscribeLifecycleLocks,
+    getLifecycleLocks,
   );
+  const { toolActions, batchAction } = lifecycleLockState;
   const [showInstallCommands, setShowInstallCommands] = useState(false);
 
   const { hasUpdate, updateInfo, checkUpdate, resetDismiss, isChecking } =
@@ -264,9 +339,6 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
   // 把 probe 期间的工具登记在这里、纳入 isAnyBusy 派生,关掉这个并发窗口。
   // 用 Set 而非 boolean:单卡片升级 & 批量升级可能在不同工具上独立 preflight,
   // 精确反映到各自卡片按钮的 disabled。
-  const [preflightTools, setPreflightTools] = useState<Set<ToolName>>(
-    () => new Set(),
-  );
 
   const toolVersionByName = useMemo(() => {
     return new Map(toolVersions.map((tool) => [tool.name, tool]));
@@ -747,11 +819,9 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
   const handleRunToolAction = useCallback(
     async (toolNames: ToolName[], action: ToolLifecycleAction) => {
       if (toolNames.length === 0) return;
-      if (
-        toolNames.some(
-          (name) => preflightTools.has(name) || toolActions[name] !== undefined,
-        )
-      ) {
+      // 读模块级锁的当前值（而非渲染快照）：重挂前启动的运行、以及尚未 commit
+      // 的同批 setState 都能被看到。任何一轮在跑都不再开新一轮。
+      if (isLifecycleBusy(getLifecycleLocks())) {
         return;
       }
       // 入栈 preflight,按钮立刻 disabled。new Set(prev) 是不可变更新(直接 mutate
@@ -789,11 +859,11 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
         });
       }
     },
-    [executeRun, preflightTools, toolActions],
+    [executeRun],
   );
 
   const handleConfirmUpgrade = useCallback(() => {
-    if (pendingUpgrade) {
+    if (pendingUpgrade && !isLifecycleBusy(getLifecycleLocks())) {
       void executeRun(pendingUpgrade.toolNames, "update");
     }
     setPendingUpgrade(null);
@@ -807,10 +877,7 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
   // 避免并发触发多个 npm/pip 全局写入造成冲突。
   // preflightTools 覆盖升级前的 probe 阶段——那段在 executeRun 之前、toolActions
   // 还没置位,如果不算进 busy 会留出 1-3 秒的并发触发窗口。
-  const isAnyBusy =
-    Boolean(batchAction) ||
-    Object.keys(toolActions).length > 0 ||
-    preflightTools.size > 0;
+  const isAnyBusy = isLifecycleBusy(lifecycleLockState);
 
   return (
     <motion.section

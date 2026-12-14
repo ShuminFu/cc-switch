@@ -217,12 +217,30 @@ pub async fn run_tool_lifecycle_action(
     // build 阶段含锚定探测（对每个工具跑 `--version` 定位命令行实际命中那处），
     // 与执行一并放进 blocking 线程，避免阻塞 async runtime。
     tokio::task::spawn_blocking(move || {
+        // 全局安装（npm -g / pip / 官方 installer）不能并发写：即便前端锁失效（重挂、
+        // 多窗口），这里也让各轮串行执行。
+        let _guard = TOOL_LIFECYCLE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let command_line =
             build_tool_lifecycle_command(&requested, action, wsl_shell_by_tool.as_ref())?;
         run_tool_lifecycle_silently(&command_line, label)
     })
     .await
     .map_err(|e| format!("tool lifecycle task join error: {e}"))?
+}
+
+/// Serializes tool install/update runs across the whole process.
+static TOOL_LIFECYCLE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Per-run suffix for the temporary Windows batch file, so two runs never share
+/// (and cmd.exe never re-reads) the same `.bat`.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn next_lifecycle_script_name(label: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static RUN_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("cc_switch_{}_{}_{}.bat", label, std::process::id(), seq)
 }
 
 /// 静默执行工具安装/更新脚本：直接捕获子进程输出并阻塞到命令真正结束，
@@ -249,8 +267,7 @@ fn run_tool_lifecycle_silently(command_line: &str, label: &str) -> Result<(), St
     use std::os::windows::process::CommandExt;
     use std::process::Command;
 
-    let bat_file =
-        std::env::temp_dir().join(format!("cc_switch_{}_{}.bat", label, std::process::id()));
+    let bat_file = std::env::temp_dir().join(next_lifecycle_script_name(label));
     std::fs::write(&bat_file, command_line).map_err(|e| format!("写入批处理文件失败: {e}"))?;
 
     let output = Command::new("cmd")
@@ -3765,6 +3782,15 @@ pub async fn set_window_theme(window: tauri::Window, theme: String) -> Result<()
 mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn lifecycle_script_names_are_unique_per_run() {
+        let first = next_lifecycle_script_name("tool_update");
+        let second = next_lifecycle_script_name("tool_update");
+        assert_ne!(first, second);
+        assert!(first.starts_with("cc_switch_tool_update_"));
+        assert!(first.ends_with(".bat"));
+    }
 
     #[test]
     fn provider_launcher_script_removes_files_before_exec() {
