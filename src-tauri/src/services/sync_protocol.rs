@@ -462,10 +462,76 @@ pub(crate) fn remote_manifest_diverged(
     }
 }
 
+/// Remote manifest as read before an auto upload: raw bytes plus the ETag the
+/// server returned (if any).
+pub(crate) type RemoteManifest = (Vec<u8>, Option<String>);
+
+/// Precondition for a conditional PUT of the remote manifest (CCS-137).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PutPrecondition {
+    /// `If-Match: <etag>`: only replace the exact version we read.
+    IfMatch(String),
+    /// `If-None-Match: *`: only create, never replace.
+    IfNoneMatch,
+}
+
+impl PutPrecondition {
+    pub(crate) fn header(&self) -> (&'static str, String) {
+        match self {
+            Self::IfMatch(etag) => ("if-match", etag.clone()),
+            Self::IfNoneMatch => ("if-none-match", "*".to_string()),
+        }
+    }
+
+    /// Precondition guarding the manifest the auto upload read. `None` when the
+    /// server gave no usable (strong) ETag: weak ETags never match `If-Match`,
+    /// so using one would turn every upload into a false conflict.
+    pub(crate) fn for_remote(remote: Option<&RemoteManifest>) -> Option<Self> {
+        match remote {
+            None => Some(Self::IfNoneMatch),
+            Some((_, Some(etag))) if is_strong_etag(etag) => Some(Self::IfMatch(etag.clone())),
+            Some(_) => None,
+        }
+    }
+}
+
+fn is_strong_etag(etag: &str) -> bool {
+    let etag = etag.trim();
+    !etag.is_empty() && !etag.starts_with("W/")
+}
+
+/// Outcome of a conditional PUT.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ConditionalPut {
+    /// Written; carries the new ETag from the response, if any.
+    Written(Option<String>),
+    /// The server answered 412: the remote changed since it was read.
+    PreconditionFailed,
+}
+
+/// Whether a failed conditional request looks like the server rejecting the
+/// precondition header itself (rather than the request), so it should be
+/// retried once without it.
+pub(crate) fn conditional_header_unsupported(status: u16) -> bool {
+    matches!(status, 400 | 405 | 501)
+}
+
+/// Result of the upload step of a guarded auto upload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GuardedUpload {
+    Uploaded,
+    /// A conditional write was refused (412); the remote changed concurrently.
+    PreconditionFailed,
+}
+
 /// Read the remote manifest first and only run `upload` when the remote still
 /// holds the snapshot this device last synced with. While `remote_conflict` is
 /// set (an unresolved earlier conflict) nothing is fetched or uploaded.
-pub(crate) async fn upload_unless_remote_diverged<Fetch, FetchFut, Upload, UploadFut, T>(
+///
+/// `upload` receives the remote manifest that was read so it can make its
+/// writes conditional on it (If-Match on the manifest ETag); a refused
+/// precondition is reported as [`AutoUploadOutcome::Conflict`].
+pub(crate) async fn upload_unless_remote_diverged<Fetch, FetchFut, Upload, UploadFut>(
     remote_conflict: bool,
     last_remote_manifest_hash: Option<&str>,
     fetch_remote_manifest: Fetch,
@@ -473,19 +539,24 @@ pub(crate) async fn upload_unless_remote_diverged<Fetch, FetchFut, Upload, Uploa
 ) -> Result<AutoUploadOutcome, AppError>
 where
     Fetch: FnOnce() -> FetchFut,
-    FetchFut: std::future::Future<Output = Result<Option<Vec<u8>>, AppError>>,
-    Upload: FnOnce() -> UploadFut,
-    UploadFut: std::future::Future<Output = Result<T, AppError>>,
+    FetchFut: std::future::Future<Output = Result<Option<RemoteManifest>, AppError>>,
+    Upload: FnOnce(Option<RemoteManifest>) -> UploadFut,
+    UploadFut: std::future::Future<Output = Result<GuardedUpload, AppError>>,
 {
     if remote_conflict {
         return Ok(AutoUploadOutcome::PausedByConflict);
     }
     let remote = fetch_remote_manifest().await?;
-    if remote_manifest_diverged(remote.as_deref(), last_remote_manifest_hash) {
+    if remote_manifest_diverged(
+        remote.as_ref().map(|(bytes, _)| bytes.as_slice()),
+        last_remote_manifest_hash,
+    ) {
         return Ok(AutoUploadOutcome::Conflict);
     }
-    upload().await?;
-    Ok(AutoUploadOutcome::Uploaded)
+    match upload(remote).await? {
+        GuardedUpload::Uploaded => Ok(AutoUploadOutcome::Uploaded),
+        GuardedUpload::PreconditionFailed => Ok(AutoUploadOutcome::Conflict),
+    }
 }
 
 /// Localized error stored in the sync status when auto upload detects a conflict.
@@ -527,11 +598,11 @@ mod tests {
             let outcome = upload_unless_remote_diverged(
                 false,
                 last_hash.as_deref(),
-                || async { Ok(self.manifest.borrow().clone()) },
-                || async {
+                || async { Ok(self.manifest.borrow().clone().map(|m| (m, None))) },
+                |_| async {
                     *self.manifest.borrow_mut() = Some(local_manifest.to_vec());
                     self.uploads.set(self.uploads.get() + 1);
-                    Ok::<_, AppError>(())
+                    Ok(GuardedUpload::Uploaded)
                 },
             )
             .await
@@ -605,9 +676,9 @@ mod tests {
             false,
             None,
             || async { Err(AppError::Config("offline".to_string())) },
-            || async {
+            |_| async {
                 uploaded.set(true);
-                Ok::<_, AppError>(())
+                Ok(GuardedUpload::Uploaded)
             },
         )
         .await;
@@ -627,11 +698,11 @@ mod tests {
                 Some("stale"),
                 || async {
                     fetched.set(fetched.get() + 1);
-                    Ok(Some(b"remote".to_vec()))
+                    Ok(Some((b"remote".to_vec(), None)))
                 },
-                || async {
+                |_| async {
                     uploaded.set(uploaded.get() + 1);
-                    Ok::<_, AppError>(())
+                    Ok(GuardedUpload::Uploaded)
                 },
             )
             .await
@@ -640,6 +711,46 @@ mod tests {
         }
         assert_eq!(fetched.get(), 0, "manifest must not be fetched");
         assert_eq!(uploaded.get(), 0);
+    }
+
+    #[tokio::test]
+    async fn refused_precondition_is_reported_as_conflict() {
+        let hash = sha256_hex(b"seen");
+        let outcome = upload_unless_remote_diverged(
+            false,
+            Some(hash.as_str()),
+            || async { Ok(Some((b"seen".to_vec(), Some("\"v1\"".to_string())))) },
+            |remote| async move {
+                assert_eq!(
+                    PutPrecondition::for_remote(remote.as_ref()),
+                    Some(PutPrecondition::IfMatch("\"v1\"".to_string()))
+                );
+                Ok(GuardedUpload::PreconditionFailed)
+            },
+        )
+        .await
+        .expect("no transport error");
+        assert_eq!(outcome, AutoUploadOutcome::Conflict);
+    }
+
+    #[test]
+    fn precondition_uses_only_strong_etags() {
+        assert_eq!(
+            PutPrecondition::for_remote(None),
+            Some(PutPrecondition::IfNoneMatch)
+        );
+        assert_eq!(
+            PutPrecondition::for_remote(Some(&(b"m".to_vec(), Some("\"abc\"".to_string())))),
+            Some(PutPrecondition::IfMatch("\"abc\"".to_string()))
+        );
+        assert_eq!(
+            PutPrecondition::for_remote(Some(&(b"m".to_vec(), Some("W/\"abc\"".to_string())))),
+            None
+        );
+        assert_eq!(
+            PutPrecondition::for_remote(Some(&(b"m".to_vec(), None))),
+            None
+        );
     }
 
     #[test]

@@ -18,8 +18,9 @@ use super::sync_protocol::{
     apply_snapshot, build_local_snapshot, localized, persist_sync_success_best_effort,
     remote_snapshot_dir_segments, sha256_hex, upload_unless_remote_diverged,
     validate_artifact_size_limit, validate_manifest_compat, verify_artifact, ArtifactMeta,
-    AutoUploadOutcome, RemoteLayout, SyncManifest, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES,
-    REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    AutoUploadOutcome, ConditionalPut, GuardedUpload, PutPrecondition, RemoteLayout,
+    RemoteManifest, SyncManifest, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES, REMOTE_DB_SQL,
+    REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
 };
 
 // ─── Sync lock ───────────────────────────────────────────────
@@ -51,10 +52,52 @@ pub async fn upload(
     db: &crate::database::Database,
     settings: &mut S3SyncSettings,
 ) -> Result<Value, AppError> {
+    upload_snapshot(db, settings, None).await?;
+    Ok(serde_json::json!({ "status": "uploaded" }))
+}
+
+/// Upload the local snapshot. With `guard` (auto upload), the manifest this
+/// device read is first re-written under `If-Match` (a "claim" so a concurrent
+/// writer fails before any artifact is touched) and the final manifest PUT is
+/// conditional too (S3 conditional writes); a 412 is reported as
+/// [`GuardedUpload::PreconditionFailed`]. Without `guard` (manual upload) the
+/// remote is overwritten unconditionally.
+async fn upload_snapshot(
+    db: &crate::database::Database,
+    settings: &mut S3SyncSettings,
+    guard: Option<Option<RemoteManifest>>,
+) -> Result<GuardedUpload, AppError> {
     settings.validate()?;
     let creds = creds_for(settings);
 
     let snapshot = build_local_snapshot(db)?;
+    let manifest_key = s3_key(settings, REMOTE_MANIFEST);
+
+    let mut precondition = guard
+        .as_ref()
+        .and_then(|remote| PutPrecondition::for_remote(remote.as_ref()));
+    if let (Some(PutPrecondition::IfMatch(_)), Some(Some((remote_bytes, _)))) =
+        (&precondition, &guard)
+    {
+        match s3::put_object_conditional(
+            &creds,
+            &manifest_key,
+            remote_bytes.clone(),
+            "application/json",
+            precondition.as_ref(),
+        )
+        .await?
+        {
+            ConditionalPut::PreconditionFailed => return Ok(GuardedUpload::PreconditionFailed),
+            ConditionalPut::Written(etag) => {
+                let etag = match etag {
+                    Some(etag) => Some(etag),
+                    None => s3::head_object(&creds, &manifest_key).await.ok().flatten(),
+                };
+                precondition = PutPrecondition::for_remote(Some(&(Vec::new(), etag)));
+            }
+        }
+    }
 
     // Upload order: artifacts first, manifest last (best-effort consistency)
     let db_key = s3_key(settings, REMOTE_DB_SQL);
@@ -63,22 +106,29 @@ pub async fn upload(
     let skills_key = s3_key(settings, REMOTE_SKILLS_ZIP);
     s3::put_object(&creds, &skills_key, snapshot.skills_zip, "application/zip").await?;
 
-    let manifest_key = s3_key(settings, REMOTE_MANIFEST);
-    s3::put_object(
+    let written = s3::put_object_conditional(
         &creds,
         &manifest_key,
         snapshot.manifest_bytes,
         "application/json",
+        precondition.as_ref(),
     )
     .await?;
+    let response_etag = match written {
+        ConditionalPut::PreconditionFailed => return Ok(GuardedUpload::PreconditionFailed),
+        ConditionalPut::Written(etag) => etag,
+    };
 
     // Fetch etag (best-effort, don't fail the upload)
-    let etag = match s3::head_object(&creds, &manifest_key).await {
-        Ok(e) => e,
-        Err(e) => {
-            log::debug!("[S3] Failed to fetch ETag after upload: {e}");
-            None
-        }
+    let etag = match response_etag {
+        Some(etag) => Some(etag),
+        None => match s3::head_object(&creds, &manifest_key).await {
+            Ok(e) => e,
+            Err(e) => {
+                log::debug!("[S3] Failed to fetch ETag after upload: {e}");
+                None
+            }
+        },
     };
 
     let _persisted = persist_sync_success_best_effort(
@@ -87,11 +137,12 @@ pub async fn upload(
         etag,
         persist_sync_success,
     );
-    Ok(serde_json::json!({ "status": "uploaded" }))
+    Ok(GuardedUpload::Uploaded)
 }
 
 /// Auto-sync upload: skip (and report a conflict) when the remote manifest is not
-/// the one this device last uploaded or downloaded.
+/// the one this device last uploaded or downloaded, or when it changes while
+/// uploading (conditional PUT refused with 412).
 pub async fn auto_upload(
     db: &crate::database::Database,
     settings: &mut S3SyncSettings,
@@ -100,15 +151,12 @@ pub async fn auto_upload(
     let creds = creds_for(settings);
     let manifest_key = s3_key(settings, REMOTE_MANIFEST);
     let last_hash = settings.status.last_remote_manifest_hash.clone();
+    let remote_conflict = settings.status.remote_conflict;
     upload_unless_remote_diverged(
-        settings.status.remote_conflict,
+        remote_conflict,
         last_hash.as_deref(),
-        move || async move {
-            Ok(s3::get_object(&creds, &manifest_key, MAX_MANIFEST_BYTES)
-                .await?
-                .map(|(bytes, _)| bytes))
-        },
-        || upload(db, settings),
+        move || async move { s3::get_object(&creds, &manifest_key, MAX_MANIFEST_BYTES).await },
+        |remote| upload_snapshot(db, settings, Some(remote)),
     )
     .await
 }

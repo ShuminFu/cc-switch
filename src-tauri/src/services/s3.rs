@@ -12,6 +12,9 @@ use crate::url_redact::redact_url_for_log;
 
 use crate::error::AppError;
 use crate::proxy::http_client;
+use crate::services::sync_protocol::{
+    conditional_header_unsupported, ConditionalPut, PutPrecondition,
+};
 use crate::services::webdav::path_segments;
 use futures::StreamExt;
 use reqwest::header::HeaderValue;
@@ -560,6 +563,82 @@ pub(crate) async fn put_object(
 
     if resp.status().is_success() {
         return Ok(());
+    }
+    Err(s3_status_error("PUT", resp.status(), &target.url_str))
+}
+
+/// Upload bytes to an S3 object guarded by an optional precondition
+/// (S3 conditional writes: `If-Match` / `If-None-Match: *`).
+///
+/// 412 is reported as [`ConditionalPut::PreconditionFailed`]. A service that
+/// rejects the conditional header (400/405/501, e.g. no conditional-write
+/// support) gets the PUT once more without it.
+pub(crate) async fn put_object_conditional(
+    creds: &S3Credentials,
+    key: &str,
+    bytes: Vec<u8>,
+    content_type: &str,
+    precondition: Option<&PutPrecondition>,
+) -> Result<ConditionalPut, AppError> {
+    let target = make_target(object_url_parts(creds, key))?;
+    let client = http_client::get();
+    let body_hash = sha256_hex(&bytes);
+
+    let build = |precondition: Option<&PutPrecondition>,
+                 bytes: Vec<u8>|
+     -> Result<reqwest::RequestBuilder, AppError> {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("content-type", header_value("content-type", content_type)?);
+        if let Some(precondition) = precondition {
+            let (name, value) = precondition.header();
+            headers.insert(
+                reqwest::header::HeaderName::from_static(name),
+                header_value(name, &value)?,
+            );
+        }
+        sign_request(
+            "PUT",
+            &target.url,
+            &target.canonical_uri,
+            &mut headers,
+            &body_hash,
+            creds,
+            chrono::Utc::now(),
+        )?;
+        Ok(client
+            .put(target.url.as_str())
+            .headers(headers)
+            .body(bytes)
+            .timeout(Duration::from_secs(TRANSFER_TIMEOUT_SECS)))
+    };
+    let send = |precondition: Option<&PutPrecondition>, bytes: Vec<u8>| {
+        let request = build(precondition, bytes);
+        async move {
+            request?
+                .send()
+                .await
+                .map_err(|e| s3_transport_error("s3.put_failed", "PUT 请求", "PUT request", &e))
+        }
+    };
+
+    let mut resp = send(precondition, bytes.clone()).await?;
+    if resp.status() == StatusCode::PRECONDITION_FAILED && precondition.is_some() {
+        return Ok(ConditionalPut::PreconditionFailed);
+    }
+    if precondition.is_some() && conditional_header_unsupported(resp.status().as_u16()) {
+        log::info!(
+            "[S3] Service rejected conditional PUT ({}), retrying without precondition",
+            resp.status()
+        );
+        resp = send(None, bytes).await?;
+    }
+    if resp.status().is_success() {
+        let etag = resp
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string());
+        return Ok(ConditionalPut::Written(etag));
     }
     Err(s3_status_error("PUT", resp.status(), &target.url_str))
 }
@@ -1222,6 +1301,110 @@ mod tests {
     }
 
     // ── Helper ──
+
+    /// Serve one scripted response per connection; record each request head.
+    async fn scripted_server(
+        responses: Vec<&'static str>,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_bg = seen.clone();
+        let handle = tokio::spawn(async move {
+            for response in responses {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                // Read headers + small body (Content-Length bytes).
+                loop {
+                    let n = socket.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&buf).to_string();
+                    if let Some(idx) = text.find("\r\n\r\n") {
+                        let len = text
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        if buf.len() >= idx + 4 + len {
+                            break;
+                        }
+                    }
+                }
+                seen_bg
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&buf).to_ascii_lowercase());
+                let _ = socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 {response}\r\netag: \"new\"\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+            }
+        });
+        (base, seen, handle)
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn conditional_put_maps_412_to_precondition_failed() {
+        let _no_proxy = crate::test_support::loopback::ensure_no_proxy_for_loopback();
+        let (base, seen, server) = scripted_server(vec!["412 Precondition Failed"]).await;
+        let creds = test_creds(&base, "us-east-1", "bucket");
+        let result = put_object_conditional(
+            &creds,
+            "manifest.json",
+            b"{}".to_vec(),
+            "application/json",
+            Some(&PutPrecondition::IfMatch("\"old\"".to_string())),
+        )
+        .await
+        .expect("no transport error");
+        assert_eq!(result, ConditionalPut::PreconditionFailed);
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].contains("if-match: \"old\""));
+        server.abort();
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn conditional_put_retries_without_header_when_unsupported() {
+        let _no_proxy = crate::test_support::loopback::ensure_no_proxy_for_loopback();
+        let (base, seen, server) = scripted_server(vec!["501 Not Implemented", "200 OK"]).await;
+        let creds = test_creds(&base, "us-east-1", "bucket");
+        let result = put_object_conditional(
+            &creds,
+            "manifest.json",
+            b"{}".to_vec(),
+            "application/json",
+            Some(&PutPrecondition::IfNoneMatch),
+        )
+        .await
+        .expect("fallback upload succeeds");
+        assert_eq!(result, ConditionalPut::Written(Some("\"new\"".to_string())));
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].contains("if-none-match: *"));
+        assert!(!requests[1].contains("if-none-match"));
+        server.abort();
+    }
 
     fn test_creds(endpoint: &str, region: &str, bucket: &str) -> S3Credentials {
         S3Credentials {

@@ -8,6 +8,9 @@ use std::time::Duration;
 
 use crate::error::AppError;
 use crate::proxy::http_client;
+use crate::services::sync_protocol::{
+    conditional_header_unsupported, ConditionalPut, PutPrecondition,
+};
 use crate::url_redact::redact_url_for_log;
 use futures::StreamExt;
 
@@ -287,6 +290,59 @@ pub async fn put_bytes(
 
     if resp.status().is_success() {
         return Ok(());
+    }
+    Err(webdav_status_error("PUT", resp.status(), url))
+}
+
+/// PUT bytes guarded by an optional precondition (`If-Match` / `If-None-Match`).
+///
+/// 412 is reported as [`ConditionalPut::PreconditionFailed`]. A server that
+/// rejects the precondition header itself (400/405/501) gets the PUT once more
+/// without it, so uploads keep working where conditional writes are unsupported.
+pub async fn put_bytes_conditional(
+    url: &str,
+    auth: &WebDavAuth,
+    bytes: Vec<u8>,
+    content_type: &str,
+    precondition: Option<&PutPrecondition>,
+) -> Result<ConditionalPut, AppError> {
+    let client = http_client::get();
+    let send = |precondition: Option<&PutPrecondition>, bytes: Vec<u8>| {
+        let mut builder = client
+            .put(url)
+            .header("Content-Type", content_type)
+            .body(bytes)
+            .timeout(Duration::from_secs(TRANSFER_TIMEOUT_SECS));
+        if let Some(precondition) = precondition {
+            let (name, value) = precondition.header();
+            builder = builder.header(name, value);
+        }
+        apply_auth(builder, auth).send()
+    };
+
+    let mut resp = send(precondition, bytes.clone()).await.map_err(|e| {
+        webdav_transport_error("webdav.put_failed", "PUT 请求", "PUT request", url, &e)
+    })?;
+    if resp.status() == StatusCode::PRECONDITION_FAILED && precondition.is_some() {
+        return Ok(ConditionalPut::PreconditionFailed);
+    }
+    if precondition.is_some() && conditional_header_unsupported(resp.status().as_u16()) {
+        log::info!(
+            "[WebDAV] Server rejected conditional PUT ({}), retrying without precondition: {}",
+            resp.status(),
+            redact_url_for_log(url)
+        );
+        resp = send(None, bytes).await.map_err(|e| {
+            webdav_transport_error("webdav.put_failed", "PUT 请求", "PUT request", url, &e)
+        })?;
+    }
+    if resp.status().is_success() {
+        let etag = resp
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string());
+        return Ok(ConditionalPut::Written(etag));
     }
     Err(webdav_status_error("PUT", resp.status(), url))
 }
