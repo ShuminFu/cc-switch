@@ -1333,6 +1333,63 @@ pub fn get_preferred_terminal() -> Option<String> {
 
 // ===== WebDAV 同步设置管理函数 =====
 
+/// 将系统区域标识映射为应用支持的语言码。
+///
+/// 镜像前端 `i18n/getInitialLanguage` 的判定顺序，确保首次安装
+/// （`settings.language` 尚未写入）时托盘语言与界面语言一致：
+/// 繁中系统（zh-TW/HK/MO/Hant）→ `zh-TW`，其余 zh → `zh`，
+/// 日文 → `ja`，英文 → `en`，未知区域回退到 `zh`（与前端默认一致）。
+pub fn map_locale_to_language(locale: &str) -> &'static str {
+    let locale = locale.to_lowercase();
+    if locale == "zh" {
+        "zh"
+    } else if locale.starts_with("zh-tw")
+        || locale.starts_with("zh-hk")
+        || locale.starts_with("zh-mo")
+        || locale.starts_with("zh-hant")
+    {
+        "zh-TW"
+    } else if locale.starts_with("zh") {
+        "zh"
+    } else if locale.starts_with("ja") {
+        "ja"
+    } else if locale.starts_with("en") {
+        "en"
+    } else {
+        "zh"
+    }
+}
+
+/// 由存储的语言设置与系统区域得到实际生效的界面语言（`en`/`zh`/`zh-TW`/`ja`）：
+/// 优先使用已保存的设置，否则按系统区域映射（取不到区域时为 `zh`）。
+pub fn effective_language_from(stored: Option<&str>, system_locale: Option<&str>) -> String {
+    match stored {
+        Some(lang) => lang.to_string(),
+        None => system_locale
+            .map(map_locale_to_language)
+            .unwrap_or("zh")
+            .to_string(),
+    }
+}
+
+/// 当前生效的界面语言（托盘、后端渲染的本地化错误共用）。
+pub fn effective_language() -> String {
+    effective_language_from(
+        get_settings().language.as_deref(),
+        sys_locale::get_locale().as_deref(),
+    )
+}
+
+/// 渲染 `AppError::Localized`：后端只有中英两种文案，`zh`/`zh-TW` 用中文，
+/// 其余语言（含 `ja`）用英文。
+pub fn localized_text<'a>(language: &str, zh: &'a str, en: &'a str) -> &'a str {
+    if matches!(language, "zh" | "zh-TW") {
+        zh
+    } else {
+        en
+    }
+}
+
 /// 获取 WebDAV 同步设置
 pub fn get_webdav_sync_settings() -> Option<WebDavSyncSettings> {
     settings_store().read().ok()?.webdav_sync.clone()
@@ -1495,6 +1552,23 @@ mod tests {
             secret_access_key: "SECRET".to_string(),
             ..S3SyncSettings::default()
         }
+    }
+
+    #[test]
+    fn effective_language_prefers_stored_then_system_locale() {
+        assert_eq!(effective_language_from(Some("ja"), Some("en-US")), "ja");
+        assert_eq!(effective_language_from(None, Some("en-US")), "en");
+        assert_eq!(effective_language_from(None, Some("ja-JP")), "ja");
+        assert_eq!(effective_language_from(None, Some("zh-Hant-TW")), "zh-TW");
+        assert_eq!(effective_language_from(None, None), "zh");
+    }
+
+    #[test]
+    fn localized_text_uses_chinese_only_for_zh_variants() {
+        assert_eq!(localized_text("en", "中", "en"), "en");
+        assert_eq!(localized_text("ja", "中", "en"), "en");
+        assert_eq!(localized_text("zh", "中", "en"), "中");
+        assert_eq!(localized_text("zh-TW", "中", "en"), "中");
     }
 
     #[test]
