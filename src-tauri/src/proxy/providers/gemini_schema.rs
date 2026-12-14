@@ -108,9 +108,27 @@ fn object_requires_parameters_json_schema(obj: &Map<String, Value>) -> bool {
                     return true;
                 }
             }
-            "format" | "title" | "description" | "nullable" | "enum" | "maxItems" | "minItems"
-            | "required" | "minProperties" | "maxProperties" | "minLength" | "maxLength"
-            | "pattern" | "example" | "propertyOrdering" | "default" | "minimum" | "maximum" => {}
+            // Gemini `Schema.enum` only accepts strings.
+            "enum" => {
+                let Some(values) = value.as_array() else {
+                    return true;
+                };
+                if !values.iter().all(Value::is_string) {
+                    return true;
+                }
+            }
+            // Gemini `Schema.format` supports only this subset.
+            "format" => {
+                if !matches!(
+                    value.as_str(),
+                    Some("enum" | "date-time" | "int32" | "int64" | "float" | "double")
+                ) {
+                    return true;
+                }
+            }
+            "title" | "description" | "nullable" | "maxItems" | "minItems" | "required"
+            | "minProperties" | "maxProperties" | "minLength" | "maxLength" | "pattern"
+            | "example" | "propertyOrdering" | "default" | "minimum" | "maximum" => {}
             "properties" => {
                 let Some(properties) = value.as_object() else {
                     return true;
@@ -294,6 +312,58 @@ mod tests {
         });
 
         let result = build_gemini_function_declaration("search", Some("Search"), schema);
+
+        assert!(result.get("parameters").is_none());
+        assert!(result.get("parametersJsonSchema").is_some());
+    }
+
+    #[test]
+    fn uses_parameters_json_schema_for_non_string_enum() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "level": { "type": "integer", "enum": [1, 2] }
+            }
+        });
+
+        let result = build_gemini_function_declaration("set_level", Some("Level"), schema);
+
+        assert!(result.get("parameters").is_none());
+        assert_eq!(
+            result["parametersJsonSchema"]["properties"]["level"]["enum"],
+            json!([1, 2])
+        );
+    }
+
+    #[test]
+    fn keeps_schema_for_string_enum_and_supported_format() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "mode": { "type": "string", "enum": ["fast", "slow"] },
+                "at": { "type": "string", "format": "date-time" }
+            }
+        });
+
+        let result = build_gemini_function_declaration("run", Some("Run"), schema);
+
+        assert!(result.get("parametersJsonSchema").is_none());
+        assert_eq!(
+            result["parameters"]["properties"]["mode"]["enum"],
+            json!(["fast", "slow"])
+        );
+    }
+
+    #[test]
+    fn uses_parameters_json_schema_for_unsupported_format() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "url": { "type": "string", "format": "uri" }
+            }
+        });
+
+        let result = build_gemini_function_declaration("fetch", Some("Fetch"), schema);
 
         assert!(result.get("parameters").is_none());
         assert!(result.get("parametersJsonSchema").is_some());

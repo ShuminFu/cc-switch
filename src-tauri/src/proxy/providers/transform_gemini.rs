@@ -300,6 +300,18 @@ fn build_system_instruction(
 
     if let Some(system) = system {
         collect_system_texts(system, &mut texts)?;
+        // Claude Code puts a rotating `x-anthropic-billing-header` line first; keeping
+        // it would defeat Gemini implicit prefix caching and leak attribution metadata.
+        if let Some(first) = texts.first_mut() {
+            let stripped = super::transform::strip_leading_anthropic_billing_header(first);
+            if stripped.len() != first.len() {
+                if stripped.is_empty() {
+                    texts.remove(0);
+                } else {
+                    *first = stripped.to_string();
+                }
+            }
+        }
     }
 
     if let Some(messages) = messages {
@@ -1311,6 +1323,40 @@ mod tests {
         assert_eq!(result["contents"].as_array().unwrap().len(), 1);
         assert_eq!(result["contents"][0]["role"], "user");
         assert_eq!(result["contents"][0]["parts"][0]["text"], "Hello");
+    }
+
+    #[test]
+    fn anthropic_to_gemini_strips_leading_billing_header_from_string_system() {
+        let input = json!({
+            "model": "gemini-2.5-pro",
+            "system": "x-anthropic-billing-header: cc_version=2.1; cch=abc;\nYou are helpful.\nx-anthropic-billing-header: keep",
+            "messages": [{ "role": "user", "content": "Hello" }]
+        });
+
+        let result = anthropic_to_gemini(input).unwrap();
+        assert_eq!(
+            result["systemInstruction"]["parts"][0]["text"],
+            "You are helpful.\nx-anthropic-billing-header: keep"
+        );
+    }
+
+    #[test]
+    fn anthropic_to_gemini_strips_billing_header_block_only_when_first() {
+        let input = json!({
+            "model": "gemini-2.5-pro",
+            "system": [
+                { "type": "text", "text": "x-anthropic-billing-header: cc_version=2.1; cch=abc;" },
+                { "type": "text", "text": "You are Claude Code." },
+                { "type": "text", "text": "x-anthropic-billing-header: user text" }
+            ],
+            "messages": [{ "role": "user", "content": "Hello" }]
+        });
+
+        let result = anthropic_to_gemini(input).unwrap();
+        assert_eq!(
+            result["systemInstruction"]["parts"][0]["text"],
+            "You are Claude Code.\n\nx-anthropic-billing-header: user text"
+        );
     }
 
     #[test]
