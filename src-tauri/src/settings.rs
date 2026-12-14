@@ -742,8 +742,6 @@ fn save_settings_file(settings: &AppSettings) -> Result<(), AppError> {
 /// 原子写入设置文件：先写同目录临时文件（unix 上 0600）并 fsync，再 rename 覆盖。
 /// 崩溃/断电/磁盘满时磁盘上只会是完整的旧文件或完整的新文件。
 fn save_settings_to_path(settings: &AppSettings, path: &Path) -> Result<(), AppError> {
-    use std::io::Write;
-
     let mut normalized = settings.clone();
     normalized.normalize_paths();
 
@@ -755,45 +753,9 @@ fn save_settings_to_path(settings: &AppSettings, path: &Path) -> Result<(), AppE
     let json = serde_json::to_string_pretty(&normalized)
         .map_err(|e| AppError::JsonSerialize { source: e })?;
 
-    let file_name = path
-        .file_name()
-        .ok_or_else(|| AppError::Config("无效的设置文件路径".to_string()))?
-        .to_string_lossy()
-        .to_string();
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let tmp = parent.join(format!(".{file_name}.tmp.{}.{nanos}", std::process::id()));
-
-    let write_result = (|| -> Result<(), AppError> {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&tmp).map_err(|e| AppError::io(&tmp, e))?;
-        file.write_all(json.as_bytes())
-            .map_err(|e| AppError::io(&tmp, e))?;
-        file.sync_all().map_err(|e| AppError::io(&tmp, e))?;
-        drop(file);
-        // std::fs::rename 在 Windows 上使用 MOVEFILE_REPLACE_EXISTING，可直接覆盖。
-        fs::rename(&tmp, path).map_err(|e| AppError::IoContext {
-            context: format!(
-                "原子替换设置文件失败: {} -> {}",
-                tmp.display(),
-                path.display()
-            ),
-            source: e,
-        })
-    })();
-
-    if write_result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    write_result?;
+    // 共享 config::atomic_write_private：同目录临时文件 + fsync + 原子替换（0600），
+    // Windows 上带 ReplaceFileW 重试，后续的写入回退修复也会自动生效。
+    crate::config::atomic_write_private(path, json.as_bytes())?;
 
     #[cfg(unix)]
     {
