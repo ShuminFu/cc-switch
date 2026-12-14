@@ -37,6 +37,7 @@ mod services;
 mod session_manager;
 mod settings;
 mod store;
+mod terminal_launcher;
 #[cfg(test)]
 pub(crate) mod test_support;
 

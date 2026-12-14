@@ -3694,7 +3694,7 @@ del \"%~f0\" >nul 2>&1
 
 #[cfg_attr(windows, allow(dead_code))]
 fn shell_single_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\"'\"'"))
+    crate::terminal_launcher::shell_single_quote(value)
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -3703,7 +3703,7 @@ fn is_windows_unc_path(path: &str) -> bool {
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn build_windows_cwd_command_str(path: &str) -> String {
+pub(crate) fn build_windows_cwd_command_str(path: &str) -> String {
     let escaped = escape_windows_batch_value(path);
 
     if is_windows_unc_path(path) {

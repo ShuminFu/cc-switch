@@ -221,6 +221,29 @@ describe("SessionManagerPage", () => {
     setSessionFixtures(sessions, messages);
   });
 
+  it("resumes through the terminal launcher on every platform", async () => {
+    const launchSpy = vi
+      .spyOn(sessionsApi, "launchTerminal")
+      .mockResolvedValue(true);
+    renderPage();
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "Alpha Session" }),
+      ).toBeInTheDocument(),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /恢复会话/i }));
+
+    await waitFor(() =>
+      expect(launchSpy).toHaveBeenCalledWith({
+        command: "codex resume codex-session-1",
+        cwd: "/mock/codex",
+      }),
+    );
+    launchSpy.mockRestore();
+  });
+
   it("deletes the selected session and selects the next visible session", async () => {
     renderPage();
 
