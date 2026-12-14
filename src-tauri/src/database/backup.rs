@@ -825,6 +825,11 @@ impl Database {
     }
 
     /// 生成一致性快照备份（自动备份），返回备份文件路径（不存在主库时返回 None）
+    ///
+    /// Test-only shorthand: production code names the kind explicitly
+    /// (`backup_database_file_of_kind`) so destructive operations take a
+    /// Safety backup instead of rotating the periodic Auto pool.
+    #[cfg(test)]
     pub(crate) fn backup_database_file(&self) -> Result<Option<PathBuf>, AppError> {
         self.backup_database_file_of_kind(BackupKind::Auto, None)
     }

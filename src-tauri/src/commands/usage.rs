@@ -282,7 +282,9 @@ pub async fn rebuild_codex_usage(
         .lock()
         .await;
     tauri::async_runtime::spawn_blocking(move || {
-        db.backup_database_file()?;
+        // A destructive reset: take a safety backup so repeated rebuilds do not
+        // rotate genuine periodic (auto) backups out or reset their timer.
+        db.backup_database_file_of_kind(crate::database::backup::BackupKind::Safety, None)?;
         db.reset_codex_usage()?;
         let result = crate::services::session_usage_codex::sync_codex_usage(&db);
         finish_codex_rebuild(result)
