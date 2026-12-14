@@ -1161,6 +1161,39 @@ pub fn extract_codex_base_url(config_text: &str) -> Option<String> {
         .map(ToString::to_string)
 }
 
+/// Top-level `openai_base_url` override of the built-in `openai` provider.
+///
+/// Only meaningful when the active `model_provider` is unset or exactly
+/// `"openai"` (the same rule the official-auth fallback uses); any other
+/// provider id owns its own `[model_providers.<id>]` base URL.
+fn implicit_openai_base_url(doc: &DocumentMut) -> Option<String> {
+    match active_codex_model_provider_id(doc) {
+        None => {}
+        Some(id) if id == "openai" => {}
+        Some(_) => return None,
+    }
+    doc.get("openai_base_url")
+        .and_then(|item| item.as_str())
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(str::to_string)
+}
+
+/// Resolve the upstream base URL a Codex config actually routes to.
+///
+/// Tries [`extract_codex_base_url`] (active provider block, then a top-level
+/// `base_url`) and then the implicit `openai_base_url` override, which
+/// `update_codex_toml_field(.., "base_url", ..)` writes for providers without
+/// a `model_provider` and which DB-stored providers keep as-is.
+pub fn extract_codex_effective_base_url(config_text: &str) -> Option<String> {
+    extract_codex_base_url(config_text).or_else(|| {
+        config_text
+            .parse::<DocumentMut>()
+            .ok()
+            .and_then(|doc| implicit_openai_base_url(&doc))
+    })
+}
+
 pub fn codex_auth_has_login_material(auth: &Value) -> bool {
     let Some(obj) = auth.as_object() else {
         return false;
@@ -2852,12 +2885,6 @@ fn codex_config_falls_back_to_official_auth_for_third_party(config_text: &str) -
         // Syntactically invalid TOML is rejected later by the write validators.
         return false;
     };
-    let openai_base_url_reroutes = || {
-        doc.get("openai_base_url")
-            .and_then(|item| item.as_str())
-            .map(str::trim)
-            .is_some_and(|url| !url.is_empty())
-    };
     match active_codex_model_provider_id(&doc) {
         Some(id) if is_custom_codex_model_provider_id(&id) => doc
             .get("model_providers")
@@ -2865,8 +2892,8 @@ fn codex_config_falls_back_to_official_auth_for_third_party(config_text: &str) -
             .and_then(|table| table.get(&id))
             .and_then(|item| item.as_table_like())
             .is_some_and(codex_provider_table_falls_back_to_official_auth),
-        Some(id) if id == "openai" => openai_base_url_reroutes(),
-        None => openai_base_url_reroutes(),
+        Some(id) if id == "openai" => implicit_openai_base_url(&doc).is_some(),
+        None => implicit_openai_base_url(&doc).is_some(),
         // Other reserved built-ins (ollama, lmstudio, bedrock…) have their
         // own auth paths and never fall back to the OAuth login.
         Some(_) => false,

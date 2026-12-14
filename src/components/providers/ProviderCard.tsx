@@ -42,6 +42,7 @@ import { useUsageQuery } from "@/lib/query/queries";
 import { resolveProviderIcon } from "@/utils/providerIcon";
 import { ProviderStatusBadge } from "@/components/providers/ProviderStatusBadge";
 import { isAdditiveAppId, isProxyAppId } from "@/config/appConfig";
+import { queryKeys } from "@/lib/query/keys";
 
 interface DragHandleProps {
   attributes: DraggableAttributes;
@@ -212,7 +213,7 @@ export function ProviderCard({
     isSuccess: isCodexAuthStatusSuccess,
     isError: isCodexAuthStatusError,
   } = useQuery({
-    queryKey: ["managed-auth-status", "codex_oauth"],
+    queryKey: queryKeys.managedAuth.status("codex_oauth"),
     queryFn: () => authApi.authGetStatus("codex_oauth"),
     enabled:
       codexOfficialIdentity === "managed_account" &&

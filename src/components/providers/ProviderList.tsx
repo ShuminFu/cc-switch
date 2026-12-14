@@ -49,6 +49,7 @@ import { Button } from "@/components/ui/button";
 import { isTextEditableTarget } from "@/utils/domUtils";
 import { usePiCurrentState } from "@/lib/query/pi";
 import { isProxyAppId } from "@/config/appConfig";
+import { queryKeys } from "@/lib/query/keys";
 
 interface ProviderListProps {
   providers: Record<string, Provider>;
@@ -105,7 +106,7 @@ export function ProviderList({
   );
 
   const { data: opencodeLiveIds } = useQuery({
-    queryKey: ["opencodeLiveProviderIds"],
+    queryKey: queryKeys.providers.opencodeLiveIds,
     queryFn: () => providersApi.getOpenCodeLiveProviderIds(),
     enabled: appId === "opencode",
   });
@@ -212,7 +213,7 @@ export function ProviderList({
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const { data: claudeDesktopStatus } = useQuery({
-    queryKey: ["claudeDesktopStatus"],
+    queryKey: queryKeys.providers.claudeDesktopStatus,
     queryFn: () => providersApi.getClaudeDesktopStatus(),
     enabled: appId === "claude-desktop",
     refetchInterval: appId === "claude-desktop" ? 5000 : false,
@@ -264,9 +265,13 @@ export function ProviderList({
     },
     onSuccess: (imported) => {
       if (imported) {
-        queryClient.invalidateQueries({ queryKey: ["providers", appId] });
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.providers.byApp(appId),
+        });
         if (appId === "claude-desktop") {
-          queryClient.invalidateQueries({ queryKey: ["claudeDesktopStatus"] });
+          queryClient.invalidateQueries({
+            queryKey: queryKeys.providers.claudeDesktopStatus,
+          });
         }
         toast.success(t("provider.importCurrentDescription"));
       } else {
@@ -279,7 +284,9 @@ export function ProviderList({
       toast.error(extractErrorMessage(error) || t("settings.importFailed"));
       // 导入失败前也可能已产生需要上屏的副作用：GrokBuild 官方登录态下点
       // 导入，命令层会先补种官方条目、随后才因 live 不可导入而报错。
-      queryClient.invalidateQueries({ queryKey: ["providers", appId] });
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.providers.byApp(appId),
+      });
     },
   });
 

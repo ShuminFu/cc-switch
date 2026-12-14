@@ -44,7 +44,12 @@
     "enabled": "有効",
     "notSet": "未設定",
     "collapse": "折りたたむ",
-    "retry": "再試行"
+    "retry": "再試行",
+    "unsavedChanges": "未保存の変更があります",
+    "copyFailed": "コピーに失敗しました",
+    "unsavedChangesTitle": "未保存の変更を破棄しますか？",
+    "unsavedChangesMessage": "編集内容は保存されておらず、失われます。",
+    "discard": "破棄"
   },
   "firstRunNotice": {
     "title": "CC Switch へようこそ",
@@ -2204,7 +2209,10 @@
       "headers": "ヘッダー（任意）",
       "headersPlaceholder": "Authorization: Bearer your_token_here\nContent-Type: application/json",
       "preview": "設定プレビュー",
-      "apply": "設定を反映"
+      "apply": "設定を反映",
+      "invalidLines": "一部の行を解析できません。先に修正してください。",
+      "cwd": "作業ディレクトリ",
+      "unparsedLines": "解析できません: {{lines}}"
     },
     "id": "識別子（ユニーク）",
     "type": "タイプ",
@@ -2230,7 +2238,8 @@
       "commandRequired": "コマンドを入力してください",
       "singleServerObjectRequired": "単一の MCP サーバーオブジェクトを貼り付けてください（トップレベルの mcpServers は不要）",
       "saveFailed": "保存に失敗しました",
-      "deleteFailed": "削除に失敗しました"
+      "deleteFailed": "削除に失敗しました",
+      "jsonInvalidDetail": "無効な JSON: {{error}}"
     },
     "validation": {
       "ok": "コマンドが見つかりました",
@@ -2482,7 +2491,9 @@
       "legacyTimeoutDescription": "この設定ではまだ agents.defaults.timeout を使用しています。ここで保存すると timeoutSeconds に移行されます。",
       "saveSuccess": "Agents 設定を保存しました",
       "saveFailed": "Agents 設定の保存に失敗しました",
-      "loadFailed": "Agents 設定の読み込みに失敗しました"
+      "loadFailed": "Agents 設定の読み込みに失敗しました",
+      "primaryRequired": "フォールバックを追加する前にプライマリモデルを選択してください。",
+      "positiveInteger": "{{min}} 以上の整数を入力してください。"
     },
     "health": {
       "title": "OpenClaw 設定の警告を検出しました",
@@ -2491,7 +2502,9 @@
       "stringifiedEnvVars": "env.vars はオブジェクトである必要がありますが、現在の値は文字列化または破損しているようです。",
       "stringifiedShellEnv": "env.shellEnv はオブジェクトである必要がありますが、現在の値は文字列化または破損しているようです。",
       "parseFailed": "openclaw.json を有効な JSON5 として解析できませんでした。ここで編集する前にファイルを修正してください。"
-    }
+    },
+    "externalChange": "この設定はディスク上で変更されました。未保存の編集内容は保持されています。",
+    "reloadFromDisk": "編集を破棄して再読み込み"
   },
   "hermes": {
     "form": {
@@ -2565,7 +2578,9 @@
       "selectAll": "すべて選択",
       "clearSelection": "選択を解除",
       "deleteSelected": "選択 {{count}} 件を削除",
-      "deleting": "削除中..."
+      "deleting": "削除中...",
+      "hideValue": "値を隠す",
+      "showValue": "値を表示"
     },
     "field": {
       "value": "値",
@@ -2578,7 +2593,8 @@
     },
     "delete": {
       "success": "環境変数を削除しました",
-      "error": "環境変数の削除に失敗しました"
+      "error": "環境変数の削除に失敗しました",
+      "undo": "元に戻す"
     },
     "backup": {
       "location": "バックアップ場所: {{path}}"
@@ -2591,6 +2607,10 @@
     },
     "error": {
       "noSelection": "削除する環境変数を選択してください"
+    },
+    "restore": {
+      "success": "環境変数を復元しました",
+      "error": "環境変数の復元に失敗しました"
     }
   },
   "skills": {
@@ -2888,7 +2908,11 @@
     "skillsFailedDescription": "Skills 画面で「既存をインポート」をクリックして手動でインポートしてください（または再起動して再試行）。"
   },
   "agents": {
-    "title": "エージェント"
+    "title": "エージェント",
+    "comingSoon": {
+      "title": "近日公開",
+      "description": "エージェント管理機能は現在開発中です。強力な自律機能にご期待ください。"
+    }
   },
   "health": {
     "operational": "正常",
@@ -2910,7 +2934,8 @@
       "enabled": "{{app}} フェイルオーバーが有効\nキューの優先度（P1→P2→...）で使用します",
       "disabled": "{{app}} フェイルオーバーを有効にする\nキューの P1 に即時切替し、失敗時は次を順に試行します",
       "takeoverRequired": "先に {{app}} を引き継いでから、フェイルオーバーを有効にしてください"
-    }
+    },
+    "toggleLabel": "{{app}} フェイルオーバー"
   },
   "proxy": {
     "panel": {
@@ -3086,7 +3111,8 @@
       "maxRetriesHint": "リクエスト失敗時のリトライ回数（0-10）",
       "streamingFirstByteHint": "最初のデータチャンクを待つ最大時間、範囲 1-120 秒、デフォルト 60 秒",
       "streamingIdleHint": "データチャンク間の最大間隔、範囲 60-600 秒、0 で無効化（途中停止を防止）",
-      "nonStreamingHint": "非ストリーミングリクエストの合計タイムアウト、範囲 60-1200 秒、デフォルト 600 秒（10 分）"
+      "nonStreamingHint": "非ストリーミングリクエストの合計タイムアウト、範囲 60-1200 秒、デフォルト 600 秒（10 分）",
+      "rangeError": "{{min}} から {{max}} までの整数を入力してください。"
     },
     "logging": {
       "enabled": "ログ記録が有効になりました",

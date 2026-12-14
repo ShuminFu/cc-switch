@@ -179,7 +179,7 @@ impl Provider {
                 let api_key = crate::codex_config::extract_codex_api_key(auth, config_text)
                     .unwrap_or_default();
                 let base_url = config_text
-                    .and_then(crate::codex_config::extract_codex_base_url)
+                    .and_then(crate::codex_config::extract_codex_effective_base_url)
                     .unwrap_or_default();
                 (base_url, api_key)
             }

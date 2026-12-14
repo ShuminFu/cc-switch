@@ -129,6 +129,7 @@ const UnifiedSkillsPanel = React.forwardRef<
   } = useCheckSkillUpdates();
   const updateSkillMutation = useUpdateSkill();
   const [isUpdatingAll, setIsUpdatingAll] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState({ done: 0, total: 0 });
   const visibleSkillAppIds =
     currentApp === "pi" ? SKILLS_APP_IDS : IMPORT_SKILLS_APP_IDS;
 
@@ -472,18 +473,21 @@ const UnifiedSkillsPanel = React.forwardRef<
     if (applicableSkillUpdates.length === 0 || !beginWrite()) {
       return;
     }
+    const queue = [...applicableSkillUpdates];
     setIsUpdatingAll(true);
+    // Progress of "update all" (FE-UI-33).
+    setUpdateProgress({ done: 0, total: queue.length });
     let successCount = 0;
+    const failures: string[] = [];
     try {
-      for (const update of applicableSkillUpdates) {
+      for (const [index, update] of queue.entries()) {
         try {
           await updateSkillMutation.mutateAsync(update.id);
           successCount++;
         } catch (error) {
-          toast.error(t("skills.updateFailed"), {
-            description: `${update.name}: ${String(error)}`,
-          });
+          failures.push(`${update.name}: ${String(error)}`);
         }
+        setUpdateProgress({ done: index + 1, total: queue.length });
       }
     } finally {
       setIsUpdatingAll(false);
@@ -491,6 +495,13 @@ const UnifiedSkillsPanel = React.forwardRef<
     }
     if (successCount > 0) {
       toast.success(t("skills.updateAllSuccess", { count: successCount }), {
+        closeButton: true,
+      });
+    }
+    // One summary toast instead of one per failed skill.
+    if (failures.length > 0) {
+      toast.error(t("skills.updateFailed"), {
+        description: failures.join("\n"),
         closeButton: true,
       });
     }
@@ -654,7 +665,7 @@ const UnifiedSkillsPanel = React.forwardRef<
               <RefreshCw size={12} />
             )}
             {isUpdatingAll
-              ? t("skills.updatingAll")
+              ? `${t("skills.updatingAll")} ${updateProgress.done}/${updateProgress.total}`
               : t("skills.updateAll", {
                   count: applicableSkillUpdates.length,
                 })}

@@ -1968,8 +1968,12 @@ pub fn anthropic_to_responses(
             {
                 result["parallel_tool_calls"] = json!(!disable_parallel);
             }
-        } else if super::transform::tool_choice_disables_parallel(v) {
+        } else if super::transform::tool_choice_disables_parallel(v)
+            && result.get("tools").is_some()
+        {
             // PROV-26: Anthropic disable_parallel_tool_use → parallel_tool_calls:false.
+            // Only with a tools array, like the Chat path: strict upstreams
+            // reject parallel_tool_calls without tools.
             result["parallel_tool_calls"] = json!(false);
         }
     }
@@ -3804,6 +3808,16 @@ mod tests {
         let result = anthropic_to_responses(input, None, false, false).unwrap();
         assert_eq!(result["tool_choice"], "auto");
         assert_eq!(result["parallel_tool_calls"], false);
+
+        // No tools: never send parallel_tool_calls (strict upstreams reject it).
+        let input = json!({
+            "model": "gpt-4o",
+            "max_tokens": 1024,
+            "messages": [{"role": "user", "content": "Hello"}],
+            "tool_choice": {"type": "auto", "disable_parallel_tool_use": true}
+        });
+        let result = anthropic_to_responses(input, None, false, false).unwrap();
+        assert!(result.get("parallel_tool_calls").is_none());
     }
 
     #[test]

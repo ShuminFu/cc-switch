@@ -1011,6 +1011,12 @@ impl ProviderAdapter for CodexAdapter {
                 if let Some(url) = crate::grok_config::extract_base_url(config_str) {
                     return Ok(url.trim_end_matches('/').to_string());
                 }
+                // Top-level `openai_base_url` (no `model_provider`, or exactly
+                // "openai"): upstream's text scan matched it; keep routing it.
+                if let Some(url) = crate::codex_config::extract_codex_effective_base_url(config_str)
+                {
+                    return Ok(url.trim_end_matches('/').to_string());
+                }
                 if let Ok(doc) = config_str.parse::<TomlValue>() {
                     // Valid TOML whose active provider has no base_url: keep the
                     // legacy "first provider block" behaviour, but say so. Never
@@ -1176,6 +1182,37 @@ mod tests {
             "config": "# base_url = \"https://commented/v1\"\nmodel = \"m\"\n"
         }));
         assert!(CodexAdapter::new().extract_base_url(&provider).is_err());
+    }
+
+    #[test]
+    fn extract_base_url_accepts_implicit_openai_base_url() {
+        let adapter = CodexAdapter::new();
+        let provider = create_provider(json!({
+            "config": "model = \"m\"\nopenai_base_url = \"https://relay/v1\"\n"
+        }));
+        assert_eq!(
+            adapter.extract_base_url(&provider).unwrap(),
+            "https://relay/v1"
+        );
+
+        let explicit_openai = create_provider(json!({
+            "config": "model_provider = \"openai\"\nmodel = \"m\"\nopenai_base_url = \"https://relay/v1/\"\n"
+        }));
+        assert_eq!(
+            adapter.extract_base_url(&explicit_openai).unwrap(),
+            "https://relay/v1"
+        );
+
+        let commented = create_provider(json!({
+            "config": "model = \"m\"\n# openai_base_url = \"https://relay/v1\"\n"
+        }));
+        assert!(adapter.extract_base_url(&commented).is_err());
+
+        // Another active provider owns its own block; the override is ignored.
+        let other = create_provider(json!({
+            "config": "model_provider = \"ollama\"\nmodel = \"m\"\nopenai_base_url = \"https://relay/v1\"\n"
+        }));
+        assert!(adapter.extract_base_url(&other).is_err());
     }
 
     #[test]

@@ -26,11 +26,11 @@ import {
   fetchModelsDevPricing,
   flattenModels,
   formatPrice,
-  MODELS_DEV_QUERY_KEY,
   MODELS_DEV_STALE_TIME_MS,
   type ModelsDevEntry,
 } from "@/lib/modelsDevPricing";
 import { isTextEditableTarget } from "@/utils/domUtils";
+import { queryKeys } from "@/lib/query/keys";
 
 export {
   flattenModels,
@@ -71,7 +71,7 @@ export function ModelsDevPickerDialog({
   }, [open]);
 
   const { data, isLoading, error, refetch } = useQuery({
-    queryKey: MODELS_DEV_QUERY_KEY,
+    queryKey: queryKeys.modelsDevPricing,
     queryFn: fetchModelsDevPricing,
     enabled: open,
     staleTime: MODELS_DEV_STALE_TIME_MS,

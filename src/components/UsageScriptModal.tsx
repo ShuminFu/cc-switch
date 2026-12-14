@@ -489,7 +489,9 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
       if (settingsData) {
         const { webdavSync: _, ...rest } = settingsData;
         await settingsApi.save({ ...rest, usageConfirmed: true });
-        await queryClient.invalidateQueries({ queryKey: ["settings"] });
+        await queryClient.invalidateQueries({
+          queryKey: queryKeys.settings.all,
+        });
       }
     } catch (error) {
       console.error("Failed to save usage confirmed:", error);
@@ -551,8 +553,8 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
           });
           queryClient.setQueryData(
             isBoundCodexOfficial
-              ? ["codex_oauth", "quota", accountId ?? "default"]
-              : ["subscription", "quota", appId],
+              ? queryKeys.codexOauth.quota(accountId)
+              : queryKeys.subscription.quota(appId),
             quota,
           );
         } else {

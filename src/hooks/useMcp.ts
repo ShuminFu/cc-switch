@@ -3,13 +3,14 @@ import { mcpApi } from "@/lib/api/mcp";
 import type { McpServer } from "@/types";
 import type { AppId } from "@/lib/api/types";
 import { runSequentialBulkAction } from "@/lib/utils/sequentialBulkAction";
+import { queryKeys } from "@/lib/query/keys";
 
 /**
  * 查询所有 MCP 服务器（统一管理）
  */
 export function useAllMcpServers() {
   return useQuery({
-    queryKey: ["mcp", "all"],
+    queryKey: queryKeys.mcp.all,
     queryFn: () => mcpApi.getAllServers(),
   });
 }
@@ -24,7 +25,7 @@ export function useUpsertMcpServer() {
     // The database is updated before live configs are synchronized, so an
     // error can still leave a persisted change that the list must reflect.
     onSettled: () =>
-      queryClient.invalidateQueries({ queryKey: ["mcp", "all"] }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.mcp.all }),
   });
 }
 
@@ -45,7 +46,7 @@ export function useBulkToggleMcpApp() {
         mcpApi.toggleApp(serverId, app, enabled),
       ),
     onSettled: () =>
-      queryClient.invalidateQueries({ queryKey: ["mcp", "all"] }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.mcp.all }),
   });
 }
 
@@ -67,7 +68,7 @@ export function useToggleMcpApp() {
     // The backend may update the database before a live-config write fails.
     // Always refresh so the UI reflects the persisted state after an error.
     onSettled: () =>
-      queryClient.invalidateQueries({ queryKey: ["mcp", "all"] }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.mcp.all }),
   });
 }
 
@@ -81,7 +82,7 @@ export function useDeleteMcpServer() {
     // Deletion reaches the database before live-config cleanup, so refresh
     // after both success and failure to avoid operating on a removed entry.
     onSettled: () =>
-      queryClient.invalidateQueries({ queryKey: ["mcp", "all"] }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.mcp.all }),
   });
 }
 
@@ -95,6 +96,6 @@ export function useImportMcpFromApps() {
     // 后端是 best-effort 导入：部分应用失败会返回错误，但其余应用的
     // 服务器已经入库，失败时也要刷新列表。
     onSettled: () =>
-      queryClient.invalidateQueries({ queryKey: ["mcp", "all"] }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.mcp.all }),
   });
 }

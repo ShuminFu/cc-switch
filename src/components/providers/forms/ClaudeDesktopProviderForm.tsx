@@ -59,6 +59,7 @@ import { resolveManagedAccountId } from "@/lib/authBinding";
 import type { ManagedAuthProvider } from "@/lib/api";
 import { useCopilotAuth, useCodexOauth, useXaiOauth } from "./hooks";
 import { isOAuthProviderType } from "@/config/constants";
+import { queryKeys } from "@/lib/query/keys";
 
 export type ClaudeDesktopProviderFormValues = ProviderFormData & {
   presetId?: string;
@@ -311,7 +312,7 @@ export function ClaudeDesktopProviderForm({
   const [fetchedModels, setFetchedModels] = useState<FetchedModel[]>([]);
   const [isFetchingModels, setIsFetchingModels] = useState(false);
   const { data: defaultRoutes = [] } = useQuery({
-    queryKey: ["claudeDesktopDefaultRoutes"],
+    queryKey: queryKeys.providers.claudeDesktopDefaultRoutes,
     queryFn: () => providersApi.getClaudeDesktopDefaultRoutes(),
   });
   const defaultProxyRouteRows = useMemo(

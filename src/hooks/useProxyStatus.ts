@@ -13,6 +13,7 @@ import {
 } from "@/lib/query/proxy";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { getAppLabel } from "@/config/appConfig";
+import { queryKeys } from "@/lib/query/keys";
 
 /**
  * 代理服务状态管理
@@ -94,9 +95,13 @@ export function useProxyStatus() {
       queryClient.invalidateQueries({ queryKey: proxyKeys.status });
       queryClient.invalidateQueries({ queryKey: proxyKeys.takeoverStatus });
       // 彻底删除所有供应商健康状态缓存（后端已清空数据库记录）
-      queryClient.removeQueries({ queryKey: ["providerHealth"] });
+      queryClient.removeQueries({
+        queryKey: queryKeys.failover.providerHealthAll,
+      });
       // 彻底删除所有熔断器统计缓存（代理停止后熔断器状态已重置）
-      queryClient.removeQueries({ queryKey: ["circuitBreakerStats"] });
+      queryClient.removeQueries({
+        queryKey: queryKeys.failover.circuitBreakerStatsAll,
+      });
       // 注意：故障转移队列和开关状态会保留，不需要刷新
     },
     onError: (error: Error) => {
