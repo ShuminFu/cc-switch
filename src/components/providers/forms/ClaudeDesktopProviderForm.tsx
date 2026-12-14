@@ -307,6 +307,7 @@ export function ClaudeDesktopProviderForm({
   const didSeedDefaultRoutes = useRef(
     Object.keys(initialData?.meta?.claudeDesktopModelRoutes ?? {}).length > 0,
   );
+  const directRoutesSnapshot = useRef<RouteRow[] | null>(null);
   const [fetchedModels, setFetchedModels] = useState<FetchedModel[]>([]);
   const [isFetchingModels, setIsFetchingModels] = useState(false);
   const [directModelsExpanded, setDirectModelsExpanded] = useState(
@@ -470,7 +471,19 @@ export function ClaudeDesktopProviderForm({
   };
 
   const handleModelMappingChange = (checked: boolean) => {
+    if (checked && mode === "direct") {
+      // Keep the user's direct list so toggling mapping back off restores it
+      // instead of saving the four normalized proxy role ids.
+      directRoutesSnapshot.current = routes;
+    }
     setMode(checked ? "proxy" : "direct");
+    if (!checked && mode === "proxy" && directRoutesSnapshot.current) {
+      const restored = directRoutesSnapshot.current;
+      directRoutesSnapshot.current = null;
+      setRoutes(restored);
+      if (restored.length > 0) setDirectModelsExpanded(true);
+      return;
+    }
     if (checked) {
       // 切到 proxy：归一化成固定 Sonnet / Opus / Haiku 三档；
       // 若当前无路由则以后端默认路由作为来源（保留 Sonnet 默认模型）。

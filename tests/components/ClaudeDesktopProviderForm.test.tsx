@@ -264,4 +264,60 @@ describe("ClaudeDesktopProviderForm", () => {
       },
     });
   });
+
+  const directEnv = {
+    env: {
+      ANTHROPIC_BASE_URL: "https://api.example.com",
+      ANTHROPIC_AUTH_TOKEN: "sk-test",
+    },
+  };
+
+  const toggleMapping = () =>
+    fireEvent.click(
+      screen.getByRole("switch", {
+        name: /claudeDesktop\.modelMappingToggle|模型映射/,
+      }),
+    );
+
+  it("restores the direct model list after toggling mapping on and off (CCS-171)", async () => {
+    const onSubmit = vi.fn();
+    renderForm(
+      {
+        name: "Direct Provider",
+        settingsConfig: directEnv,
+        meta: {
+          claudeDesktopMode: "direct",
+          claudeDesktopModelRoutes: {
+            "claude-sonnet-4-6": { model: "claude-sonnet-4-6" },
+          },
+        },
+      },
+      onSubmit,
+    );
+
+    toggleMapping();
+    toggleMapping();
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    const submitted = onSubmit.mock.calls[0][0];
+    expect(submitted.meta.claudeDesktopMode).toBe("direct");
+    expect(Object.keys(submitted.meta.claudeDesktopModelRoutes)).toEqual([
+      "claude-sonnet-4-6",
+    ]);
+  });
+
+  it("keeps an empty direct list empty after toggling mapping on and off (CCS-171)", async () => {
+    const onSubmit = vi.fn();
+    renderForm({ name: "New Provider", settingsConfig: directEnv }, onSubmit);
+
+    toggleMapping();
+    toggleMapping();
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    const submitted = onSubmit.mock.calls[0][0];
+    expect(submitted.meta.claudeDesktopMode).toBe("direct");
+    expect(submitted.meta.claudeDesktopModelRoutes ?? {}).toEqual({});
+  });
 });
