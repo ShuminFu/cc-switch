@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { homeDir, join } from "@tauri-apps/api/path";
 import { settingsApi, type AppId } from "@/lib/api";
 import type { SettingsFormState } from "./useSettingsForm";
+import type { AppConfigDirField } from "./appConfigDirFields";
 
 export type DirectoryAppId = Exclude<AppId, "claude-desktop">;
 type AppDirectoryKey =
@@ -43,7 +44,7 @@ const APP_DIRECTORY_META: Record<
 
 const DIRECTORY_KEY_TO_SETTINGS_FIELD: Record<
   AppDirectoryKey,
-  keyof SettingsFormState
+  AppConfigDirField
 > = {
   claude: "claudeConfigDir",
   codex: "codexConfigDir",

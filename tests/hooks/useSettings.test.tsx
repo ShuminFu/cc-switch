@@ -564,4 +564,55 @@ describe("useSettings hook", () => {
     expect(savePayload).not.toHaveProperty("currentProviderClaude");
     expect(syncCurrentProvidersLiveMock).toHaveBeenCalledTimes(1);
   });
+
+  it("syncs live configs when only hermesConfigDir changes (CCS-168)", async () => {
+    settingsFormMock = createSettingsFormMock({
+      settings: {
+        ...serverSettings,
+        hermesConfigDir: "  /custom/hermes  ",
+        language: "zh",
+      },
+    });
+
+    const { result } = renderHook(() => useSettings());
+
+    await act(async () => {
+      await result.current.saveSettings();
+    });
+
+    const payload = mutateAsyncMock.mock.calls[0][0] as Settings;
+    expect(payload.hermesConfigDir).toBe("/custom/hermes");
+    expect(syncCurrentProvidersLiveMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("saves a whitespace-only hermesConfigDir as undefined without syncing (CCS-168)", async () => {
+    settingsFormMock = createSettingsFormMock({
+      settings: {
+        ...serverSettings,
+        hermesConfigDir: "   ",
+        language: "zh",
+      },
+    });
+
+    const { result } = renderHook(() => useSettings());
+
+    await act(async () => {
+      await result.current.saveSettings();
+    });
+
+    const payload = mutateAsyncMock.mock.calls[0][0] as Settings;
+    expect(payload).toHaveProperty("hermesConfigDir", undefined);
+    expect(syncCurrentProvidersLiveMock).not.toHaveBeenCalled();
+  });
+
+  it("auto-save sanitizes a whitespace-only hermesConfigDir (CCS-168)", async () => {
+    const { result } = renderHook(() => useSettings());
+
+    await act(async () => {
+      await result.current.autoSaveSettings({ hermesConfigDir: "   " });
+    });
+
+    const payload = mutateAsyncMock.mock.calls[0][0] as Settings;
+    expect(payload).toHaveProperty("hermesConfigDir", undefined);
+  });
 });
