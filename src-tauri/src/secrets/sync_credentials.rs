@@ -4,12 +4,12 @@
 //! access key and sync encryption passphrase, so the sync code is unchanged.
 //! Only the copy written to `settings.json` differs:
 //!
-//! - **Save** ([`externalize_for_disk`]): each non-empty secret is written to
+//! - **Save** ([`CredentialStore::externalize`]): each non-empty secret is written to
 //!   the keychain and blanked in the file, which records `*InKeychain: true`.
 //!   When the keychain is unavailable (headless Linux without Secret Service,
 //!   unsupported platform) the secret stays in `settings.json` as before
 //!   (0600 on Unix) and a warning is logged.
-//! - **Load** ([`internalize_from_disk`]): secrets flagged as in the keychain
+//! - **Load** ([`CredentialStore::internalize`]): secrets flagged as in the keychain
 //!   are read back. Plaintext secrets left by older versions are migrated on
 //!   the next save, which `AppSettings::load_from_file` triggers immediately.
 //! - A secret whose keychain read failed (e.g. locked keychain) is
@@ -247,8 +247,10 @@ impl<'a> CredentialStore<'a> {
 
 /// Plaintext credentials present in `settings` (as loaded from disk) that the
 /// keychain migration should try to move.
-pub fn has_plaintext_credentials(settings: &AppSettings) -> bool {
-    let store = global();
+///
+/// Takes the store explicitly so tests can use a private
+/// [`MemoryBackend`](super::MemoryBackend) per test (CCS-010).
+pub fn has_plaintext_credentials_in(store: &CredentialStore<'_>, settings: &AppSettings) -> bool {
     let webdav = settings.webdav_sync.as_ref().is_some_and(|s| {
         !s.password.is_empty()
             && store.location(WEBDAV_PASSWORD_ACCOUNT, &s.password) != SecretLocation::Keychain
@@ -264,19 +266,13 @@ pub fn has_plaintext_credentials(settings: &AppSettings) -> bool {
     webdav || s3 || pass
 }
 
-fn global() -> &'static CredentialStore<'static> {
+/// The process-wide credential store over [`backend()`]. Unit tests must not
+/// use it (they would race on shared keychain accounts, CCS-010): build a
+/// `CredentialStore` over a private `MemoryBackend` and use the `*_with`
+/// variants in `settings.rs` instead.
+pub fn global() -> &'static CredentialStore<'static> {
     static STORE: OnceLock<CredentialStore<'static>> = OnceLock::new();
     STORE.get_or_init(|| CredentialStore::new(backend()))
-}
-
-/// See [`CredentialStore::externalize`]; uses the process-wide backend.
-pub fn externalize_for_disk(settings: &mut AppSettings) {
-    global().externalize(settings);
-}
-
-/// See [`CredentialStore::internalize`]; uses the process-wide backend.
-pub fn internalize_from_disk(settings: &mut AppSettings) {
-    global().internalize(settings);
 }
 
 /// Where the secret for `account` lives (process-wide store).

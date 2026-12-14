@@ -5,6 +5,7 @@ use std::sync::{OnceLock, RwLock};
 
 use crate::app_config::AppType;
 use crate::error::AppError;
+use crate::secrets::sync_credentials::CredentialStore;
 use crate::services::skill::{SkillStorageLocation, SyncMethod};
 
 /// 自定义端点配置（历史兼容，实际存储在 provider.meta.custom_endpoints）
@@ -718,12 +719,13 @@ impl AppSettings {
         let Some(path) = Self::settings_path() else {
             return Self::default();
         };
-        let settings = Self::load_from_path(&path);
+        let store = crate::secrets::sync_credentials::global();
+        let settings = Self::load_from_path_with(store, &path);
         // CMD-04 migration: settings written by older versions (or while no
         // keychain was available) hold credentials in plaintext. Re-save once
         // so they move into the keychain; on failure they stay where they are.
-        if crate::secrets::sync_credentials::has_plaintext_credentials(&settings) {
-            if let Err(err) = save_settings_to_path(&settings, &path) {
+        if crate::secrets::sync_credentials::has_plaintext_credentials_in(store, &settings) {
+            if let Err(err) = save_settings_to_path_with(store, &settings, &path) {
                 log::warn!("[Secrets] Failed to migrate sync credentials to the keychain: {err}");
             }
         }
@@ -735,7 +737,10 @@ impl AppSettings {
     /// 文件不存在时返回默认值；文件存在但无法解析时，先把损坏文件改名为
     /// `settings.json.corrupt-<timestamp>` 保留现场（避免随后的任意一次保存
     /// 用默认值覆盖掉用户唯一的副本），记录 error 日志，再回退到默认值。
-    fn load_from_path(path: &Path) -> Self {
+    ///
+    /// Keychain-held sync credentials are resolved through `store` (the
+    /// process-wide one in production; tests pass a private store, CCS-010).
+    fn load_from_path_with(store: &CredentialStore<'_>, path: &Path) -> Self {
         let content = match fs::read_to_string(path) {
             Ok(content) => content,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Self::default(),
@@ -754,7 +759,7 @@ impl AppSettings {
                 // CMD-04: resolve keychain-held sync credentials. Plaintext
                 // credentials found on disk are moved to the keychain on the
                 // next save (see `load_from_file`).
-                crate::secrets::sync_credentials::internalize_from_disk(&mut settings);
+                store.internalize(&mut settings);
                 settings
             }
             Err(err) => {
@@ -805,10 +810,20 @@ fn save_settings_file(settings: &AppSettings) -> Result<(), AppError> {
 /// 原子写入设置文件：先写同目录临时文件（unix 上 0600）并 fsync，再 rename 覆盖。
 /// 崩溃/断电/磁盘满时磁盘上只会是完整的旧文件或完整的新文件。
 fn save_settings_to_path(settings: &AppSettings, path: &Path) -> Result<(), AppError> {
+    save_settings_to_path_with(crate::secrets::sync_credentials::global(), settings, path)
+}
+
+/// [`save_settings_to_path`] storing sync credentials through `store` (tests
+/// pass a private store so they never touch the process-wide one, CCS-010).
+fn save_settings_to_path_with(
+    store: &CredentialStore<'_>,
+    settings: &AppSettings,
+    path: &Path,
+) -> Result<(), AppError> {
     let mut normalized = settings.clone();
     normalized.normalize_paths();
     // CMD-04: keep sync credentials out of settings.json when a keychain is available.
-    crate::secrets::sync_credentials::externalize_for_disk(&mut normalized);
+    store.externalize(&mut normalized);
 
     let parent = path
         .parent()
@@ -1332,6 +1347,21 @@ pub fn update_s3_sync_status(status: WebDavSyncStatus) -> Result<(), AppError> {
 mod tests {
     use super::*;
     use crate::app_config::AppType;
+    use crate::secrets::{MemoryBackend, SecretBackend};
+
+    /// A credential store private to the current test thread (CCS-010): unit
+    /// tests never read or write the process-wide store, so a concurrent test
+    /// saving settings without a sync section cannot delete another test's
+    /// keychain entries.
+    fn test_store() -> &'static CredentialStore<'static> {
+        thread_local! {
+            static STORE: &'static CredentialStore<'static> = {
+                let backend: &'static MemoryBackend = Box::leak(Box::new(MemoryBackend::new()));
+                Box::leak(Box::new(CredentialStore::new(backend)))
+            };
+        }
+        STORE.with(|store| *store)
+    }
 
     #[test]
     fn visible_apps_old_settings_default_claude_desktop_visible() {
@@ -1408,8 +1438,8 @@ mod tests {
             ..AppSettings::default()
         };
 
-        save_settings_to_path(&settings, &path).expect("save settings");
-        let loaded = AppSettings::load_from_path(&path);
+        save_settings_to_path_with(test_store(), &settings, &path).expect("save settings");
+        let loaded = AppSettings::load_from_path_with(test_store(), &path);
 
         assert_eq!(loaded.auto_sync_confirmed, Some(true));
         assert_eq!(loaded.language.as_deref(), Some("ja"));
@@ -1432,18 +1462,22 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("settings.json");
-        save_settings_to_path(&AppSettings::default(), &path).expect("first save");
-        save_settings_to_path(&AppSettings::default(), &path).expect("overwrite save");
+        save_settings_to_path_with(test_store(), &AppSettings::default(), &path)
+            .expect("first save");
+        save_settings_to_path_with(test_store(), &AppSettings::default(), &path)
+            .expect("overwrite save");
 
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
     }
 
-    /// CMD-04: with a keychain (the in-memory test backend), settings.json
-    /// holds no sync credential, and loading restores them in memory.
+    /// CMD-04: with a keychain (an in-memory backend private to this test, so
+    /// concurrent settings tests cannot delete its entries, CCS-010),
+    /// settings.json holds no sync credential, and loading restores them.
     #[test]
-    #[serial_test::serial]
     fn settings_file_keeps_sync_credentials_in_keychain() {
+        let backend = MemoryBackend::new();
+        let store = CredentialStore::new(&backend);
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("settings.json");
         let settings = AppSettings {
@@ -1462,15 +1496,51 @@ mod tests {
             }),
             ..AppSettings::default()
         };
-        save_settings_to_path(&settings, &path).expect("save");
+        save_settings_to_path_with(&store, &settings, &path).expect("save");
 
         let on_disk = fs::read_to_string(&path).unwrap();
         assert!(!on_disk.contains("webdav-pass-123"), "{on_disk}");
         assert!(!on_disk.contains("s3-secret-456"), "{on_disk}");
 
-        let loaded = AppSettings::load_from_path(&path);
+        let loaded = AppSettings::load_from_path_with(&store, &path);
         assert_eq!(loaded.webdav_sync.unwrap().password, "webdav-pass-123");
         assert_eq!(loaded.s3_sync.unwrap().secret_access_key, "s3-secret-456");
+    }
+
+    /// CCS-010 regression: saving settings without a WebDAV section through one
+    /// store deletes that store's keychain entry only, never another store's.
+    #[test]
+    fn saving_without_sync_config_does_not_touch_another_stores_keychain() {
+        let backend_a = MemoryBackend::new();
+        let store_a = CredentialStore::new(&backend_a);
+        let backend_b = MemoryBackend::new();
+        let store_b = CredentialStore::new(&backend_b);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path_a = dir.path().join("a.json");
+        let path_b = dir.path().join("b.json");
+
+        let with_webdav = AppSettings {
+            webdav_sync: Some(WebDavSyncSettings {
+                base_url: "https://dav.example.com".to_string(),
+                username: "alice".to_string(),
+                password: "webdav-pass-123".to_string(),
+                ..WebDavSyncSettings::default()
+            }),
+            ..AppSettings::default()
+        };
+        save_settings_to_path_with(&store_b, &with_webdav, &path_b).expect("save b");
+        save_settings_to_path_with(&store_a, &with_webdav, &path_a).expect("save a");
+        // Store A clears its WebDAV config: its entry goes, B's stays.
+        save_settings_to_path_with(&store_a, &AppSettings::default(), &path_a).expect("clear a");
+        assert_eq!(
+            backend_a
+                .get(crate::secrets::sync_credentials::WEBDAV_PASSWORD_ACCOUNT)
+                .unwrap(),
+            None
+        );
+
+        let loaded = AppSettings::load_from_path_with(&store_b, &path_b);
+        assert_eq!(loaded.webdav_sync.unwrap().password, "webdav-pass-123");
     }
 
     #[test]
@@ -1480,7 +1550,7 @@ mod tests {
         let corrupt = "{\"language\": \"ja\", \"showInTray\": tru";
         fs::write(&path, corrupt).unwrap();
 
-        let loaded = AppSettings::load_from_path(&path);
+        let loaded = AppSettings::load_from_path_with(test_store(), &path);
         assert_eq!(loaded.language, None, "falls back to defaults");
 
         assert!(!path.exists(), "corrupt file must be moved aside");
@@ -1499,7 +1569,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&backups[0]).unwrap(), corrupt);
 
         // 之后的保存不会覆盖备份
-        save_settings_to_path(&loaded, &path).expect("save defaults");
+        save_settings_to_path_with(test_store(), &loaded, &path).expect("save defaults");
         assert_eq!(fs::read_to_string(&backups[0]).unwrap(), corrupt);
     }
 
@@ -1508,7 +1578,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("settings.json");
 
-        let loaded = AppSettings::load_from_path(&path);
+        let loaded = AppSettings::load_from_path_with(test_store(), &path);
         assert!(loaded.show_in_tray);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
