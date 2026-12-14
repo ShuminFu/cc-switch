@@ -1,4 +1,12 @@
 version: 2
+# Paired Tauri bumps: each @tauri-apps/* npm package and its tauri* crate must
+# share major.minor (scripts/check-tauri-versions.mjs runs in CI). The
+# "tauri" groups below only isolate each side into its own PR; Dependabot
+# still opens them per ecosystem. Multi-ecosystem groups are not used because
+# their behaviour could not be checked here, so do a paired bump by hand: take
+# both "tauri" PRs together (or bump package.json and src-tauri/Cargo.toml in
+# one commit), refresh both lockfiles, and run
+# `node scripts/check-tauri-versions.mjs` before merging either side.
 updates:
   - package-ecosystem: "npm"
     directory: "/"
