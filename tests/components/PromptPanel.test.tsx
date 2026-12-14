@@ -287,6 +287,18 @@ describe("PromptPanel", () => {
     });
   });
 
+  it("names each prompt switch after its prompt", async () => {
+    renderPanel();
+    await waitForPanelReady();
+
+    expect(
+      screen.getByRole("switch", { name: "Aurora Prompt" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("switch", { name: "Harbor Prompt" }),
+    ).toBeInTheDocument();
+  });
+
   it("keeps the search field outside the scrollable viewport", async () => {
     const { container } = renderPanel();
     await waitForPanelReady();
