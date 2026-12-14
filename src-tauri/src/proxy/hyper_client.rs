@@ -546,17 +546,20 @@ async fn send_raw_request(
         proxy: proxy_url.map(str::to_string),
     };
 
-    // Reuse an idle keep-alive connection when one is available. A request that
-    // hyper reports as never sent (the idle connection was closed under us) is
-    // retried once on a fresh connection; any other error is returned as is.
+    // Reuse an idle keep-alive connection when one is available. When it turns
+    // out dead (the server timed the idle connection out) before the request was
+    // completely written, the upstream cannot have received the request, so it is
+    // retried once on a fresh raw connection. Once every byte was written the
+    // failure is AfterWrite and nothing is re-sent; the short idle timeout keeps
+    // that window small.
     if let Some(mut conn) = raw_pool_checkout(&key) {
         match conn.send(raw.clone(), method.clone()).await {
             Ok(resp) => {
                 raw_pool_checkin(key, conn);
                 return Ok(ProxyResponse::Hyper(resp));
             }
-            // Never written: the pooled connection was closed under us.
-            Err(e) if e.is_canceled() => {
+            // Never (fully) written: the pooled connection was closed under us.
+            Err(e) if e.is_canceled() || !conn.request_fully_written() => {
                 log::debug!("[HyperClient] pooled connection was closed, reconnecting: {e}");
             }
             // May have reached the upstream: AfterWrite, no re-send anywhere.
@@ -617,10 +620,14 @@ async fn send_raw_request(
     Ok(ProxyResponse::Hyper(resp))
 }
 
-/// Idle keep-alive connections are dropped after this long.
-const RAW_POOL_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
-/// Connections kept per (scheme, host, port, proxy).
+/// Idle keep-alive connections are dropped after this long: below the idle
+/// timeout of common servers and load balancers (often 30-60s), so a reused
+/// connection is rarely closed under us.
+const RAW_POOL_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+/// Idle (ready) connections kept per (scheme, host, port, proxy).
 const RAW_POOL_MAX_PER_KEY: usize = 8;
+/// Distinct (scheme, host, port, proxy) keys kept in the pool.
+const RAW_POOL_MAX_KEYS: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct RawPoolKey {
@@ -659,11 +666,43 @@ fn raw_pool_checkin(key: RawPoolKey, mut conn: RawConn) {
     }
     conn.last_used = std::time::Instant::now();
     let mut pool = raw_pool().lock().unwrap_or_else(|e| e.into_inner());
-    let conns = pool.entry(key).or_default();
-    conns.push(conn);
-    if conns.len() > RAW_POOL_MAX_PER_KEY {
-        conns.remove(0);
+    if !pool.contains_key(&key) && pool.len() >= RAW_POOL_MAX_KEYS {
+        // Make room: drop keys with nothing usable left, else the stalest key.
+        pool.retain(|_, conns| {
+            conns.retain(|conn| {
+                !conn.sender.is_closed() && conn.last_used.elapsed() < RAW_POOL_IDLE_TIMEOUT
+            });
+            !conns.is_empty()
+        });
+        if pool.len() >= RAW_POOL_MAX_KEYS {
+            let stalest = pool
+                .iter()
+                .min_by_key(|(_, conns)| conns.iter().map(|conn| conn.last_used).max())
+                .map(|(key, _)| key.clone());
+            if let Some(stalest) = stalest {
+                pool.remove(&stalest);
+            }
+        }
     }
+    let conns = pool.entry(key).or_default();
+    conns.retain(|conn| !conn.sender.is_closed());
+    // Only idle (ready) connections count toward the cap: one still streaming
+    // its response body is in use, not spare capacity.
+    while conns.iter().filter(|conn| conn.sender.is_ready()).count() >= RAW_POOL_MAX_PER_KEY {
+        let oldest_ready = conns
+            .iter()
+            .enumerate()
+            .filter(|(_, conn)| conn.sender.is_ready())
+            .min_by_key(|(_, conn)| conn.last_used)
+            .map(|(index, _)| index);
+        match oldest_ready {
+            Some(index) => {
+                conns.remove(index);
+            }
+            None => break,
+        }
+    }
+    conns.push(conn);
 }
 
 /// A hyper HTTP/1 client connection whose request bytes are written raw.
@@ -722,6 +761,15 @@ impl RawConn {
             .body(http_body_util::Full::new(Bytes::new()))
             .expect("placeholder request is valid");
         self.sender.send_request(placeholder).await
+    }
+
+    /// Whether every byte of the last request reached the socket. The writer
+    /// clears the pending request only once it is completely written.
+    fn request_fully_written(&self) -> bool {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none()
     }
 }
 
@@ -1390,6 +1438,9 @@ mod tests {
         Ok,
         Close,
         Large,
+        /// Answer the first request on a connection, then read the next one in
+        /// full and close without answering.
+        DropSecond,
     }
 
     /// HTTP/1.1 server that serves many requests per connection, counts accepted
@@ -1416,6 +1467,7 @@ mod tests {
                     let requests = requests_c.clone();
                     tokio::spawn(async move {
                         let mut buf = Vec::new();
+                        let mut served_on_conn = 0usize;
                         loop {
                             // Read one request: head plus Content-Length body.
                             let head_end = loop {
@@ -1444,9 +1496,13 @@ mod tests {
                             }
                             let request: Vec<u8> = buf.drain(..head_end + body_len).collect();
                             requests.lock().unwrap().push(request);
+                            served_on_conn += 1;
+                            if matches!(reply, KeepAliveReply::DropSecond) && served_on_conn > 1 {
+                                return;
+                            }
 
                             let response = match reply {
-                                KeepAliveReply::Ok => {
+                                KeepAliveReply::Ok | KeepAliveReply::DropSecond => {
                                     b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec()
                                 }
                                 KeepAliveReply::Close => {
@@ -1498,6 +1554,13 @@ mod tests {
     }
 
     async fn send_raw(addr: std::net::SocketAddr) -> hyper::Response<hyper::body::Incoming> {
+        match try_send_raw(addr).await.expect("request succeeds") {
+            ProxyResponse::Hyper(response) => response,
+            _ => panic!("expected the raw transport"),
+        }
+    }
+
+    async fn try_send_raw(addr: std::net::SocketAddr) -> Result<ProxyResponse, ProxyError> {
         let mut headers = http::HeaderMap::new();
         headers.insert("x-api-key", "secret".parse().unwrap());
         headers.insert("anthropic-version", "2023-06-01".parse().unwrap());
@@ -1507,7 +1570,7 @@ mod tests {
         );
         let mut extensions = http::Extensions::new();
         extensions.insert(cases(&["X-Api-Key", "Anthropic-Version", "Content-Type"]));
-        let response = send_request(
+        send_request(
             format!("http://{addr}/v1/messages").parse().unwrap(),
             http::Method::POST,
             headers,
@@ -1517,11 +1580,6 @@ mod tests {
             None,
         )
         .await
-        .expect("request succeeds");
-        match response {
-            ProxyResponse::Hyper(response) => response,
-            _ => panic!("expected the raw transport"),
-        }
     }
 
     async fn read_body(response: hyper::Response<hyper::body::Incoming>) -> Bytes {
@@ -1558,6 +1616,77 @@ mod tests {
         let version = wire.find("Anthropic-Version: 2023-06-01").unwrap();
         let content_type = wire.find("Content-Type: application/json").unwrap();
         assert!(api_key < version && version < content_type, "{wire}");
+    }
+
+    #[tokio::test]
+    async fn reused_connection_dropped_after_a_full_write_is_not_resent() {
+        let server = KeepAliveServer::start(KeepAliveReply::DropSecond).await;
+        assert_eq!(read_body(send_raw(server.addr).await).await, "ok");
+        settle().await;
+
+        // The upstream read the whole request before dropping the connection:
+        // it may have acted on it, so the request must not be sent again.
+        assert!(try_send_raw(server.addr).await.is_err());
+        assert_eq!(server.requests().len(), 2);
+        assert_eq!(server.accepts(), 1);
+    }
+
+    /// Accepts `limit` bytes, then fails every write like a reset socket.
+    struct FailingWriter {
+        limit: usize,
+        written: usize,
+    }
+
+    impl tokio::io::AsyncWrite for FailingWriter {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            let room = self.limit - self.written;
+            if room == 0 {
+                return std::task::Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()));
+            }
+            let n = room.min(buf.len());
+            self.written += n;
+            std::task::Poll::Ready(Ok(n))
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn raw_writer_keeps_the_request_pending_until_fully_written() {
+        use tokio::io::AsyncWriteExt;
+
+        for (limit, fully_written) in [(0, false), (5, false), (1024, true)] {
+            let pending = std::sync::Arc::new(std::sync::Mutex::new(Some(Bytes::from_static(
+                b"POST / HTTP/1.1\r\nHost: x\r\n\r\n",
+            ))));
+            let mut writer = RawRequestWriter {
+                inner: FailingWriter { limit, written: 0 },
+                pending: pending.clone(),
+            };
+            let result = writer.write(b"placeholder").await;
+            assert_eq!(result.is_ok(), fully_written, "limit {limit}");
+            assert_eq!(
+                pending.lock().unwrap().is_none(),
+                fully_written,
+                "limit {limit}"
+            );
+        }
     }
 
     #[tokio::test]
