@@ -108,6 +108,15 @@ fn script_error_kind(err: &AppError) -> (UsageErrorKind, Option<u16>) {
         "usage_script.response_parse_failed" | "usage_script.json_parse_failed"
     ) {
         UsageErrorKind::Parse
+    } else if matches!(
+        key,
+        "usage_script.request_failed"
+            | "usage_script.read_response_failed"
+            | "usage_script.timeout"
+            | "usage_script.overall_timeout"
+    ) {
+        // Network failures and timeouts: keep showing the last good value.
+        UsageErrorKind::Transient
     } else if key == "usage_script.response_too_large" {
         UsageErrorKind::Upstream
     } else {
@@ -374,6 +383,18 @@ mod error_kind_tests {
             script_error_kind(&err("usage_script.extractor_exec_failed", "HTTP 500 boom")),
             (UsageErrorKind::Script, None)
         );
+        for key in [
+            "usage_script.request_failed",
+            "usage_script.read_response_failed",
+            "usage_script.timeout",
+            "usage_script.overall_timeout",
+        ] {
+            assert_eq!(
+                script_error_kind(&err(key, "x")),
+                (UsageErrorKind::Transient, None),
+                "{key}"
+            );
+        }
         assert_eq!(
             script_error_kind(&AppError::Message("whatever".into())),
             (UsageErrorKind::Script, None)
