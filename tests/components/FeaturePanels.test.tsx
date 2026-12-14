@@ -198,6 +198,7 @@ describe("PromptPanel", () => {
     const api = mockInvoke({
       // Stateful backend: the post-toggle refetch sees the new state.
       get_prompts: () => current,
+      get_current_prompt_file_content: "A",
       enable_prompt: ({ id }: Record<string, unknown>) => {
         current = Object.fromEntries(
           Object.entries(current).map(([key, p]) => [
@@ -212,7 +213,7 @@ describe("PromptPanel", () => {
     await screen.findByText("Beta");
     fireEvent.click(screen.getAllByRole("switch")[1]);
 
-    // Optimistic: Beta on, Alpha off.
+    // Beta on, Alpha off.
     await waitFor(() => {
       const [alpha, beta] = screen.getAllByRole("switch");
       expect(beta).toHaveAttribute("aria-checked", "true");
@@ -257,25 +258,25 @@ describe("PromptPanel", () => {
           b: prompts.b,
         };
       },
+      get_current_prompt_file_content: "A",
       upsert_prompt: null,
     });
-    const client = createTestQueryClient();
-    render(
-      <QueryClientProvider client={client}>
-        <PromptPanel open onOpenChange={vi.fn()} appId="claude" />
-      </QueryClientProvider>,
-    );
+    renderWithQuery(<PromptPanel open onOpenChange={vi.fn()} appId="claude" />);
 
     await screen.findByText("Alpha");
     fireEvent.click(screen.getAllByTitle("common.edit")[0]);
     const editor = await screen.findByTestId("editor");
     fireEvent.change(editor, { target: { value: "# A\n" } });
 
-    // A refetch (e.g. `profile-applied`) delivers new object identities.
+    // An external reload (deep-link import, `profile-applied`) while the
+    // form is open is queued by the panel and must not wipe the edits.
+    const loadsBefore = version;
     await act(async () => {
-      await client.invalidateQueries({ queryKey: ["prompts"] });
+      window.dispatchEvent(
+        new CustomEvent("prompt-imported", { detail: { app: "claude" } }),
+      );
     });
-    await waitFor(() => expect(version).toBeGreaterThan(1));
+    expect(version).toBe(loadsBefore);
     expect(screen.getByTestId("editor")).toHaveValue("# A\n");
 
     fireEvent.click(screen.getByRole("button", { name: "common.save" }));
@@ -291,6 +292,7 @@ describe("PromptPanel", () => {
     let rejectEnable: (error: Error) => void = () => undefined;
     mockInvoke({
       get_prompts: prompts,
+      get_current_prompt_file_content: "A",
       enable_prompt: () =>
         new Promise((_, reject) => {
           rejectEnable = reject;

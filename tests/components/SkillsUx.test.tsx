@@ -1,8 +1,17 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { createRef } from "react";
+import {
+  act,
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+} from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { describe, it, expect, vi } from "vitest";
 import { SkillCard } from "@/components/skills/SkillCard";
-import UnifiedSkillsPanel from "@/components/skills/UnifiedSkillsPanel";
+import UnifiedSkillsPanel, {
+  type UnifiedSkillsPanelHandle,
+} from "@/components/skills/UnifiedSkillsPanel";
 import { createTestQueryClient } from "../utils/testQueryClient";
 import { mockInvoke } from "../msw/invokeRecorder";
 
@@ -68,14 +77,23 @@ describe("Update all skills (FE-UI-33)", () => {
         return skill("a");
       },
     });
+    // Upstream moved "check updates" to the page header; it calls the
+    // panel's imperative handle.
+    const ref = createRef<UnifiedSkillsPanelHandle>();
     render(
       <QueryClientProvider client={createTestQueryClient()}>
-        <UnifiedSkillsPanel onOpenDiscovery={vi.fn()} currentApp="claude" />
+        <UnifiedSkillsPanel
+          ref={ref}
+          onOpenDiscovery={vi.fn()}
+          currentApp="claude"
+        />
       </QueryClientProvider>,
     );
 
     await screen.findByText("a");
-    fireEvent.click(screen.getByText("skills.checkUpdates"));
+    await act(async () => {
+      ref.current?.checkUpdates();
+    });
     const updateAll = await screen.findByText("skills.updateAll");
     await waitFor(() => expect(updateAll.closest("button")).toBeEnabled());
     fireEvent.click(updateAll);
