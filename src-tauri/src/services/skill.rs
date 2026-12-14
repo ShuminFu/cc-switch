@@ -240,6 +240,21 @@ fn repo_check_failures(
         .collect()
 }
 
+/// Settings key of the in-flight storage migration marker (CCS-141).
+const STORAGE_MIGRATION_MARKER_KEY: &str = "skill_storage_migration_marker";
+
+/// Persisted before a storage migration moves anything into the new root.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StorageMigrationMarker {
+    from: SkillStorageLocation,
+    to: SkillStorageLocation,
+    /// Directories this migration created under the new root.
+    created: Vec<String>,
+    /// Every directory whose old copy is deleted once the switch is done.
+    moved: Vec<String>,
+}
+
 /// Skill 存储位置迁移结果
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1331,9 +1346,34 @@ impl SkillService {
         Ok(count)
     }
 
+    fn ssot_dir_for(location: SkillStorageLocation) -> PathBuf {
+        match location {
+            SkillStorageLocation::CcSwitch => get_app_config_dir().join("skills"),
+            SkillStorageLocation::Unified => {
+                crate::config::get_home_dir().join(".agents").join("skills")
+            }
+        }
+    }
+
+    fn write_migration_marker(db: &Database, marker: &StorageMigrationMarker) -> Result<()> {
+        db.set_setting(
+            STORAGE_MIGRATION_MARKER_KEY,
+            &serde_json::to_string(marker)?,
+        )?;
+        Ok(())
+    }
+
     /// 迁移 Skill 存储位置（在两个 SSOT 目录间移动文件）
     ///
-    /// 安全策略：先移文件，后改设置。中途崩溃时设置仍指向旧目录。
+    /// Two-phase (CCS-141):
+    /// 1. Stage a copy of every skill under the new root and verify SKILL.md and
+    ///    its hash. Any failure or conflicting destination aborts: staged copies
+    ///    are removed and the setting stays unchanged.
+    /// 2. Write a marker, move the staged copies into place, switch the setting.
+    /// 3. Relink every app, then delete the old copies and clear the marker.
+    ///
+    /// [`Self::recover_interrupted_storage_migration`] finishes or rolls back a
+    /// run that crashed between these steps.
     pub fn migrate_storage(
         db: &Arc<Database>,
         target: SkillStorageLocation,
@@ -1347,17 +1387,10 @@ impl SkillService {
             });
         }
 
-        // 1. 解析旧目录和新目录（不改设置）
         let old_dir = Self::get_ssot_dir()?;
-        let new_dir = match target {
-            SkillStorageLocation::CcSwitch => get_app_config_dir().join("skills"),
-            SkillStorageLocation::Unified => {
-                crate::config::get_home_dir().join(".agents").join("skills")
-            }
-        };
+        let new_dir = Self::ssot_dir_for(target);
         fs::create_dir_all(&new_dir)?;
 
-        // 2. 逐个移动 skill 目录
         let skills = db.get_all_installed_skills()?;
         let mut result = MigrationResult {
             migrated_count: 0,
@@ -1365,47 +1398,112 @@ impl SkillService {
             errors: vec![],
         };
 
+        // Phase 1: stage and verify everything; nothing visible changes yet.
+        let mut staged: Vec<(String, ssot::StagedDir)> = Vec::new();
+        let mut moved_dirs: Vec<String> = Vec::new();
+        let mut failures: Vec<String> = Vec::new();
         for skill in skills.values() {
             let src = old_dir.join(&skill.directory);
             let dst = new_dir.join(&skill.directory);
 
-            if !src.exists() {
+            if !src.is_dir() {
+                log::warn!(
+                    "Skill {} is missing from {}; nothing to migrate",
+                    skill.directory,
+                    old_dir.display()
+                );
                 result.skipped_count += 1;
                 continue;
             }
-            if dst.exists() {
-                result.skipped_count += 1;
+            let src_hash = match Self::compute_dir_hash(&src) {
+                Ok(h) => h,
+                Err(e) => {
+                    failures.push(format!("{}: {e}", skill.directory));
+                    continue;
+                }
+            };
+            if dst.exists() || Self::is_symlink(&dst) {
+                match Self::compute_dir_hash(&dst) {
+                    Ok(h) if h == src_hash => {
+                        // Identical copy already there: adopt it, drop the old one later.
+                        moved_dirs.push(skill.directory.clone());
+                        result.skipped_count += 1;
+                    }
+                    _ => failures.push(format!(
+                        "{}: conflict — {} already exists with different content",
+                        skill.directory,
+                        dst.display()
+                    )),
+                }
                 continue;
             }
-
-            // 优先 rename（同文件系统原子操作），失败则 copy+delete
-            match fs::rename(&src, &dst) {
-                Ok(()) => result.migrated_count += 1,
-                Err(_) => match Self::copy_dir_recursive(&src, &dst) {
-                    Ok(()) => {
-                        if let Err(e) = fs::remove_dir_all(&src) {
-                            log::warn!(
-                                "Skill {} copied to new storage but old copy {} could not be removed: {e}",
-                                skill.directory,
-                                src.display()
-                            );
-                        }
-                        result.migrated_count += 1;
+            match ssot::stage(&src, &new_dir, &skill.directory) {
+                Ok(dir) => {
+                    let verified = dir.path().join("SKILL.md").is_file()
+                        == src.join("SKILL.md").is_file()
+                        && Self::compute_dir_hash(dir.path()).ok().as_deref()
+                            == Some(src_hash.as_str());
+                    if verified {
+                        staged.push((skill.directory.clone(), dir));
+                    } else {
+                        failures.push(format!(
+                            "{}: staged copy does not match the original",
+                            skill.directory
+                        ));
                     }
-                    Err(e) => {
-                        result.errors.push(format!("{}: {e}", skill.directory));
-                    }
-                },
+                }
+                Err(e) => failures.push(format!("{}: {e:#}", skill.directory)),
             }
         }
-
-        // 3. 文件移动完成后才持久化设置
-        crate::settings::set_skill_storage_location(target)?;
-
-        // 4. 刷新所有应用目录的 symlink（指向新 SSOT）
-        for app in AppType::all() {
-            let _ = Self::sync_to_app(db, &app);
+        if !failures.is_empty() {
+            drop(staged);
+            return Err(anyhow!(
+                "Skill storage migration aborted, nothing was changed: {}",
+                failures.join("; ")
+            ));
         }
+
+        // Phase 2: marker first, then move staged copies into place, then switch.
+        let marker = StorageMigrationMarker {
+            from: current,
+            to: target,
+            created: staged.iter().map(|(name, _)| name.clone()).collect(),
+            moved: moved_dirs
+                .iter()
+                .cloned()
+                .chain(staged.iter().map(|(name, _)| name.clone()))
+                .collect(),
+        };
+        Self::write_migration_marker(db, &marker)?;
+
+        let mut committed: Vec<PathBuf> = Vec::new();
+        for (name, dir) in staged {
+            let dst = new_dir.join(&name);
+            if let Err(e) = ssot::commit(dir, &dst, || Ok(())) {
+                for path in &committed {
+                    let _ = fs::remove_dir_all(path);
+                }
+                let _ = db.delete_setting(STORAGE_MIGRATION_MARKER_KEY);
+                return Err(anyhow!(
+                    "Skill storage migration aborted, nothing was changed: {name}: {e:#}"
+                ));
+            }
+            committed.push(dst);
+            result.migrated_count += 1;
+        }
+
+        if let Err(e) = crate::settings::set_skill_storage_location(target) {
+            for path in &committed {
+                let _ = fs::remove_dir_all(path);
+            }
+            let _ = db.delete_setting(STORAGE_MIGRATION_MARKER_KEY);
+            return Err(e.into());
+        }
+
+        // Phase 3: relink, then remove the old copies.
+        result.errors.extend(Self::finish_storage_migration(
+            db, &old_dir, &new_dir, &marker,
+        ));
 
         log::info!(
             "Skill 存储迁移完成: {} 迁移, {} 跳过, {} 错误",
@@ -1415,6 +1513,86 @@ impl SkillService {
         );
 
         Ok(result)
+    }
+
+    /// Relink every app to the new root, delete old copies whose new copy is in
+    /// place, and clear the marker. Returns non-fatal errors.
+    fn finish_storage_migration(
+        db: &Arc<Database>,
+        old_dir: &Path,
+        new_dir: &Path,
+        marker: &StorageMigrationMarker,
+    ) -> Vec<String> {
+        let mut errors = Vec::new();
+        for app in AppType::all() {
+            if let Err(e) = Self::sync_to_app(db, &app) {
+                errors.push(format!("{}: {e:#}", app.as_str()));
+            }
+        }
+        for name in &marker.moved {
+            let old = old_dir.join(name);
+            if old.exists() && new_dir.join(name).join("SKILL.md").is_file() {
+                if let Err(e) = fs::remove_dir_all(&old) {
+                    log::warn!(
+                        "Skill {name} moved to new storage but old copy {} could not be removed: {e}",
+                        old.display()
+                    );
+                }
+            }
+        }
+        if let Err(e) = db.delete_setting(STORAGE_MIGRATION_MARKER_KEY) {
+            errors.push(format!("failed to clear migration marker: {e}"));
+        }
+        errors
+    }
+
+    /// Startup recovery for a storage migration that was interrupted (CCS-141).
+    ///
+    /// - Setting still on the old root: roll back by removing the copies the
+    ///   migration created under the new root; the originals were never touched.
+    /// - Setting already on the new root: finish relinking and old-copy cleanup.
+    ///
+    /// Leftover staging directories are swept from both roots. Returns `true`
+    /// when a marker was found and handled.
+    pub fn recover_interrupted_storage_migration(db: &Arc<Database>) -> Result<bool> {
+        let Some(raw) = db.get_setting(STORAGE_MIGRATION_MARKER_KEY)? else {
+            return Ok(false);
+        };
+        let marker: StorageMigrationMarker = match serde_json::from_str(&raw) {
+            Ok(m) => m,
+            Err(e) => {
+                log::warn!("Discarding unreadable skill migration marker: {e}");
+                db.delete_setting(STORAGE_MIGRATION_MARKER_KEY)?;
+                return Ok(true);
+            }
+        };
+        let from_dir = Self::ssot_dir_for(marker.from);
+        let to_dir = Self::ssot_dir_for(marker.to);
+        ssot::sweep_leftovers(&from_dir);
+        ssot::sweep_leftovers(&to_dir);
+
+        let current = crate::settings::get_skill_storage_location();
+        if current == marker.to {
+            let errors = Self::finish_storage_migration(db, &from_dir, &to_dir, &marker);
+            for e in errors {
+                log::warn!("Skill storage migration recovery: {e}");
+            }
+            log::info!("Finished an interrupted skill storage migration");
+        } else {
+            for name in &marker.created {
+                let created = to_dir.join(name);
+                let original = from_dir.join(name);
+                // Only drop the new copy while the original is still intact.
+                if created.exists() && original.join("SKILL.md").is_file() {
+                    if let Err(e) = fs::remove_dir_all(&created) {
+                        log::warn!("Failed to roll back {}: {e}", created.display());
+                    }
+                }
+            }
+            db.delete_setting(STORAGE_MIGRATION_MARKER_KEY)?;
+            log::info!("Rolled back an interrupted skill storage migration");
+        }
+        Ok(true)
     }
 
     pub fn list_backups() -> Result<Vec<SkillBackupEntry>> {
@@ -1930,9 +2108,19 @@ impl SkillService {
             .map(|skill| (skill.directory.to_lowercase(), skill))
             .collect();
 
+        // Best effort (CCS-141): one bad entry must not stop the rest from being
+        // linked. Every failure is collected and reported at the end.
+        let mut failures: Vec<String> = Vec::new();
+
         if app_dir.exists() {
             for entry in fs::read_dir(&app_dir)? {
-                let entry = entry?;
+                let entry = match entry {
+                    Ok(e) => e,
+                    Err(e) => {
+                        failures.push(format!("{}: {e}", app_dir.display()));
+                        continue;
+                    }
+                };
                 let path = entry.path();
                 let dir_name = entry.file_name().to_string_lossy().to_string();
 
@@ -1940,26 +2128,39 @@ impl SkillService {
                     continue;
                 }
 
-                if let Some(skill) = indexed_skills.get(&dir_name.to_lowercase()) {
-                    if !skill.apps.is_enabled_for(app) {
-                        Self::remove_path(&path)?;
+                let stale = match indexed_skills.get(&dir_name.to_lowercase()) {
+                    Some(skill) => !skill.apps.is_enabled_for(app),
+                    None => Self::is_symlink_to_ssot(&path, &ssot_dir),
+                };
+                if stale {
+                    if let Err(e) = Self::remove_path(&path) {
+                        failures.push(format!("{dir_name}: {e:#}"));
                     }
-                    continue;
-                }
-
-                if Self::is_symlink_to_ssot(&path, &ssot_dir) {
-                    Self::remove_path(&path)?;
                 }
             }
         }
 
-        for skill in skills.values() {
-            if skill.apps.is_enabled_for(app) {
-                Self::sync_to_app_dir(&skill.directory, app)?;
+        let mut enabled: Vec<&InstalledSkill> = skills
+            .values()
+            .filter(|skill| skill.apps.is_enabled_for(app))
+            .collect();
+        enabled.sort_by(|a, b| a.directory.cmp(&b.directory));
+        for skill in enabled {
+            if let Err(e) = Self::sync_to_app_dir(&skill.directory, app) {
+                failures.push(format!("{}: {e:#}", skill.directory));
             }
         }
 
-        Ok(())
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(anyhow!(
+                "Failed to sync {} skill(s) to {}: {}",
+                failures.len(),
+                app.as_str(),
+                failures.join("; ")
+            ))
+        }
     }
 
     // ========== 发现功能（保留原有逻辑）==========
@@ -3994,5 +4195,181 @@ mod staged_write_tests {
             fs::read_to_string(ssot.join("rest/extra.txt")).unwrap(),
             "backup"
         );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn sync_to_app_links_every_other_skill_and_names_the_missing_one() {
+        let (_home, db) = setup();
+        let ssot = SkillService::get_ssot_dir().unwrap();
+        for name in ["a-ok", "c-ok"] {
+            write_skill_md(&ssot.join(name), name);
+        }
+        for name in ["a-ok", "b-missing", "c-ok"] {
+            db.save_skill(&skill_row(name)).unwrap();
+        }
+
+        let err = SkillService::sync_to_app(&db, &AppType::Claude)
+            .expect_err("missing skill is reported");
+        assert!(format!("{err:#}").contains("b-missing"), "{err:#}");
+        let app_dir = SkillService::get_app_skills_dir(&AppType::Claude).unwrap();
+        assert!(app_dir.join("a-ok/SKILL.md").exists());
+        assert!(
+            app_dir.join("c-ok/SKILL.md").exists(),
+            "skills after the failure are linked"
+        );
+    }
+
+    fn migration_fixture(db: &Database, names: &[&str]) -> PathBuf {
+        let old = SkillService::get_ssot_dir().unwrap();
+        for name in names {
+            write_skill_md(&old.join(name), name);
+            db.save_skill(&skill_row(name)).unwrap();
+        }
+        old
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn migration_copy_failure_changes_nothing() {
+        let (_home, db) = setup();
+        let old = migration_fixture(&db, &["m-a", "m-b", "m-c"]);
+        let new = SkillService::ssot_dir_for(SkillStorageLocation::Unified);
+
+        ssot::fault::fail_next_copy_of("m-b");
+        let err = SkillService::migrate_storage(&db, SkillStorageLocation::Unified);
+        ssot::fault::clear();
+
+        assert!(err.is_err());
+        assert_eq!(
+            crate::settings::get_skill_storage_location(),
+            SkillStorageLocation::CcSwitch
+        );
+        for name in ["m-a", "m-b", "m-c"] {
+            assert_eq!(
+                fs::read_to_string(old.join(name).join("extra.txt")).unwrap(),
+                name
+            );
+        }
+        assert!(
+            visible_entries(&new).is_empty(),
+            "{:?}",
+            visible_entries(&new)
+        );
+        assert!(db
+            .get_setting(STORAGE_MIGRATION_MARKER_KEY)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn migration_reports_conflicting_destination_and_does_not_adopt_it() {
+        let (_home, db) = setup();
+        let old = migration_fixture(&db, &["m-x"]);
+        let new = SkillService::ssot_dir_for(SkillStorageLocation::Unified);
+        write_skill_md(&new.join("m-x"), "someone else's");
+
+        let err = SkillService::migrate_storage(&db, SkillStorageLocation::Unified)
+            .expect_err("conflict aborts");
+        assert!(format!("{err:#}").contains("conflict"), "{err:#}");
+        assert_eq!(
+            fs::read_to_string(new.join("m-x/extra.txt")).unwrap(),
+            "someone else's"
+        );
+        assert!(old.join("m-x/SKILL.md").exists());
+        assert_eq!(
+            crate::settings::get_skill_storage_location(),
+            SkillStorageLocation::CcSwitch
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn migration_succeeds_and_relinks() {
+        let (_home, db) = setup();
+        let old = migration_fixture(&db, &["m-1", "m-2"]);
+        let new = SkillService::ssot_dir_for(SkillStorageLocation::Unified);
+
+        let result = SkillService::migrate_storage(&db, SkillStorageLocation::Unified).unwrap();
+        assert_eq!(result.migrated_count, 2);
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        assert_eq!(
+            crate::settings::get_skill_storage_location(),
+            SkillStorageLocation::Unified
+        );
+        assert!(!old.join("m-1").exists());
+        assert_eq!(
+            fs::read_to_string(new.join("m-2/extra.txt")).unwrap(),
+            "m-2"
+        );
+        let app_dir = SkillService::get_app_skills_dir(&AppType::Claude).unwrap();
+        assert!(app_dir.join("m-1/SKILL.md").exists());
+        assert!(db
+            .get_setting(STORAGE_MIGRATION_MARKER_KEY)
+            .unwrap()
+            .is_none());
+    }
+
+    /// Crash after the copies were committed but before the setting switched.
+    #[test]
+    #[serial_test::serial]
+    fn crash_before_switch_is_rolled_back() {
+        let (_home, db) = setup();
+        let old = migration_fixture(&db, &["r-1"]);
+        let new = SkillService::ssot_dir_for(SkillStorageLocation::Unified);
+        ssot::replace(&old.join("r-1"), &new.join("r-1")).unwrap();
+        fs::create_dir_all(new.join(".r-2.staging-1-2")).unwrap();
+        let marker = StorageMigrationMarker {
+            from: SkillStorageLocation::CcSwitch,
+            to: SkillStorageLocation::Unified,
+            created: vec!["r-1".into()],
+            moved: vec!["r-1".into()],
+        };
+        SkillService::write_migration_marker(&db, &marker).unwrap();
+
+        assert!(SkillService::recover_interrupted_storage_migration(&db).unwrap());
+        assert!(
+            visible_entries(&new).is_empty(),
+            "{:?}",
+            visible_entries(&new)
+        );
+        assert!(old.join("r-1/SKILL.md").exists());
+        assert_eq!(
+            crate::settings::get_skill_storage_location(),
+            SkillStorageLocation::CcSwitch
+        );
+        assert!(db
+            .get_setting(STORAGE_MIGRATION_MARKER_KEY)
+            .unwrap()
+            .is_none());
+    }
+
+    /// Crash after the setting switched but before cleanup and relinking.
+    #[test]
+    #[serial_test::serial]
+    fn crash_after_switch_is_finished() {
+        let (_home, db) = setup();
+        let old = migration_fixture(&db, &["f-1"]);
+        let new = SkillService::ssot_dir_for(SkillStorageLocation::Unified);
+        ssot::replace(&old.join("f-1"), &new.join("f-1")).unwrap();
+        let marker = StorageMigrationMarker {
+            from: SkillStorageLocation::CcSwitch,
+            to: SkillStorageLocation::Unified,
+            created: vec!["f-1".into()],
+            moved: vec!["f-1".into()],
+        };
+        SkillService::write_migration_marker(&db, &marker).unwrap();
+        crate::settings::set_skill_storage_location(SkillStorageLocation::Unified).unwrap();
+
+        assert!(SkillService::recover_interrupted_storage_migration(&db).unwrap());
+        assert!(!old.join("f-1").exists());
+        assert!(new.join("f-1/SKILL.md").exists());
+        let app_dir = SkillService::get_app_skills_dir(&AppType::Claude).unwrap();
+        assert!(app_dir.join("f-1/SKILL.md").exists());
+        assert!(db
+            .get_setting(STORAGE_MIGRATION_MARKER_KEY)
+            .unwrap()
+            .is_none());
     }
 }

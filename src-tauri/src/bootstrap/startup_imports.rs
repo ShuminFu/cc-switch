@@ -53,6 +53,14 @@ pub(crate) fn run(app_state: &AppState) {
         Err(e) => log::warn!("✗ Failed to initialize default skill repos: {e}"),
     }
 
+    // 1.05. Finish or roll back a skill storage migration cut short by a crash.
+    match crate::services::skill::SkillService::recover_interrupted_storage_migration(&app_state.db)
+    {
+        Ok(true) => log::info!("✓ Recovered an interrupted skill storage migration"),
+        Ok(false) => {}
+        Err(e) => log::warn!("✗ Failed to recover skill storage migration: {e}"),
+    }
+
     // 1.1. Skills 统一管理迁移
     migrate_skills_to_ssot_if_pending(app_state);
 

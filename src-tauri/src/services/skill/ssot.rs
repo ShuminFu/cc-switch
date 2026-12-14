@@ -234,6 +234,21 @@ pub(crate) fn replace(source: &Path, dest: &Path) -> Result<()> {
     commit(staged, dest, || Ok(()))
 }
 
+/// Remove leftover staging / set-aside directories under `root` (after a crash).
+pub(crate) fn sweep_leftovers(root: &Path) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') && (name.contains(STAGING_MARKER) || name.contains(".old-")) {
+            if let Err(e) = remove_any(&entry.path()) {
+                log::warn!("Failed to sweep {}: {e}", entry.path().display());
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
