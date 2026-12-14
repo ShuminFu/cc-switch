@@ -619,8 +619,17 @@ async fn handle_claude_transform(
         let events =
             super::providers::anthropic_sse::anthropic_message_to_sse_events(&anthropic_response);
         let body = axum::body::Body::from(events.concat());
-        return axum::response::Response::builder()
-            .status(status)
+        // Keep the upstream's other headers (request ids, rate limits), as the
+        // JSON path below does; only the entity/hop-by-hop ones are rebuilt.
+        strip_entity_headers_for_rebuilt_body(&mut response_headers);
+        strip_hop_by_hop_response_headers(&mut response_headers);
+        response_headers.remove(axum::http::header::CONTENT_TYPE);
+        response_headers.remove(axum::http::header::CACHE_CONTROL);
+        let mut builder = axum::response::Response::builder().status(status);
+        for (key, value) in response_headers.iter() {
+            builder = builder.header(key, value);
+        }
+        return builder
             .header(
                 axum::http::header::CONTENT_TYPE,
                 axum::http::HeaderValue::from_static("text/event-stream"),
@@ -3408,6 +3417,33 @@ mod route_error_tests {
         assert_eq!(message["stop_reason"], "end_turn");
         assert_eq!(message["usage"]["input_tokens"], 3);
         assert_eq!(message["usage"]["output_tokens"], 2);
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn claude_chat_stream_true_json_reemit_keeps_upstream_headers() {
+        let _home = temp_home();
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let body = json!({
+            "id": "chatcmpl-1",
+            "object": "chat.completion",
+            "model": "gpt-test",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}
+        })
+        .to_string();
+        let raw = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nx-ratelimit-remaining-requests: 7\r\ncache-control: private\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+
+        let (headers, _) = claude_openai_chat_stream_request(raw).await;
+
+        assert_eq!(headers.get("x-ratelimit-remaining-requests").unwrap(), "7");
+        assert_eq!(headers.get("content-type").unwrap(), "text/event-stream");
+        assert_eq!(headers.get_all("content-type").iter().count(), 1);
+        assert_eq!(headers.get("cache-control").unwrap(), "no-cache");
+        assert!(headers.get("content-length").is_none());
     }
 
     #[tokio::test]

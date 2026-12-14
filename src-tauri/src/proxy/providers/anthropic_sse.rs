@@ -178,6 +178,16 @@ impl AnthropicSseWriter {
 
     /// Close open blocks, then exactly one `message_delta` and `message_stop`.
     pub(crate) fn finish(&mut self, stop_reason: Option<&str>, usage: Option<Value>) -> Vec<Bytes> {
+        self.finish_with_stop_sequence(stop_reason, None, usage)
+    }
+
+    /// [`Self::finish`] carrying the matched `stop_sequence` (if any).
+    pub(crate) fn finish_with_stop_sequence(
+        &mut self,
+        stop_reason: Option<&str>,
+        stop_sequence: Option<&str>,
+        usage: Option<Value>,
+    ) -> Vec<Bytes> {
         debug_assert!(!self.terminated, "finish after the stream terminated");
         let mut events = self.close_open_blocks();
         let usage = usage.filter(Value::is_object).unwrap_or_else(default_usage);
@@ -187,7 +197,7 @@ impl AnthropicSseWriter {
                 "type": "message_delta",
                 "delta": {
                     "stop_reason": stop_reason,
-                    "stop_sequence": null
+                    "stop_sequence": stop_sequence
                 },
                 "usage": usage
             }),
@@ -274,8 +284,9 @@ pub(crate) fn anthropic_message_to_sse_events(message: &Value) -> Vec<Bytes> {
             }
         }
     }
-    events.extend(writer.finish(
+    events.extend(writer.finish_with_stop_sequence(
         message.get("stop_reason").and_then(Value::as_str),
+        message.get("stop_sequence").and_then(Value::as_str),
         usage.cloned(),
     ));
     events
@@ -549,5 +560,19 @@ mod tests {
             check("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"\"}}\n\n").is_err(),
             "empty message id"
         );
+    }
+
+    #[test]
+    fn reemitted_message_carries_stop_sequence() {
+        let events = anthropic_message_to_sse_events(&json!({
+            "id": "msg_1",
+            "model": "m",
+            "content": [{"type": "text", "text": "a"}],
+            "stop_reason": "stop_sequence",
+            "stop_sequence": "END",
+            "usage": {"input_tokens": 1, "output_tokens": 1}
+        }));
+        let sse = String::from_utf8(events.concat()).unwrap();
+        assert!(sse.contains(r#""stop_sequence":"END""#), "{sse}");
     }
 }
