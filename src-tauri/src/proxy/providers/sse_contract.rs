@@ -2,8 +2,8 @@
 //!
 //! The stream converters are tested mostly with substring assertions, which
 //! cannot see event-order or item-lifecycle violations. These validators check
-//! the whole stream against the OpenAI Responses streaming contract and
-//! panic with the offending event on a violation.
+//! the whole stream against the OpenAI Responses and Anthropic Messages
+//! streaming contracts and panic with the offending event on a violation.
 
 use bytes::Bytes;
 use futures::{Stream, StreamExt};
@@ -221,6 +221,144 @@ pub(crate) fn assert_responses_stream_contract(sse: &str) -> Vec<SseEvent> {
     events
 }
 
+fn delta_allowed(block_type: &str, delta_type: &str) -> bool {
+    match block_type {
+        "text" => matches!(delta_type, "text_delta" | "citations_delta"),
+        "thinking" => matches!(delta_type, "thinking_delta" | "signature_delta"),
+        "tool_use" | "server_tool_use" => delta_type == "input_json_delta",
+        _ => false,
+    }
+}
+
+/// Validate an Anthropic Messages SSE stream:
+/// - `message_start` comes first (pings aside), or the stream is a single error;
+/// - each content block index starts and stops exactly once, in index order
+///   (blocks may overlap: parallel tool calls stream interleaved);
+/// - delta types match their block types and arrive while the block is open;
+/// - the stream ends with `message_delta` + `message_stop`, or with a single
+///   `error` and nothing after it.
+///
+/// Returns the parsed events so callers can make further assertions.
+pub(crate) fn assert_anthropic_stream_contract(sse: &str) -> Vec<SseEvent> {
+    let all = parse_events(sse);
+    let events: Vec<&SseEvent> = all.iter().filter(|event| event.name != "ping").collect();
+    if events.is_empty() {
+        return all;
+    }
+    let fail = |index: usize, why: &str| -> ! {
+        panic!(
+            "Anthropic stream contract violated at event #{index} ({}): {why}\nstream:\n{sse}",
+            events[index].name
+        )
+    };
+
+    let errors: Vec<usize> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| event.name == "error")
+        .map(|(index, _)| index)
+        .collect();
+    match errors.as_slice() {
+        [] => {}
+        [index] if *index == events.len() - 1 => {}
+        [index] => fail(*index, "nothing may follow an error event"),
+        [_, second, ..] => fail(*second, "more than one error event"),
+    }
+    if events.len() == 1 && errors.len() == 1 {
+        return all;
+    }
+    if events[0].name != "message_start" {
+        fail(0, "the first event must be message_start");
+    }
+
+    let mut block_types: HashMap<u64, String> = HashMap::new();
+    let mut stopped: HashSet<u64> = HashSet::new();
+    let mut next_index = 0u64;
+    let mut message_delta_seen = false;
+    let mut message_stop_seen = false;
+
+    for (index, event) in events.iter().enumerate() {
+        if message_stop_seen {
+            fail(index, "event after message_stop");
+        }
+        match event.name.as_str() {
+            "message_start" if index != 0 => fail(index, "message_start repeated"),
+            "message_start" => {}
+            "content_block_start" => {
+                if message_delta_seen {
+                    fail(index, "content block after message_delta");
+                }
+                let Some(block_index) = event.data.get("index").and_then(Value::as_u64) else {
+                    fail(index, "content_block_start without index")
+                };
+                if block_index != next_index {
+                    fail(
+                        index,
+                        &format!("block {block_index} started, expected {next_index}"),
+                    );
+                }
+                let block_type = event
+                    .data
+                    .pointer("/content_block/type")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                block_types.insert(block_index, block_type.to_string());
+                next_index += 1;
+            }
+            "content_block_delta" => {
+                let block_index = event.data.get("index").and_then(Value::as_u64);
+                let Some(block_type) = block_index.and_then(|i| block_types.get(&i)) else {
+                    fail(index, "delta for a block that never started")
+                };
+                if stopped.contains(&block_index.unwrap()) {
+                    fail(index, "delta after content_block_stop");
+                }
+                let delta_type = event
+                    .data
+                    .pointer("/delta/type")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if !delta_allowed(block_type, delta_type) {
+                    fail(index, &format!("{delta_type} in a {block_type} block"));
+                }
+            }
+            "content_block_stop" => {
+                let block_index = event.data.get("index").and_then(Value::as_u64);
+                let Some(block_index) = block_index.filter(|i| block_types.contains_key(i)) else {
+                    fail(index, "stop for a block that never started")
+                };
+                if !stopped.insert(block_index) {
+                    fail(index, &format!("block {block_index} stopped twice"));
+                }
+            }
+            "message_delta" => {
+                if message_delta_seen {
+                    fail(index, "message_delta repeated");
+                }
+                if let Some(open) = block_types.keys().find(|i| !stopped.contains(i)) {
+                    fail(index, &format!("message_delta while block {open} is open"));
+                }
+                message_delta_seen = true;
+            }
+            "message_stop" => {
+                if !message_delta_seen {
+                    fail(index, "message_stop without message_delta");
+                }
+                message_stop_seen = true;
+            }
+            "error" => {}
+            other => fail(index, &format!("unexpected event {other}")),
+        }
+    }
+    if !message_stop_seen && errors.is_empty() {
+        fail(
+            events.len() - 1,
+            "the stream must end with message_delta + message_stop or an error",
+        );
+    }
+    all
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,6 +450,55 @@ mod tests {
                 "response.completed",
                 r#"{"response":{"id":"r1","output":[]}}"#,
             ),
+        ]));
+    }
+
+    #[test]
+    fn accepts_a_well_formed_anthropic_stream_and_a_lone_error() {
+        assert_anthropic_stream_contract(&sse(&[
+            ("message_start", r#"{"type":"message_start","message":{}}"#),
+            ("ping", r#"{"type":"ping"}"#),
+            (
+                "content_block_start",
+                r#"{"index":0,"content_block":{"type":"thinking"}}"#,
+            ),
+            (
+                "content_block_delta",
+                r#"{"index":0,"delta":{"type":"signature_delta"}}"#,
+            ),
+            ("content_block_stop", r#"{"index":0}"#),
+            ("message_delta", r#"{"delta":{}}"#),
+            ("message_stop", r#"{}"#),
+        ]));
+        assert_anthropic_stream_contract(&sse(&[("error", r#"{"error":{}}"#)]));
+    }
+
+    #[test]
+    #[should_panic(expected = "text_delta in a tool_use block")]
+    fn rejects_a_mismatched_anthropic_delta() {
+        assert_anthropic_stream_contract(&sse(&[
+            ("message_start", r#"{"message":{}}"#),
+            (
+                "content_block_start",
+                r#"{"index":0,"content_block":{"type":"tool_use"}}"#,
+            ),
+            (
+                "content_block_delta",
+                r#"{"index":0,"delta":{"type":"text_delta"}}"#,
+            ),
+        ]));
+    }
+
+    #[test]
+    #[should_panic(expected = "must end with")]
+    fn rejects_an_anthropic_stream_without_message_stop() {
+        assert_anthropic_stream_contract(&sse(&[
+            ("message_start", r#"{"message":{}}"#),
+            (
+                "content_block_start",
+                r#"{"index":0,"content_block":{"type":"text"}}"#,
+            ),
+            ("content_block_stop", r#"{"index":0}"#),
         ]));
     }
 }

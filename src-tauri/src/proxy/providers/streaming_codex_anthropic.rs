@@ -298,7 +298,9 @@ impl AnthropicToResponsesState {
                     .unwrap_or("");
                 block.accum.push_str(partial);
                 // The Read tool needs to be sanitized at close time, to avoid emitting pages:"" deltas mid-stream
-                if block.name == "Read" || self.tool_context.is_custom_tool_chat_name(&block.name) {
+                if block.name == "Read"
+                    || !self.tool_context.streams_function_arguments(&block.name)
+                {
                     return Vec::new();
                 }
                 vec![sse::function_call_arguments_delta(
@@ -396,7 +398,7 @@ impl AnthropicToResponsesState {
                             &item_id,
                             input,
                         ));
-                    } else {
+                    } else if self.tool_context.streams_function_arguments(&name) {
                         events.push(sse::function_call_arguments_done(
                             output_index,
                             &item_id,
@@ -413,11 +415,18 @@ impl AnthropicToResponsesState {
                 if source_block.get("type").and_then(Value::as_str) == Some("thinking") {
                     source_block["thinking"] = json!(text);
                 }
-                let Some(item) =
-                    responses_reasoning_item_from_anthropic_block(&item_id, &source_block)
-                else {
-                    return Vec::new();
-                };
+                // An unsigned (or truncated) thinking block cannot be replayed to
+                // Anthropic, but its item must still be closed: keep the summary
+                // and leave out encrypted_content.
+                let item = responses_reasoning_item_from_anthropic_block(&item_id, &source_block)
+                    .unwrap_or_else(|| {
+                        let summary: Vec<Value> = Some(text.as_str())
+                            .filter(|text| !text.is_empty())
+                            .map(|text| json!({ "type": "summary_text", "text": text }))
+                            .into_iter()
+                            .collect();
+                        json!({ "id": item_id, "type": "reasoning", "summary": summary })
+                    });
                 let events = sse::reasoning_close_with_item(
                     output_index,
                     &item_id,
@@ -1201,5 +1210,258 @@ mod tests {
         let merged = run(input).await;
         assert!(merged.contains("event: response.failed"));
         assert!(merged.contains("boom"));
+    }
+
+    // ==================== contract fixtures (CCS-196) ====================
+
+    /// Render Anthropic events (`{"type": ...}` objects) as an SSE body.
+    fn anthropic_sse(events: &[Value]) -> String {
+        events
+            .iter()
+            .map(|event| {
+                format!(
+                    "event: {}\ndata: {event}\n\n",
+                    event["type"].as_str().unwrap()
+                )
+            })
+            .collect()
+    }
+
+    fn message_start(usage: Value) -> Value {
+        json!({"type": "message_start", "message": {"id": "msg_fx", "model": "claude", "usage": usage}})
+    }
+
+    fn block_start(index: u64, block: Value) -> Value {
+        json!({"type": "content_block_start", "index": index, "content_block": block})
+    }
+
+    fn block_delta(index: u64, delta: Value) -> Value {
+        json!({"type": "content_block_delta", "index": index, "delta": delta})
+    }
+
+    fn block_stop(index: u64) -> Value {
+        json!({"type": "content_block_stop", "index": index})
+    }
+
+    fn message_end(stop_reason: &str) -> [Value; 2] {
+        [
+            json!({"type": "message_delta", "delta": {"stop_reason": stop_reason}, "usage": {"output_tokens": 5}}),
+            json!({"type": "message_stop"}),
+        ]
+    }
+
+    async fn run_events(events: &[Value], context: CodexToolContext) -> Vec<SseContractEvent> {
+        let output = run_with_context(&anthropic_sse(events), context).await;
+        crate::proxy::providers::sse_contract::parse_events(&output)
+    }
+
+    use crate::proxy::providers::sse_contract::SseEvent as SseContractEvent;
+
+    fn terminal(events: &[SseContractEvent]) -> &SseContractEvent {
+        events.last().expect("stream has a terminal event")
+    }
+
+    fn done_items(events: &[SseContractEvent]) -> Vec<Value> {
+        events
+            .iter()
+            .filter(|event| event.name == "response.output_item.done")
+            .map(|event| event.data["item"].clone())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn fixture_unsigned_thinking_becomes_reasoning_without_signature() {
+        let mut events = vec![
+            message_start(json!({})),
+            block_start(0, json!({"type": "thinking", "thinking": ""})),
+            block_delta(0, json!({"type": "thinking_delta", "thinking": "plan"})),
+            block_stop(0),
+            block_start(1, json!({"type": "text", "text": ""})),
+            block_delta(1, json!({"type": "text_delta", "text": "done"})),
+            block_stop(1),
+        ];
+        events.extend(message_end("end_turn"));
+        let events = run_events(&events, CodexToolContext::default()).await;
+
+        assert_eq!(terminal(&events).name, "response.completed");
+        let items = done_items(&events);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["type"], "reasoning");
+        assert_eq!(items[0]["summary"][0]["text"], "plan");
+        assert!(items[0].get("encrypted_content").is_none(), "{items:?}");
+        assert_eq!(items[1]["type"], "message");
+    }
+
+    #[tokio::test]
+    async fn fixture_truncation_mid_thinking_is_not_completed() {
+        let events = [
+            message_start(json!({})),
+            block_start(0, json!({"type": "thinking", "thinking": ""})),
+            block_delta(
+                0,
+                json!({"type": "thinking_delta", "thinking": "half a tho"}),
+            ),
+        ];
+        let events = run_events(&events, CodexToolContext::default()).await;
+        let last = terminal(&events);
+        assert_ne!(last.data["response"]["status"], "completed", "{last:?}");
+    }
+
+    #[tokio::test]
+    async fn fixture_parallel_tool_uses_become_ordered_function_calls() {
+        let mut events = vec![message_start(json!({}))];
+        for (index, id, path) in [(0, "toolu_a", "a"), (1, "toolu_b", "b")] {
+            events.push(block_start(
+                index,
+                json!({"type": "tool_use", "id": id, "name": "read_file", "input": {}}),
+            ));
+            events.push(block_delta(
+                index,
+                json!({"type": "input_json_delta", "partial_json": format!("{{\"path\":\"{path}\"}}")}),
+            ));
+            events.push(block_stop(index));
+        }
+        events.extend(message_end("tool_use"));
+        let events = run_events(&events, CodexToolContext::default()).await;
+
+        let calls: Vec<(String, String)> = done_items(&events)
+            .iter()
+            .map(|item| {
+                assert_eq!(item["type"], "function_call");
+                (
+                    item["call_id"].as_str().unwrap().to_string(),
+                    item["arguments"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                ("toolu_a".to_string(), r#"{"path":"a"}"#.to_string()),
+                ("toolu_b".to_string(), r#"{"path":"b"}"#.to_string())
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn fixture_custom_tool_streams_custom_tool_call_input() {
+        let context = super::super::transform_codex_chat::build_codex_tool_context_from_request(
+            &json!({"tools": [{"type": "custom", "name": "apply_patch", "description": "patch"}]}),
+        );
+        let mut events = vec![
+            message_start(json!({})),
+            block_start(
+                0,
+                json!({"type": "tool_use", "id": "toolu_p", "name": "apply_patch", "input": {}}),
+            ),
+            block_delta(
+                0,
+                json!({"type": "input_json_delta", "partial_json": "{\"input\":\"*** Begin Patch\"}"}),
+            ),
+            block_stop(0),
+        ];
+        events.extend(message_end("tool_use"));
+        let events = run_events(&events, context).await;
+
+        let items = done_items(&events);
+        assert_eq!(items[0]["type"], "custom_tool_call", "{items:?}");
+        assert_eq!(items[0]["name"], "apply_patch");
+        assert_eq!(items[0]["input"], "*** Begin Patch");
+        assert!(!events
+            .iter()
+            .any(|event| event.name.starts_with("response.function_call_arguments")));
+    }
+
+    #[tokio::test]
+    async fn fixture_tool_search_becomes_tool_search_call() {
+        let context = super::super::transform_codex_chat::build_codex_tool_context_from_request(
+            &json!({"tools": [{"type": "tool_search"}]}),
+        );
+        let mut events = vec![
+            message_start(json!({})),
+            block_start(
+                0,
+                json!({"type": "tool_use", "id": "toolu_s", "name": "tool_search", "input": {}}),
+            ),
+            block_delta(
+                0,
+                json!({"type": "input_json_delta", "partial_json": "{\"query\":\"gmail\"}"}),
+            ),
+            block_stop(0),
+        ];
+        events.extend(message_end("tool_use"));
+        let events = run_events(&events, context).await;
+
+        let items = done_items(&events);
+        assert_eq!(items[0]["type"], "tool_search_call", "{items:?}");
+        assert_eq!(items[0]["call_id"], "toolu_s");
+        assert_eq!(items[0]["arguments"]["query"], "gmail");
+    }
+
+    #[tokio::test]
+    async fn fixture_redacted_thinking_is_kept_as_opaque_reasoning() {
+        let mut events = vec![
+            message_start(json!({})),
+            block_start(
+                0,
+                json!({"type": "redacted_thinking", "data": "opaque-blob"}),
+            ),
+            block_stop(0),
+            block_start(1, json!({"type": "text", "text": ""})),
+            block_delta(1, json!({"type": "text_delta", "text": "ok"})),
+            block_stop(1),
+        ];
+        events.extend(message_end("end_turn"));
+        let events = run_events(&events, CodexToolContext::default()).await;
+
+        let items = done_items(&events);
+        assert_eq!(items[0]["type"], "reasoning", "{items:?}");
+        let encrypted = items[0]["encrypted_content"].as_str().unwrap();
+        assert!(encrypted.starts_with(ANTHROPIC_THINKING_ENCRYPTED_PREFIX));
+        assert_eq!(items[1]["type"], "message");
+    }
+
+    #[tokio::test]
+    async fn fixture_cache_token_usage_is_reported() {
+        let mut events = vec![
+            message_start(json!({
+                "input_tokens": 10,
+                "cache_read_input_tokens": 30,
+                "cache_creation_input_tokens": 5
+            })),
+            block_start(0, json!({"type": "text", "text": ""})),
+            block_delta(0, json!({"type": "text_delta", "text": "hi"})),
+            block_stop(0),
+        ];
+        events.extend(message_end("end_turn"));
+        let events = run_events(&events, CodexToolContext::default()).await;
+
+        let usage = &terminal(&events).data["response"]["usage"];
+        assert_eq!(
+            usage["input_tokens_details"]["cached_tokens"], 30,
+            "{usage}"
+        );
+        assert_eq!(usage["output_tokens"], 5, "{usage}");
+        assert!(usage["input_tokens"].as_u64().unwrap() >= 40, "{usage}");
+    }
+
+    #[tokio::test]
+    async fn fixture_transport_error_fails_the_response() {
+        let first = anthropic_sse(&[
+            message_start(json!({})),
+            block_start(0, json!({"type": "text", "text": ""})),
+            block_delta(0, json!({"type": "text_delta", "text": "par"})),
+        ]);
+        let upstream = stream::iter(vec![
+            Ok(Bytes::from(first)),
+            Err(std::io::Error::other("connection reset")),
+        ]);
+        let output: String = create_responses_sse_stream_from_anthropic(upstream)
+            .filter_map(|chunk| async move { chunk.ok() })
+            .map(|chunk| String::from_utf8_lossy(&chunk).to_string())
+            .collect()
+            .await;
+        let events = crate::proxy::providers::sse_contract::parse_events(&output);
+        assert_ne!(terminal(&events).name, "response.completed", "{output}");
     }
 }

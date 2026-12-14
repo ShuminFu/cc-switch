@@ -306,6 +306,8 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
         let mut open_indices: HashSet<u32> = HashSet::new();
         let mut fallback_open_index: Option<u32> = None;
         let mut current_text_index: Option<u32> = None;
+        // Text blocks that received at least one output_text.delta.
+        let mut text_delta_seen: HashSet<u32> = HashSet::new();
         let mut tool_index_by_item_id: HashMap<String, u32> = HashMap::new();
         let mut tool_name_by_index: HashMap<u32, String> = HashMap::new();
         let mut tool_args_by_index: HashMap<u32, String> = HashMap::new();
@@ -396,7 +398,19 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                             continue;
                         }
 
-                        let delta_requires_message_start = matches!(
+                        // Some gateways send a text part only on output_text.done, without
+                        // deltas: surface that text instead of dropping it.
+                        let done_only_text = (event_name == "response.output_text.done")
+                            .then(|| data.get("text").and_then(Value::as_str))
+                            .flatten()
+                            .filter(|text| !text.is_empty())
+                            .filter(|_| match current_text_index {
+                                Some(index) => !text_delta_seen.contains(&index),
+                                None => !content_part_key(&data)
+                                    .is_some_and(|key| index_by_key.contains_key(&key)),
+                            })
+                            .map(str::to_string);
+                        let delta_requires_message_start = done_only_text.is_some() || matches!(
                             event_name,
                             "response.output_text.delta"
                                 | "response.refusal.delta"
@@ -566,6 +580,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                     let sse = format!("event: content_block_delta\ndata: {}\n\n",
                                         serde_json::to_string(&event).unwrap_or_default());
                                     yield Ok(Bytes::from(sse));
+                                    text_delta_seen.insert(index);
                                 }
                             }
 
@@ -1252,6 +1267,40 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                             // Lifecycle events that don't need Anthropic counterparts.
                             // Listed explicitly so new events trigger a match-completeness review.
                             "response.output_text.done" => {
+                                if let Some(text) = done_only_text {
+                                    let index = match current_text_index {
+                                        Some(index) => index,
+                                        None => {
+                                            let index = resolve_content_index(
+                                                &data,
+                                                &mut next_content_index,
+                                                &mut index_by_key,
+                                                &mut fallback_open_index,
+                                            );
+                                            current_text_index = Some(index);
+                                            index
+                                        }
+                                    };
+                                    if open_indices.insert(index) {
+                                        yield Ok(anthropic_sse(
+                                            "content_block_start",
+                                            &json!({
+                                                "type": "content_block_start",
+                                                "index": index,
+                                                "content_block": {"type": "text", "text": ""}
+                                            }),
+                                        ));
+                                    }
+                                    yield Ok(anthropic_sse(
+                                        "content_block_delta",
+                                        &json!({
+                                            "type": "content_block_delta",
+                                            "index": index,
+                                            "delta": {"type": "text_delta", "text": text}
+                                        }),
+                                    ));
+                                    text_delta_seen.insert(index);
+                                }
                                 if let Some(index) = current_text_index.take() {
                                     if open_indices.remove(&index) {
                                         let stop_event = json!({
@@ -1523,6 +1572,17 @@ mod tests {
     use futures::stream;
     use futures::StreamExt;
     use std::collections::HashMap;
+
+    // Every converted stream in these tests is checked against the Anthropic
+    // streaming contract (CCS-196).
+    fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 'static>(
+        stream: impl futures::Stream<Item = Result<Bytes, E>> + Send + 'static,
+    ) -> impl futures::Stream<Item = Result<Bytes, std::io::Error>> + Send {
+        crate::proxy::providers::sse_contract::checked_stream(
+            super::create_anthropic_sse_stream_from_responses(stream),
+            crate::proxy::providers::sse_contract::assert_anthropic_stream_contract,
+        )
+    }
 
     async fn convert_stream_text(input: impl Into<Bytes>) -> String {
         let upstream = stream::iter(vec![Ok::<_, std::io::Error>(input.into())]);
@@ -2200,5 +2260,142 @@ mod tests {
         assert!(merged.contains("\"type\":\"message_start\""));
         assert!(merged.contains("\"id\":\"msg_"), "{merged}");
         assert!(!merged.contains("\"id\":\"\""), "{merged}");
+    }
+
+    // ==================== contract fixtures (CCS-196) ====================
+
+    /// Render Responses events (`{"type": ...}` objects) as an SSE body.
+    fn responses_sse(events: &[serde_json::Value]) -> String {
+        events
+            .iter()
+            .map(|event| {
+                format!(
+                    "event: {}\ndata: {event}\n\n",
+                    event["type"].as_str().unwrap()
+                )
+            })
+            .collect()
+    }
+
+    fn created() -> serde_json::Value {
+        serde_json::json!({"type": "response.created", "response": {"id": "resp_fx", "model": "gpt"}})
+    }
+
+    fn completed(output: serde_json::Value, usage: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "type": "response.completed",
+            "response": {"id": "resp_fx", "status": "completed", "output": output, "usage": usage}
+        })
+    }
+
+    async fn convert_events(
+        events: &[serde_json::Value],
+    ) -> Vec<crate::proxy::providers::sse_contract::SseEvent> {
+        crate::proxy::providers::sse_contract::parse_events(
+            &convert_stream_text(responses_sse(events)).await,
+        )
+    }
+
+    fn block_types(events: &[crate::proxy::providers::sse_contract::SseEvent]) -> Vec<String> {
+        events
+            .iter()
+            .filter(|event| event.name == "content_block_start")
+            .map(|event| {
+                event.data["content_block"]["type"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn fixture_done_only_text_becomes_one_text_block() {
+        use serde_json::json;
+        let message = json!({"id": "msg_1", "type": "message", "role": "assistant",
+            "content": [{"type": "output_text", "text": "only done"}]});
+        let events = convert_events(&[
+            created(),
+            json!({"type": "response.output_item.added", "output_index": 0,
+                "item": {"id": "msg_1", "type": "message", "role": "assistant", "content": []}}),
+            json!({"type": "response.output_text.done", "item_id": "msg_1", "output_index": 0,
+                "content_index": 0, "text": "only done"}),
+            json!({"type": "response.output_item.done", "output_index": 0, "item": message}),
+            completed(
+                json!([message]),
+                json!({"input_tokens": 1, "output_tokens": 1}),
+            ),
+        ])
+        .await;
+        assert_eq!(block_types(&events), ["text"]);
+        let text: String = events
+            .iter()
+            .filter_map(|event| event.data.pointer("/delta/text").and_then(|v| v.as_str()))
+            .collect();
+        assert_eq!(text, "only done");
+    }
+
+    #[tokio::test]
+    async fn fixture_unsigned_reasoning_without_encrypted_content_is_closed() {
+        use serde_json::json;
+        let reasoning = json!({"id": "rs_1", "type": "reasoning",
+            "summary": [{"type": "summary_text", "text": "think"}]});
+        let events = convert_events(&[
+            created(),
+            json!({"type": "response.output_item.added", "output_index": 0,
+                "item": {"id": "rs_1", "type": "reasoning", "summary": []}}),
+            json!({"type": "response.reasoning_summary_text.delta", "item_id": "rs_1",
+                "output_index": 0, "summary_index": 0, "delta": "think"}),
+            json!({"type": "response.output_item.done", "output_index": 0, "item": reasoning}),
+            completed(
+                json!([reasoning]),
+                json!({"input_tokens": 1, "output_tokens": 1}),
+            ),
+        ])
+        .await;
+        assert!(events.iter().any(|event| event.name == "message_stop"));
+    }
+
+    #[tokio::test]
+    async fn fixture_cache_token_usage_is_split_out_of_input_tokens() {
+        use serde_json::json;
+        let events = convert_events(&[
+            created(),
+            completed(
+                json!([]),
+                json!({"input_tokens": 100, "output_tokens": 7,
+                    "input_tokens_details": {"cached_tokens": 60}}),
+            ),
+        ])
+        .await;
+        let usage = events
+            .iter()
+            .find(|event| event.name == "message_delta")
+            .map(|event| event.data["usage"].clone())
+            .expect("message_delta carries usage");
+        assert_eq!(usage["cache_read_input_tokens"], 60, "{usage}");
+        assert_eq!(usage["input_tokens"], 40, "{usage}");
+        assert_eq!(usage["output_tokens"], 7, "{usage}");
+    }
+
+    #[tokio::test]
+    async fn fixture_transport_error_ends_with_a_single_error() {
+        let first = responses_sse(&[
+            created(),
+            serde_json::json!({"type": "response.output_text.delta", "item_id": "msg_1",
+                "output_index": 0, "delta": "par"}),
+        ]);
+        let upstream = stream::iter(vec![
+            Ok(Bytes::from(first)),
+            Err(std::io::Error::other("connection reset")),
+        ]);
+        let output: String = create_anthropic_sse_stream_from_responses(upstream)
+            .filter_map(|chunk| async move { chunk.ok() })
+            .map(|chunk| String::from_utf8_lossy(&chunk).to_string())
+            .collect()
+            .await;
+        let events =
+            crate::proxy::providers::sse_contract::assert_anthropic_stream_contract(&output);
+        assert_eq!(events.last().unwrap().name, "error", "{output}");
     }
 }
