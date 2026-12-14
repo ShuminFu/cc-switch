@@ -128,20 +128,32 @@ const AgentsDefaultsPanel: React.FC = () => {
   };
 
   const handleSave = async () => {
+    // Model configuration
+    const fallbackList = fallbacks.filter(Boolean);
+
+    // Fallbacks only make sense relative to a primary model; never write an
+    // empty `primary` reference into openclaw.json.
+    if (!primaryModel && fallbackList.length > 0) {
+      toast.error(
+        t("openclaw.agents.fallbacksRequirePrimary", {
+          defaultValue: "Choose a primary model before adding fallback models.",
+        }),
+      );
+      return;
+    }
+
     try {
       // Preserve all unknown fields from original data
       const updated: OpenClawAgentsDefaults = { ...defaults };
-
-      // Model configuration
-      const fallbackList = fallbacks.filter(Boolean);
 
       if (primaryModel) {
         updated.model = {
           primary: primaryModel,
           ...(fallbackList.length > 0 ? { fallbacks: fallbackList } : {}),
         };
-      } else if (fallbackList.length > 0) {
-        updated.model = { primary: "", fallbacks: fallbackList };
+      } else {
+        // "Not set" with no fallbacks: clear the default model entirely.
+        delete updated.model;
       }
 
       // Optional fields

@@ -2119,6 +2119,7 @@
       "notSet": "未設定",
       "fallbackModels": "備用模型",
       "fallbackModelsHint": "當主模型不可用時，依優先順序依次嘗試以下備用模型",
+      "fallbacksRequirePrimary": "請先選擇主模型，再新增備用模型。",
       "addFallback": "新增備用模型",
       "noModels": "暫無已設定的供應商模型。請先新增 OpenClaw 供應商。",
       "notInList": "{{value}} (供應商未設定)",

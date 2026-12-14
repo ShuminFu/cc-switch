@@ -2119,6 +2119,7 @@
       "notSet": "未設定",
       "fallbackModels": "フォールバックモデル",
       "fallbackModelsHint": "プライマリモデルが利用不可の場合、優先度順にフォールバックが試行されます",
+      "fallbacksRequirePrimary": "フォールバックモデルを追加する前にプライマリモデルを選択してください。",
       "addFallback": "フォールバックモデルを追加",
       "noModels": "設定済みのプロバイダモデルがありません。先に OpenClaw プロバイダを追加してください。",
       "notInList": "{{value}} (未設定)",

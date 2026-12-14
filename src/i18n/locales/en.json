@@ -2119,6 +2119,7 @@
       "notSet": "Not set",
       "fallbackModels": "Fallback Models",
       "fallbackModelsHint": "When the primary model is unavailable, fallbacks are tried in order",
+      "fallbacksRequirePrimary": "Choose a primary model before adding fallback models.",
       "addFallback": "Add fallback model",
       "noModels": "No configured provider models. Please add an OpenClaw provider first.",
       "notInList": "{{value}} (not configured)",
