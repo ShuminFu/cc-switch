@@ -1758,9 +1758,12 @@ mod tests {
             .filter(|event| event["type"] == "response.output_item.added")
             .filter_map(|event| event["output_index"].as_u64())
             .collect();
-        let mut unique = output_indexes.clone();
-        unique.dedup();
-        assert_eq!(unique, output_indexes, "fresh output_index per item");
+        let unique: std::collections::HashSet<u64> = output_indexes.iter().copied().collect();
+        assert_eq!(
+            unique.len(),
+            output_indexes.len(),
+            "fresh output_index per item: {output_indexes:?}"
+        );
     }
 
     #[tokio::test]
