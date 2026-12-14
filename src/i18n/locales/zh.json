@@ -174,7 +174,11 @@
         "apiKeyPlaceholder": "请输入 Gemini API Key"
       }
     },
-    "duplicateLiveIdsLoadFailed": "读取配置中的供应商标识失败，请先修复配置后再试"
+    "duplicateLiveIdsLoadFailed": "读取配置中的供应商标识失败，请先修复配置后再试",
+    "discardChangesTitle": "放弃更改？",
+    "discardChangesMessage": "当前供应商表单有未保存的更改，关闭后这些更改将丢失。",
+    "discardChanges": "放弃",
+    "keepEditing": "继续编辑"
   },
   "claudeCode": {
     "needsRouting": "需要路由",

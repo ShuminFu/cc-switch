@@ -9,6 +9,7 @@ import {
   type ProviderFormValues,
 } from "@/components/providers/forms/ProviderForm";
 import { openclawApi, providersApi, vscodeApi, type AppId } from "@/lib/api";
+import { useDiscardChangesGuard } from "./useDiscardChangesGuard";
 
 interface EditProviderDialogProps {
   open: boolean;
@@ -32,6 +33,10 @@ export function EditProviderDialog({
 }: EditProviderDialogProps) {
   const { t } = useTranslation();
   const [isFormSubmitting, setIsFormSubmitting] = useState(false);
+  const { markDirty, requestClose, confirmDialog } = useDiscardChangesGuard(
+    open,
+    onOpenChange,
+  );
 
   // 默认使用传入的 provider.settingsConfig，若当前编辑对象是"当前生效供应商"，则尝试读取实时配置替换初始值
   const [liveSettings, setLiveSettings] = useState<Record<
@@ -225,7 +230,7 @@ export function EditProviderDialog({
     <FullScreenPanel
       isOpen={open}
       title={t("provider.editProvider")}
-      onClose={() => onOpenChange(false)}
+      onClose={requestClose}
       footer={
         <Button
           type="submit"
@@ -245,10 +250,12 @@ export function EditProviderDialog({
         onSubmit={handleSubmit}
         onCancel={() => onOpenChange(false)}
         onSubmittingChange={setIsFormSubmitting}
+        onDirtyChange={markDirty}
         initialData={initialData}
         showButtons={false}
         isProxyTakeover={isProxyTakeover}
       />
+      {confirmDialog}
     </FullScreenPanel>
   );
 }

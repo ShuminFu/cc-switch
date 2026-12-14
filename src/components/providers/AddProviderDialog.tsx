@@ -22,6 +22,7 @@ import { extractCodexBaseUrl } from "@/utils/providerConfigUtils";
 import { extractGrokBuildBaseUrl } from "@/utils/grokBuildConfig";
 import type { OpenClawSuggestedDefaults } from "@/config/openclawProviderPresets";
 import type { UniversalProviderPreset } from "@/config/universalProviderPresets";
+import { useDiscardChangesGuard } from "./useDiscardChangesGuard";
 
 interface AddProviderDialogProps {
   open: boolean;
@@ -58,6 +59,10 @@ export function AddProviderDialog({
   const [selectedUniversalPreset, setSelectedUniversalPreset] =
     useState<UniversalProviderPreset | null>(null);
   const [isFormSubmitting, setIsFormSubmitting] = useState(false);
+  const { markDirty, requestClose, confirmDialog } = useDiscardChangesGuard(
+    open,
+    onOpenChange,
+  );
 
   const handleUniversalProviderSave = useCallback(
     async (provider: UniversalProvider) => {
@@ -356,7 +361,7 @@ export function AddProviderDialog({
     <FullScreenPanel
       isOpen={open}
       title={t("provider.addNewProvider")}
-      onClose={() => onOpenChange(false)}
+      onClose={requestClose}
       footer={footer}
       contentClassName="pt-3"
     >
@@ -374,13 +379,19 @@ export function AddProviderDialog({
             </TabsTrigger>
           </TabsList>
 
-          <TabsContent value="app-specific" className="mt-0">
+          {/* forceMount keeps the half-filled form alive while the Universal tab is shown */}
+          <TabsContent
+            value="app-specific"
+            forceMount
+            className="mt-0 data-[state=inactive]:hidden"
+          >
             <ProviderForm
               appId={appId}
               submitLabel={t("common.add")}
               onSubmit={handleSubmit}
               onCancel={() => onOpenChange(false)}
               onSubmittingChange={setIsFormSubmitting}
+              onDirtyChange={markDirty}
               showButtons={false}
             />
           </TabsContent>
@@ -397,6 +408,7 @@ export function AddProviderDialog({
           onSubmit={handleSubmit}
           onCancel={() => onOpenChange(false)}
           onSubmittingChange={setIsFormSubmitting}
+          onDirtyChange={markDirty}
           showButtons={false}
         />
       )}
@@ -409,6 +421,7 @@ export function AddProviderDialog({
           initialPreset={selectedUniversalPreset}
         />
       )}
+      {confirmDialog}
     </FullScreenPanel>
   );
 }

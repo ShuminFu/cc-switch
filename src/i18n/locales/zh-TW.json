@@ -174,7 +174,11 @@
         "apiKeyPlaceholder": "請輸入 Gemini API Key"
       }
     },
-    "duplicateLiveIdsLoadFailed": "讀取設定中的供應商識別碼失敗，請先修復設定後再試"
+    "duplicateLiveIdsLoadFailed": "讀取設定中的供應商識別碼失敗，請先修復設定後再試",
+    "discardChangesTitle": "放棄變更？",
+    "discardChangesMessage": "目前供應商表單有未儲存的變更，關閉後這些變更將會遺失。",
+    "discardChanges": "放棄",
+    "keepEditing": "繼續編輯"
   },
   "claudeCode": {
     "needsRouting": "需要路由",

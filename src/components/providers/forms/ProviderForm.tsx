@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type SyntheticEvent,
 } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -84,6 +85,12 @@ export interface ProviderFormProps {
   onUniversalPresetSelect?: (preset: UniversalProviderPreset) => void;
   onManageUniversalProviders?: () => void;
   onSubmittingChange?: (isSubmitting: boolean) => void;
+  /**
+   * Called once with `true` when the user first edits the form (typing,
+   * toggling, picking a preset, fetching models...), so the host dialog can
+   * confirm before discarding the edits.
+   */
+  onDirtyChange?: (isDirty: boolean) => void;
   initialData?: {
     name?: string;
     websiteUrl?: string;
@@ -98,15 +105,45 @@ export interface ProviderFormProps {
   isProxyTakeover?: boolean;
 }
 
-export function ProviderForm(props: ProviderFormProps) {
+// Clicks on these count as an edit (preset cards, checkboxes, switches,
+// select options, "Fetch models" and similar buttons).
+const EDITING_CLICK_TARGETS =
+  'button, input, select, textarea, label, [role="checkbox"], [role="switch"], [role="radio"], [role="option"], [role="menuitem"]';
+
+export function ProviderForm({ onDirtyChange, ...props }: ProviderFormProps) {
+  const dirtyRef = useRef(false);
+  const markDirty = useCallback(
+    (event: SyntheticEvent) => {
+      if (dirtyRef.current || !onDirtyChange) return;
+      if (event.type === "click") {
+        const target = event.target as Element | null;
+        if (!target?.closest?.(EDITING_CLICK_TARGETS)) return;
+      }
+      dirtyRef.current = true;
+      onDirtyChange(true);
+    },
+    [onDirtyChange],
+  );
+
+  let body: ReactNode;
   if (props.appId === "claude-desktop") {
-    return <ClaudeDesktopProviderForm {...props} />;
-  }
-  if (props.appId === "grokbuild") {
-    return <GrokBuildProviderForm {...props} />;
+    body = <ClaudeDesktopProviderForm {...props} />;
+  } else if (props.appId === "grokbuild") {
+    body = <GrokBuildProviderForm {...props} />;
+  } else {
+    body = <ProviderFormFull {...props} />;
   }
 
-  return <ProviderFormFull {...props} />;
+  return (
+    <div
+      className="contents"
+      onInputCapture={markDirty}
+      onChangeCapture={markDirty}
+      onClickCapture={markDirty}
+    >
+      {body}
+    </div>
+  );
 }
 
 const DEFAULT_SETTINGS_CONFIG: Partial<Record<AppId, string>> = {

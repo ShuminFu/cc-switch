@@ -174,7 +174,11 @@
         "apiKeyPlaceholder": "Enter Gemini API Key"
       }
     },
-    "duplicateLiveIdsLoadFailed": "Failed to read provider IDs from the config. Fix the config and try again"
+    "duplicateLiveIdsLoadFailed": "Failed to read provider IDs from the config. Fix the config and try again",
+    "discardChangesTitle": "Discard changes?",
+    "discardChangesMessage": "This provider form has unsaved changes. Closing it will discard them.",
+    "discardChanges": "Discard",
+    "keepEditing": "Keep editing"
   },
   "claudeCode": {
     "needsRouting": "Needs Routing",
