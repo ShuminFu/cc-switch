@@ -40,10 +40,9 @@ use super::{
         transform_gemini, transform_responses,
     },
     response_processor::{
-        converted_stream_usage_collector, create_logged_passthrough_stream,
-        create_usage_collector, process_response, read_decoded_body,
-        strip_entity_headers_for_rebuilt_body, strip_hop_by_hop_response_headers,
-        usage_logging_enabled, UsageLogTarget, UsageSource,
+        converted_stream_usage_collector, create_logged_passthrough_stream, create_usage_collector,
+        process_response, read_decoded_body, strip_entity_headers_for_rebuilt_body,
+        strip_hop_by_hop_response_headers, usage_logging_enabled, UsageLogTarget, UsageSource,
     },
     server::ProxyState,
     sse::{strip_sse_field, take_sse_block},
