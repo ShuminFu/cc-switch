@@ -2,7 +2,8 @@
 //!
 //! 提供 SQL 导出/导入和二进制快照备份功能。
 
-use super::{lock_conn, Database};
+use super::dao::proxy::PROXY_ACCESS_TOKEN_SETTING_KEY;
+use super::{lock_conn, Database, SCHEMA_VERSION};
 use crate::config::get_app_config_dir;
 use crate::error::AppError;
 use chrono::{Local, Utc};
@@ -82,20 +83,47 @@ fn import_authorizer(context: rusqlite::hooks::AuthContext<'_>) -> rusqlite::hoo
     }
 }
 
+/// Tables whose rows are synced between devices (WebDAV/S3) as-is.
+///
+/// Every table the app creates must be listed in exactly one of
+/// [`SYNC_SYNCED_TABLES`] or [`SYNC_SKIP_TABLES`]; a unit test enforces this so
+/// that new tables are classified deliberately.
+///
+/// `settings` and `proxy_config` are synced, but their device-local keys and
+/// columns are kept from the importing device (see [`DEVICE_SETTINGS_KEYS`],
+/// [`DEVICE_SETTINGS_KEY_PREFIXES`] and [`PROXY_CONFIG_DEVICE_COLUMNS`]).
+///
+/// Only the classification test reads it: the import authorizer bounds the
+/// staging file itself rather than a table allow-list.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const SYNC_SYNCED_TABLES: &[&str] = &[
+    "providers",
+    "provider_endpoints",
+    "mcp_servers",
+    "prompts",
+    "skills",
+    "skill_repos",
+    "settings",
+    "proxy_config",
+    "model_pricing",
+    "profiles",
+];
+
 /// Tables whose data rows are skipped when exporting for WebDAV sync.
-const SYNC_SKIP_TABLES: &[&str] = &[
+pub(crate) const SYNC_SKIP_TABLES: &[&str] = &[
     "proxy_request_logs",
     "stream_check_logs",
     "provider_health",
     "proxy_live_backup",
     "usage_daily_rollups",
+    // Absolute local file paths and byte offsets of this device's session logs.
     "session_log_sync",
     "session_usage_dedup",
 ];
 
 /// Tables whose local data is preserved from the live database during WebDAV import.
 /// Excludes ephemeral tables like provider_health that can safely rebuild at runtime.
-const SYNC_PRESERVE_TABLES: &[&str] = &[
+pub(crate) const SYNC_PRESERVE_TABLES: &[&str] = &[
     "proxy_request_logs",
     "stream_check_logs",
     "proxy_live_backup",
@@ -103,6 +131,154 @@ const SYNC_PRESERVE_TABLES: &[&str] = &[
     "session_log_sync",
     "session_usage_dedup",
 ];
+
+/// Tables whose current rows are kept when restoring a local `.db` backup:
+/// the original live-config backups must stay consistent with the takeover
+/// state of the live files on disk, which a restore does not touch.
+const RESTORE_PRESERVE_TABLES: &[&str] = &["proxy_live_backup"];
+
+/// `proxy_config` columns that describe this device's proxy/takeover state.
+/// They are never taken from a sync download or a restored backup.
+const PROXY_CONFIG_DEVICE_COLUMNS: &[&str] = &[
+    "enabled",
+    "proxy_enabled",
+    "listen_address",
+    "listen_port",
+    "live_takeover_active",
+];
+
+/// `proxy_config` columns switched off on imported rows that have no local
+/// counterpart, so a download never turns takeover on by itself.
+const PROXY_CONFIG_TAKEOVER_FLAGS: &[&str] = &["enabled", "proxy_enabled", "live_takeover_active"];
+
+/// Device-local `settings` keys (exact match).
+const DEVICE_SETTINGS_KEYS: &[&str] = &[
+    "global_proxy_url",
+    "skills_ssot_migration_pending",
+    "skills_ssot_migration_snapshot",
+    PROXY_ACCESS_TOKEN_SETTING_KEY,
+];
+
+/// Device-local secrets: never written to ANY SQL export (sync snapshot or
+/// user backup file) and kept from the live database on every path that
+/// replaces it (SQL import, sync download, `.db` restore).
+///
+/// The proxy listener access token is a LAN credential. The running
+/// `AccessGuard` captured it at proxy start, so taking another device's (or an
+/// older backup's) value would make the UI show a token the guard rejects.
+const DEVICE_SECRET_SETTINGS_KEYS: &[&str] = &[PROXY_ACCESS_TOKEN_SETTING_KEY];
+
+/// Device-local `settings` key prefixes.
+const DEVICE_SETTINGS_KEY_PREFIXES: &[&str] = &["current_profile_id_"];
+
+/// Origin of a database backup file. The kind is encoded in the file name so
+/// that rotation can treat each kind separately.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BackupKind {
+    /// Periodic automatic backup (`db_backup_<ts>.db`, the historical name).
+    Auto,
+    /// Created by the user from the backup manager. Never rotated.
+    Manual,
+    /// Taken right before an import, sync download or restore replaces the DB.
+    Safety,
+    /// Taken before a schema migration or a database rebuild.
+    PreMigration,
+}
+
+impl BackupKind {
+    const ALL: [BackupKind; 4] = [
+        BackupKind::Auto,
+        BackupKind::Manual,
+        BackupKind::Safety,
+        BackupKind::PreMigration,
+    ];
+
+    fn prefix(self) -> &'static str {
+        match self {
+            BackupKind::Auto => "db_backup_",
+            BackupKind::Manual => "db_manual_",
+            BackupKind::Safety => "db_safety_",
+            BackupKind::PreMigration => "db_premigration_",
+        }
+    }
+
+    /// Manual backups are kept until the user deletes them; the other kinds
+    /// are rotated, each within its own pool.
+    fn is_rotated(self) -> bool {
+        !matches!(self, BackupKind::Manual)
+    }
+
+    /// Classify a backup file name. Returns `None` for user-named (renamed)
+    /// backups, which are never rotated.
+    pub(crate) fn from_filename(filename: &str) -> Option<Self> {
+        let stem = filename.strip_suffix(".db")?;
+        Self::ALL.into_iter().find(|kind| {
+            stem.strip_prefix(kind.prefix())
+                .is_some_and(is_backup_timestamp_suffix)
+        })
+    }
+}
+
+/// Matches `YYYYMMDD_HHMMSS`, optionally followed by `_<n>`.
+fn is_backup_timestamp_suffix(rest: &str) -> bool {
+    let bytes = rest.as_bytes();
+    if bytes.len() < 15 {
+        return false;
+    }
+    let digits = |range: std::ops::Range<usize>| bytes[range].iter().all(u8::is_ascii_digit);
+    if !digits(0..8) || bytes[8] != b'_' || !digits(9..15) {
+        return false;
+    }
+    match &rest[15..] {
+        "" => true,
+        tail => tail
+            .strip_prefix('_')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())),
+    }
+}
+
+/// SQL predicate (on column `key`) selecting device-local secret keys.
+fn device_secret_settings_predicate() -> String {
+    let keys = DEVICE_SECRET_SETTINGS_KEYS
+        .iter()
+        .map(|k| format!("'{k}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("key IN ({keys})")
+}
+
+/// SQL predicate (on column `key`) selecting device-local settings keys.
+fn device_settings_predicate() -> String {
+    let keys = DEVICE_SETTINGS_KEYS
+        .iter()
+        .map(|k| format!("'{k}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut clauses = vec![format!("key IN ({keys})")];
+    for prefix in DEVICE_SETTINGS_KEY_PREFIXES {
+        let escaped = prefix.replace('_', "\\_");
+        clauses.push(format!("key LIKE '{escaped}%' ESCAPE '\\'"));
+    }
+    clauses.join(" OR ")
+}
+
+/// Where a backup is written and how its pool is rotated.
+struct BackupTarget {
+    config_dir: PathBuf,
+    retain: usize,
+    kind: BackupKind,
+}
+
+impl BackupTarget {
+    /// The app's config dir and the user's retention setting.
+    fn current(kind: BackupKind) -> Self {
+        Self {
+            config_dir: get_app_config_dir(),
+            retain: crate::settings::effective_backup_retain_count(),
+            kind,
+        }
+    }
+}
 
 /// A database backup entry for the UI
 #[derive(Debug, serde::Serialize)]
@@ -117,12 +293,25 @@ impl Database {
     /// 导出为 SQLite 兼容的 SQL 文本（内存字符串，完整导出）
     pub fn export_sql_string(&self) -> Result<String, AppError> {
         let snapshot = self.snapshot_to_memory()?;
+        Self::delete_settings_matching(&snapshot, &device_secret_settings_predicate())?;
         Self::dump_sql(&snapshot, &[])
+    }
+
+    /// Delete `settings` rows matching `predicate` (no-op without the table).
+    fn delete_settings_matching(conn: &Connection, predicate: &str) -> Result<(), AppError> {
+        if Self::table_exists(conn, "settings")? {
+            conn.execute(&format!("DELETE FROM settings WHERE {predicate}"), [])
+                .map_err(|e| AppError::Database(format!("清理设备本地设置失败: {e}")))?;
+        }
+        Ok(())
     }
 
     /// Export SQL for sync (WebDAV), skipping local-only tables' data
     pub fn export_sql_string_for_sync(&self) -> Result<String, AppError> {
         let snapshot = self.snapshot_to_memory()?;
+        // Device-local settings (outbound proxy URL, profile pointers, one-shot
+        // migration state, proxy access token) never leave this device.
+        Self::delete_settings_matching(&snapshot, &device_settings_predicate())?;
         Self::dump_sql(&snapshot, SYNC_SKIP_TABLES)
     }
 
@@ -230,10 +419,22 @@ impl Database {
         // device-local rows can miss writes that arrived during staging.
         let backup_path = {
             let mut main_conn = lock_conn!(self.conn);
-            let backup_path =
-                Self::backup_database_file_from_conn(&backup_file_guard, &main_conn, &[])?;
+            let backup_path = Self::backup_database_file_from_conn(
+                &backup_file_guard,
+                &main_conn,
+                &BackupTarget::current(BackupKind::Safety),
+                &[],
+            )?;
             if !preserve_tables.is_empty() {
                 Self::restore_tables(&main_conn, &temp_conn, preserve_tables)?;
+                Self::restore_device_local_state(&main_conn, &temp_conn)?;
+            } else {
+                // A plain SQL import still never takes device secrets from the file.
+                Self::restore_settings_matching(
+                    &main_conn,
+                    &temp_conn,
+                    &device_secret_settings_predicate(),
+                )?;
             }
             let backup = Backup::new(&temp_conn, &mut main_conn)
                 .map_err(|e| AppError::Database(e.to_string()))?;
@@ -409,6 +610,113 @@ impl Database {
         Ok(())
     }
 
+    /// Keep this device's proxy/takeover columns and device-local settings keys
+    /// when the rest of the database is replaced (sync download or restore).
+    fn restore_device_local_state(local: &Connection, target: &Connection) -> Result<(), AppError> {
+        if Self::table_exists(local, "proxy_config")?
+            && Self::table_exists(target, "proxy_config")?
+            && Self::has_column(local, "proxy_config", "app_type")?
+            && Self::has_column(target, "proxy_config", "app_type")?
+        {
+            let mut columns = Vec::new();
+            for column in PROXY_CONFIG_DEVICE_COLUMNS {
+                if Self::has_column(local, "proxy_config", column)?
+                    && Self::has_column(target, "proxy_config", column)?
+                {
+                    columns.push(*column);
+                }
+            }
+
+            // Rows without a local counterpart never arrive switched on.
+            let resets = PROXY_CONFIG_TAKEOVER_FLAGS
+                .iter()
+                .filter(|c| columns.contains(c))
+                .map(|c| format!("\"{c}\" = 0"))
+                .collect::<Vec<_>>();
+            if !resets.is_empty() {
+                target
+                    .execute(
+                        &format!("UPDATE proxy_config SET {}", resets.join(", ")),
+                        [],
+                    )
+                    .map_err(|e| AppError::Database(format!("重置代理接管状态失败: {e}")))?;
+            }
+
+            if !columns.is_empty() {
+                let select_cols = columns
+                    .iter()
+                    .map(|c| format!("\"{c}\""))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let assignments = columns
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, c)| format!("\"{c}\" = ?{}", idx + 2))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let update_sql =
+                    format!("UPDATE proxy_config SET {assignments} WHERE app_type = ?1");
+
+                let mut stmt = local
+                    .prepare(&format!("SELECT app_type, {select_cols} FROM proxy_config"))
+                    .map_err(|e| AppError::Database(e.to_string()))?;
+                let mut rows = stmt
+                    .query([])
+                    .map_err(|e| AppError::Database(e.to_string()))?;
+                while let Some(row) = rows.next().map_err(|e| AppError::Database(e.to_string()))? {
+                    let mut values = Vec::with_capacity(columns.len() + 1);
+                    for idx in 0..=columns.len() {
+                        values.push(
+                            row.get::<_, rusqlite::types::Value>(idx)
+                                .map_err(|e| AppError::Database(e.to_string()))?,
+                        );
+                    }
+                    target
+                        .execute(&update_sql, rusqlite::params_from_iter(values.iter()))
+                        .map_err(|e| AppError::Database(format!("恢复本机代理配置失败: {e}")))?;
+                }
+            }
+        }
+
+        Self::restore_settings_matching(local, target, &device_settings_predicate())
+    }
+
+    /// Replace the `settings` rows matching `predicate` in `target` with the
+    /// ones in `local` (rows absent locally are removed from `target`).
+    fn restore_settings_matching(
+        local: &Connection,
+        target: &Connection,
+        predicate: &str,
+    ) -> Result<(), AppError> {
+        if Self::table_exists(local, "settings")? && Self::table_exists(target, "settings")? {
+            target
+                .execute(&format!("DELETE FROM settings WHERE {predicate}"), [])
+                .map_err(|e| AppError::Database(format!("清理设备本地设置失败: {e}")))?;
+
+            let mut stmt = local
+                .prepare(&format!(
+                    "SELECT key, value FROM settings WHERE {predicate}"
+                ))
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                })
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            for row in rows {
+                let (key, value) = row.map_err(|e| AppError::Database(e.to_string()))?;
+                target
+                    .execute(
+                        "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+                        rusqlite::params![key, value],
+                    )
+                    .map_err(|e| AppError::Database(format!("恢复设备本地设置失败: {e}")))?;
+            }
+        }
+
+        Ok(())
+    }
+
     /// Periodic backup: create a new backup if the latest one is older than the configured interval
     pub(crate) fn periodic_backup_if_needed(&self) -> Result<(), AppError> {
         let interval_hours = crate::settings::effective_backup_interval_hours();
@@ -416,7 +724,11 @@ impl Database {
             let backup_file_guard = lock_backup_file_operations()?;
             let backup_dir = get_app_config_dir().join("backups");
             if !backup_dir.exists() {
-                self.backup_database_file_locked(&backup_file_guard)?;
+                self.backup_database_file_locked(
+                    &backup_file_guard,
+                    &BackupTarget::current(BackupKind::Auto),
+                    &[],
+                )?;
             } else {
                 let latest = fs::read_dir(&backup_dir).ok().and_then(|entries| {
                     entries
@@ -439,7 +751,11 @@ impl Database {
                     log::info!(
                         "Periodic backup: latest backup is older than {interval_hours} hours, creating new backup"
                     );
-                    self.backup_database_file_locked(&backup_file_guard)?;
+                    self.backup_database_file_locked(
+                        &backup_file_guard,
+                        &BackupTarget::current(BackupKind::Auto),
+                        &[],
+                    )?;
                 }
             }
         }
@@ -472,18 +788,51 @@ impl Database {
         Ok(())
     }
 
-    /// 生成一致性快照备份，返回备份文件路径（不存在主库时返回 None）
+    /// 生成一致性快照备份（自动备份），返回备份文件路径（不存在主库时返回 None）
     pub(crate) fn backup_database_file(&self) -> Result<Option<PathBuf>, AppError> {
+        self.backup_database_file_of_kind(BackupKind::Auto, None)
+    }
+
+    /// 生成指定类型的快照备份。`keep` 指向的文件不会被本次轮换清理
+    /// （例如正在恢复的备份）。
+    pub(crate) fn backup_database_file_of_kind(
+        &self,
+        kind: BackupKind,
+        keep: Option<&Path>,
+    ) -> Result<Option<PathBuf>, AppError> {
         let backup_file_guard = lock_backup_file_operations()?;
-        self.backup_database_file_locked(&backup_file_guard)
+        let keep: Vec<&Path> = keep.into_iter().collect();
+        self.backup_database_file_locked(&backup_file_guard, &BackupTarget::current(kind), &keep)
+    }
+
+    /// [`Self::backup_database_file_of_kind`] with an explicit config dir and
+    /// retain count.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn backup_database_file_in(
+        &self,
+        config_dir: &Path,
+        retain: usize,
+        kind: BackupKind,
+        keep: Option<&Path>,
+    ) -> Result<Option<PathBuf>, AppError> {
+        let backup_file_guard = lock_backup_file_operations()?;
+        let keep: Vec<&Path> = keep.into_iter().collect();
+        let target = BackupTarget {
+            config_dir: config_dir.to_path_buf(),
+            retain,
+            kind,
+        };
+        self.backup_database_file_locked(&backup_file_guard, &target, &keep)
     }
 
     fn backup_database_file_locked(
         &self,
         backup_file_guard: &BackupFileOperationGuard,
+        target: &BackupTarget,
+        protected_paths: &[&Path],
     ) -> Result<Option<PathBuf>, AppError> {
         let conn = lock_conn!(self.conn);
-        Self::backup_database_file_from_conn(backup_file_guard, &conn, &[])
+        Self::backup_database_file_from_conn(backup_file_guard, &conn, target, protected_paths)
     }
 
     /// Create a safety backup from a connection whose caller already owns both
@@ -491,11 +840,13 @@ impl Database {
     fn backup_database_file_from_conn(
         backup_file_guard: &BackupFileOperationGuard,
         source_conn: &Connection,
+        target: &BackupTarget,
         protected_paths: &[&Path],
     ) -> Result<Option<PathBuf>, AppError> {
         Self::backup_database_file_from_conn_with_hook(
             backup_file_guard,
             source_conn,
+            target,
             protected_paths,
             |_, _| Ok(()),
         )
@@ -504,13 +855,14 @@ impl Database {
     fn backup_database_file_from_conn_with_hook<F>(
         _backup_file_guard: &BackupFileOperationGuard,
         source_conn: &Connection,
+        target: &BackupTarget,
         protected_paths: &[&Path],
         before_publish: F,
     ) -> Result<Option<PathBuf>, AppError>
     where
         F: FnOnce(&Path, &Path) -> Result<(), AppError>,
     {
-        let db_path = get_app_config_dir().join("cc-switch.db");
+        let db_path = target.config_dir.join("cc-switch.db");
         if !db_path.exists() {
             return Ok(None);
         }
@@ -522,7 +874,11 @@ impl Database {
 
         fs::create_dir_all(&backup_dir).map_err(|e| AppError::io(&backup_dir, e))?;
 
-        let base_id = format!("db_backup_{}", Local::now().format("%Y%m%d_%H%M%S"));
+        let base_id = format!(
+            "{}{}",
+            target.kind.prefix(),
+            Local::now().format("%Y%m%d_%H%M%S")
+        );
         let mut next_suffix = 0;
         let mut backup_path =
             Self::next_available_backup_path(&backup_dir, &base_id, &mut next_suffix);
@@ -543,6 +899,14 @@ impl Database {
             .map_err(|e| AppError::Database(e.to_string()))?;
         Self::complete_backup(&backup, "创建数据库安全备份")?;
         drop(backup);
+        // The backup copies the live DB header, including WAL mode. A backup
+        // file must be a single self-contained file: opening a WAL-mode copy
+        // (even read-only) creates -wal/-shm siblings in the backups dir.
+        dest_conn
+            .query_row("PRAGMA journal_mode = DELETE;", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(|e| AppError::Database(format!("设置备份日志模式失败: {e}")))?;
         Self::validate_sqlite_integrity(&dest_conn)?;
         dest_conn
             .close()
@@ -568,7 +932,7 @@ impl Database {
         let mut cleanup_protected = Vec::with_capacity(protected_paths.len() + 1);
         cleanup_protected.push(backup_path.as_path());
         cleanup_protected.extend_from_slice(protected_paths);
-        Self::cleanup_db_backups(&backup_dir, &cleanup_protected)?;
+        Self::cleanup_db_backups(&backup_dir, target.retain, target.kind, &cleanup_protected)?;
         Ok(Some(backup_path))
     }
 
@@ -598,18 +962,23 @@ impl Database {
         }
     }
 
-    /// 清理旧的数据库备份，保留最新的 N 个
-    fn cleanup_db_backups(dir: &Path, protected_paths: &[&Path]) -> Result<(), AppError> {
-        let retain = crate::settings::effective_backup_retain_count();
+    /// 清理旧的数据库备份：仅在同一类型的备份中保留最新的 N 个（DB-10）。
+    ///
+    /// 手动备份和用户重命名过的备份永远不会被自动清理；`protected_paths` 中的文件也不会被删除。
+    fn cleanup_db_backups(
+        dir: &Path,
+        retain: usize,
+        kind: BackupKind,
+        protected_paths: &[&Path],
+    ) -> Result<(), AppError> {
+        if !kind.is_rotated() {
+            return Ok(());
+        }
         let entries = match fs::read_dir(dir) {
             Ok(iter) => iter
                 .filter_map(|entry| entry.ok())
                 .filter(|entry| {
-                    entry
-                        .path()
-                        .extension()
-                        .map(|ext| ext == "db")
-                        .unwrap_or(false)
+                    BackupKind::from_filename(&entry.file_name().to_string_lossy()) == Some(kind)
                 })
                 .collect::<Vec<_>>(),
             Err(_) => return Ok(()),
@@ -621,7 +990,12 @@ impl Database {
 
         let remove_count = entries.len().saturating_sub(retain);
         let mut sorted = entries;
-        sorted.sort_by_key(|entry| entry.metadata().and_then(|m| m.modified()).ok());
+        sorted.sort_by_key(|entry| {
+            (
+                entry.metadata().and_then(|m| m.modified()).ok(),
+                entry.file_name(),
+            )
+        });
 
         let mut removed = 0;
         for entry in sorted {
@@ -704,7 +1078,7 @@ impl Database {
     }
 
     /// 导出数据库为 SQL 文本
-    fn dump_sql(conn: &Connection, skip_tables: &[&str]) -> Result<String, AppError> {
+    pub(crate) fn dump_sql(conn: &Connection, skip_tables: &[&str]) -> Result<String, AppError> {
         let mut output = String::new();
         let timestamp = Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
         let user_version: i64 = conn
@@ -1003,8 +1377,40 @@ impl Database {
         self.restore_from_backup_with_hook(filename, |_| Ok(()))
     }
 
+    /// [`Self::restore_from_backup`] with an explicit config dir and retain count.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn restore_from_backup_in(
+        &self,
+        config_dir: &Path,
+        retain: usize,
+        filename: &str,
+    ) -> Result<String, AppError> {
+        let target = BackupTarget {
+            config_dir: config_dir.to_path_buf(),
+            retain,
+            kind: BackupKind::Safety,
+        };
+        self.restore_from_backup_in_with_hook(&target, filename, |_| Ok(()))
+    }
+
     fn restore_from_backup_with_hook<F>(
         &self,
+        filename: &str,
+        before_replace: F,
+    ) -> Result<String, AppError>
+    where
+        F: FnOnce(Option<&Path>) -> Result<(), AppError>,
+    {
+        self.restore_from_backup_in_with_hook(
+            &BackupTarget::current(BackupKind::Safety),
+            filename,
+            before_replace,
+        )
+    }
+
+    fn restore_from_backup_in_with_hook<F>(
+        &self,
+        target: &BackupTarget,
         filename: &str,
         before_replace: F,
     ) -> Result<String, AppError>
@@ -1023,10 +1429,10 @@ impl Database {
         }
 
         let backup_file_guard = lock_backup_file_operations()?;
-        let backup_dir = get_app_config_dir().join("backups");
+        let backup_dir = target.config_dir.join("backups");
         let backup_path = backup_dir.join(filename);
 
-        if !backup_path.exists() {
+        if !backup_path.is_file() {
             return Err(AppError::InvalidInput(format!(
                 "Backup file not found: {filename}"
             )));
@@ -1039,6 +1445,22 @@ impl Database {
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
+
+        // A backup written by a newer app version cannot be migrated down; say
+        // so explicitly instead of failing later in the migration chain.
+        if let Ok(version) = Self::get_user_version(&source_conn) {
+            if version > SCHEMA_VERSION {
+                return Err(AppError::localized(
+                    "backup.restore.version_too_new",
+                    format!(
+                        "备份由更新版本的 CC Switch 创建（数据库版本 {version}，当前支持 {SCHEMA_VERSION}），请先升级应用"
+                    ),
+                    format!(
+                        "This backup was created by a newer CC Switch (database version {version}, this app supports {SCHEMA_VERSION}). Please update the app first."
+                    ),
+                ));
+            }
+        }
 
         // Stage and fully validate the selected file before touching the live
         // connection. A corrupt/future-schema backup or failed migration must
@@ -1071,8 +1493,13 @@ impl Database {
             let safety_backup = Self::backup_database_file_from_conn(
                 &backup_file_guard,
                 &main_conn,
+                target,
                 &[backup_path.as_path()],
             )?;
+            // Keep this device's proxy/takeover state and live-config backups:
+            // the live files on disk are not part of the backup (PRODUCT-66).
+            Self::restore_tables(&main_conn, &staging_conn, RESTORE_PRESERVE_TABLES)?;
+            Self::restore_device_local_state(&main_conn, &staging_conn)?;
             before_replace(safety_backup.as_deref())?;
             let backup = Backup::new(&staging_conn, &mut main_conn)
                 .map_err(|e| AppError::Database(e.to_string()))?;
@@ -1180,7 +1607,10 @@ impl Database {
 
 #[cfg(test)]
 mod tests {
-    use super::{lock_backup_file_operations, Database};
+    use super::{
+        lock_backup_file_operations, BackupKind, BackupTarget, Database, SYNC_PRESERVE_TABLES,
+        SYNC_SKIP_TABLES, SYNC_SYNCED_TABLES,
+    };
     use crate::error::AppError;
     use crate::settings::{get_settings, update_settings, AppSettings};
     use rusqlite::Connection;
@@ -2371,6 +2801,7 @@ mod tests {
             Database::backup_database_file_from_conn_with_hook(
                 &backup_file_guard,
                 &conn,
+                &BackupTarget::current(BackupKind::Auto),
                 &[],
                 |temp_path, target_path| {
                     assert!(
@@ -2422,6 +2853,7 @@ mod tests {
             Database::backup_database_file_from_conn_with_hook(
                 &backup_file_guard,
                 &conn,
+                &BackupTarget::current(BackupKind::Auto),
                 &[],
                 |_, target_path| {
                     claimed_path = Some(target_path.to_path_buf());
@@ -2728,8 +3160,18 @@ mod tests {
             .to_string_lossy()
             .into_owned();
         let backup_dir = crate::config::get_app_config_dir().join("backups");
-        let stale_path = backup_dir.join("stale-unprotected.db");
+        // Rotation is per backup kind (DB-10) and never touches user-named
+        // files, so the stale victim is an older safety backup: the restore's
+        // own safety snapshot pushes that pool over retain=1.
+        let stale_path = backup_dir.join("db_safety_20000101_000000.db");
         std::fs::write(&stale_path, b"stale").map_err(|e| AppError::io(&stale_path, e))?;
+        std::fs::File::options()
+            .write(true)
+            .open(&stale_path)
+            .and_then(|f| {
+                f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
+            })
+            .map_err(|e| AppError::io(&stale_path, e))?;
 
         {
             let conn = crate::database::lock_conn!(db.conn);
@@ -2756,14 +3198,33 @@ mod tests {
             "retention should still remove an unprotected stale backup"
         );
 
+        // Database::init() may also leave a pre-migration backup, which has its
+        // own rotation pool; count the auto + safety pools involved here.
         let backup_count = std::fs::read_dir(&backup_dir)
             .map_err(|e| AppError::io(&backup_dir, e))?
             .filter_map(|entry| entry.ok())
-            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "db"))
+            .filter(|entry| {
+                matches!(
+                    BackupKind::from_filename(&entry.file_name().to_string_lossy()),
+                    Some(BackupKind::Auto | BackupKind::Safety)
+                )
+            })
             .count();
         assert_eq!(
             backup_count, 2,
             "retain=1 may be exceeded temporarily to protect both recovery endpoints"
+        );
+        let stray_journal_files = std::fs::read_dir(&backup_dir)
+            .map_err(|e| AppError::io(&backup_dir, e))?
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                name.ends_with("-wal") || name.ends_with("-shm")
+            })
+            .count();
+        assert_eq!(
+            stray_journal_files, 0,
+            "backups must be single-file databases"
         );
 
         let live_provider: String = {
@@ -3348,6 +3809,286 @@ mod tests {
             t.elapsed()
         );
 
+        Ok(())
+    }
+
+    fn query_i64(db: &Database, sql: &str) -> i64 {
+        let conn = db.conn.lock().unwrap();
+        conn.query_row(sql, [], |row| row.get(0)).expect(sql)
+    }
+
+    fn query_opt_string(db: &Database, sql: &str) -> Option<String> {
+        let conn = db.conn.lock().unwrap();
+        conn.query_row(sql, [], |row| row.get(0)).ok()
+    }
+
+    // --- PR #1 wave-1 sync classification / device-local state (DB-06, SVC-42) ---
+
+    fn seed_provider(db: &Database, id: &str) {
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO providers (id, app_type, name, settings_config, meta)
+             VALUES (?1, 'claude', ?1, '{}', '{}')",
+            [id],
+        )
+        .expect("seed provider");
+    }
+
+    #[test]
+    fn every_table_is_classified_for_sync() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let conn = db.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+        )?;
+        let tables = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        assert!(!tables.is_empty());
+        for table in &tables {
+            let synced = SYNC_SYNCED_TABLES.contains(&table.as_str());
+            let skipped = SYNC_SKIP_TABLES.contains(&table.as_str());
+            assert!(
+                synced ^ skipped,
+                "table `{table}` must be listed in exactly one of SYNC_SYNCED_TABLES / SYNC_SKIP_TABLES"
+            );
+        }
+        for table in SYNC_PRESERVE_TABLES {
+            assert!(
+                SYNC_SKIP_TABLES.contains(table),
+                "preserved table `{table}` must also be skipped on export"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn sync_round_trip_keeps_device_local_state() -> Result<(), AppError> {
+        let _test_home = TestHomeGuard::new();
+        // Device A: takeover on for Claude, custom port, profile pointer, proxy URL.
+        let remote_db = Database::memory()?;
+        seed_provider(&remote_db, "remote-provider");
+        {
+            let conn = remote_db.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE proxy_config SET enabled = 1, proxy_enabled = 1, live_takeover_active = 1,
+                     listen_port = 16000, max_retries = 9
+                 WHERE app_type = 'claude'",
+                [],
+            )?;
+            conn.execute_batch(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('current_profile_id_claude', 'p1');
+                 INSERT OR REPLACE INTO settings (key, value) VALUES ('global_proxy_url', 'http://user:secret@a-proxy:8080');
+                 INSERT OR REPLACE INTO settings (key, value) VALUES ('shared_pref', 'remote');
+                 INSERT INTO session_log_sync (file_path, last_modified, last_line_offset, last_synced_at)
+                     VALUES ('/home/a/.claude/projects/x.jsonl', 1, 999, 1);",
+            )?;
+        }
+        let remote_sql = remote_db.export_sql_string_for_sync()?;
+        assert!(
+            !remote_sql.contains("current_profile_id_claude"),
+            "profile pointer must not be exported"
+        );
+        assert!(
+            !remote_sql.contains("a-proxy"),
+            "outbound proxy URL must not be exported"
+        );
+        assert!(
+            !remote_sql.contains("x.jsonl"),
+            "session log offsets must not be exported"
+        );
+
+        // Device B: fresh install with its own session-log state.
+        let local_db = Database::memory()?;
+        seed_provider(&local_db, "local-provider");
+        {
+            let conn = local_db.conn.lock().unwrap();
+            conn.execute_batch(
+                "INSERT INTO session_log_sync (file_path, last_modified, last_line_offset, last_synced_at)
+                     VALUES ('/home/b/.claude/projects/y.jsonl', 2, 42, 2);
+                 INSERT OR REPLACE INTO settings (key, value) VALUES ('global_proxy_url', 'http://b-proxy:3128');",
+            )?;
+        }
+        let local_port = query_i64(
+            &local_db,
+            "SELECT listen_port FROM proxy_config WHERE app_type = 'claude'",
+        );
+
+        local_db.import_sql_string_for_sync(&remote_sql)?;
+
+        assert_eq!(
+            query_i64(
+                &local_db,
+                "SELECT COUNT(*) FROM providers WHERE id = 'remote-provider'"
+            ),
+            1
+        );
+        assert_eq!(
+            query_i64(
+                &local_db,
+                "SELECT enabled + proxy_enabled + live_takeover_active FROM proxy_config WHERE app_type = 'claude'"
+            ),
+            0,
+            "takeover flags must stay off on the importing device"
+        );
+        assert_eq!(
+            query_i64(
+                &local_db,
+                "SELECT listen_port FROM proxy_config WHERE app_type = 'claude'"
+            ),
+            local_port
+        );
+        assert_eq!(
+            query_i64(
+                &local_db,
+                "SELECT max_retries FROM proxy_config WHERE app_type = 'claude'"
+            ),
+            9,
+            "shared proxy preferences still sync"
+        );
+        assert_eq!(
+            query_i64(
+                &local_db,
+                "SELECT COUNT(*) FROM proxy_config WHERE enabled = 1"
+            ),
+            0,
+            "no app is enabled for takeover on startup after the download"
+        );
+        assert_eq!(
+            query_opt_string(
+                &local_db,
+                "SELECT value FROM settings WHERE key = 'current_profile_id_claude'"
+            ),
+            None
+        );
+        assert_eq!(
+            query_opt_string(
+                &local_db,
+                "SELECT value FROM settings WHERE key = 'global_proxy_url'"
+            )
+            .as_deref(),
+            Some("http://b-proxy:3128")
+        );
+        assert_eq!(
+            query_opt_string(
+                &local_db,
+                "SELECT value FROM settings WHERE key = 'shared_pref'"
+            )
+            .as_deref(),
+            Some("remote")
+        );
+        assert_eq!(
+            query_i64(
+                &local_db,
+                "SELECT last_line_offset FROM session_log_sync WHERE file_path = '/home/b/.claude/projects/y.jsonl'"
+            ),
+            42
+        );
+        assert_eq!(
+            query_i64(&local_db, "SELECT COUNT(*) FROM session_log_sync"),
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn sync_import_from_older_client_still_keeps_device_state() -> Result<(), AppError> {
+        let _test_home = TestHomeGuard::new();
+        // Older clients export every settings key and session_log_sync rows.
+        let remote_db = Database::memory()?;
+        seed_provider(&remote_db, "remote-provider");
+        {
+            let conn = remote_db.conn.lock().unwrap();
+            conn.execute_batch(
+                "UPDATE proxy_config SET enabled = 1 WHERE app_type = 'claude';
+                 INSERT OR REPLACE INTO settings (key, value) VALUES ('current_profile_id_claude', 'p1');
+                 INSERT INTO session_log_sync (file_path, last_modified, last_line_offset, last_synced_at)
+                     VALUES ('/shared/x.jsonl', 1, 999, 1);",
+            )?;
+        }
+        let snapshot = remote_db.snapshot_to_memory()?;
+        let legacy_sql = Database::dump_sql(&snapshot, &["proxy_request_logs"])?;
+        assert!(legacy_sql.contains("current_profile_id_claude"));
+
+        let local_db = Database::memory()?;
+        seed_provider(&local_db, "local-provider");
+        local_db.import_sql_string_for_sync(&legacy_sql)?;
+
+        assert_eq!(
+            query_i64(
+                &local_db,
+                "SELECT enabled FROM proxy_config WHERE app_type = 'claude'"
+            ),
+            0
+        );
+        assert_eq!(
+            query_opt_string(
+                &local_db,
+                "SELECT value FROM settings WHERE key = 'current_profile_id_claude'"
+            ),
+            None
+        );
+        assert_eq!(
+            query_i64(&local_db, "SELECT COUNT(*) FROM session_log_sync"),
+            0
+        );
+        Ok(())
+    }
+
+    // --- Review S04: the proxy access token is device-local ---
+
+    #[test]
+    #[serial]
+    fn proxy_access_token_never_leaves_the_device_and_survives_imports() -> Result<(), AppError> {
+        let _test_home = TestHomeGuard::new();
+        let token_sql = "SELECT value FROM settings WHERE key = 'proxy_access_token'";
+
+        // Device A: its own token, which neither a sync snapshot nor a full SQL
+        // backup may carry.
+        let remote_db = Database::memory()?;
+        seed_provider(&remote_db, "remote-provider");
+        let remote_token = remote_db.get_or_create_proxy_access_token()?;
+        let sync_sql = remote_db.export_sql_string_for_sync()?;
+        let full_sql = remote_db.export_sql_string()?;
+        for (label, sql) in [("sync", &sync_sql), ("full", &full_sql)] {
+            assert!(
+                !sql.contains(&remote_token) && !sql.contains("proxy_access_token"),
+                "{label} export must not contain the proxy access token"
+            );
+        }
+
+        // Older exports (or a hand-edited file) may still carry a token row:
+        // the importing device keeps its own value on every import path.
+        let snapshot = remote_db.snapshot_to_memory()?;
+        let legacy_sql = Database::dump_sql(&snapshot, &[])?;
+        assert!(legacy_sql.contains(&remote_token));
+
+        let local_db = Database::memory()?;
+        seed_provider(&local_db, "local-provider");
+        let local_token = local_db.get_or_create_proxy_access_token()?;
+        assert_ne!(local_token, remote_token);
+
+        local_db.import_sql_string_for_sync(&sync_sql)?;
+        assert_eq!(
+            query_opt_string(&local_db, token_sql).as_deref(),
+            Some(local_token.as_str()),
+            "sync import keeps the local token"
+        );
+        local_db.import_sql_string_for_sync(&legacy_sql)?;
+        assert_eq!(
+            query_opt_string(&local_db, token_sql).as_deref(),
+            Some(local_token.as_str()),
+            "sync import of an old snapshot keeps the local token"
+        );
+        local_db.import_sql_string(&legacy_sql)?;
+        assert_eq!(
+            query_opt_string(&local_db, token_sql).as_deref(),
+            Some(local_token.as_str()),
+            "plain SQL import keeps the local token"
+        );
+        assert_eq!(local_db.get_or_create_proxy_access_token()?, local_token);
         Ok(())
     }
 }

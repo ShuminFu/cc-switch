@@ -353,7 +353,7 @@ mod tests {
             ..WebDavSyncSettings::default()
         };
         let segs = remote_dir_segments(&settings, RemoteLayout::Current);
-        assert_eq!(segs, vec!["cc-switch-sync", "v2", "db-v6", "default"]);
+        assert_eq!(segs, vec!["cc-switch-sync", "v2", "db-v7", "default"]);
     }
 
     #[test]
@@ -448,7 +448,7 @@ mod tests {
         store
             .lock()
             .unwrap()
-            .get("/dav/cc-switch-sync/v2/db-v6/default/manifest.json")
+            .get("/dav/cc-switch-sync/v2/db-v7/default/manifest.json")
             .map(|(bytes, _)| bytes.clone())
             .expect("remote manifest present")
     }

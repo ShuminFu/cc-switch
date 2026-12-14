@@ -71,15 +71,20 @@ pub fn is_openai_o_series(model: &str) -> bool {
 pub fn supports_reasoning_effort(model: &str) -> bool {
     let normalized = model.to_lowercase();
     is_openai_o_series(&normalized)
-        || normalized
-            .strip_prefix("gpt-")
-            .and_then(|rest| rest.chars().next())
-            .is_some_and(|c| c.is_ascii_digit() && c >= '5')
+        || is_gpt5_plus(&normalized)
         || normalized == "grok-4.5"
         || normalized.starts_with("grok-4.5-")
         || normalized == "grok-4.6"
         || normalized.starts_with("grok-4.6-")
         || normalized.starts_with("grok-build-")
+}
+
+/// `gpt-5`, `gpt-5.1`, `gpt-6-…`: GPT families from 5 onwards (expects lowercase).
+fn is_gpt5_plus(normalized: &str) -> bool {
+    normalized
+        .strip_prefix("gpt-")
+        .and_then(|rest| rest.chars().next())
+        .is_some_and(|c| c.is_ascii_digit() && c >= '5')
 }
 
 /// Detect OpenAI reasoning families (o-series and GPT-5+) that, through Chat
@@ -91,7 +96,9 @@ pub fn is_openai_reasoning_model(model: &str) -> bool {
         .next()
         .unwrap_or(model)
         .to_ascii_lowercase();
-    supports_reasoning_effort(&name)
+    // OpenAI-only on purpose: `supports_reasoning_effort` also covers xAI Grok
+    // Build models, which accept `max_tokens`/`temperature`/`top_p` as given.
+    is_openai_o_series(&name) || is_gpt5_plus(&name)
 }
 
 /// OpenAI reasoning models only accept the default sampling parameters and
@@ -753,6 +760,31 @@ pub fn openai_to_anthropic(body: Value) -> Result<Value, ProxyError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anthropic_to_openai_grok_keeps_max_tokens_and_sampling() {
+        // Grok Build models support reasoning_effort but are not OpenAI
+        // reasoning models: max_tokens/temperature/top_p pass through.
+        for model in ["grok-4.6", "x-ai/grok-4.6"] {
+            let input = json!({
+                "model": model,
+                "max_tokens": 1024,
+                "temperature": 0.3,
+                "top_p": 0.5,
+                "messages": [{"role": "user", "content": "Hello"}]
+            });
+
+            let result = anthropic_to_openai(input).unwrap();
+
+            assert_eq!(result["max_tokens"], 1024, "{model}");
+            assert!(result.get("max_completion_tokens").is_none(), "{model}");
+            assert_eq!(result["temperature"], 0.3, "{model}");
+            assert_eq!(result["top_p"], 0.5, "{model}");
+        }
+        assert!(supports_reasoning_effort("grok-4.6"));
+        assert!(!is_openai_reasoning_model("x-ai/grok-4.6"));
+        assert!(is_openai_reasoning_model("openai/gpt-5"));
+    }
 
     #[test]
     fn test_anthropic_to_openai_simple() {
