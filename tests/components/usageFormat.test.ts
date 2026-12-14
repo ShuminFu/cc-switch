@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  formatTokensShort,
-  getLocaleFromLanguage,
-} from "@/components/usage/format";
+import { formatTokensShort } from "@/components/usage/format";
+import { toBcp47 } from "@/i18n/language";
 
 describe("usage format helpers", () => {
   it("formats Traditional Chinese token units with Traditional characters", () => {
@@ -11,7 +9,7 @@ describe("usage format helpers", () => {
   });
 
   it("resolves Traditional Chinese locale aliases", () => {
-    expect(getLocaleFromLanguage("zh_TW")).toBe("zh-TW");
-    expect(getLocaleFromLanguage("zh-HK")).toBe("zh-TW");
+    expect(toBcp47("zh_TW")).toBe("zh-TW");
+    expect(toBcp47("zh-HK")).toBe("zh-TW");
   });
 });

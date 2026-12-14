@@ -44,18 +44,6 @@ function isTraditionalChineseLanguage(normalizedLanguage: string): boolean {
   );
 }
 
-export function getLocaleFromLanguage(language: string): string {
-  if (!language) return "en-US";
-  const normalized = normalizeLanguageTag(language);
-  if (normalized === "zh") return "zh-CN";
-  if (isTraditionalChineseLanguage(normalized)) {
-    return "zh-TW";
-  }
-  if (normalized.startsWith("zh")) return "zh-CN";
-  if (normalized.startsWith("ja")) return "ja-JP";
-  return "en-US";
-}
-
 interface I18nLike {
   resolvedLanguage?: string;
   language?: string;

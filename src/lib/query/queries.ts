@@ -25,10 +25,13 @@ import {
   settingsKeys,
   usageKeys,
 } from "@/lib/query/keys";
+import i18next from "i18next";
+import { toBcp47 } from "@/i18n/language";
 
 const sortProviders = (
   providers: Record<string, Provider>,
 ): Record<string, Provider> => {
+  const locale = toBcp47(i18next.language);
   const sortedEntries = Object.values(providers)
     .sort((a, b) => {
       const indexA = a.sortIndex ?? Number.MAX_SAFE_INTEGER;
@@ -40,7 +43,7 @@ const sortProviders = (
       const timeA = a.createdAt ?? 0;
       const timeB = b.createdAt ?? 0;
       if (timeA === timeB) {
-        return a.name.localeCompare(b.name, "zh-CN");
+        return a.name.localeCompare(b.name, locale);
       }
       return timeA - timeB;
     })

@@ -6,6 +6,7 @@ import { useProvidersQuery } from "@/lib/query/queries";
 import type { OpenCodeProviderConfig } from "@/types";
 import { OPENCODE_PRESET_MODEL_VARIANTS } from "@/config/opencodeProviderPresets";
 import { parseOpencodeConfigStrict } from "../helpers/opencodeFormUtils";
+import { toBcp47 } from "@/i18n/language";
 
 interface UseOmoModelSourceParams {
   isOmoCategory: boolean;
@@ -46,7 +47,8 @@ export function useOmoModelSource({
   providerId,
   enabled = true,
 }: UseOmoModelSourceParams): OmoModelSourceResult {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const locale = toBcp47(i18n.language);
 
   const { data: opencodeProvidersData } = useProvidersQuery("opencode", {
     enabled,
@@ -225,7 +227,7 @@ export function useOmoModelSource({
     return {
       options: Array.from(dedupedOptions.entries())
         .map(([value, label]) => ({ value, label }))
-        .sort((a, b) => a.label.localeCompare(b.label, "zh-CN")),
+        .sort((a, b) => a.label.localeCompare(b.label, locale)),
       variantsMap,
       presetMetaMap,
       parseFailedProviders,
@@ -236,6 +238,7 @@ export function useOmoModelSource({
     opencodeProvidersData?.providers,
     enabledOpencodeProviderIds,
     omoLiveIdsLoadFailed,
+    locale,
   ]);
 
   // Warning toast for parse failures / fallback

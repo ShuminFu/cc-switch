@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi, beforeEach, afterAll } from "vitest";
 import type { Provider } from "@/types";
 import { useDragSort } from "@/hooks/useDragSort";
+import i18n from "i18next";
 
 const updateSortOrderMock = vi.fn();
 const toastSuccessMock = vi.fn();
@@ -84,6 +85,30 @@ describe("useDragSort", () => {
       "a",
       "c",
     ]);
+  });
+
+  it("collates provider names with the UI language's locale", async () => {
+    const previous = i18n.language;
+    await i18n.changeLanguage("ja");
+    const compareSpy = vi.spyOn(String.prototype, "localeCompare");
+    try {
+      const { wrapper } = createWrapper();
+      renderHook(
+        () =>
+          useDragSort(
+            {
+              x: { id: "x", name: "X", settingsConfig: {}, createdAt: 1 },
+              y: { id: "y", name: "Y", settingsConfig: {}, createdAt: 1 },
+            },
+            "claude",
+          ),
+        { wrapper },
+      );
+      expect(compareSpy).toHaveBeenCalledWith(expect.any(String), "ja-JP");
+    } finally {
+      compareSpy.mockRestore();
+      await i18n.changeLanguage(previous);
+    }
   });
 
   it("should call API and invalidate query cache after successful drag", async () => {

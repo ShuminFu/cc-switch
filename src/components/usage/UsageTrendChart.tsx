@@ -11,14 +11,10 @@ import {
 } from "recharts";
 import { useUsageTrends } from "@/lib/query/usage";
 import { Loader2 } from "lucide-react";
-import {
-  fmtInt,
-  fmtUsd,
-  getLocaleFromLanguage,
-  parseFiniteNumber,
-} from "./format";
+import { fmtInt, fmtUsd, parseFiniteNumber } from "./format";
 import { resolveUsageRange } from "@/lib/usageRange";
 import type { UsageRangeSelection } from "@/types/usage";
+import { toBcp47 } from "@/i18n/language";
 
 interface UsageTrendChartProps {
   range: UsageRangeSelection;
@@ -58,7 +54,7 @@ export function UsageTrendChart({
   const durationSeconds = Math.max(endDate - startDate, 0);
   const isHourly = durationSeconds <= 24 * 60 * 60;
   const language = i18n.resolvedLanguage || i18n.language || "en";
-  const dateLocale = getLocaleFromLanguage(language);
+  const dateLocale = toBcp47(language);
   const chartData =
     trends?.map((stat) => {
       const pointDate = new Date(stat.date);

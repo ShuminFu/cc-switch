@@ -26,12 +26,8 @@ import {
 } from "@/types/usage";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { UsageDateRangePicker } from "./UsageDateRangePicker";
-import {
-  fmtInt,
-  fmtUsd,
-  getLocaleFromLanguage,
-  parseFiniteNumber,
-} from "./format";
+import { fmtInt, fmtUsd, parseFiniteNumber } from "./format";
+import { toBcp47 } from "@/i18n/language";
 
 interface RequestLogTableProps {
   range: UsageRangeSelection;
@@ -106,7 +102,7 @@ export function RequestLogTable({
   };
 
   const language = i18n.resolvedLanguage || i18n.language || "en";
-  const locale = getLocaleFromLanguage(language);
+  const locale = toBcp47(language);
 
   return (
     <div className="space-y-4">

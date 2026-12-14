@@ -16,8 +16,8 @@ import {
 } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { getUsageRangePresetLabel, resolveUsageRange } from "@/lib/usageRange";
-import { getLocaleFromLanguage } from "./format";
 import type { UsageRangePreset, UsageRangeSelection } from "@/types/usage";
+import { toBcp47 } from "@/i18n/language";
 
 type DraftField = "start" | "end";
 
@@ -132,7 +132,7 @@ export function UsageDateRangePicker({
   const [error, setError] = useState<string | null>(null);
 
   const language = i18n.resolvedLanguage || i18n.language || "en";
-  const locale = getLocaleFromLanguage(language);
+  const locale = toBcp47(language);
 
   // Reset draft when popover opens
   useEffect(() => {

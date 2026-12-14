@@ -39,11 +39,11 @@ import {
 } from "@/components/ui/accordion";
 import { PricingConfigPanel } from "@/components/usage/PricingConfigPanel";
 import { cn } from "@/lib/utils";
-import { getLocaleFromLanguage } from "./format";
 import { getUsageRangePresetLabel, resolveUsageRange } from "@/lib/usageRange";
 import { UsageDateRangePicker } from "./UsageDateRangePicker";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { usageKeys } from "@/lib/query/keys";
+import { toBcp47 } from "@/i18n/language";
 
 const APP_FILTER_OPTIONS: AppTypeFilter[] = ["all", ...KNOWN_APP_TYPES];
 
@@ -140,7 +140,7 @@ export function UsageDashboard({
   };
 
   const language = i18n.resolvedLanguage || i18n.language || "en";
-  const locale = getLocaleFromLanguage(language);
+  const locale = toBcp47(language);
   const resolvedRange = useMemo(() => resolveUsageRange(range), [range]);
   const rangeLabel = useMemo(() => {
     if (range.preset !== "custom") {

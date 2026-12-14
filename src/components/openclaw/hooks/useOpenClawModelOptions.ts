@@ -1,4 +1,6 @@
 import { useMemo } from "react";
+import { useTranslation } from "react-i18next";
+import { toBcp47 } from "@/i18n/language";
 import { useProvidersQuery } from "@/lib/query/queries";
 import type { OpenClawProviderConfig } from "@/types";
 
@@ -12,6 +14,8 @@ export function useOpenClawModelOptions(): {
   isLoading: boolean;
 } {
   const { data: providersData, isLoading } = useProvidersQuery("openclaw");
+  const { i18n } = useTranslation();
+  const locale = toBcp47(i18n.language);
 
   const options = useMemo<ModelOption[]>(() => {
     const allProviders = providersData?.providers;
@@ -55,8 +59,8 @@ export function useOpenClawModelOptions(): {
 
     return Array.from(dedupedOptions.entries())
       .map(([value, label]) => ({ value, label }))
-      .sort((a, b) => a.label.localeCompare(b.label, "zh-CN"));
-  }, [providersData?.providers]);
+      .sort((a, b) => a.label.localeCompare(b.label, locale));
+  }, [providersData?.providers, locale]);
 
   return { options, isLoading };
 }
