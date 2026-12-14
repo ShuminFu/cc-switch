@@ -409,8 +409,7 @@ pub(crate) mod golden {
         anthropic_chat_request_thinking_history => "anthropic_chat", Request, "thinking_history";
         anthropic_chat_request_tool_use_roundtrip => "anthropic_chat", Request, "tool_use_roundtrip",
             known_bug = "PROV-15: Anthropic->Chat JSON-stringifies tool_result content blocks instead of flattening their text";
-        anthropic_chat_request_image_url_source => "anthropic_chat", Request, "image_url_source",
-            known_bug = "PROV-15: Anthropic->Chat turns a URL image source into an empty data: URI";
+        anthropic_chat_request_image_url_source => "anthropic_chat", Request, "image_url_source";
         anthropic_chat_response_tool_call_missing_id => "anthropic_chat", Response, "tool_call_missing_id",
             known_bug = "PROV-14: Chat->Anthropic emits tool_use.id \"\" when the upstream omits tool_calls[].id";
         anthropic_chat_response_error_envelope => "anthropic_chat", Response, "error_envelope";
