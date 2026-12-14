@@ -3457,16 +3457,30 @@ impl ProviderService {
         // warn that they will be dropped.
         if matches!(app_type, AppType::Codex | AppType::GrokBuild) {
             match McpService::import_unmanaged_live_servers(state, &app_type) {
-                Ok(ids) if !ids.is_empty() => {
-                    log::info!(
-                        "Imported MCP servers from live {} config before switching: {ids:?}",
-                        app_type.as_str()
-                    );
-                    result
-                        .warnings
-                        .push(format!("{MCP_IMPORTED_WARNING_PREFIX}{}", ids.join(",")));
+                Ok(outcome) => {
+                    if !outcome.imported.is_empty() {
+                        log::info!(
+                            "Imported MCP servers from live {} config before switching: {:?}",
+                            app_type.as_str(),
+                            outcome.imported
+                        );
+                        result.warnings.push(format!(
+                            "{MCP_IMPORTED_WARNING_PREFIX}{}",
+                            outcome.imported.join(",")
+                        ));
+                    }
+                    if !outcome.dropped.is_empty() {
+                        log::warn!(
+                            "Switching {} drops live MCP servers that could not be imported: {:?}",
+                            app_type.as_str(),
+                            outcome.dropped
+                        );
+                        result.warnings.push(format!(
+                            "{MCP_DROPPED_WARNING_PREFIX}{}",
+                            outcome.dropped.join(",")
+                        ));
+                    }
                 }
-                Ok(_) => {}
                 Err(e) => {
                     let unmanaged =
                         McpService::unmanaged_live_server_ids(state, &app_type).unwrap_or_default();

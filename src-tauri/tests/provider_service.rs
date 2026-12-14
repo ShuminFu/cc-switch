@@ -3094,3 +3094,60 @@ fn switching_codex_keeps_hand_added_mcp_servers() {
         again.warnings
     );
 }
+
+/// A live Codex MCP entry whose id the DB already holds with a different
+/// definition cannot survive the switch: it is reported as dropped, while an
+/// equivalent definition is enabled for Codex instead of being removed.
+#[test]
+fn switching_codex_reports_live_mcp_servers_that_differ_from_the_db() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    write_codex_live_atomic(
+        &json!({ "OPENAI_API_KEY": "sk-old" }),
+        Some(
+            "[mcp_servers.differs]\ncommand = \"live-cmd\"\n\n[mcp_servers.same]\ncommand = \"echo\"\n",
+        ),
+    )
+    .expect("seed codex live");
+
+    let state =
+        create_test_state_with_config(&codex_provider_config("p")).expect("create test state");
+    for (id, command) in [("differs", "db-cmd"), ("same", "echo")] {
+        McpService::upsert_server(
+            &state,
+            McpServer {
+                id: id.into(),
+                name: id.into(),
+                server: json!({ "type": "stdio", "command": command }),
+                apps: McpApps::default(),
+                description: None,
+                homepage: None,
+                docs: None,
+                tags: Vec::new(),
+            },
+        )
+        .expect("seed server");
+    }
+
+    let result = ProviderService::switch(&state, AppType::Codex, "p").expect("switch codex");
+    assert!(
+        result.warnings.iter().any(|w| w == "mcp_dropped:differs"),
+        "{:?}",
+        result.warnings
+    );
+    assert!(
+        result.warnings.iter().any(|w| w == "mcp_imported:same"),
+        "{:?}",
+        result.warnings
+    );
+
+    let servers = state.db.get_all_mcp_servers().expect("servers");
+    assert_eq!(servers["differs"].server["command"], "db-cmd");
+    assert!(!servers["differs"].apps.codex);
+    assert!(servers["same"].apps.codex);
+    let live =
+        std::fs::read_to_string(cc_switch_lib::get_codex_config_path()).expect("read config.toml");
+    assert!(live.contains("[mcp_servers.same]"), "{live}");
+}

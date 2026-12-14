@@ -33,6 +33,16 @@ pub struct McpImportReport {
 /// not be written to its live config because their stored spec is invalid.
 pub const EVENT_MCP_PROJECTION_SKIPPED: &str = "mcp-projection-skipped";
 
+/// Result of [`McpService::import_unmanaged_live_servers`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnmanagedLiveImport {
+    /// Live servers now stored (or enabled) in the database for the app.
+    pub imported: Vec<String>,
+    /// Live servers the switch will remove: invalid, or a different definition
+    /// of an id the database already holds.
+    pub dropped: Vec<String>,
+}
+
 /// MCP 相关业务逻辑（v3.7.0 统一结构）
 pub struct McpService;
 
@@ -508,31 +518,58 @@ impl McpService {
             .collect())
     }
 
-    /// 把 `app` live 配置中数据库不认识的 MCP 服务器导入数据库（为该应用启用），
-    /// 返回导入的 id。
+    /// 切换前把 `app` live 配置中的 MCP 服务器并入数据库（为该应用启用）。
     ///
-    /// Codex / Grok Build 切换前调用：切换会整体重写 config.toml 并只从数据库
-    /// 重投影 `[mcp_servers]`，先导入才能让用户手写的条目随切换保留。
-    /// 已存在的同 id 服务器不做任何改动（与 [`Self::unmanaged_live_server_ids`] 一致）。
+    /// Codex / Grok Build 切换会整体重写 config.toml 并只从数据库重投影
+    /// `[mcp_servers]`，先导入才能让用户手写的条目随切换保留：
+    /// - 数据库没有的 id：校验并规范化后导入；无效定义记为 `dropped`。
+    /// - 同 id 且定义等价：确保为该应用启用（否则重投影会把它去掉）。
+    /// - 同 id 但定义不同：数据库定义不被覆盖，live 里的这一份会随切换消失，
+    ///   记为 `dropped` 告知用户。
     pub fn import_unmanaged_live_servers(
         state: &AppState,
         app: &AppType,
-    ) -> Result<Vec<String>, AppError> {
-        let live_servers = Self::read_live_servers(app, &mut Vec::new())?;
+    ) -> Result<UnmanagedLiveImport, AppError> {
+        let mut skips = Vec::new();
+        let live_servers = Self::read_live_servers(app, &mut skips)?;
+        let mut outcome = UnmanagedLiveImport {
+            dropped: skips.into_iter().map(|(id, _)| id).collect(),
+            ..Default::default()
+        };
         if live_servers.is_empty() {
-            return Ok(Vec::new());
+            return Ok(outcome);
         }
         let existing = state.db.get_all_mcp_servers()?;
-        let mut imported = Vec::new();
         for mut server in live_servers {
-            if existing.contains_key(&server.id) {
+            if let Some(known) = existing.get(&server.id) {
+                if !mcp::specs_equivalent(&known.server, &server.server) {
+                    outcome.dropped.push(server.id);
+                } else if !known.apps.is_enabled_for(app) && server.apps.is_enabled_for(app) {
+                    let mut merged = known.clone();
+                    merged.apps.set_enabled_for(app, true);
+                    state.db.save_mcp_server(&merged)?;
+                    outcome.imported.push(server.id);
+                }
                 continue;
             }
-            server.apps.set_enabled_for(app, true);
-            state.db.save_mcp_server(&server)?;
-            imported.push(server.id);
+            match mcp::normalize_and_validate(&server.server) {
+                Ok(spec) => {
+                    server.server = spec;
+                    server.apps.set_enabled_for(app, true);
+                    state.db.save_mcp_server(&server)?;
+                    outcome.imported.push(server.id);
+                }
+                Err(err) => {
+                    log::warn!(
+                        "无法导入 {} 中的 MCP 服务器 '{}': {err}",
+                        app.as_str(),
+                        server.id
+                    );
+                    outcome.dropped.push(server.id);
+                }
+            }
         }
-        Ok(imported)
+        Ok(outcome)
     }
 
     /// 从所有支持 MCP 的应用导入服务器，返回新导入的数量。
