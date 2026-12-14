@@ -66,6 +66,9 @@ pub struct ProxyState {
     pub codex_chat_history: Arc<CodexChatHistoryStore>,
     /// AppHandle，用于发射事件和更新托盘菜单
     pub app_handle: Option<tauri::AppHandle>,
+    /// Managed-account auth managers used when the AppHandle does not provide
+    /// them (headless proxy).
+    pub auth_managers: super::pipeline::auth::AuthManagers,
     /// 故障转移切换管理器
     pub failover_manager: Arc<FailoverSwitchManager>,
 }
@@ -110,6 +113,7 @@ impl ProxyServer {
             gemini_shadow: Arc::new(GeminiShadowStore::default()),
             codex_chat_history: Arc::new(CodexChatHistoryStore::default()),
             app_handle,
+            auth_managers: Default::default(),
             failover_manager,
         };
 
@@ -119,6 +123,13 @@ impl ProxyServer {
             shutdown_tx: Arc::new(RwLock::new(None)),
             server_handle: Arc::new(RwLock::new(None)),
         }
+    }
+
+    /// Account managers for managed-auth providers when the AppHandle does not
+    /// provide them (the headless proxy has no AppHandle).
+    pub fn with_auth_managers(mut self, managers: super::pipeline::auth::AuthManagers) -> Self {
+        self.state.auth_managers = managers;
+        self
     }
 
     pub async fn start(&self) -> Result<ProxyServerInfo, ProxyError> {

@@ -1,15 +1,77 @@
 //! Auth stage: turn the provider's credential into upstream auth headers,
 //! resolving managed-account tokens (GitHub Copilot, Codex OAuth, xAI OAuth)
-//! through the app's auth managers when an `AppHandle` is available, and check
-//! the client's own ChatGPT login on the official Codex passthrough route.
+//! through the account managers in [`AuthManagers`], and check the client's
+//! own ChatGPT login on the official Codex passthrough route.
 
 use super::headers::PROXY_AUTH_PLACEHOLDER;
 use crate::commands::{CodexOAuthState, CopilotAuthState, XaiOAuthState};
 use crate::provider::Provider;
+use crate::proxy::providers::codex_oauth_auth::CodexOAuthManager;
+use crate::proxy::providers::copilot_auth::CopilotAuthManager;
+use crate::proxy::providers::xai_oauth_auth::XaiOAuthManager;
 use crate::proxy::providers::{AuthInfo, AuthStrategy, ProviderAdapter};
 use crate::proxy::ProxyError;
 use http::{HeaderName, HeaderValue};
+use std::path::Path;
+use std::sync::Arc;
 use tauri::Manager;
+use tokio::sync::RwLock;
+
+/// The managed-account auth managers (GitHub Copilot, Codex OAuth, xAI OAuth)
+/// the proxy resolves tokens through.
+///
+/// The GUI registers them as Tauri state ([`AuthManagers::from_app`]). The
+/// headless proxy (`ccs proxy start`, `cc-switch --headless`) has no
+/// `AppHandle`, so it builds its own from the same config dir
+/// ([`AuthManagers::standalone`]) and the proxy service hands them to every
+/// request as the fallback.
+#[derive(Clone, Default)]
+pub struct AuthManagers {
+    pub codex: Option<Arc<CodexOAuthManager>>,
+    pub copilot: Option<Arc<RwLock<CopilotAuthManager>>>,
+    pub xai: Option<Arc<RwLock<XaiOAuthManager>>>,
+}
+
+impl AuthManagers {
+    /// Managers registered as Tauri state; a manager that is not registered
+    /// (yet) is `None`.
+    pub fn from_app(app: &tauri::AppHandle) -> Self {
+        Self {
+            codex: app.try_state::<CodexOAuthState>().map(|s| s.0.clone()),
+            copilot: app.try_state::<CopilotAuthState>().map(|s| s.0.clone()),
+            xai: app.try_state::<XaiOAuthState>().map(|s| s.0.clone()),
+        }
+    }
+
+    /// Managers for a process without an `AppHandle`, loaded from `config_dir`
+    /// (the same storage files the GUI uses). `codex` is shared with the proxy
+    /// service so live-config writes and the proxy see the same accounts.
+    pub fn standalone(config_dir: &Path, codex: Arc<CodexOAuthManager>) -> Self {
+        Self {
+            codex: Some(codex),
+            copilot: Some(Arc::new(RwLock::new(CopilotAuthManager::new(
+                config_dir.to_path_buf(),
+            )))),
+            xai: Some(Arc::new(RwLock::new(XaiOAuthManager::new(
+                config_dir.to_path_buf(),
+            )))),
+        }
+    }
+
+    /// The app's managers when there is an `AppHandle`, each missing one taken
+    /// from `fallback`.
+    pub fn resolve(app_handle: Option<&tauri::AppHandle>, fallback: &AuthManagers) -> Self {
+        let Some(app) = app_handle else {
+            return fallback.clone();
+        };
+        let from_app = Self::from_app(app);
+        Self {
+            codex: from_app.codex.or_else(|| fallback.codex.clone()),
+            copilot: from_app.copilot.or_else(|| fallback.copilot.clone()),
+            xai: from_app.xai.or_else(|| fallback.xai.clone()),
+        }
+    }
+}
 
 /// Upstream credentials for one attempt.
 #[derive(Debug, Default)]
@@ -27,12 +89,12 @@ pub struct ResolvedAuth {
 
 /// Resolve the auth headers for `provider`.
 ///
-/// Managed strategies need the auth managers held in Tauri state; without an
-/// `AppHandle` (tests, headless runs) they fail with an `AuthError`.
+/// Managed strategies need the matching manager in `managers`; without it they
+/// fail with an `AuthError`.
 pub async fn resolve_auth(
     adapter: &dyn ProviderAdapter,
     provider: &Provider,
-    app_handle: Option<&tauri::AppHandle>,
+    managers: &AuthManagers,
 ) -> Result<ResolvedAuth, ProxyError> {
     let Some(mut auth) = adapter.extract_auth(provider) else {
         return Ok(ResolvedAuth::default());
@@ -42,26 +104,28 @@ pub async fn resolve_auth(
 
     match auth.strategy {
         AuthStrategy::GitHubCopilot => {
-            let app = app_handle.ok_or_else(|| {
-                ProxyError::AuthError("GitHub Copilot auth unavailable (no app handle)".to_string())
+            let copilot = managers.copilot.as_ref().ok_or_else(|| {
+                ProxyError::AuthError(
+                    "GitHub Copilot auth unavailable (no account manager)".to_string(),
+                )
             })?;
-            let token = copilot_token(app, provider).await?;
+            let token = copilot_token(copilot, provider).await?;
             auth = AuthInfo::new(token, AuthStrategy::GitHubCopilot);
         }
         AuthStrategy::CodexOAuth => {
-            let app = app_handle.ok_or_else(|| {
-                ProxyError::AuthError("Codex OAuth unavailable (no app handle)".to_string())
+            let codex = managers.codex.as_ref().ok_or_else(|| {
+                ProxyError::AuthError("Codex OAuth unavailable (no account manager)".to_string())
             })?;
-            let (token, workspace_id) = codex_oauth_token(app, provider).await?;
+            let (token, workspace_id) = codex_oauth_token(codex, provider).await?;
             auth = AuthInfo::new(token, AuthStrategy::CodexOAuth);
             codex_oauth = true;
             chatgpt_account_id = HeaderValue::from_str(&workspace_id).ok();
         }
         AuthStrategy::XaiOAuth => {
-            let app = app_handle.ok_or_else(|| {
-                ProxyError::AuthError("xAI OAuth unavailable (no app handle)".to_string())
+            let xai = managers.xai.as_ref().ok_or_else(|| {
+                ProxyError::AuthError("xAI OAuth unavailable (no account manager)".to_string())
             })?;
-            let token = xai_oauth_token(app, provider).await?;
+            let token = xai_oauth_token(xai, provider).await?;
             auth = AuthInfo::new(token, AuthStrategy::XaiOAuth);
         }
         _ => {}
@@ -83,9 +147,11 @@ pub async fn resolve_auth(
     })
 }
 
-async fn copilot_token(app: &tauri::AppHandle, provider: &Provider) -> Result<String, ProxyError> {
-    let copilot_state = app.state::<CopilotAuthState>();
-    let copilot_auth = copilot_state.0.read().await;
+async fn copilot_token(
+    copilot: &RwLock<CopilotAuthManager>,
+    provider: &Provider,
+) -> Result<String, ProxyError> {
+    let copilot_auth = copilot.read().await;
     // Multi-account: the provider names its GitHub account; otherwise the first one.
     let account_id = provider
         .meta
@@ -110,10 +176,9 @@ async fn copilot_token(app: &tauri::AppHandle, provider: &Provider) -> Result<St
 /// the `chatgpt-account-id` header must carry the upstream workspace id, never
 /// the local id (#6780: shared workspaces hold several local accounts).
 async fn codex_oauth_token(
-    app: &tauri::AppHandle,
+    codex_auth: &CodexOAuthManager,
     provider: &Provider,
 ) -> Result<(String, String), ProxyError> {
-    let codex_auth = &app.state::<CodexOAuthState>().0;
     let account_id = match provider
         .meta
         .as_ref()
@@ -147,11 +212,10 @@ async fn codex_oauth_token(
 /// xAI OAuth: resolve a managed account token immediately before sending. The
 /// manager persists invalid refresh credentials as requiring re-authentication.
 async fn xai_oauth_token(
-    app: &tauri::AppHandle,
+    xai: &RwLock<XaiOAuthManager>,
     provider: &Provider,
 ) -> Result<String, ProxyError> {
-    let xai_state = app.state::<XaiOAuthState>();
-    let xai_auth = xai_state.0.read().await;
+    let xai_auth = xai.read().await;
     let account_id = provider
         .meta
         .as_ref()
@@ -200,7 +264,7 @@ pub(crate) fn codex_bearer_access_token(headers: &http::HeaderMap) -> Option<&st
 /// access token), so a Codex session that still carries another user's login
 /// in the same workspace is rejected instead of silently using it.
 pub(crate) async fn check_codex_official_passthrough(
-    app_handle: Option<&tauri::AppHandle>,
+    managers: &AuthManagers,
     provider: &Provider,
     headers: &http::HeaderMap,
 ) -> Result<(), ProxyError> {
@@ -210,12 +274,10 @@ pub(crate) async fn check_codex_official_passthrough(
         .and_then(|meta| meta.managed_account_id_for("codex_oauth"))
     {
         Some(local_account_id) => {
-            let app = app_handle.ok_or_else(|| {
-                ProxyError::AuthError("Codex OAuth unavailable (no app handle)".to_string())
+            let codex = managers.codex.as_ref().ok_or_else(|| {
+                ProxyError::AuthError("Codex OAuth unavailable (no account manager)".to_string())
             })?;
-            let chatgpt_account_id = app
-                .state::<CodexOAuthState>()
-                .0
+            let chatgpt_account_id = codex
                 .chatgpt_account_id_for_account(&local_account_id)
                 .await
                 .map_err(|error| {
@@ -289,15 +351,14 @@ pub(crate) fn validate_codex_official_authorization(
 /// GitHub Copilot may serve an account from a non-default API endpoint
 /// (enterprise); use the endpoint the auth manager discovered.
 pub async fn copilot_base_url(
-    app_handle: Option<&tauri::AppHandle>,
+    managers: &AuthManagers,
     provider: &Provider,
     base_url: String,
 ) -> String {
-    let Some(app) = app_handle else {
+    let Some(copilot) = managers.copilot.as_ref() else {
         return base_url;
     };
-    let copilot_state = app.state::<CopilotAuthState>();
-    let copilot_auth = copilot_state.0.read().await;
+    let copilot_auth = copilot.read().await;
     let account_id = provider
         .meta
         .as_ref()
@@ -321,7 +382,7 @@ mod tests {
     use serde_json::json;
 
     #[tokio::test]
-    async fn api_key_providers_need_no_app_handle() {
+    async fn api_key_providers_need_no_account_manager() {
         let provider = Provider::with_id(
             "p".into(),
             "P".into(),
@@ -329,7 +390,7 @@ mod tests {
             None,
         );
         let adapter = get_adapter(&AppType::Claude).expect("claude adapter");
-        let auth = resolve_auth(adapter.as_ref(), &provider, None)
+        let auth = resolve_auth(adapter.as_ref(), &provider, &AuthManagers::default())
             .await
             .unwrap();
         assert!(!auth.codex_oauth);
@@ -340,7 +401,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn copilot_without_app_handle_is_an_auth_error() {
+    async fn copilot_without_account_manager_is_an_auth_error() {
         let mut provider = Provider::with_id("p".into(), "P".into(), json!({}), None);
         provider.meta = Some(crate::provider::ProviderMeta {
             provider_type: Some("github_copilot".into()),
@@ -351,7 +412,7 @@ mod tests {
             .extract_auth(&provider)
             .is_some_and(|a| a.strategy == AuthStrategy::GitHubCopilot)
         {
-            let err = resolve_auth(adapter.as_ref(), &provider, None)
+            let err = resolve_auth(adapter.as_ref(), &provider, &AuthManagers::default())
                 .await
                 .unwrap_err();
             assert!(matches!(err, ProxyError::AuthError(_)));
@@ -452,10 +513,61 @@ mod tests {
             None,
         );
         let adapter = get_adapter(&AppType::Claude).expect("claude adapter");
-        let auth = resolve_auth(adapter.as_ref(), &provider, None)
+        let auth = resolve_auth(adapter.as_ref(), &provider, &AuthManagers::default())
             .await
             .unwrap();
         assert_eq!(auth.log_secrets, vec!["sk-secret".to_string()]);
         assert!(auth.chatgpt_account_id.is_none());
+    }
+
+    /// Headless proxy (no `AppHandle`): standalone managers make the managed
+    /// strategies reach their account stores instead of failing with
+    /// "no account manager" (review S18).
+    #[tokio::test]
+    async fn standalone_managers_serve_managed_strategies_without_an_app_handle() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let codex = Arc::new(CodexOAuthManager::new(dir.path().to_path_buf()));
+        let managers = AuthManagers::standalone(dir.path(), codex);
+        let resolved = AuthManagers::resolve(None, &managers);
+        assert!(resolved.codex.is_some() && resolved.copilot.is_some() && resolved.xai.is_some());
+
+        let claude = get_adapter(&AppType::Claude).expect("claude adapter");
+        for provider_type in ["codex_oauth", "xai_oauth", "github_copilot"] {
+            let mut provider = Provider::with_id("p".into(), "P".into(), json!({}), None);
+            provider.meta = Some(crate::provider::ProviderMeta {
+                provider_type: Some(provider_type.into()),
+                ..Default::default()
+            });
+            let strategy = claude
+                .extract_auth(&provider)
+                .map(|auth| auth.strategy)
+                .expect("managed placeholder auth");
+            assert!(matches!(
+                strategy,
+                AuthStrategy::CodexOAuth | AuthStrategy::XaiOAuth | AuthStrategy::GitHubCopilot
+            ));
+
+            // Without managers the request fails before reaching any store.
+            let err = resolve_auth(claude.as_ref(), &provider, &AuthManagers::default())
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&err, ProxyError::AuthError(m) if m.contains("no account manager")),
+                "{provider_type}: {err:?}"
+            );
+
+            // With the standalone managers the account store is consulted (it is
+            // empty here, so the error is about the missing account instead).
+            let err = resolve_auth(claude.as_ref(), &provider, &resolved)
+                .await
+                .unwrap_err();
+            let ProxyError::AuthError(message) = err else {
+                panic!("{provider_type}: expected an auth error");
+            };
+            assert!(
+                !message.contains("no account manager"),
+                "{provider_type}: the standalone manager must be used: {message}"
+            );
+        }
     }
 }

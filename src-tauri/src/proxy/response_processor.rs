@@ -1203,6 +1203,7 @@ pub(crate) mod tests {
             gemini_shadow: Arc::new(GeminiShadowStore::default()),
             codex_chat_history: Arc::new(CodexChatHistoryStore::default()),
             app_handle: None,
+            auth_managers: Default::default(),
             failover_manager: Arc::new(FailoverSwitchManager::new(db)),
         }
     }

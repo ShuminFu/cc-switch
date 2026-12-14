@@ -223,6 +223,7 @@ impl RequestContext {
             state.codex_chat_history.clone(),
             state.failover_manager.clone(),
             state.app_handle.clone(),
+            &state.auth_managers,
             ForwarderSettings {
                 timeouts: self.timeout_policy(),
                 max_retries,

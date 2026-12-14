@@ -10,7 +10,7 @@ use super::circuit_breaker::HalfOpenPermit;
 use super::hyper_client::ProxyResponse;
 use super::pipeline::{
     attempt::{plan_rectification, AttemptOutcome, RectifierKind, RectifyDecision},
-    auth::{check_codex_official_passthrough, copilot_base_url, resolve_auth},
+    auth::{check_codex_official_passthrough, copilot_base_url, resolve_auth, AuthManagers},
     endpoint::{is_streaming_request, resolve_upstream_target, Route},
     headers::{
         anthropic_beta_value, apply_copilot_hint_headers, build_codex_oauth_session_headers,
@@ -33,13 +33,11 @@ use super::{
     types::{CopilotOptimizerConfig, OptimizerConfig, RectifierConfig},
     ProxyError,
 };
-use crate::commands::CopilotAuthState;
 use crate::{app_config::AppType, provider::Provider};
 use http::Extensions;
 use serde_json::Value;
 use std::borrow::Cow;
 use std::sync::Arc;
-use tauri::Manager;
 use tokio::sync::RwLock;
 
 pub struct ForwardResult {
@@ -196,8 +194,11 @@ pub struct RequestForwarder {
     pub(crate) codex_chat_history: Arc<CodexChatHistoryStore>,
     /// 故障转移切换管理器
     failover_manager: Arc<FailoverSwitchManager>,
-    /// AppHandle，用于发射事件、更新托盘和读取托管账号凭据
+    /// AppHandle，用于发射事件、更新托盘
     pub(crate) app_handle: Option<tauri::AppHandle>,
+    /// Managed-account auth managers (from Tauri state, or the headless
+    /// proxy's own when there is no AppHandle)
+    pub(crate) auth_managers: AuthManagers,
     /// 请求开始时的"当前供应商 ID"（用于判断是否需要同步 UI/托盘）
     current_provider_id_at_start: String,
     /// 代理会话 ID（内部键，用于 Gemini Native shadow replay / 缓存身份）
@@ -232,8 +233,10 @@ impl RequestForwarder {
         codex_chat_history: Arc<CodexChatHistoryStore>,
         failover_manager: Arc<FailoverSwitchManager>,
         app_handle: Option<tauri::AppHandle>,
+        fallback_auth: &AuthManagers,
         settings: ForwarderSettings,
     ) -> Self {
+        let auth_managers = AuthManagers::resolve(app_handle.as_ref(), fallback_auth);
         Self {
             router,
             metrics,
@@ -242,6 +245,7 @@ impl RequestForwarder {
             codex_chat_history,
             failover_manager,
             app_handle,
+            auth_managers,
             current_provider_id_at_start: settings.current_provider_id_at_start,
             session_id: settings.session_id,
             upstream_session_id: settings.upstream_session_id,
@@ -783,7 +787,7 @@ impl RequestForwarder {
         let base_url = adapter.extract_base_url(provider)?;
         let route = Route::resolve(app_type, provider, endpoint, &base_url);
         if route.codex_official_auth_passthrough {
-            check_codex_official_passthrough(self.app_handle.as_ref(), provider, headers).await?;
+            check_codex_official_passthrough(&self.auth_managers, provider, headers).await?;
         }
 
         // Body: model mapping and optimizers.
@@ -791,7 +795,7 @@ impl RequestForwarder {
             .map_request_body(app_type, provider, &route, body, headers)
             .await?;
         let base_url = if route.is_copilot && !route.is_full_url {
-            copilot_base_url(self.app_handle.as_ref(), provider, base_url).await
+            copilot_base_url(&self.auth_managers, provider, base_url).await
         } else {
             base_url
         };
@@ -936,15 +940,14 @@ impl RequestForwarder {
                 // Copilot: a `model_not_supported` 400 means the cached model list
                 // is stale; refresh it so the next request can recover.
                 if route.is_copilot {
-                    if let (ProxyError::UpstreamError { status, body }, Some(app)) =
-                        (&err, &self.app_handle)
+                    if let (ProxyError::UpstreamError { status, body }, Some(copilot)) =
+                        (&err, &self.auth_managers.copilot)
                     {
                         let account = provider
                             .meta
                             .as_ref()
                             .and_then(|m| m.managed_account_id_for("github_copilot"));
-                        app.state::<CopilotAuthState>()
-                            .0
+                        copilot
                             .read()
                             .await
                             .note_upstream_error(account.as_deref(), *status, body.as_deref())
@@ -967,7 +970,7 @@ impl RequestForwarder {
         copilot_hints: Option<&super::pipeline::body::CopilotHints>,
         flags: HeaderFlags,
     ) -> Result<(http::HeaderMap, Vec<String>), ProxyError> {
-        let auth = resolve_auth(request.adapter, provider, self.app_handle.as_ref()).await?;
+        let auth = resolve_auth(request.adapter, provider, &self.auth_managers).await?;
         let mut auth_headers = auth.headers;
         // Codex OAuth mirrors the official CLI's session routing headers, but only
         // with a client-provided id (a generated one breaks prefix caching). The
@@ -1097,11 +1100,10 @@ impl RequestForwarder {
         };
         let model_id = model_id.to_string();
 
-        let Some(app_handle) = &self.app_handle else {
+        let Some(copilot) = &self.auth_managers.copilot else {
             return;
         };
-        let copilot_state = app_handle.state::<CopilotAuthState>();
-        let copilot_auth = copilot_state.0.read().await;
+        let copilot_auth = copilot.read().await;
         let account_id = provider
             .meta
             .as_ref()
@@ -1129,13 +1131,12 @@ impl RequestForwarder {
     }
 
     async fn is_copilot_openai_vendor_model(&self, provider: &Provider, model_id: &str) -> bool {
-        let Some(app_handle) = &self.app_handle else {
-            log::debug!("[Copilot] AppHandle unavailable, fallback to chat/completions");
+        let Some(copilot) = &self.auth_managers.copilot else {
+            log::debug!("[Copilot] account manager unavailable, fallback to chat/completions");
             return false;
         };
 
-        let copilot_state = app_handle.state::<CopilotAuthState>();
-        let copilot_auth = copilot_state.0.read().await;
+        let copilot_auth = copilot.read().await;
         let account_id = provider
             .meta
             .as_ref()
@@ -1595,6 +1596,7 @@ mod tests {
             codex_chat_history: Arc::new(CodexChatHistoryStore::default()),
             failover_manager: Arc::new(FailoverSwitchManager::new(db)),
             app_handle: None,
+            auth_managers: AuthManagers::default(),
             current_provider_id_at_start: String::new(),
             session_id: String::new(),
             upstream_session_id: String::new(),
