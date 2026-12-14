@@ -209,7 +209,11 @@ impl StreamCheckService {
         provider: &Provider,
     ) -> Vec<(http::HeaderName, http::HeaderValue)> {
         use crate::proxy::providers::AuthStrategy;
-        let adapter = get_adapter(app_type);
+        // Apps without a proxy adapter (Pi, the additive-mode apps) get no
+        // credentials: the probe is then a plain reachability check.
+        let Some(adapter) = get_adapter(app_type) else {
+            return Vec::new();
+        };
         let Some(auth) = adapter.extract_auth(provider) else {
             return Vec::new();
         };

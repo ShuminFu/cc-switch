@@ -39,6 +39,9 @@
     "input_tokens": 80,
     "output_tokens": 30,
     "total_tokens": 110,
+    "input_tokens_details": {
+      "cached_tokens": 0
+    },
     "output_tokens_details": {
       "reasoning_tokens": 0
     }
