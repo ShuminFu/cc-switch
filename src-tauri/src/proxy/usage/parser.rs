@@ -174,9 +174,18 @@ impl TokenUsage {
                             // 但在 message_delta 上报修正后的 fresh input。遇到更小的正数 delta input
                             // 时采用 delta；若同一 usage 块带有缓存计数，也同步采用以避免重复计数。
                             // 若 delta 缺少缓存字段，则保留 start 中已有的缓存值作为 best-effort fallback。
+                            // Anthropic 服务端工具（web search / web fetch 等）会在生成过程中扩大上下文，
+                            // 此时 message_delta 的 input/cache 是累计值，比 message_start 更大且权威。
+                            let has_server_tool_use = delta_usage
+                                .get("server_tool_use")
+                                .and_then(|v| v.as_object())
+                                .is_some_and(|counts| {
+                                    counts.values().any(|v| v.as_u64().is_some_and(|n| n > 0))
+                                });
                             if let Some(input) = delta_input {
                                 let should_use_delta_input = input > 0
-                                    && (usage.input_tokens == 0
+                                    && (has_server_tool_use
+                                        || usage.input_tokens == 0
                                         || input < usage.input_tokens
                                         || (input_from_delta && input <= usage.input_tokens));
 
@@ -836,7 +845,7 @@ mod tests {
 
     #[test]
     fn test_claude_stream_keeps_start_when_delta_input_is_larger() {
-        // 正常 Anthropic 语义下，message_start 的 input_tokens 已经可信；
+        // 正常 Anthropic 语义下（无服务端工具），message_start 的 input_tokens 已经可信；
         // 如果 delta input 变大，不应覆盖 start input/cache。
         let events = vec![
             json!({
@@ -862,6 +871,56 @@ mod tests {
         assert_eq!(usage.input_tokens, 100);
         assert_eq!(usage.output_tokens, 75);
         assert_eq!(usage.cache_read_tokens, 20);
+    }
+
+    #[test]
+    fn test_claude_stream_uses_cumulative_delta_input_with_server_tools() {
+        let events = vec![
+            json!({
+                "type": "message_start",
+                "message": {
+                    "usage": {
+                        "input_tokens": 2679,
+                        "cache_read_input_tokens": 100
+                    }
+                }
+            }),
+            json!({
+                "type": "message_delta",
+                "usage": {
+                    "input_tokens": 10682,
+                    "output_tokens": 510,
+                    "cache_read_input_tokens": 300,
+                    "server_tool_use": { "web_search_requests": 1 }
+                }
+            }),
+        ];
+
+        let usage = TokenUsage::from_claude_stream_events(&events).unwrap();
+        assert_eq!(usage.input_tokens, 10682);
+        assert_eq!(usage.output_tokens, 510);
+        assert_eq!(usage.cache_read_tokens, 300);
+    }
+
+    #[test]
+    fn test_claude_stream_zero_server_tool_use_keeps_start_input() {
+        let events = vec![
+            json!({
+                "type": "message_start",
+                "message": { "usage": { "input_tokens": 100 } }
+            }),
+            json!({
+                "type": "message_delta",
+                "usage": {
+                    "input_tokens": 150,
+                    "output_tokens": 5,
+                    "server_tool_use": { "web_search_requests": 0 }
+                }
+            }),
+        ];
+
+        let usage = TokenUsage::from_claude_stream_events(&events).unwrap();
+        assert_eq!(usage.input_tokens, 100);
     }
 
     #[test]
