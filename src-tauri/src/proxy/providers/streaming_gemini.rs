@@ -99,18 +99,95 @@ fn extract_text_thought_signature(parts: &[Value]) -> Option<String> {
         .map(ToString::to_string)
 }
 
+fn non_empty_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+}
+
+/// `current` args equal `previous` args or extend them (every previous key kept
+/// with the same value).
+fn function_args_extend(previous: Option<&Value>, current: Option<&Value>) -> bool {
+    let empty = json!({});
+    let previous = previous.unwrap_or(&empty);
+    let current = current.unwrap_or(&empty);
+    if previous == current {
+        return true;
+    }
+    match (previous.as_object(), current.as_object()) {
+        (Some(previous), Some(current)) => previous
+            .iter()
+            .all(|(key, value)| current.get(key) == Some(value)),
+        _ => false,
+    }
+}
+
+/// Whether `current` is a (possibly grown) snapshot of the `previous` part.
+fn part_extends(previous: &Value, current: &Value) -> bool {
+    match (previous.get("functionCall"), current.get("functionCall")) {
+        (Some(previous), Some(current)) => {
+            let ids_compatible = match (non_empty_str(previous, "id"), non_empty_str(current, "id"))
+            {
+                (Some(previous), Some(current)) => previous == current,
+                _ => true,
+            };
+            previous.get("name") == current.get("name")
+                && ids_compatible
+                && function_args_extend(previous.get("args"), current.get("args"))
+        }
+        (None, None) => match (
+            previous.get("text").and_then(Value::as_str),
+            current.get("text").and_then(Value::as_str),
+        ) {
+            (Some(previous_text), Some(current_text)) => {
+                previous.get("thought") == current.get("thought")
+                    && current_text.starts_with(previous_text)
+            }
+            (None, None) => previous == current,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Decide from structure whether `current` is a cumulative snapshot of `previous`
+/// (Gemini relays that resend all parts so far) rather than an incremental chunk
+/// (the Gemini API default: each chunk carries only new parts).
+///
+/// Every previous part must be extended in place. Text alone is ambiguous (an
+/// incremental "**Note**" after "**" also starts with the previous text), so a
+/// stream is only treated as cumulative once a chunk re-sends a previous
+/// functionCall — incremental streams never repeat a complete call.
+fn chunk_is_cumulative(previous: &[Value], current: &[Value], cumulative_mode: bool) -> bool {
+    if previous.is_empty() || current.len() < previous.len() {
+        return false;
+    }
+    let extends = previous
+        .iter()
+        .zip(current)
+        .all(|(previous, current)| part_extends(previous, current));
+    extends
+        && (cumulative_mode
+            || previous
+                .iter()
+                .any(|part| part.get("functionCall").is_some()))
+}
+
 fn merge_tool_call_snapshots(
     tool_call_snapshots: &mut Vec<GeminiToolCallMeta>,
     incoming: Vec<GeminiToolCallMeta>,
+    cumulative: bool,
 ) {
-    // Gemini's `streamGenerateContent?alt=sse` delivers each chunk as the
-    // cumulative snapshot of `content.parts`. For the same tool call across
-    // chunks we therefore need to map an incoming entry back to whichever
-    // snapshot entry it describes:
+    // `cumulative` chunks re-send every part so far, so an incoming entry maps
+    // back to the snapshot entry it describes:
     //
     // 1. If both sides carry a genuine Gemini id, match by id.
     // 2. Otherwise match by position in the cumulative `parts` array — this
     //    is how parallel no-id calls stay distinguishable.
+    //
+    // Incremental chunks only carry new parts: an id-less call there is always a
+    // new call and is appended (only a genuine id can refer back to an earlier one).
     //
     // A previous implementation fell back to matching by `name`, which silently
     // merged two parallel calls to the same function into one entry (losing
@@ -130,6 +207,9 @@ fn merge_tool_call_snapshots(
                 .iter()
                 .position(|existing| existing.id.as_deref() == Some(incoming_id))
                 .or_else(|| {
+                    if !cumulative {
+                        return None;
+                    }
                     // Fallback for the "synth -> real id upgrade" case:
                     // Gemini's cumulative stream may deliver the first chunk
                     // of a tool call without an id (we synthesize one) and
@@ -150,6 +230,7 @@ fn merge_tool_call_snapshots(
                         })
                         .map(|_| position)
                 }),
+            None if !cumulative => None,
             None => tool_call_snapshots
                 .get(position)
                 .filter(|existing| match existing.id.as_deref() {
@@ -252,6 +333,8 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
         let mut latest_usage: Option<Value> = None;
         let mut latest_finish_reason: Option<String> = None;
         let mut blocked_text: Option<String> = None;
+        let mut previous_parts: Vec<Value> = Vec::new();
+        let mut cumulative_mode = false;
         tokio::pin!(stream);
 
         while let Some(chunk) = stream.next().await {
@@ -331,13 +414,24 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                                 if let Some(signature) = extract_text_thought_signature(parts) {
                                     text_thought_signature = Some(signature);
                                 }
+                                let cumulative = chunk_is_cumulative(
+                                    &previous_parts,
+                                    &rectified_parts,
+                                    cumulative_mode,
+                                );
+                                cumulative_mode |= cumulative;
                                 merge_tool_call_snapshots(
                                     &mut tool_call_snapshots,
                                     extract_tool_calls(&rectified_parts, tool_schema_hints.as_ref()),
+                                    cumulative,
                                 );
                                 let visible_text = extract_visible_text(&rectified_parts);
+                                if !rectified_parts.is_empty() {
+                                    previous_parts = rectified_parts;
+                                }
                                 if !visible_text.is_empty() {
-                                    let is_cumulative = visible_text.starts_with(&accumulated_text);
+                                    let is_cumulative =
+                                        cumulative && visible_text.starts_with(&accumulated_text);
                                     let delta = if is_cumulative {
                                         visible_text[accumulated_text.len()..].to_string()
                                     } else {
@@ -442,8 +536,8 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
         // (non-streaming) preserves the original part order.
         //
         // This is intentional given the current design:
-        //   1. Gemini `streamGenerateContent?alt=sse` delivers each chunk as
-        //      a *cumulative* snapshot of `content.parts`. Emitting a
+        //   1. Gemini `streamGenerateContent?alt=sse` chunks may be incremental
+        //      or (some relays) cumulative snapshots of `content.parts`. Emitting a
         //      `tool_use` content block on first observation would require
         //      closing the still-accumulating text block, then re-opening a
         //      new text block when more text arrives — producing many
@@ -539,7 +633,7 @@ mod tests {
     fn converts_text_stream_to_anthropic_sse() {
         let output = collect_stream_output(vec![
             "data: {\"responseId\":\"resp_1\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hel\"}]}}],\"usageMetadata\":{\"promptTokenCount\":10,\"totalTokenCount\":13}}\n\n",
-            "data: {\"responseId\":\"resp_1\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"Hello\"}]}}],\"usageMetadata\":{\"promptTokenCount\":10,\"totalTokenCount\":15}}\n\n",
+            "data: {\"responseId\":\"resp_1\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"lo\"}]}}],\"usageMetadata\":{\"promptTokenCount\":10,\"totalTokenCount\":15}}\n\n",
         ]);
 
         assert!(output.contains("event: message_start"));
@@ -566,7 +660,7 @@ mod tests {
     fn converts_crlf_delimited_stream_to_anthropic_sse() {
         let output = collect_stream_output(vec![
             "data: {\"responseId\":\"resp_3\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hi\"}]}}],\"usageMetadata\":{\"promptTokenCount\":4,\"totalTokenCount\":6}}\r\n\r\n",
-            "data: {\"responseId\":\"resp_3\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"Hi there\"}]}}],\"usageMetadata\":{\"promptTokenCount\":4,\"totalTokenCount\":9}}\r\n\r\n",
+            "data: {\"responseId\":\"resp_3\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\" there\"}]}}],\"usageMetadata\":{\"promptTokenCount\":4,\"totalTokenCount\":9}}\r\n\r\n",
         ]);
 
         assert!(output.contains("event: message_start"));
@@ -1020,6 +1114,83 @@ mod tests {
         assert_eq!(
             shadow["parts"][0]["thoughtSignature"], "sig-keep",
             "prior thoughtSignature must survive a later chunk that omits it: {shadow}"
+        );
+    }
+
+    /// CCS-117: the Gemini API streams incrementally, so two id-less calls in
+    /// consecutive chunks are two calls, not a snapshot update of one.
+    #[test]
+    fn incremental_id_less_calls_in_separate_chunks_are_both_kept() {
+        let store = Arc::new(GeminiShadowStore::with_limits(8, 4));
+        let output = collect_stream_output_with_shadow(
+            vec![
+                "data: {\"responseId\":\"rinc\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"get_weather\",\"args\":{\"city\":\"Tokyo\"}}}]}}],\"usageMetadata\":{\"promptTokenCount\":4,\"totalTokenCount\":6}}\n\n",
+                "data: {\"responseId\":\"rinc\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"get_weather\",\"args\":{\"city\":\"Osaka\"}}}]}}],\"usageMetadata\":{\"promptTokenCount\":4,\"totalTokenCount\":9}}\n\n",
+            ],
+            store.clone(),
+            "provider-inc",
+            "session-inc",
+        );
+
+        assert_eq!(
+            output.matches("\"type\":\"tool_use\"").count(),
+            2,
+            "{output}"
+        );
+        assert!(output.contains("Tokyo") && output.contains("Osaka"));
+        let shadow = store
+            .latest_assistant_content("provider-inc", "session-inc")
+            .expect("shadow turn recorded");
+        let calls: Vec<&Value> = shadow["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|part| part.get("functionCall"))
+            .collect();
+        assert_eq!(calls.len(), 2, "{shadow}");
+        assert_eq!(calls[0]["args"]["city"], "Tokyo");
+        assert_eq!(calls[1]["args"]["city"], "Osaka");
+        assert_ne!(calls[0]["id"], calls[1]["id"]);
+    }
+
+    /// CCS-117: incremental text that happens to start with everything emitted
+    /// so far is still appended, not treated as a cumulative snapshot.
+    #[test]
+    fn incremental_text_repeating_the_prefix_is_appended() {
+        let store = Arc::new(GeminiShadowStore::with_limits(8, 4));
+        let output = collect_stream_output_with_shadow(
+            vec![
+                "data: {\"responseId\":\"rtxt\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"**\"}]}}]}\n\n",
+                "data: {\"responseId\":\"rtxt\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"**Note**\"}]}}],\"usageMetadata\":{\"promptTokenCount\":4,\"totalTokenCount\":9}}\n\n",
+            ],
+            store.clone(),
+            "provider-txt",
+            "session-txt",
+        );
+
+        assert!(output.contains("\"text\":\"**\""), "{output}");
+        assert!(output.contains("\"text\":\"**Note**\""), "{output}");
+        let shadow = store
+            .latest_assistant_content("provider-txt", "session-txt")
+            .unwrap();
+        assert_eq!(shadow["parts"][0]["text"], "****Note**");
+    }
+
+    /// Once a chunk re-sends a previous functionCall the stream is known to be
+    /// cumulative, and text snapshots are de-duplicated by prefix.
+    #[test]
+    fn cumulative_stream_text_snapshots_are_deduplicated() {
+        let output = collect_stream_output(vec![
+            "data: {\"responseId\":\"rcum\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hel\"},{\"functionCall\":{\"name\":\"f\",\"args\":{}}}]}}]}\n\n",
+            "data: {\"responseId\":\"rcum\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"Hello\"},{\"functionCall\":{\"name\":\"f\",\"args\":{}}}]}}],\"usageMetadata\":{\"promptTokenCount\":4,\"totalTokenCount\":9}}\n\n",
+        ]);
+
+        assert!(output.contains("\"text\":\"Hel\""), "{output}");
+        assert!(output.contains("\"text\":\"lo\""), "{output}");
+        assert_eq!(
+            output.matches("\"type\":\"tool_use\"").count(),
+            1,
+            "{output}"
         );
     }
 
