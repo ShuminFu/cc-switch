@@ -294,15 +294,29 @@ fn push_provider_model_filters(
 }
 
 pub(crate) fn effective_usage_log_filter(log_alias: &str) -> String {
+    format!("NOT {}", session_duplicate_of_proxy_filter(log_alias, None))
+}
+
+/// SQL predicate: the row at `log_alias` is a session-log row that duplicates a
+/// successful proxy row matching `proxy_condition` (written against the
+/// `proxy_dedup` alias). [`effective_usage_log_filter`] is its negation.
+pub(crate) fn session_duplicate_of_proxy_filter(
+    log_alias: &str,
+    proxy_condition: Option<&str>,
+) -> String {
     let data_source = data_source_expr(log_alias);
+    let proxy_condition = proxy_condition
+        .map(|condition| format!("AND ({condition})"))
+        .unwrap_or_default();
     let proxy_data_source = data_source_expr("proxy_dedup");
     format!(
-        "NOT (
+        "(
             {data_source} IN ('session_log', 'codex_session', 'gemini_session', 'opencode_session')
             AND EXISTS (
                 SELECT 1
                 FROM proxy_request_logs proxy_dedup
                 WHERE {proxy_data_source} = 'proxy'
+                  {proxy_condition}
                   AND proxy_dedup.app_type = {log_alias}.app_type
                   AND proxy_dedup.status_code >= 200
                   AND proxy_dedup.status_code < 300

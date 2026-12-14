@@ -5,7 +5,10 @@
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::services::sql_helpers::{fresh_input_sql, INPUT_TOKEN_SEMANTICS_FRESH};
-use crate::services::usage_stats::effective_usage_log_filter;
+use crate::services::usage_stats::{
+    effective_usage_log_filter, session_duplicate_of_proxy_filter,
+    SESSION_PROXY_DEDUP_WINDOW_SECONDS,
+};
 use chrono::{Duration, Local};
 
 /// Compute the rollup/prune cutoff aligned to a local-day boundary.
@@ -41,7 +44,16 @@ impl Database {
     /// then delete the aggregated detail rows.
     /// Returns the number of deleted detail rows.
     pub fn rollup_and_prune(&self, retain_days: i64) -> Result<u64, AppError> {
-        let cutoff = compute_local_midnight_cutoff(Local::now(), retain_days)?;
+        self.rollup_and_prune_at(Local::now(), retain_days)
+    }
+
+    /// [`Self::rollup_and_prune`] with an injectable clock (tests).
+    pub(crate) fn rollup_and_prune_at(
+        &self,
+        now: chrono::DateTime<Local>,
+        retain_days: i64,
+    ) -> Result<u64, AppError> {
+        let cutoff = compute_local_midnight_cutoff(now, retain_days)?;
         let conn = lock_conn!(self.conn);
 
         // Check if there are any rows to process
@@ -151,6 +163,25 @@ impl Database {
         conn.execute(&aggregation_sql, [cutoff])
             .map_err(|e| AppError::Database(format!("Rollup aggregation failed: {e}")))?;
 
+        // A retained session row whose proxy twin is about to be pruned would
+        // become "effective" once the twin is gone and be counted a second time
+        // (it straddles the cutoff, CCS-193). It is a duplicate now, so drop it
+        // together with its twin.
+        let straddling_duplicate =
+            session_duplicate_of_proxy_filter("l", Some("proxy_dedup.created_at < ?1"));
+        conn.execute(
+            &format!(
+                "DELETE FROM proxy_request_logs WHERE rowid IN (
+                    SELECT l.rowid FROM proxy_request_logs l
+                    WHERE l.created_at >= ?1
+                      AND l.created_at <= ?1 + {SESSION_PROXY_DEDUP_WINDOW_SECONDS}
+                      AND {straddling_duplicate}
+                )"
+            ),
+            [cutoff],
+        )
+        .map_err(|e| AppError::Database(format!("Pruning straddling duplicates failed: {e}")))?;
+
         // INSERT uses the effective-log filter to exclude duplicate session rows.
         // DELETE intentionally prunes all old details so those duplicates are discarded.
         let deleted = conn
@@ -186,6 +217,12 @@ mod tests {
         }
     }
 
+    /// Fixed clock for rollup tests: mid-July avoids DST transitions in every
+    /// zone, so the tests behave the same whatever the host timezone is.
+    fn fixed_now() -> chrono::DateTime<Local> {
+        local_dt(2026, 7, 15, 12, 0, 0)
+    }
+
     #[test]
     fn cutoff_is_aligned_to_local_midnight_after_target_day() -> Result<(), AppError> {
         // now = 2026-04-16 14:32:17 local; retain_days = 30
@@ -213,7 +250,7 @@ mod tests {
     #[test]
     fn test_rollup_and_prune() -> Result<(), AppError> {
         let db = Database::memory()?;
-        let now = chrono::Utc::now().timestamp();
+        let now = fixed_now().timestamp();
         let old_ts = now - 40 * 86400; // 40 days ago
         let recent_ts = now - 5 * 86400; // 5 days ago
 
@@ -241,7 +278,7 @@ mod tests {
             }
         }
 
-        let deleted = db.rollup_and_prune(30)?;
+        let deleted = db.rollup_and_prune_at(fixed_now(), 30)?;
         assert_eq!(deleted, 5);
 
         // Verify rollup data
@@ -265,7 +302,7 @@ mod tests {
     #[test]
     fn test_rollup_uses_effective_usage_logs() -> Result<(), AppError> {
         let db = Database::memory()?;
-        let now = chrono::Utc::now().timestamp();
+        let now = fixed_now().timestamp();
         let old_ts = now - 40 * 86400;
 
         {
@@ -288,7 +325,7 @@ mod tests {
             )?;
         }
 
-        let deleted = db.rollup_and_prune(30)?;
+        let deleted = db.rollup_and_prune_at(fixed_now(), 30)?;
         assert_eq!(deleted, 2);
 
         let conn = crate::database::lock_conn!(db.conn);
@@ -328,7 +365,7 @@ mod tests {
     #[test]
     fn test_rollup_normalizes_total_cache_semantics_to_fresh() -> Result<(), AppError> {
         let db = Database::memory()?;
-        let old_ts = chrono::Utc::now().timestamp() - 40 * 86400;
+        let old_ts = fixed_now().timestamp() - 40 * 86400;
 
         {
             let conn = crate::database::lock_conn!(db.conn);
@@ -344,7 +381,7 @@ mod tests {
             )?;
         }
 
-        assert_eq!(db.rollup_and_prune(30)?, 1);
+        assert_eq!(db.rollup_and_prune_at(fixed_now(), 30)?, 1);
 
         let conn = crate::database::lock_conn!(db.conn);
         let row: (i64, i64, i64, i64) = conn.query_row(
@@ -362,7 +399,7 @@ mod tests {
     #[test]
     fn test_rollup_preserves_request_model_dimension() -> Result<(), AppError> {
         let db = Database::memory()?;
-        let now = chrono::Utc::now().timestamp();
+        let now = fixed_now().timestamp();
         let old_ts = now - 40 * 86400;
 
         {
@@ -385,7 +422,7 @@ mod tests {
             }
         }
 
-        let deleted = db.rollup_and_prune(30)?;
+        let deleted = db.rollup_and_prune_at(fixed_now(), 30)?;
         assert_eq!(deleted, 3);
 
         let conn = crate::database::lock_conn!(db.conn);
@@ -412,7 +449,7 @@ mod tests {
     #[test]
     fn test_rollup_preserves_pricing_model_dimension() -> Result<(), AppError> {
         let db = Database::memory()?;
-        let now = chrono::Utc::now().timestamp();
+        let now = fixed_now().timestamp();
         let old_ts = now - 40 * 86400;
 
         {
@@ -438,7 +475,7 @@ mod tests {
             )?;
         }
 
-        let deleted = db.rollup_and_prune(30)?;
+        let deleted = db.rollup_and_prune_at(fixed_now(), 30)?;
         assert_eq!(deleted, 2);
 
         let conn = crate::database::lock_conn!(db.conn);
@@ -461,7 +498,7 @@ mod tests {
     #[test]
     fn test_rollup_backfills_costs_before_pruning() -> Result<(), AppError> {
         let db = Database::memory()?;
-        let now = chrono::Utc::now().timestamp();
+        let now = fixed_now().timestamp();
         let old_ts = now - 40 * 86400;
 
         {
@@ -479,7 +516,7 @@ mod tests {
             )?;
         }
 
-        let deleted = db.rollup_and_prune(30)?;
+        let deleted = db.rollup_and_prune_at(fixed_now(), 30)?;
         assert_eq!(deleted, 1);
 
         let conn = crate::database::lock_conn!(db.conn);
@@ -500,14 +537,14 @@ mod tests {
     #[test]
     fn test_rollup_noop_when_no_old_data() -> Result<(), AppError> {
         let db = Database::memory()?;
-        assert_eq!(db.rollup_and_prune(30)?, 0);
+        assert_eq!(db.rollup_and_prune_at(fixed_now(), 30)?, 0);
         Ok(())
     }
 
     #[test]
     fn test_rollup_merges_with_existing() -> Result<(), AppError> {
         let db = Database::memory()?;
-        let now = chrono::Utc::now().timestamp();
+        let now = fixed_now().timestamp();
         let old_ts = now - 40 * 86400;
 
         {
@@ -537,7 +574,7 @@ mod tests {
             }
         }
 
-        let deleted = db.rollup_and_prune(30)?;
+        let deleted = db.rollup_and_prune_at(fixed_now(), 30)?;
         assert_eq!(deleted, 3);
 
         let conn = crate::database::lock_conn!(db.conn);
@@ -549,6 +586,329 @@ mod tests {
         )?;
         assert_eq!(count, 13, "10 existing + 3 new");
         assert_eq!(input, 1300, "1000 existing + 300 new");
+        Ok(())
+    }
+
+    // ---- CCS-193: dashboard aggregates are invariant under rollup_and_prune ----
+
+    struct Row<'a> {
+        id: String,
+        app: &'a str,
+        provider: &'a str,
+        model: &'a str,
+        request_model: Option<&'a str>,
+        pricing_model: Option<&'a str>,
+        tokens: (i64, i64, i64, i64),
+        semantics: i64,
+        cost: &'a str,
+        latency: i64,
+        status: i64,
+        at: i64,
+        source: Option<&'a str>,
+    }
+
+    fn row<'a>(id: &str, app: &'a str, at: i64) -> Row<'a> {
+        Row {
+            id: id.to_string(),
+            app,
+            provider: "p1",
+            model: "m1",
+            request_model: None,
+            pricing_model: None,
+            tokens: (1000, 200, 300, 50),
+            semantics: crate::services::sql_helpers::INPUT_TOKEN_SEMANTICS_FRESH,
+            cost: "0.0125",
+            latency: 120,
+            status: 200,
+            at,
+            source: Some("proxy"),
+        }
+    }
+
+    fn insert(db: &Database, rows: &[Row]) -> Result<(), AppError> {
+        let conn = crate::database::lock_conn!(db.conn);
+        for r in rows {
+            conn.execute(
+                "INSERT INTO proxy_request_logs (
+                    request_id, provider_id, app_type, model, request_model, pricing_model,
+                    input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                    input_token_semantics, total_cost_usd, latency_ms, status_code,
+                    created_at, data_source
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                rusqlite::params![
+                    r.id,
+                    r.provider,
+                    r.app,
+                    r.model,
+                    r.request_model,
+                    r.pricing_model,
+                    r.tokens.0,
+                    r.tokens.1,
+                    r.tokens.2,
+                    r.tokens.3,
+                    r.semantics,
+                    r.cost,
+                    r.latency,
+                    r.status,
+                    r.at,
+                    r.source,
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    fn cutoff() -> i64 {
+        compute_local_midnight_cutoff(fixed_now(), 30).expect("cutoff")
+    }
+
+    /// The five dashboard queries over `[start, end]`, as JSON.
+    fn dashboard(db: &Database, start: i64, end: i64) -> Result<serde_json::Value, AppError> {
+        let (s, e) = (Some(start), Some(end));
+        Ok(serde_json::json!({
+            "summary": db.get_usage_summary(s, e, None, None, None)?,
+            "summaryByApp": db.get_usage_summary_by_app(s, e, None, None)?,
+            "dailyTrends": db.get_daily_trends(s, e, None, None, None)?,
+            "providerStats": db.get_provider_stats(s, e, None, None, None)?,
+            "modelStats": db.get_model_stats(s, e, None, None, None)?,
+            "claudeSummary": db.get_usage_summary(s, e, Some("claude"), None, None)?,
+        }))
+    }
+
+    /// Equal JSON, except that numbers (and numeric strings such as costs)
+    /// may differ by 1e-6; integers that are token counts compare exactly
+    /// because they are equal as f64 well below 2^53.
+    fn assert_close(before: &serde_json::Value, after: &serde_json::Value, path: &str) {
+        use serde_json::Value;
+        let as_f64 = |v: &Value| match v {
+            Value::Number(n) => n.as_f64(),
+            Value::String(s) => s.parse::<f64>().ok(),
+            _ => None,
+        };
+        match (before, after) {
+            (Value::Object(a), Value::Object(b)) => {
+                let keys_a: Vec<_> = a.keys().collect();
+                let keys_b: Vec<_> = b.keys().collect();
+                assert_eq!(keys_a, keys_b, "{path}");
+                for (k, v) in a {
+                    assert_close(v, &b[k], &format!("{path}.{k}"));
+                }
+            }
+            (Value::Array(a), Value::Array(b)) => {
+                assert_eq!(a.len(), b.len(), "{path}: {before} vs {after}");
+                for (i, (x, y)) in a.iter().zip(b).enumerate() {
+                    assert_close(x, y, &format!("{path}[{i}]"));
+                }
+            }
+            (x, y) => match (as_f64(x), as_f64(y)) {
+                (Some(p), Some(q)) => assert!((p - q).abs() <= 1e-6, "{path}: {x} vs {y}"),
+                _ => assert_eq!(x, y, "{path}"),
+            },
+        }
+    }
+
+    fn local_midnight_days_from(ts: i64, days: i64) -> i64 {
+        let date = Local.timestamp_opt(ts, 0).single().unwrap().date_naive()
+            + chrono::Duration::days(days);
+        crate::services::usage_stats::local_day_start(&Local, date)
+            .unwrap()
+            .timestamp()
+    }
+
+    #[test]
+    fn rollup_keeps_every_dashboard_aggregate_for_mixed_fixture() -> Result<(), AppError> {
+        use crate::services::sql_helpers::{
+            INPUT_TOKEN_SEMANTICS_FRESH, INPUT_TOKEN_SEMANTICS_LEGACY, INPUT_TOKEN_SEMANTICS_TOTAL,
+        };
+        let db = Database::memory()?;
+        let c = cutoff();
+        let day = 86_400;
+        let mut rows = Vec::new();
+        // Days cutoff-1 (rolled up) and cutoff, cutoff+1 (kept), plus an older day.
+        for (offset, tag) in [
+            (-day - 3600, "old2"),
+            (-3600, "old"),
+            (3600, "new"),
+            (day + 3600, "new2"),
+        ] {
+            let at = c + offset;
+            let id = |s: &str| format!("{tag}-{s}");
+            let ids: Vec<String> = [
+                "claude",
+                "desktop",
+                "codex-total",
+                "codex-legacy",
+                "gemini",
+                "grok",
+                "err",
+                "alias",
+                "pricing",
+            ]
+            .iter()
+            .map(|s| id(s))
+            .collect();
+            rows.push(row(&ids[0], "claude", at));
+            rows.push(Row {
+                model: "claude-sonnet",
+                ..row(&ids[1], "claude-desktop", at + 10)
+            });
+            rows.push(Row {
+                semantics: INPUT_TOKEN_SEMANTICS_TOTAL,
+                model: "gpt-5",
+                tokens: (5000, 400, 1200, 0),
+                cost: "0.0333",
+                ..row(&ids[2], "codex", at + 20)
+            });
+            rows.push(Row {
+                semantics: INPUT_TOKEN_SEMANTICS_LEGACY,
+                model: "gpt-5",
+                tokens: (4000, 100, 900, 0),
+                cost: "0.021",
+                ..row(&ids[3], "codex", at + 30)
+            });
+            rows.push(Row {
+                provider: "g1",
+                model: "gemini-2.5-pro",
+                semantics: INPUT_TOKEN_SEMANTICS_FRESH,
+                ..row(&ids[4], "gemini", at + 40)
+            });
+            rows.push(Row {
+                provider: "x1",
+                model: "grok-4",
+                ..row(&ids[5], "grokbuild", at + 50)
+            });
+            rows.push(Row {
+                status: 500,
+                tokens: (0, 0, 0, 0),
+                cost: "0",
+                latency: 900,
+                ..row(&ids[6], "claude", at + 60)
+            });
+            rows.push(Row {
+                model: "claude-opus",
+                request_model: Some("my-alias"),
+                ..row(&ids[7], "claude", at + 70)
+            });
+            rows.push(Row {
+                model: "claude-opus",
+                pricing_model: Some("claude-sonnet"),
+                cost: "0.0042",
+                ..row(&ids[8], "claude", at + 80)
+            });
+        }
+        // Session duplicates on both sides of the cutoff, inside one day each.
+        let dup = |id: &str, of: &str, at: i64, source| {
+            let base = rows.iter().find(|r| r.id == of).unwrap();
+            Row {
+                provider: "_session",
+                at,
+                source: Some(source),
+                latency: 0,
+                ..row(id, base.app, base.at)
+            }
+        };
+        let dups = [
+            Row {
+                model: "m1",
+                ..dup("old-dup-claude", "old-claude", c - 3600 + 30, "session_log")
+            },
+            Row {
+                model: "gpt-5",
+                semantics: INPUT_TOKEN_SEMANTICS_TOTAL,
+                tokens: (5000, 400, 1200, 0),
+                cost: "0.0333",
+                ..dup(
+                    "new-dup-codex",
+                    "new-codex-total",
+                    c + 3600 + 40,
+                    "codex_session",
+                )
+            },
+        ];
+        // An unduplicated session row on each side is effective and counted.
+        let lone = [
+            Row {
+                source: Some("gemini_session"),
+                provider: "_gemini",
+                tokens: (77, 7, 0, 0),
+                ..row("old-lone", "gemini", c - 7200)
+            },
+            Row {
+                source: Some("session_log"),
+                provider: "_session",
+                tokens: (88, 8, 0, 0),
+                ..row("new-lone", "claude", c + 7200)
+            },
+        ];
+        insert(&db, &rows)?;
+        insert(&db, &dups)?;
+        insert(&db, &lone)?;
+
+        let start = local_midnight_days_from(c, -3);
+        let end = local_midnight_days_from(c, 3) - 1;
+        let before = dashboard(&db, start, end)?;
+        let deleted = db.rollup_and_prune_at(fixed_now(), 30)?;
+        assert_eq!(
+            deleted,
+            2 * 9 + 1 + 1,
+            "old detail rows and their duplicate pruned"
+        );
+        let after = dashboard(&db, start, end)?;
+        assert_close(&before, &after, "dashboard");
+
+        // Sanity: the fixture really spans rolled-up and detail days.
+        assert!(
+            before["dailyTrends"].as_array().unwrap().len() >= 4,
+            "{}",
+            before["dailyTrends"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn duplicate_pair_straddling_the_cutoff_is_counted_once() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let c = cutoff();
+        insert(
+            &db,
+            &[
+                row("proxy", "claude", c - 10),
+                Row {
+                    provider: "_session",
+                    source: Some("session_log"),
+                    latency: 0,
+                    ..row("session-dup", "claude", c + 5)
+                },
+                // A kept row far from the cutoff keeps later ranges non-empty.
+                row("later", "claude", c + 3 * 86_400),
+            ],
+        )?;
+        let start = local_midnight_days_from(c, -3);
+        let end = local_midnight_days_from(c, 5) - 1;
+        let totals = |db: &Database| -> Result<(u64, u64), AppError> {
+            let s = db.get_usage_summary(Some(start), Some(end), None, None, None)?;
+            Ok((s.total_requests, s.total_input_tokens))
+        };
+
+        let before = totals(&db)?;
+        assert_eq!(before, (2, 2000));
+        db.rollup_and_prune_at(fixed_now(), 30)?;
+        assert_eq!(totals(&db)?, before, "after the first rollup");
+        let a_day_later = fixed_now() + chrono::Duration::days(1);
+        db.rollup_and_prune_at(a_day_later, 30)?;
+        assert_eq!(totals(&db)?, before, "after a second rollup a day later");
+        let session_rows: i64 = {
+            let conn = crate::database::lock_conn!(db.conn);
+            conn.query_row(
+                "SELECT COUNT(*) FROM proxy_request_logs WHERE request_id = 'session-dup'",
+                [],
+                |r| r.get(0),
+            )?
+        };
+        assert_eq!(
+            session_rows, 0,
+            "the straddling duplicate is pruned with its twin"
+        );
         Ok(())
     }
 }
