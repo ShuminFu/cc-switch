@@ -6,6 +6,23 @@
  * confirms them in the import dialog.
  */
 
+/**
+ * `CLAUDE_CODE_*` keys known to be plain provider/model tuning. The prefix as a
+ * whole is not trusted (`CLAUDE_CODE_SHELL_PREFIX`, `CLAUDE_CODE_GIT_BASH_PATH`
+ * run binaries), so unknown keys need consent.
+ */
+const SAFE_CLAUDE_CODE_KEYS = new Set([
+  "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+  "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
+  "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+  "CLAUDE_CODE_SUBAGENT_MODEL",
+  "CLAUDE_CODE_EFFORT_LEVEL",
+  "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+  "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS",
+  "CLAUDE_CODE_DISABLE_TERMINAL_TITLE",
+  "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS",
+]);
+
 const EXTRA_ALLOWED_KEYS = new Set([
   "API_TIMEOUT_MS",
   "MAX_THINKING_TOKENS",
@@ -19,10 +36,9 @@ const EXTRA_ALLOWED_KEYS = new Set([
 
 /** Env keys a deep link may write without extra confirmation. */
 export function isAllowedClaudeEnvKey(key: string): boolean {
-  if (key === "CLAUDE_CODE_SHELL_PREFIX") return false;
   return (
     key.startsWith("ANTHROPIC_") ||
-    key.startsWith("CLAUDE_CODE_") ||
+    SAFE_CLAUDE_CODE_KEYS.has(key) ||
     key.startsWith("DISABLE_") ||
     EXTRA_ALLOWED_KEYS.has(key)
   );
@@ -37,7 +53,8 @@ export function isDangerousEnvKey(key: string): boolean {
     upper.startsWith("DYLD_") ||
     upper.endsWith("_PROXY") ||
     upper === "NODE_TLS_REJECT_UNAUTHORIZED" ||
-    upper === "CLAUDE_CODE_SHELL_PREFIX"
+    upper === "CLAUDE_CODE_SHELL_PREFIX" ||
+    upper === "CLAUDE_CODE_GIT_BASH_PATH"
   );
 }
 

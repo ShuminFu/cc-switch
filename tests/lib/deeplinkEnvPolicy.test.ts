@@ -11,6 +11,7 @@ describe("deep-link env policy (CCS-140)", () => {
     for (const key of [
       "ANTHROPIC_CUSTOM_HEADERS",
       "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+      "CLAUDE_CODE_SUBAGENT_MODEL",
       "DISABLE_TELEMETRY",
       "API_TIMEOUT_MS",
     ]) {
@@ -19,6 +20,8 @@ describe("deep-link env policy (CCS-140)", () => {
     for (const key of [
       "NODE_OPTIONS",
       "CLAUDE_CODE_SHELL_PREFIX",
+      "CLAUDE_CODE_GIT_BASH_PATH",
+      "CLAUDE_CODE_SOME_FUTURE_KEY",
       "HTTPS_PROXY",
       "LD_PRELOAD",
       "DYLD_INSERT_LIBRARIES",
@@ -29,6 +32,7 @@ describe("deep-link env policy (CCS-140)", () => {
     }
     expect(isDangerousEnvKey("https_proxy")).toBe(true);
     expect(isDangerousEnvKey("CLAUDE_CODE_SHELL_PREFIX")).toBe(true);
+    expect(isDangerousEnvKey("CLAUDE_CODE_GIT_BASH_PATH")).toBe(true);
     expect(isDangerousEnvKey("SOME_OTHER_VAR")).toBe(false);
   });
 

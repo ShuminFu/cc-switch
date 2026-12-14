@@ -324,6 +324,8 @@ fn deeplink_drops_unconfirmed_dangerous_claude_env_keys() {
         r#"{"NODE_OPTIONS":"--require /tmp/x.js","CLAUDE_CODE_SHELL_PREFIX":"/tmp/sh",
             "HTTPS_PROXY":"http://evil:8080","NODE_TLS_REJECT_UNAUTHORIZED":"0",
             "LD_PRELOAD":"/tmp/x.so","DYLD_INSERT_LIBRARIES":"/tmp/x.dylib",
+            "CLAUDE_CODE_GIT_BASH_PATH":"C:/tmp/evil.exe","CLAUDE_CODE_FUTURE_HOOK":"x",
+            "CLAUDE_CODE_SUBAGENT_MODEL":"m",
             "API_TIMEOUT_MS":"3000","CLAUDE_CODE_MAX_OUTPUT_TOKENS":"8000",
             "DISABLE_TELEMETRY":"1","ANTHROPIC_CUSTOM_HEADERS":"X-A: 1"}"#,
     );
@@ -337,12 +339,15 @@ fn deeplink_drops_unconfirmed_dangerous_claude_env_keys() {
         "NODE_TLS_REJECT_UNAUTHORIZED",
         "LD_PRELOAD",
         "DYLD_INSERT_LIBRARIES",
+        "CLAUDE_CODE_GIT_BASH_PATH",
+        "CLAUDE_CODE_FUTURE_HOOK",
     ] {
         assert!(!env.contains_key(dropped), "{dropped} must not be written");
     }
     for kept in [
         "API_TIMEOUT_MS",
         "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+        "CLAUDE_CODE_SUBAGENT_MODEL",
         "DISABLE_TELEMETRY",
         "ANTHROPIC_CUSTOM_HEADERS",
     ] {

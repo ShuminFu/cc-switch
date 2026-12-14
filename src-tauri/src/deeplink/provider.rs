@@ -26,18 +26,32 @@ pub struct DeepLinkProviderConsent {
     pub allowed_env_keys: Vec<String>,
 }
 
+/// `CLAUDE_CODE_*` keys known to be plain provider/model tuning. The prefix as a
+/// whole is not trusted: keys such as `CLAUDE_CODE_SHELL_PREFIX` or
+/// `CLAUDE_CODE_GIT_BASH_PATH` make Claude Code run a binary, and unknown future
+/// keys may do the same, so anything not listed here needs consent.
+const SAFE_CLAUDE_CODE_ENV_KEYS: &[&str] = &[
+    "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+    "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+    "CLAUDE_CODE_EFFORT_LEVEL",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS",
+    "CLAUDE_CODE_DISABLE_TERMINAL_TITLE",
+    "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS",
+];
+
 /// Claude env keys a deep link may write without extra confirmation: provider
-/// configuration (`ANTHROPIC_*`, `CLAUDE_CODE_*`, `DISABLE_*`, timeouts and token
-/// limits). Anything else — notably `NODE_OPTIONS`, `LD_PRELOAD`, `DYLD_*`,
-/// `*_PROXY`, `NODE_TLS_REJECT_UNAUTHORIZED` and `CLAUDE_CODE_SHELL_PREFIX`, which
-/// can run code or intercept traffic — needs the user's explicit confirmation.
+/// configuration (`ANTHROPIC_*`, the listed `CLAUDE_CODE_*` keys, `DISABLE_*`,
+/// timeouts and token limits). Anything else — notably `NODE_OPTIONS`,
+/// `LD_PRELOAD`, `DYLD_*`, `*_PROXY`, `NODE_TLS_REJECT_UNAUTHORIZED`,
+/// `CLAUDE_CODE_SHELL_PREFIX`, `CLAUDE_CODE_GIT_BASH_PATH` and unknown
+/// `CLAUDE_CODE_*` keys — needs the user's explicit confirmation.
 /// Mirrored by `src/lib/deeplinkEnvPolicy.ts`.
 fn is_allowed_claude_env_key(key: &str) -> bool {
-    if key == "CLAUDE_CODE_SHELL_PREFIX" {
-        return false;
-    }
     key.starts_with("ANTHROPIC_")
-        || key.starts_with("CLAUDE_CODE_")
+        || SAFE_CLAUDE_CODE_ENV_KEYS.contains(&key)
         || key.starts_with("DISABLE_")
         || matches!(
             key,
