@@ -443,23 +443,38 @@ fn is_unreplaceable_target_error(error: &std::io::Error) -> bool {
 
 /// 回退路径：原地截断写入已有文件并 fsync。只在目标已存在、但同目录无法放置
 /// 临时文件或无法通过 rename 替换时使用（决策 3：Flatpak 单文件授权）。
+///
+/// `WriteMode::Private`：先把已有文件收紧为 0600，再截断写入，避免新凭据在旧的
+/// 组/其他可读权限下短暂（或在 chmod 失败时永久）可读；若无法收紧且文件对组/其他可读，
+/// 则拒绝写入，原文件保持不变。
 fn write_in_place(path: &Path, data: &[u8], mode: WriteMode) -> Result<(), AppError> {
+    // 不在 open 时截断：Private 模式需要先收紧权限再写入新内容
     let mut file = fs::OpenOptions::new()
         .write(true)
-        .truncate(true)
         .open(path)
         .map_err(|e| AppError::io(path, e))?;
-    file.write_all(data).map_err(|e| AppError::io(path, e))?;
-    file.flush().map_err(|e| AppError::io(path, e))?;
-    file.sync_all().map_err(|e| AppError::io(path, e))?;
 
     #[cfg(unix)]
     if mode == WriteMode::Private {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        if let Err(e) = file.set_permissions(fs::Permissions::from_mode(0o600)) {
+            let current = file
+                .metadata()
+                .map(|m| m.permissions().mode() & 0o777)
+                .unwrap_or(0o777);
+            if current & 0o077 != 0 {
+                return Err(AppError::io(path, e));
+            }
+            log::warn!("无法将 {} 设为 0600: {e}", path.display());
+        }
     }
     #[cfg(not(unix))]
     let _ = mode;
+
+    file.set_len(0).map_err(|e| AppError::io(path, e))?;
+    file.write_all(data).map_err(|e| AppError::io(path, e))?;
+    file.flush().map_err(|e| AppError::io(path, e))?;
+    file.sync_all().map_err(|e| AppError::io(path, e))?;
 
     Ok(())
 }
@@ -550,7 +565,11 @@ fn atomic_write_with_mode(path: &Path, data: &[u8], mode: WriteMode) -> Result<(
             fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
                 .map_err(|e| AppError::io(&tmp, e))?;
         } else if let Some(perms) = existing_perms {
-            fs::set_permissions(&tmp, perms).map_err(|e| AppError::io(&tmp, e))?;
+            // 与上游一致：复制原权限是尽力而为。部分文件系统（CIFS/SMB、FUSE、沙箱门户）
+            // 的 chmod 会返回错误，此时保留 0600 的临时文件继续替换，而不是让整次写入失败。
+            if let Err(e) = fs::set_permissions(&tmp, perms) {
+                log::warn!("无法将原权限复制到临时文件 {}: {e}", tmp.display());
+            }
         }
     }
     #[cfg(not(unix))]
@@ -1220,6 +1239,44 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"short");
         assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
         assert!(leftover_tmp_files(dir.path()).is_empty());
+    }
+
+    /// Private in-place writes tighten a group/world-readable file to 0600
+    /// before the new secret is written, and keep the inode.
+    #[cfg(unix)]
+    #[test]
+    fn write_in_place_private_tightens_0644_file_before_writing() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.json");
+        fs::write(&path, b"old secret body").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        let inode = fs::metadata(&path).unwrap().ino();
+
+        write_in_place(&path, b"new", WriteMode::Private).unwrap();
+
+        let meta = fs::metadata(&path).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(meta.ino(), inode);
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    }
+
+    /// Default/Secret writes keep the existing mode in the in-place fallback.
+    #[cfg(unix)]
+    #[test]
+    fn write_in_place_default_keeps_existing_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, b"a = 1").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+
+        write_in_place(&path, b"a = 2", WriteMode::Secret).unwrap();
+
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
     }
 
     #[test]

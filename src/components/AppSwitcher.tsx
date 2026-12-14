@@ -10,7 +10,7 @@ import {
 } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { Monitor, MoreHorizontal, Terminal } from "lucide-react";
-import { APP_IDS } from "@/config/appConfig";
+import { ALL_APP_IDS, APP_REGISTRY, isAppVisible } from "@/config/apps";
 
 const APP_BADGE_ICON: Partial<
   Record<AppId, { icon: typeof Terminal; offsetY?: number }>
@@ -25,32 +25,6 @@ interface AppSwitcherProps {
   visibleApps?: VisibleApps;
 }
 
-const STORAGE_KEY = "cc-switch-last-app";
-
-const APP_ICON_NAME: Record<AppId, string> = {
-  claude: "claude",
-  "claude-desktop": "claude",
-  codex: "openai",
-  gemini: "gemini",
-  grokbuild: "grok",
-  opencode: "opencode",
-  openclaw: "openclaw",
-  hermes: "hermes",
-  pi: "pi",
-};
-
-const APP_DISPLAY_NAME: Record<AppId, string> = {
-  claude: "Claude Code",
-  "claude-desktop": "Claude Desktop",
-  codex: "Codex",
-  gemini: "Gemini",
-  grokbuild: "Grok Build",
-  opencode: "OpenCode",
-  openclaw: "OpenClaw",
-  hermes: "Hermes",
-  pi: "Pi",
-};
-
 /** 应用图标 + 角标（Claude Code / Desktop 用角标区分终端与桌面） */
 function AppGlyph({ app, isActive }: { app: AppId; isActive: boolean }) {
   const badgeConfig = APP_BADGE_ICON[app];
@@ -58,8 +32,8 @@ function AppGlyph({ app, isActive }: { app: AppId; isActive: boolean }) {
   return (
     <span className="relative inline-flex shrink-0">
       <ProviderIcon
-        icon={APP_ICON_NAME[app]}
-        name={APP_DISPLAY_NAME[app]}
+        icon={APP_REGISTRY[app].iconName}
+        name={APP_REGISTRY[app].switcherLabel}
         size={20}
       />
       {BadgeIcon && (
@@ -98,15 +72,13 @@ export function AppSwitcher({
 
   const handleSwitch = (app: AppId) => {
     if (app === activeApp) return;
-    localStorage.setItem(STORAGE_KEY, app);
     onSwitch(app);
   };
 
   // Filter apps based on visibility settings (default all visible)
-  const appsToShow = APP_IDS.filter((app) => {
-    if (!visibleApps) return true;
-    return visibleApps[app];
-  });
+  const appsToShow = ALL_APP_IDS.filter((app) =>
+    isAppVisible(visibleApps, app),
+  );
   const appCount = appsToShow.length;
 
   const [visibleCount, setVisibleCount] = useState(appCount);
@@ -168,8 +140,8 @@ export function AppSwitcher({
             key={app}
             type="button"
             onClick={() => handleSwitch(app)}
-            title={APP_DISPLAY_NAME[app]}
-            aria-label={APP_DISPLAY_NAME[app]}
+            title={APP_REGISTRY[app].switcherLabel}
+            aria-label={APP_REGISTRY[app].switcherLabel}
             className={cn(
               "group inline-flex items-center px-3 h-8 rounded-md text-sm font-medium transition-all duration-200",
               isActive
@@ -215,7 +187,9 @@ export function AppSwitcher({
                 className="group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
               >
                 <AppGlyph app={app} isActive={false} />
-                <span className="truncate">{APP_DISPLAY_NAME[app]}</span>
+                <span className="truncate">
+                  {APP_REGISTRY[app].switcherLabel}
+                </span>
               </button>
             ))}
           </PopoverContent>

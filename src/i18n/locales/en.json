@@ -180,7 +180,8 @@
         "apiKeyPlaceholder": "Enter Gemini API Key"
       }
     },
-    "duplicateLiveIdsLoadFailed": "Failed to read provider identifiers from config, please fix the config and try again"
+    "duplicateLiveIdsLoadFailed": "Failed to read provider identifiers from config, please fix the config and try again",
+    "loadFailed": "Failed to load providers"
   },
   "claudeCode": {
     "needsRouting": "Needs Routing",
@@ -501,7 +502,15 @@
       "deleteSuccess": "Backup deleted",
       "deleteFailed": "Delete failed",
       "deleteConfirmTitle": "Confirm Delete",
-      "deleteConfirmMessage": "This backup will be permanently deleted. This action cannot be undone."
+      "deleteConfirmMessage": "This backup will be permanently deleted. This action cannot be undone.",
+      "kind": {
+        "manual": "Manual",
+        "manualHint": "Created from Backup Now; never rotated automatically",
+        "premigration": "Pre-migration",
+        "premigrationHint": "Taken automatically before a database upgrade or rebuild",
+        "safety": "Safety",
+        "safetyHint": "Taken automatically before an import, restore or sync download replaced the database"
+      }
     },
     "webdavSync": {
       "title": "WebDAV Cloud Sync",
@@ -902,7 +911,18 @@
       "defaultCostMultiplierRequired": "Default multiplier is required",
       "defaultCostMultiplierInvalid": "Invalid multiplier format"
     },
-    "saveFailedGeneric": "Save failed, please try again"
+    "saveFailedGeneric": "Save failed, please try again",
+    "cloudSync": {
+      "conflict": {
+        "localChanged": "Local data changed since the last sync. Downloading now replaces those local changes with the cloud data. To keep them, cancel and upload first.",
+        "overwriteLocal": "Overwrite local data",
+        "overwriteRemote": "Overwrite cloud data",
+        "remoteChanged": "The cloud data was updated by another device since this device last synced. Uploading now replaces that data with this device's data. To keep it, cancel and download first.",
+        "title": "Sync conflict"
+      },
+      "insecureTransport": "This endpoint uses plain HTTP: credentials and synced data are sent unencrypted. Use HTTPS unless this is a trusted local network.",
+      "remoteChangedNotice": "Another device uploaded since this device last synced. You will be asked before that data is overwritten."
+    }
   },
   "apps": {
     "claude": "Claude",
@@ -1684,7 +1704,13 @@
     "sortAriaLabel": "Toggle preset sorting",
     "sortNameAscTooltip": "Sort by name A-Z",
     "sortOriginalTooltip": "Restore original order",
-    "noSearchResults": "No provider presets match your search."
+    "noSearchResults": "No provider presets match your search.",
+    "hideSponsoredAriaLabel": "Hide sponsored presets",
+    "hideSponsoredTooltip": "Hide sponsored presets",
+    "showSponsoredTooltip": "Show sponsored presets",
+    "sponsorDisclosure": "Presets marked with a star or heart are sponsored placements; their sign-up links may earn CC Switch a referral commission.",
+    "sponsorPolicyLink": "Sponsor policy",
+    "sponsoredTooltip": "Sponsored placement: this partner supports CC Switch, and its sign-up links may earn CC Switch a referral commission."
   },
   "usage": {
     "title": "Usage Statistics",
@@ -1744,6 +1770,17 @@
       "pi": "Pi"
     },
     "rawInputLabel": "Raw",
+    "dataSources": "Data Sources",
+    "dataSource": {
+      "proxy": "Routing",
+      "session_log": "Session Log",
+      "codex_db": "Codex DB",
+      "codex_session": "Codex Session",
+      "gemini_session": "Gemini Session",
+      "opencode_session": "OpenCode Session",
+      "grok_session": "Grok Build Session",
+      "pi_session": "Pi Session"
+    },
     "sessionSync": {
       "title": "Auto-Scan Session Logs",
       "description": "Periodically scans each client's local session logs to track usage; when off, logs are only scanned on manual sync",
@@ -1895,7 +1932,26 @@
       "syncNow": "Sync now"
     },
     "cacheReadCostPerMillion": "Cache Read Cost (per million tokens, USD)",
-    "cacheCreationCostPerMillion": "Cache Write Cost (per million tokens, USD)"
+    "cacheCreationCostPerMillion": "Cache Write Cost (per million tokens, USD)",
+    "budget": {
+      "daily": "Daily limit (USD)",
+      "dailyTooltip": "Daily: {{usage}} of {{limit}}",
+      "description": "Set daily and monthly spending limits per provider and optionally block requests once a limit is reached.",
+      "enforceDescription": "Off: limits are shown as progress only. On: the local proxy stops sending requests to a provider once its daily or monthly limit is reached and returns a clear error (or fails over to the next provider in the queue). Costs are estimates based on your pricing table.",
+      "enforceTitle": "Block requests when a limit is reached",
+      "exceededTooltip": "Budget limit reached",
+      "invalid": "Enter a positive amount in USD, or leave empty for no limit.",
+      "monthLabel": "This month",
+      "monthly": "Monthly limit (USD)",
+      "monthlyTooltip": "Monthly: {{usage}} of {{limit}}",
+      "noProviders": "No providers configured for this app.",
+      "saveFailed": "Failed to save budget limits: {{error}}",
+      "saved": "Budget limits saved",
+      "thisMonth": "this month",
+      "title": "Budget limits",
+      "today": "today",
+      "todayLabel": "Today"
+    }
   },
   "usageScript": {
     "title": "Configure Usage Query",
@@ -3300,5 +3356,49 @@
     "expiredHint": "Run the {{tool}} command to refresh your login",
     "queryFailed": "Query failed",
     "refresh": "Refresh"
+  },
+  "errorBoundary": {
+    "copyDiagnostics": "Copy diagnostics",
+    "description": "This part of CC Switch failed to render. Your configuration has not been changed.",
+    "openConfigFolder": "Open config folder",
+    "restart": "Restart",
+    "retry": "Try again",
+    "title": "Something went wrong"
+  },
+  "onboarding": {
+    "back": "Back",
+    "done": {
+      "description": "You're set. Restart any open terminal sessions so the tools pick up the new configuration.",
+      "manual": "Open the user manual",
+      "mcp": "MCP, prompts and skills: manage them once and sync them to every tool.",
+      "proxy": "Proxy & failover: route requests through the local proxy and fall back to the next provider automatically.",
+      "usage": "Usage: track cost per provider and set daily or monthly budget limits."
+    },
+    "finish": "Finish",
+    "next": "Next",
+    "providers": {
+      "add": "Add provider",
+      "count": "{{count}} provider(s) configured",
+      "description": "Import the configuration you already use, or add a provider from a preset. Each tool needs at least one provider to switch between.",
+      "import": "Import current config",
+      "imported": "Your existing configuration was saved as a provider named “default”.",
+      "none": "No providers yet",
+      "nothingToImport": "No existing configuration was found."
+    },
+    "reopen": "Setup guide",
+    "skip": "Skip setup",
+    "start": "Start setup",
+    "stepOf": "Step {{current}} of {{total}}",
+    "tools": {
+      "description": "Choose the tools you use. Only these appear on the home screen; you can change this later in Settings.",
+      "detected": "Installed",
+      "detecting": "Detecting…",
+      "notDetected": "Not found",
+      "pickOne": "Select at least one tool."
+    },
+    "welcome": {
+      "body": "CC Switch manages providers, MCP servers, prompts and skills for Claude Code, Claude Desktop, Codex, Gemini CLI, Grok Build, OpenCode, OpenClaw and Hermes. If you already had one of these tools configured, CC Switch saved that setup as a provider named “default”, so nothing is lost.",
+      "wizardHint": "This short setup picks the tools you use, imports your existing configs and helps you add a first provider. You can skip it and re-open it later from Settings → About."
+    }
   }
 }

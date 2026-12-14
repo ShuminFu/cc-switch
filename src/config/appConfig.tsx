@@ -8,6 +8,7 @@ import {
   OpenClawIcon,
 } from "@/components/BrandIcons";
 import { ProviderIcon } from "@/components/ProviderIcon";
+import { ALL_APP_IDS, APP_REGISTRY, appsWith } from "./apps";
 
 export interface AppConfig {
   label: string;
@@ -16,17 +17,8 @@ export interface AppConfig {
   badgeClass: string;
 }
 
-export const APP_IDS: AppId[] = [
-  "claude",
-  "claude-desktop",
-  "codex",
-  "gemini",
-  "grokbuild",
-  "opencode",
-  "openclaw",
-  "hermes",
-  "pi",
-];
+/** All app ids in display order (derived from `APP_REGISTRY`). */
+export const APP_IDS: AppId[] = [...ALL_APP_IDS];
 
 export const DEFAULT_VISIBLE_APPS: VisibleApps = {
   claude: true,
@@ -40,23 +32,19 @@ export const DEFAULT_VISIBLE_APPS: VisibleApps = {
   pi: true,
 };
 
-/** App IDs shown in Skills panels. */
-export const SKILLS_APP_IDS: AppId[] = [
-  "claude",
-  "codex",
-  "gemini",
-  "grokbuild",
-  "opencode",
-  "hermes",
-  "pi",
-];
+/** App IDs shown in Skills panels (derived from `APP_REGISTRY`). */
+export const SKILLS_APP_IDS: AppId[] = appsWith("skills");
 
 export type ProxyAppId = Extract<
   AppId,
   "claude" | "codex" | "gemini" | "grokbuild"
 >;
 
-/** Apps with a complete local gateway + failover data plane. */
+/**
+ * Apps with a complete local gateway + failover data plane. Kept as a literal
+ * list for type narrowing; tests/config/apps.test.ts checks it matches the
+ * registry's `proxy` capability.
+ */
 export const PROXY_APP_IDS: ProxyAppId[] = [
   "claude",
   "codex",
@@ -84,7 +72,10 @@ export function isAdditiveAppId(appId: string): appId is AdditiveAppId {
   return (ADDITIVE_APP_IDS as string[]).includes(appId);
 }
 
-/** Pi has no native MCP registry; do not manufacture a disabled mirror. */
+/**
+ * Pi has no native MCP registry; do not manufacture a disabled mirror.
+ * Literal for type narrowing; checked against the registry's `mcp` capability.
+ */
 export type McpAppId = Exclude<AppId, "claude-desktop" | "openclaw" | "pi">;
 export const MCP_APP_IDS: McpAppId[] = [
   "claude",
@@ -101,7 +92,7 @@ export function isMcpAppId(appId: string): appId is McpAppId {
 
 export const APP_ICON_MAP: Record<AppId, AppConfig> = {
   claude: {
-    label: "Claude",
+    label: APP_REGISTRY["claude"].label,
     icon: <ClaudeIcon size={14} />,
     activeClass:
       "bg-orange-500/10 ring-1 ring-orange-500/20 hover:bg-orange-500/20 text-orange-600 dark:text-orange-400",
@@ -109,7 +100,7 @@ export const APP_ICON_MAP: Record<AppId, AppConfig> = {
       "bg-orange-500/10 text-orange-700 dark:text-orange-300 hover:bg-orange-500/20 border-0 gap-1.5",
   },
   "claude-desktop": {
-    label: "Claude Desktop",
+    label: APP_REGISTRY["claude-desktop"].label,
     icon: <ClaudeIcon size={14} />,
     activeClass:
       "bg-amber-500/10 ring-1 ring-amber-500/20 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300",
@@ -117,7 +108,7 @@ export const APP_ICON_MAP: Record<AppId, AppConfig> = {
       "bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 border-0 gap-1.5",
   },
   codex: {
-    label: "Codex",
+    label: APP_REGISTRY["codex"].label,
     icon: <CodexIcon size={14} />,
     activeClass:
       "bg-green-500/10 ring-1 ring-green-500/20 hover:bg-green-500/20 text-green-600 dark:text-green-400",
@@ -125,7 +116,7 @@ export const APP_ICON_MAP: Record<AppId, AppConfig> = {
       "bg-green-500/10 text-green-700 dark:text-green-300 hover:bg-green-500/20 border-0 gap-1.5",
   },
   gemini: {
-    label: "Gemini",
+    label: APP_REGISTRY["gemini"].label,
     icon: <GeminiIcon size={14} />,
     activeClass:
       "bg-blue-500/10 ring-1 ring-blue-500/20 hover:bg-blue-500/20 text-blue-600 dark:text-blue-400",
@@ -133,7 +124,7 @@ export const APP_ICON_MAP: Record<AppId, AppConfig> = {
       "bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-500/20 border-0 gap-1.5",
   },
   grokbuild: {
-    label: "Grok Build",
+    label: APP_REGISTRY["grokbuild"].label,
     icon: (
       <ProviderIcon
         icon="grok"
@@ -148,7 +139,7 @@ export const APP_ICON_MAP: Record<AppId, AppConfig> = {
       "bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/20 border-0 gap-1.5",
   },
   opencode: {
-    label: "OpenCode",
+    label: APP_REGISTRY["opencode"].label,
     icon: (
       <ProviderIcon
         icon="opencode"
@@ -163,7 +154,7 @@ export const APP_ICON_MAP: Record<AppId, AppConfig> = {
       "bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/20 border-0 gap-1.5",
   },
   openclaw: {
-    label: "OpenClaw",
+    label: APP_REGISTRY["openclaw"].label,
     icon: <OpenClawIcon size={14} />,
     activeClass:
       "bg-rose-500/10 ring-1 ring-rose-500/20 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400",
@@ -171,7 +162,7 @@ export const APP_ICON_MAP: Record<AppId, AppConfig> = {
       "bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 border-0 gap-1.5",
   },
   hermes: {
-    label: "Hermes",
+    label: APP_REGISTRY["hermes"].label,
     icon: (
       <ProviderIcon
         icon="hermes"
@@ -186,7 +177,7 @@ export const APP_ICON_MAP: Record<AppId, AppConfig> = {
       "bg-violet-500/10 text-violet-700 dark:text-violet-300 hover:bg-violet-500/20 border-0 gap-1.5",
   },
   pi: {
-    label: "Pi",
+    label: APP_REGISTRY["pi"].label,
     icon: <ProviderIcon icon="pi" name="Pi" size={14} showFallback={false} />,
     activeClass:
       "bg-fuchsia-500/10 ring-1 ring-fuchsia-500/20 hover:bg-fuchsia-500/20 text-fuchsia-600 dark:text-fuchsia-400",

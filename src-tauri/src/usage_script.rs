@@ -8,10 +8,11 @@ use url::{Host, Url};
 
 use crate::error::AppError;
 
-/// QuickJS 堆内存上限：用量脚本只做简单的请求拼装与字段提取，64 MiB 绰绰有余
-const SCRIPT_MEMORY_LIMIT: usize = 64 * 1024 * 1024;
-/// QuickJS 栈上限：防止深递归耗尽阻塞线程的原生栈（tokio 阻塞线程默认 2 MiB）
-const SCRIPT_MAX_STACK_SIZE: usize = 512 * 1024;
+/// QuickJS 堆内存上限（与上游 6b8f36431 的沙箱一致）：用量脚本只做简单的请求拼装与
+/// 字段提取，响应体本身又限制在 2 MiB，16 MiB 足够
+const SCRIPT_MEMORY_LIMIT: usize = 16 * 1024 * 1024;
+/// QuickJS 栈上限（与上游一致）：防止深递归耗尽阻塞线程的原生栈（tokio 阻塞线程默认 2 MiB）
+const SCRIPT_MAX_STACK_SIZE: usize = 256 * 1024;
 /// 用量接口响应体上限，防止异常/恶意服务端返回超大响应耗尽内存
 const MAX_RESPONSE_BODY_BYTES: usize = 2 * 1024 * 1024;
 /// 单个 JS 执行阶段允许的最长执行时间（秒）。脚本来自不可信来源（deeplink、同步导入），
