@@ -268,9 +268,14 @@ fn is_top_level_key_line(line: &str) -> bool {
 fn find_yaml_section_range(raw: &str, section_key: &str) -> Option<(usize, usize)> {
     let target = format!("{}:", section_key);
     let mut section_start = None;
+    // End of the last line that belongs to the section's content. Trailing
+    // blank lines and `#` comment lines stay with whatever follows (e.g. the
+    // next section's banner), so replacing this section keeps them.
+    let mut content_end = 0;
     let mut offset = 0;
 
     for line in raw.split('\n') {
+        let line_end = (offset + line.len() + 1).min(raw.len()); // +1 for the \n
         if section_start.is_none() && is_top_level_key_line(line) && line.starts_with(&target) {
             // Verify exact match: after "key:" must be whitespace or EOL
             let after_target = &line[target.len()..];
@@ -280,16 +285,23 @@ fn find_yaml_section_range(raw: &str, section_key: &str) -> Option<(usize, usize
                 || after_target.starts_with('\r')
             {
                 section_start = Some(offset);
+                content_end = line_end;
             }
-        } else if section_start.is_some() && is_top_level_key_line(line) {
-            // Found the next top-level key — this is the end of our section
-            return Some((section_start.unwrap(), offset));
+        } else if let Some(start) = section_start {
+            if is_top_level_key_line(line) {
+                // Found the next top-level key — this is the end of our section
+                return Some((start, content_end));
+            }
+            let trimmed = line.trim();
+            if !(trimmed.is_empty() || trimmed.starts_with('#')) {
+                content_end = line_end;
+            }
         }
-        offset += line.len() + 1; // +1 for the \n
+        offset += line.len() + 1;
     }
 
-    // Section extends to end of file
-    section_start.map(|start| (start, raw.len()))
+    // Section extends to end of file (minus trailing blank/comment lines)
+    section_start.map(|start| (start, content_end))
 }
 
 /// Serialize a section key + value into a YAML fragment like:
@@ -1295,8 +1307,46 @@ agent:
         let (start, end) = find_yaml_section_range(yaml, "model").unwrap();
         let section = &yaml[start..end];
         assert!(section.starts_with("model:"));
-        // Comments and blank lines between sections are included in the prior section
-        assert!(section.contains("# This is a comment"));
+        // Trailing comments and blank lines belong to the following section (its banner)
+        assert!(!section.contains("# This is a comment"), "{section:?}");
+        assert!(!section.contains("indented comment"));
+        assert_eq!(section, "model:\n  default: gpt-4\n");
+    }
+
+    #[test]
+    fn replacing_a_section_keeps_the_next_sections_banner() {
+        let yaml = "\
+model:
+  default: gpt-4
+
+# This is a comment
+  # indented comment
+
+agent:
+  max_turns: 10
+";
+        let value: serde_yaml::Value = serde_yaml::from_str("default: gpt-5\n").unwrap();
+        let out = replace_yaml_section(yaml, "model", &value).unwrap();
+        assert!(
+            out.contains("\n\n# This is a comment\n  # indented comment\n\nagent:\n"),
+            "{out}"
+        );
+        assert!(out.contains("gpt-5") && !out.contains("gpt-4"), "{out}");
+
+        // Replacing it again is stable: notes are not stripped on repeated writes.
+        let value: serde_yaml::Value = serde_yaml::from_str("default: gpt-6\n").unwrap();
+        let again = replace_yaml_section(&out, "model", &value).unwrap();
+        assert_eq!(again.matches("# This is a comment").count(), 1);
+        assert!(again.contains("\n\nagent:\n"), "{again}");
+    }
+
+    #[test]
+    fn trailing_comments_after_last_section_survive_replacement() {
+        let yaml = "agent:\n  max_turns: 10\nmodel:\n  default: gpt-4\n\n# end of file notes\n";
+        let value: serde_yaml::Value = serde_yaml::from_str("default: gpt-5\n").unwrap();
+        let out = replace_yaml_section(yaml, "model", &value).unwrap();
+        assert!(out.ends_with("\n# end of file notes\n"), "{out:?}");
+        assert!(out.contains("gpt-5"));
     }
 
     #[test]
