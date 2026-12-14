@@ -96,6 +96,13 @@ pub fn is_auto_launch_enabled() -> Result<bool, AppError> {
 /// points at an old path is rewritten, and an entry the settings say should
 /// not exist is removed. If the OS refuses, the setting follows the OS.
 pub fn reconcile_with_settings() {
+    // settings.json failed to load: the in-memory defaults
+    // (launch_on_startup=false) do not reflect the user's choice, so leave the
+    // OS entry alone rather than deleting it.
+    if crate::settings::get_settings_load_failure().is_some() {
+        log::warn!("[AutoLaunch] 设置文件加载失败，跳过开机自启校准");
+        return;
+    }
     let wanted = crate::settings::get_settings().launch_on_startup;
     let enabled = match is_auto_launch_enabled() {
         Ok(enabled) => enabled,
@@ -288,6 +295,33 @@ mod tests {
             // The AppImage moved: the existing entry is now stale.
             env.set("APPIMAGE", "/opt/CC Switch.AppImage");
             assert!(!entry_is_current());
+        }
+
+        /// CCS-175 follow-up: with a corrupt settings.json the defaults say
+        /// launch_on_startup=false; reconciling must not delete the entry.
+        #[test]
+        #[serial_test::serial]
+        fn reconcile_keeps_entry_while_settings_failed_to_load() {
+            let home = crate::test_support::TestHome::new();
+            let mut env = crate::test_support::EnvVarGuard::new();
+            env.set("APPIMAGE", "/home/u/CC Switch.AppImage");
+            enable().expect("write entry");
+
+            let dir = home.path().join(".cc-switch");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("settings.json"), "{broken").unwrap();
+            crate::settings::reload_settings().unwrap();
+            assert!(crate::settings::get_settings_load_failure().is_some());
+            assert!(!crate::settings::get_settings().launch_on_startup);
+
+            crate::auto_launch::reconcile_with_settings();
+            assert!(autostart_file().unwrap().exists(), "entry kept");
+
+            // Once settings load again (still false), reconcile removes it.
+            std::fs::remove_file(dir.join("settings.json")).unwrap();
+            crate::settings::reload_settings().unwrap();
+            crate::auto_launch::reconcile_with_settings();
+            assert!(!autostart_file().unwrap().exists());
         }
 
         #[test]
