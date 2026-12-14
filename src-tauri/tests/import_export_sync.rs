@@ -1296,3 +1296,78 @@ fn restore_db_backup_keeps_this_devices_takeover_state() {
     let config = block_on(state.db.get_proxy_config_for_app("claude")).expect("proxy config");
     assert!(config.enabled, "takeover flag of this device is kept");
 }
+
+fn opencode_provider(id: &str) -> Provider {
+    Provider::with_id(
+        id.to_string(),
+        format!("Provider {id}"),
+        json!({
+            "npm": "@ai-sdk/openai-compatible",
+            "name": format!("Provider {id}"),
+            "options": { "baseURL": "https://api.example.com/v1", "apiKey": "k" },
+            "models": { "gpt-4o": { "name": "GPT-4o" } }
+        }),
+        None,
+    )
+}
+
+fn live_opencode_provider_ids(home: &std::path::Path) -> Vec<String> {
+    let path = home.join(".config").join("opencode").join("opencode.json");
+    let value: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(path).expect("read opencode.json"))
+            .expect("parse opencode.json");
+    let mut ids: Vec<String> = value["provider"]
+        .as_object()
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default();
+    ids.sort();
+    ids
+}
+
+/// CCS-146: a provider the restored backup does not contain is removed from
+/// the additive OpenCode live file; entries cc-switch never managed stay.
+#[test]
+fn restore_db_backup_removes_dropped_additive_providers_from_live() {
+    use cc_switch_lib::ProviderService;
+
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+    fs::create_dir_all(home.join(".config").join("opencode")).expect("create opencode dir");
+
+    let state = create_test_state().expect("create test state");
+    ProviderService::add(&state, AppType::OpenCode, opencode_provider("kept"), true)
+        .expect("add kept");
+    let backup = state
+        .db
+        .backup_database_file()
+        .expect("backup")
+        .expect("db file exists");
+    let filename = backup.file_name().unwrap().to_string_lossy().to_string();
+
+    ProviderService::add(
+        &state,
+        AppType::OpenCode,
+        opencode_provider("dropped"),
+        true,
+    )
+    .expect("add dropped");
+    // An entry the user added to opencode.json by hand.
+    let path = home.join(".config").join("opencode").join("opencode.json");
+    let mut live: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    live["provider"]["user-own"] = json!({ "npm": "x", "options": {} });
+    fs::write(&path, serde_json::to_string_pretty(&live).unwrap()).unwrap();
+    assert_eq!(
+        live_opencode_provider_ids(home),
+        vec!["dropped", "kept", "user-own"]
+    );
+
+    let result =
+        cc_switch_lib::restore_db_backup_and_resync(&state, &filename).expect("restore succeeds");
+    assert!(
+        result.get("warning").is_none(),
+        "unexpected warning: {result}"
+    );
+    assert_eq!(live_opencode_provider_ids(home), vec!["kept", "user-own"]);
+}

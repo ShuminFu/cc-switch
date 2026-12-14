@@ -174,6 +174,9 @@ pub fn restore_db_backup_and_resync(state: &AppState, filename: &str) -> Result<
     // 记录恢复前的 MCP 服务器：恢复后不再存在的服务器需要从 live 配置中移除，
     // 否则 sync_all_enabled 只投影数据库中已知的服务器，它们会一直残留生效。
     let mcp_before = crate::services::McpService::get_all_servers(state).unwrap_or_default();
+    // 同理：追加模式应用（OpenCode/OpenClaw/Hermes）的 live 文件会保留恢复后已不存在的供应商。
+    let additive_before =
+        crate::services::ProviderService::managed_additive_provider_ids(state).unwrap_or_default();
 
     let safety_backup_id = state.db.restore_from_backup(filename)?;
 
@@ -196,6 +199,12 @@ pub fn restore_db_backup_and_resync(state: &AppState, filename: &str) -> Result<
         }
         Err(err) => failures.push(err.to_string()),
     }
+    failures.extend(
+        crate::services::ProviderService::remove_dropped_additive_providers_from_live(
+            state,
+            &additive_before,
+        ),
+    );
     let sync_result = if failures.is_empty() {
         Ok(())
     } else {
