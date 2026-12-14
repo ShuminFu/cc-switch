@@ -11,6 +11,16 @@ use rust_decimal::Decimal;
 
 use super::super::{lock_conn, run_db_blocking, Database};
 
+/// Bumped (under the connection lock) whenever provider_health rows are
+/// cleared. Background health writes carry the value they were queued under and
+/// are dropped once it changed, so a write queued before a clear cannot
+/// recreate a cleared row.
+static HEALTH_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn provider_health_epoch() -> u64 {
+    HEALTH_EPOCH.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 pub(crate) const PRICING_SOURCE_RESPONSE: &str = "response";
 pub(crate) const PRICING_SOURCE_REQUEST: &str = "request";
 
@@ -673,7 +683,47 @@ impl Database {
         error_msg: Option<String>,
         healthy: bool,
     ) -> Result<(), AppError> {
+        run_db_blocking(|| {
+            self.upsert_provider_health(provider_id, app_type, success, error_msg, healthy, None)
+        })
+    }
+
+    /// [`Self::update_provider_health_with_state`] for a write queued under
+    /// `epoch`: skipped when health was cleared since (see [`provider_health_epoch`]).
+    pub(crate) async fn update_provider_health_at_epoch(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+        success: bool,
+        error_msg: Option<String>,
+        healthy: bool,
+        epoch: u64,
+    ) -> Result<(), AppError> {
+        run_db_blocking(|| {
+            self.upsert_provider_health(
+                provider_id,
+                app_type,
+                success,
+                error_msg,
+                healthy,
+                Some(epoch),
+            )
+        })
+    }
+
+    fn upsert_provider_health(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+        success: bool,
+        error_msg: Option<String>,
+        healthy: bool,
+        epoch: Option<u64>,
+    ) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
+        if epoch.is_some_and(|epoch| epoch != provider_health_epoch()) {
+            return Ok(());
+        }
         let now = chrono::Utc::now().to_rfc3339();
         let consecutive_failures: i64 = if success {
             0
@@ -818,6 +868,7 @@ impl Database {
                 [app_type],
             )
             .map_err(|e| AppError::Database(e.to_string()))?;
+            HEALTH_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
             log::debug!("Cleared provider health records for app {app_type}");
             Ok(())
@@ -831,6 +882,7 @@ impl Database {
 
             conn.execute("DELETE FROM provider_health", [])
                 .map_err(|e| AppError::Database(e.to_string()))?;
+            HEALTH_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
             log::debug!("Cleared all provider health records");
             Ok(())

@@ -43,8 +43,8 @@ pub(crate) use dao::providers_seed::{
     is_official_seed_id, CLAUDE_DESKTOP_OFFICIAL_PROVIDER_ID, CODEX_OFFICIAL_PROVIDER_ID,
 };
 pub(crate) use dao::proxy::{
-    validate_cost_multiplier, validate_pricing_source, PRICING_SOURCE_REQUEST,
-    PRICING_SOURCE_RESPONSE,
+    provider_health_epoch, validate_cost_multiplier, validate_pricing_source,
+    PRICING_SOURCE_REQUEST, PRICING_SOURCE_RESPONSE,
 };
 pub use dao::FailoverQueueItem;
 pub use dao::Profile;

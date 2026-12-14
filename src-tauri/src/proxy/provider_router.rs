@@ -19,14 +19,23 @@ struct HealthWrite {
     error_msg: Option<String>,
     /// Breaker state after this outcome: the DB flag mirrors it (Open = unhealthy).
     healthy: bool,
+    /// Health-clear epoch the write was queued under; stale writes are dropped.
+    epoch: u64,
+}
+
+/// Dedup state: keys whose last stored outcome was a healthy success, valid for
+/// one health-clear epoch.
+#[derive(Default)]
+struct HealthDedup {
+    epoch: u64,
+    healthy_recorded: HashSet<String>,
 }
 
 /// Writes provider health off the request task, in submission order, and skips
 /// success writes for providers whose stored row is already healthy.
 struct HealthRecorder {
     db: Arc<Database>,
-    /// "app_type:provider_id" keys whose last stored outcome was a healthy success.
-    healthy_recorded: Arc<Mutex<HashSet<String>>>,
+    dedup: Mutex<HealthDedup>,
     sender: OnceLock<mpsc::UnboundedSender<HealthWrite>>,
 }
 
@@ -34,38 +43,94 @@ impl HealthRecorder {
     fn new(db: Arc<Database>) -> Self {
         Self {
             db,
-            healthy_recorded: Arc::new(Mutex::new(HashSet::new())),
+            dedup: Mutex::new(HealthDedup::default()),
             sender: OnceLock::new(),
         }
     }
 
-    /// Whether this outcome needs a DB write (a repeated healthy success does not).
-    fn needs_write(&self, key: &str, success: bool, healthy: bool) -> bool {
-        let mut recorded = self
-            .healthy_recorded
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if success && healthy {
-            recorded.insert(key.to_string())
+    /// Decide whether this outcome needs a DB write (a repeated healthy success
+    /// does not) and, if so, hand it to `write` — both under the dedup lock, so
+    /// concurrent outcomes for a key are queued in the order they were decided.
+    fn record_with(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+        success: bool,
+        error_msg: Option<String>,
+        healthy: bool,
+        write: impl FnOnce(HealthWrite),
+    ) {
+        let mut dedup = self.dedup.lock().unwrap_or_else(|e| e.into_inner());
+        let epoch = crate::database::provider_health_epoch();
+        if dedup.epoch != epoch {
+            // Health rows were cleared: nothing stored is known to be healthy.
+            dedup.epoch = epoch;
+            dedup.healthy_recorded.clear();
+        }
+        let key = format!("{app_type}:{provider_id}");
+        let needed = if success && healthy {
+            dedup.healthy_recorded.insert(key)
         } else {
-            recorded.remove(key);
+            dedup.healthy_recorded.remove(&key);
             true
+        };
+        if needed {
+            write(HealthWrite {
+                provider_id: provider_id.to_string(),
+                app_type: app_type.to_string(),
+                success,
+                error_msg,
+                healthy,
+                epoch,
+            });
         }
     }
 
-    fn submit(&self, write: HealthWrite) {
-        let sender = self.sender.get_or_init(|| {
+    fn record(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+        success: bool,
+        error_msg: Option<String>,
+        healthy: bool,
+    ) {
+        let sender = self.sender();
+        self.record_with(
+            provider_id,
+            app_type,
+            success,
+            error_msg,
+            healthy,
+            |write| {
+                let _ = sender.send(write);
+            },
+        );
+    }
+
+    /// Forget the dedup state of `key` ("app_type:provider_id"), e.g. after a
+    /// manual breaker reset, so the next outcome is written.
+    fn forget(&self, key: &str) {
+        self.dedup
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .healthy_recorded
+            .remove(key);
+    }
+
+    fn sender(&self) -> &mpsc::UnboundedSender<HealthWrite> {
+        self.sender.get_or_init(|| {
             let (tx, mut rx) = mpsc::unbounded_channel::<HealthWrite>();
             let db = self.db.clone();
             tokio::spawn(async move {
                 while let Some(write) = rx.recv().await {
                     if let Err(e) = db
-                        .update_provider_health_with_state(
+                        .update_provider_health_at_epoch(
                             &write.provider_id,
                             &write.app_type,
                             write.success,
                             write.error_msg,
                             write.healthy,
+                            write.epoch,
                         )
                         .await
                     {
@@ -78,8 +143,7 @@ impl HealthRecorder {
                 }
             });
             tx
-        });
-        let _ = sender.send(write);
+        })
     }
 }
 
@@ -219,16 +283,25 @@ impl ProviderRouter {
         }
         breaker.record_for_epoch(None, !success);
         // Test helper: write synchronously so assertions can read the row.
-        let key = format!("{app_type}:{provider_id}");
         let healthy = !breaker.is_open();
-        if self.health.needs_write(&key, success, healthy) {
+        let mut pending = None;
+        self.health.record_with(
+            provider_id,
+            app_type,
+            success,
+            error_msg,
+            healthy,
+            |write| pending = Some(write),
+        );
+        if let Some(write) = pending {
             self.db
-                .update_provider_health_with_state(
-                    provider_id,
-                    app_type,
-                    success,
-                    error_msg,
-                    healthy,
+                .update_provider_health_at_epoch(
+                    &write.provider_id,
+                    &write.app_type,
+                    write.success,
+                    write.error_msg,
+                    write.healthy,
+                    write.epoch,
                 )
                 .await?;
         }
@@ -237,6 +310,7 @@ impl ProviderRouter {
 
     /// 重置熔断器（手动恢复）
     pub async fn reset_circuit_breaker(&self, circuit_key: &str) {
+        self.health.forget(circuit_key);
         let breakers = self.circuit_breakers.read().await;
         if let Some(breaker) = breakers.get(circuit_key) {
             breaker.reset().await;
@@ -341,17 +415,8 @@ fn record_outcome(
 
     // 2. 数据库健康状态交给后台写入（不在请求任务上读写 SQLite）。健康标志直接取
     //    熔断器状态（Open = 不健康，含错误率触发的熔断），连续成功不重复写入。
-    let key = format!("{app_type}:{provider_id}");
     let healthy = !breaker.is_open();
-    if health.needs_write(&key, success, healthy) {
-        health.submit(HealthWrite {
-            provider_id: provider_id.to_string(),
-            app_type: app_type.to_string(),
-            success,
-            error_msg,
-            healthy,
-        });
-    }
+    health.record(provider_id, app_type, success, error_msg, healthy);
 
     Ok(())
 }
@@ -662,6 +727,59 @@ mod tests {
             after.updated_at, first.updated_at,
             "repeated successes must not rewrite provider_health"
         );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn health_write_queued_before_a_clear_does_not_recreate_the_row() {
+        let _home = TestHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        let recorder = HealthRecorder::new(db.clone());
+        let mut queued = None;
+        recorder.record_with("a", "claude", false, Some("boom".into()), true, |write| {
+            queued = Some(write)
+        });
+        let queued = queued.expect("a failure is always written");
+
+        db.clear_all_provider_health().await.unwrap();
+        db.update_provider_health_at_epoch(
+            &queued.provider_id,
+            &queued.app_type,
+            queued.success,
+            queued.error_msg,
+            queued.healthy,
+            queued.epoch,
+        )
+        .await
+        .unwrap();
+
+        let health = db.get_provider_health("a", "claude").await.unwrap();
+        assert_eq!(health.consecutive_failures, 0, "stale write was dropped");
+        assert!(health.last_failure_at.is_none());
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn health_clear_and_breaker_reset_forget_recorded_successes() {
+        let _home = TestHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        let router = ProviderRouter::new(db.clone());
+        let writes = |router: &ProviderRouter| {
+            let mut written = false;
+            router
+                .health
+                .record_with("a", "claude", true, None, true, |_| written = true);
+            written
+        };
+        assert!(writes(&router));
+        assert!(!writes(&router), "a repeated healthy success is skipped");
+
+        db.clear_all_provider_health().await.unwrap();
+        assert!(writes(&router), "after a clear the success is stored again");
+
+        router.reset_circuit_breaker("claude:a").await;
+        assert!(writes(&router), "after a reset the success is stored again");
+        assert!(!writes(&router));
     }
 
     #[tokio::test]
