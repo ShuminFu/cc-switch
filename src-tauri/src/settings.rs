@@ -1450,10 +1450,10 @@ pub fn resolve_locale() -> String {
     )
 }
 
-/// 渲染 `AppError::Localized`：后端只有中英两种文案，`zh`/`zh-TW` 用中文，
-/// 其余语言（含 `ja`）用英文。
+/// 渲染 `AppError::Localized`：后端只有简体中文与英文文案。简体中文界面用中文；
+/// 繁体中文（`zh-TW`）及其余语言（含 `ja`）用英文——不给繁中用户显示简体。
 pub fn localized_text<'a>(language: &str, zh: &'a str, en: &'a str) -> &'a str {
-    if matches!(language, "zh" | "zh-TW") {
+    if language == "zh" {
         zh
     } else {
         en
@@ -1773,7 +1773,7 @@ mod tests {
         assert_eq!(localized_text("en", "中", "en"), "en");
         assert_eq!(localized_text("ja", "中", "en"), "en");
         assert_eq!(localized_text("zh", "中", "en"), "中");
-        assert_eq!(localized_text("zh-TW", "中", "en"), "中");
+        assert_eq!(localized_text("zh-TW", "中", "en"), "en");
     }
 
     #[test]

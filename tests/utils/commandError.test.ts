@@ -78,6 +78,19 @@ describe("structured command errors", () => {
     expect(toastError).toHaveBeenLastCalledWith(
       "t:providerForm.fetchModelsTimeout",
     );
+    // A 2xx body that is not a model list has its own key.
+    showFetchModelsError(
+      {
+        code: "localized",
+        key: "providerForm.fetchModelsInvalidResponse",
+        params: {},
+        message: "Failed to parse response: x",
+      },
+      t as any,
+    );
+    expect(toastError).toHaveBeenLastCalledWith(
+      "t:providerForm.fetchModelsInvalidResponse",
+    );
     // Plain strings still go through the text fallback.
     showFetchModelsError("HTTP 404: nope", t as any);
     expect(toastError).toHaveBeenLastCalledWith(

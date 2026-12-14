@@ -13,7 +13,8 @@ use std::str::FromStr;
 
 fn invalid_format_message(language: &str, kind: &str, error: &str) -> String {
     match language {
-        "zh" | "zh-TW" => format!("无效的 {kind} 格式: {error}"),
+        "zh" => format!("无效的 {kind} 格式: {error}"),
+        "zh-TW" => format!("無效的 {kind} 格式: {error}"),
         "ja" => format!("{kind}形式が無効です: {error}"),
         _ => format!("Invalid {kind} format: {error}"),
     }
@@ -306,8 +307,12 @@ mod tests {
             "TOML形式が無効です: e"
         );
         assert_eq!(
-            invalid_format_message("zh-TW", "JSON", "e"),
+            invalid_format_message("zh", "JSON", "e"),
             "无效的 JSON 格式: e"
+        );
+        assert_eq!(
+            invalid_format_message("zh-TW", "JSON", "e"),
+            "無效的 JSON 格式: e"
         );
         // Unknown stored values no longer default to Chinese.
         assert_eq!(

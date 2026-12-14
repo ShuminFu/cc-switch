@@ -266,9 +266,12 @@ mod command_error_tests {
             "Script timed out"
         );
         let err = AppError::localized("usage_script.timeout", "脚本超时", "Script timed out");
+        assert_eq!(CommandError::from_app_error(err, "zh").message, "脚本超时");
+        // No Traditional text in the backend: zh-TW gets English, not Simplified.
+        let err = AppError::localized("usage_script.timeout", "脚本超时", "Script timed out");
         assert_eq!(
             CommandError::from_app_error(err, "zh-TW").message,
-            "脚本超时"
+            "Script timed out"
         );
     }
 

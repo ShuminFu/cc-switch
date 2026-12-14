@@ -105,7 +105,7 @@ export function showFetchModelsError(
     return;
   }
   if (msg.includes("Failed to parse")) {
-    toast.error(t("providerForm.fetchModelsNotSupported"));
+    toast.error(t("providerForm.fetchModelsInvalidResponse"));
     return;
   }
 

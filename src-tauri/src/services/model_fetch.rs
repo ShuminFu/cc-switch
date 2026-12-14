@@ -105,7 +105,7 @@ pub async fn fetch_models(
         if status.is_success() {
             let resp: ModelsResponse = response.json().await.map_err(|e| {
                 AppError::localized(
-                    "providerForm.fetchModelsNotSupported",
+                    "providerForm.fetchModelsInvalidResponse",
                     format!("无法解析模型列表响应: {e}"),
                     format!("Failed to parse response: {e}"),
                 )
