@@ -963,6 +963,18 @@
       "title": "端到端加密",
       "tooShort": "请至少使用 {{count}} 个字符。",
       "unavailable": "无法从系统钥匙串读取密码短语。在你重新输入之前，上传将暂停。"
+    },
+    "secretsVault": {
+      "title": "将 API 密钥存入系统钥匙串",
+      "description": "把供应商的 API 密钥和令牌从 CC Switch 数据库移到系统钥匙串。之后数据库、备份、SQL 导出和云同步中只保留占位符。Claude Code、Codex 等工具的配置文件仍包含当前使用的密钥。",
+      "enabled": "供应商 API 密钥现已存入系统钥匙串。",
+      "disabled": "供应商 API 密钥已重新存回数据库。",
+      "unavailable": "此设备没有可用的系统钥匙串，无法开启此选项。在 Linux 上请运行 GNOME Keyring 或 KWallet 等 Secret Service 服务。",
+      "exportWarning": "开启期间，SQL 导出和云同步不包含密钥。在其他设备上需要重新输入 API 密钥；已有该供应商的设备会保留自己的密钥。",
+      "unresolved": "有 {{count}} 个 API 密钥不在此设备的钥匙串中。请编辑以下供应商并重新输入密钥：",
+      "pendingIn": "仍有 {{count}} 个密钥存放在数据库中。",
+      "pendingOut": "仍有部分密钥留在钥匙串中。",
+      "retry": "重试"
     }
   },
   "apps": {

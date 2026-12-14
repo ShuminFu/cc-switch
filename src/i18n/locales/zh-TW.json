@@ -963,6 +963,18 @@
       "title": "端對端加密",
       "tooShort": "請至少使用 {{count}} 個字元。",
       "unavailable": "無法從系統鑰匙圈讀取密語。在您重新輸入之前，上傳將會暫停。"
+    },
+    "secretsVault": {
+      "title": "將 API 金鑰存入系統鑰匙圈",
+      "description": "把供應商的 API 金鑰和權杖從 CC Switch 資料庫移到系統鑰匙圈。之後資料庫、備份、SQL 匯出和雲端同步中只保留預留位置。Claude Code、Codex 等工具的設定檔仍包含目前使用的金鑰。",
+      "enabled": "供應商 API 金鑰現已存入系統鑰匙圈。",
+      "disabled": "供應商 API 金鑰已重新存回資料庫。",
+      "unavailable": "此裝置沒有可用的系統鑰匙圈，無法開啟此選項。在 Linux 上請執行 GNOME Keyring 或 KWallet 等 Secret Service 服務。",
+      "exportWarning": "開啟期間，SQL 匯出和雲端同步不包含金鑰。在其他裝置上需要重新輸入 API 金鑰；已有該供應商的裝置會保留自己的金鑰。",
+      "unresolved": "有 {{count}} 個 API 金鑰不在此裝置的鑰匙圈中。請編輯以下供應商並重新輸入金鑰：",
+      "pendingIn": "仍有 {{count}} 個金鑰存放在資料庫中。",
+      "pendingOut": "仍有部分金鑰留在鑰匙圈中。",
+      "retry": "重試"
     }
   },
   "apps": {
