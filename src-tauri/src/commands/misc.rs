@@ -3646,7 +3646,7 @@ fn launch_windows_terminal(
     let terminal = preferred.as_deref().unwrap_or("cmd");
 
     let config_path_for_batch = escape_windows_batch_value(&config_file.to_string_lossy());
-    let cwd_command = build_windows_cwd_command(cwd);
+    let cwd_command = build_windows_cwd_command(cwd)?;
 
     let content = format!(
         "@echo off
@@ -3703,21 +3703,31 @@ fn is_windows_unc_path(path: &str) -> bool {
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub(crate) fn build_windows_cwd_command_str(path: &str) -> String {
-    let escaped = escape_windows_batch_value(path);
+pub(crate) fn build_windows_cwd_command_str(path: &str) -> Result<String, String> {
+    // Inside a double-quoted batch argument `& | < > ( ) ^` are literal, so
+    // caret-escaping them would put the carets into the path. Only `%` still
+    // expands there; a `"` would end the quoting, and no Windows path holds
+    // one, so it (and any control character) is refused.
+    if path.contains('"') || path.chars().any(|c| c.is_control()) {
+        return Err(format!(
+            "Unsupported characters in working directory: {path}"
+        ));
+    }
+    let escaped = path.replace('%', "%%");
 
-    if is_windows_unc_path(path) {
+    Ok(if is_windows_unc_path(path) {
         // `cmd.exe` cannot make a UNC path current via `cd`; `pushd` maps it first.
         format!("pushd \"{escaped}\" || exit /b 1\r\n")
     } else {
         format!("cd /d \"{escaped}\" || exit /b 1\r\n")
-    }
+    })
 }
 
 #[cfg(target_os = "windows")]
-fn build_windows_cwd_command(cwd: Option<&Path>) -> String {
+fn build_windows_cwd_command(cwd: Option<&Path>) -> Result<String, String> {
     cwd.map(|dir| build_windows_cwd_command_str(&dir.to_string_lossy()))
-        .unwrap_or_default()
+        .transpose()
+        .map(Option::unwrap_or_default)
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -6154,14 +6164,14 @@ mod tests {
 
     #[test]
     fn build_windows_cwd_command_str_uses_cd_for_drive_paths() {
-        let command = build_windows_cwd_command_str(r"C:\work\repo");
+        let command = build_windows_cwd_command_str(r"C:\work\repo").unwrap();
 
         assert_eq!(command, "cd /d \"C:\\work\\repo\" || exit /b 1\r\n");
     }
 
     #[test]
     fn build_windows_cwd_command_str_uses_pushd_for_unc_paths() {
-        let command = build_windows_cwd_command_str(r"\\wsl$\Ubuntu\home\coder\repo");
+        let command = build_windows_cwd_command_str(r"\\wsl$\Ubuntu\home\coder\repo").unwrap();
 
         assert_eq!(
             command,
@@ -6170,13 +6180,24 @@ mod tests {
     }
 
     #[test]
-    fn build_windows_cwd_command_str_escapes_batch_metacharacters() {
-        let command = build_windows_cwd_command_str(r"\\server\share\100%&(test)");
+    fn build_windows_cwd_command_str_only_doubles_percent_inside_quotes() {
+        // `& ( ) ^ < > |` are literal inside double quotes: no carets.
+        let command = build_windows_cwd_command_str(r"\\server\share\100%&(test)^x").unwrap();
 
         assert_eq!(
             command,
-            "pushd \"\\\\server\\share\\100%%^&^(test^)\" || exit /b 1\r\n"
+            "pushd \"\\\\server\\share\\100%%&(test)^x\" || exit /b 1\r\n"
         );
+        assert_eq!(
+            build_windows_cwd_command_str(r"C:\a b\%PATH%").unwrap(),
+            "cd /d \"C:\\a b\\%%PATH%%\" || exit /b 1\r\n"
+        );
+    }
+
+    #[test]
+    fn build_windows_cwd_command_str_rejects_quotes_and_control_chars() {
+        assert!(build_windows_cwd_command_str(r#"C:\a" & calc & ""#).is_err());
+        assert!(build_windows_cwd_command_str("C:\\a\r\ncalc").is_err());
     }
 }
 

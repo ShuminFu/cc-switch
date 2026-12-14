@@ -16,6 +16,7 @@ pub fn build_shell_command(command: &str, cwd: Option<&str>) -> Result<String, S
         let prefix = cwd
             .filter(|dir| !dir.trim().is_empty())
             .map(crate::commands::build_windows_cwd_command_str)
+            .transpose()?
             .unwrap_or_default();
         Ok(format!("{prefix}{command}"))
     }
