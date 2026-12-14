@@ -922,6 +922,27 @@
       },
       "insecureTransport": "このエンドポイントは平文の HTTP を使用しています。認証情報と同期データは暗号化されずに送信されます。信頼できるローカルネットワークでない限り、HTTPS を使用してください。",
       "remoteChangedNotice": "このデバイスの前回の同期以降、別のデバイスがアップロードしています。そのデータを上書きする前に確認します。"
+    },
+    "notifications": {
+      "budgetExceeded": "予算上限に達しました",
+      "budgetExceededDescription": "プロバイダーが日次または月次の上限を超えたときに通知",
+      "circuitOpen": "サーキットブレーカーが開きました",
+      "circuitOpenDescription": "プロバイダーが連続失敗により一時停止されたときに通知",
+      "failover": "フェイルオーバーの切り替え",
+      "failoverDescription": "ルーティングサービスが別のプロバイダーにフェイルオーバーしたときに通知",
+      "hint": "ウィンドウを閉じていても表示されます。各プロバイダーにつき、カテゴリごとの通知は 5 分間に最大 1 回です。",
+      "quotaExhausted": "サブスクリプションのクォータを使い切りました",
+      "quotaExhaustedDescription": "サブスクリプションの利用枠が 100% に達したときに通知",
+      "syncError": "同期エラー",
+      "syncErrorDescription": "WebDAV または S3 の自動同期が失敗したときに通知",
+      "title": "システム通知"
+    },
+    "healthProbe": {
+      "description": "ルーティングサービスの実行中、サーキットが開いているフェイルオーバーキュー内のプロバイダーに定期的に軽量なリクエストを送信し、実際のリクエストを消費せずに復旧できるようにします",
+      "interval": "プローブ間隔",
+      "minutes": "{{count}} 分",
+      "seconds": "{{count}} 秒",
+      "title": "バックグラウンドのヘルスプローブ"
     }
   },
   "apps": {

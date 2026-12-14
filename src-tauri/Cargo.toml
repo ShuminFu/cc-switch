@@ -36,6 +36,7 @@ tauri-plugin-dialog = "2"
 tauri-plugin-store = "2"
 tauri-plugin-deep-link = "2"
 tauri-plugin-window-state = "2"
+tauri-plugin-notification = "2"
 dirs = "5.0"
 toml = "0.8"
 toml_edit = "0.22"
@@ -121,5 +122,6 @@ panic = "unwind"
 strip = "symbols"
 
 [dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
 serial_test = "3"
 tempfile = "3"

@@ -922,6 +922,27 @@
       },
       "insecureTransport": "This endpoint uses plain HTTP: credentials and synced data are sent unencrypted. Use HTTPS unless this is a trusted local network.",
       "remoteChangedNotice": "Another device uploaded since this device last synced. You will be asked before that data is overwritten."
+    },
+    "notifications": {
+      "budgetExceeded": "Budget limit reached",
+      "budgetExceededDescription": "Notify when a provider exceeds its daily or monthly limit",
+      "circuitOpen": "Circuit breaker opened",
+      "circuitOpenDescription": "Notify when a provider is paused after repeated failures",
+      "failover": "Failover switches",
+      "failoverDescription": "Notify when the proxy fails over to another provider",
+      "hint": "Shown even when the window is closed. Each provider triggers at most one notification per category every 5 minutes.",
+      "quotaExhausted": "Subscription quota exhausted",
+      "quotaExhaustedDescription": "Notify when a subscription usage window reaches 100%",
+      "syncError": "Sync errors",
+      "syncErrorDescription": "Notify when WebDAV or S3 auto sync fails",
+      "title": "System notifications"
+    },
+    "healthProbe": {
+      "description": "While the proxy runs, periodically send a lightweight request to failover-queue providers whose circuit is open, so they recover without using one of your requests",
+      "interval": "Probe interval",
+      "minutes": "{{count}} min",
+      "seconds": "{{count}} s",
+      "title": "Background health probing"
     }
   },
   "apps": {
