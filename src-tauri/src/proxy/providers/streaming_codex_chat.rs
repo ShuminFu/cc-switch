@@ -74,6 +74,9 @@ struct ChatToResponsesState {
     next_output_index: u32,
     text: TextItemState,
     reasoning: ReasoningItemState,
+    /// Reasoning items opened so far; reasoning arriving after the current item closed
+    /// (e.g. reasoning → tool call → reasoning) opens a fresh item instead of reusing it.
+    reasoning_items: u32,
     inline_think: InlineThinkState,
     tools: BTreeMap<usize, ToolCallState>,
     next_tool_index_to_add: usize,
@@ -100,6 +103,7 @@ impl Default for ChatToResponsesState {
             next_output_index: 0,
             text: TextItemState::default(),
             reasoning: ReasoningItemState::default(),
+            reasoning_items: 0,
             inline_think: InlineThinkState::default(),
             tools: BTreeMap::new(),
             next_tool_index_to_add: 0,
@@ -352,9 +356,20 @@ impl ChatToResponsesState {
     fn push_reasoning_delta(&mut self, delta: &str) -> Vec<Bytes> {
         let mut events = Vec::new();
 
+        if self.reasoning.done {
+            // The previous reasoning item is closed (and already in output_items):
+            // never stream deltas into it, open a new one with a fresh index and id.
+            self.reasoning = ReasoningItemState::default();
+        }
+
         if !self.reasoning.added {
             let output_index = self.next_output_index();
-            let item_id = format!("rs_{}", self.response_id);
+            let item_id = if self.reasoning_items == 0 {
+                format!("rs_{}", self.response_id)
+            } else {
+                format!("rs_{}_{}", self.response_id, self.reasoning_items)
+            };
+            self.reasoning_items += 1;
             self.reasoning.output_index = Some(output_index);
             self.reasoning.item_id = item_id.clone();
             self.reasoning.added = true;
@@ -760,7 +775,8 @@ impl ChatToResponsesState {
         index
     }
 
-    fn failed_event(&mut self, message: String, error_type: Option<String>) -> Bytes {
+    /// `None` once the response already ended: exactly one terminal event per response.
+    fn failed_event(&mut self, message: String, error_type: Option<String>) -> Option<Bytes> {
         let mut error = json!({ "message": message });
         if let Some(error_type) = error_type.filter(|value| !value.is_empty()) {
             error["type"] = json!(error_type);
@@ -769,12 +785,15 @@ impl ChatToResponsesState {
     }
 
     /// 以 Responses 错误对象（message/type/code/param）结束响应
-    fn failed_event_with_error(&mut self, error: Value) -> Bytes {
+    fn failed_event_with_error(&mut self, error: Value) -> Option<Bytes> {
+        if self.completed {
+            return None;
+        }
         self.completed = true;
         let mut response = self.base_response("failed", self.completed_output_items());
         response["error"] = error;
 
-        sse::response_failed(&response)
+        Some(sse::response_failed(&response))
     }
 }
 
@@ -867,18 +886,25 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
                                 stream_failed = true;
                                 break;
                             }
+                            if state.completed {
+                                break;
+                            }
                         }
                     }
 
-                    if stream_failed {
+                    // [DONE] already finalized the response: stop reading so a later
+                    // error frame or transport error cannot add a second terminal event.
+                    if stream_failed || state.completed {
                         break;
                     }
                 }
                 Err(e) => {
-                    yield Ok(state.failed_event(
+                    if let Some(event) = state.failed_event(
                         format!("Stream error: {e}"),
                         Some("stream_error".to_string()),
-                    ));
+                    ) {
+                        yield Ok(event);
+                    }
                     stream_failed = true;
                     break;
                 }
@@ -919,19 +945,25 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
                 for event in state.finalize() {
                     yield Ok(event);
                 }
-            } else if !state.saw_choice && state.non_json_data.is_none() {
-                yield Ok(state.failed_event(
-                    NO_CHOICES_MESSAGE.to_string(),
-                    Some("upstream_error".to_string()),
-                ));
-            } else if let Some(text) = state.non_json_data.take() {
-                // 上游只回了非 JSON 内容（纯文本/HTML 错误页等）：原文就是最好的诊断
-                yield Ok(state.failed_event(text, Some("upstream_error".to_string())));
             } else {
-                yield Ok(state.failed_event(
-                    "Upstream Chat Completions stream ended before sending finish_reason".to_string(),
-                    Some("stream_truncated".to_string()),
-                ));
+                let failed = if !state.saw_choice && state.non_json_data.is_none() {
+                    state.failed_event(
+                        NO_CHOICES_MESSAGE.to_string(),
+                        Some("upstream_error".to_string()),
+                    )
+                } else if let Some(text) = state.non_json_data.take() {
+                    // 上游只回了非 JSON 内容（纯文本/HTML 错误页等）：原文就是最好的诊断
+                    state.failed_event(text, Some("upstream_error".to_string()))
+                } else {
+                    state.failed_event(
+                        "Upstream Chat Completions stream ended before sending finish_reason"
+                            .to_string(),
+                        Some("stream_truncated".to_string()),
+                    )
+                };
+                if let Some(event) = failed {
+                    yield Ok(event);
+                }
             }
         }
     }
@@ -941,7 +973,7 @@ const NO_CHOICES_MESSAGE: &str = "No chat completion choices in upstream SSE";
 
 /// 处理一个 SSE 块，返回要下发的事件及是否已以失败结束。
 fn process_chat_sse_block(state: &mut ChatToResponsesState, block: &str) -> (Vec<Bytes>, bool) {
-    if block.trim().is_empty() {
+    if block.trim().is_empty() || state.completed {
         return (Vec::new(), false);
     }
 
@@ -974,7 +1006,10 @@ fn process_chat_sse_block(state: &mut ChatToResponsesState, block: &str) -> (Vec
                 .take()
                 .unwrap_or_else(|| NO_CHOICES_MESSAGE.to_string());
             return (
-                vec![state.failed_event(message, Some("upstream_error".to_string()))],
+                state
+                    .failed_event(message, Some("upstream_error".to_string()))
+                    .into_iter()
+                    .collect(),
                 true,
             );
         }
@@ -990,7 +1025,10 @@ fn process_chat_sse_block(state: &mut ChatToResponsesState, block: &str) -> (Vec
     };
 
     if let Some(error) = chat_sse_chunk_error(event_name.as_deref(), &chunk) {
-        return (vec![state.failed_event_with_error(error)], true);
+        return (
+            state.failed_event_with_error(error).into_iter().collect(),
+            true,
+        );
     }
 
     (state.handle_chat_chunk(&chunk), false)
@@ -1001,7 +1039,10 @@ fn process_chat_sse_block(state: &mut ChatToResponsesState, block: &str) -> (Vec
 /// 转为携带原始 message/type/code 的 response.failed。
 fn process_chat_json_body(state: &mut ChatToResponsesState, body: &Value) -> (Vec<Bytes>, bool) {
     if let Some(error) = chat_sse_chunk_error(None, body) {
-        return (vec![state.failed_event_with_error(error)], true);
+        return (
+            state.failed_event_with_error(error).into_iter().collect(),
+            true,
+        );
     }
     if body.get("choices").and_then(Value::as_array).is_some() {
         let mut events = state.handle_chat_chunk(body);
@@ -1014,7 +1055,10 @@ fn process_chat_json_body(state: &mut ChatToResponsesState, body: &Value) -> (Ve
         .get("error")
         .cloned()
         .unwrap_or_else(|| json!({}));
-    (vec![state.failed_event_with_error(error)], true)
+    (
+        state.failed_event_with_error(error).into_iter().collect(),
+        true,
+    )
 }
 
 fn json_document_candidate(input: &str) -> Option<&str> {
@@ -1403,6 +1447,104 @@ mod tests {
         assert!(output.contains("\"execution\":\"client\""));
         assert!(output.contains("\"call_id\":\"call_tool_search_1\""));
         assert!(output.contains("\"query\":\"Gmail search emails\""));
+    }
+
+    #[tokio::test]
+    async fn error_frame_after_done_does_not_emit_second_terminal_event() {
+        let output = collect(vec![
+            "data: {\"id\":\"chatcmpl_t\",\"choices\":[{\"delta\":{\"content\":\"Hi\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+            "event: error\ndata: {\"error\":{\"message\":\"late\"}}\n\n",
+        ])
+        .await;
+        assert_eq!(output.matches("event: response.completed").count(), 1);
+        assert_eq!(output.matches("event: response.failed").count(), 0);
+    }
+
+    #[tokio::test]
+    async fn transport_error_after_done_does_not_emit_second_terminal_event() {
+        let upstream = stream::iter(vec![
+            Ok(Bytes::from_static(
+                b"data: {\"id\":\"chatcmpl_t\",\"choices\":[{\"delta\":{\"content\":\"Hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+            )),
+            Err(std::io::Error::other("reset")),
+        ]);
+        let converted = create_responses_sse_stream_from_chat(upstream);
+        let bytes: Vec<Bytes> = converted.map(|item| item.unwrap()).collect().await;
+        let output = String::from_utf8(bytes.concat()).unwrap();
+        assert_eq!(output.matches("event: response.completed").count(), 1);
+        assert_eq!(output.matches("event: response.failed").count(), 0);
+    }
+
+    #[tokio::test]
+    async fn reasoning_after_tool_call_opens_a_second_reasoning_item() {
+        let output = collect(vec![
+            "data: {\"id\":\"chatcmpl_r2\",\"choices\":[{\"delta\":{\"reasoning_content\":\"First thought. \"}}]}\n\n",
+            "data: {\"id\":\"chatcmpl_r2\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"shell\",\"arguments\":\"{}\"}}]}}]}\n\n",
+            "data: {\"id\":\"chatcmpl_r2\",\"choices\":[{\"delta\":{\"reasoning_content\":\"Second thought.\"}}]}\n\n",
+            "data: {\"id\":\"chatcmpl_r2\",\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ])
+        .await;
+        let events = parse_sse_events(&output);
+
+        // Per reasoning item id: the ordered lifecycle event types.
+        let mut lifecycles: Vec<(String, Vec<String>)> = Vec::new();
+        for event in &events {
+            let kind = event["type"].as_str().unwrap_or_default().to_string();
+            let item_id = match kind.as_str() {
+                "response.output_item.added" | "response.output_item.done"
+                    if event["item"]["type"] == "reasoning" =>
+                {
+                    event["item"]["id"].as_str().unwrap().to_string()
+                }
+                "response.reasoning_summary_text.delta"
+                | "response.reasoning_summary_text.done" => {
+                    event["item_id"].as_str().unwrap().to_string()
+                }
+                _ => continue,
+            };
+            match lifecycles.iter_mut().find(|(id, _)| *id == item_id) {
+                Some((_, kinds)) => kinds.push(kind),
+                None => lifecycles.push((item_id, vec![kind])),
+            }
+        }
+
+        assert_eq!(lifecycles.len(), 2, "{lifecycles:?}");
+        assert_ne!(lifecycles[0].0, lifecycles[1].0);
+        for (id, kinds) in &lifecycles {
+            assert_eq!(
+                kinds,
+                &vec![
+                    "response.output_item.added".to_string(),
+                    "response.reasoning_summary_text.delta".to_string(),
+                    "response.reasoning_summary_text.done".to_string(),
+                    "response.output_item.done".to_string(),
+                ],
+                "reasoning item {id}"
+            );
+        }
+
+        let completed = events
+            .iter()
+            .find(|event| event["type"] == "response.completed")
+            .expect("response.completed");
+        let reasoning_texts: Vec<&str> = completed["response"]["output"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["type"] == "reasoning")
+            .filter_map(|item| item["summary"][0]["text"].as_str())
+            .collect();
+        assert_eq!(reasoning_texts, vec!["First thought. ", "Second thought."]);
+        let output_indexes: Vec<u64> = events
+            .iter()
+            .filter(|event| event["type"] == "response.output_item.added")
+            .filter_map(|event| event["output_index"].as_u64())
+            .collect();
+        let mut unique = output_indexes.clone();
+        unique.dedup();
+        assert_eq!(unique, output_indexes, "fresh output_index per item");
     }
 
     #[tokio::test]
