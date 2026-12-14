@@ -16,7 +16,10 @@ use std::time::Duration;
 
 enum BalanceProvider {
     DeepSeek,
+    /// StepFun China (`api.stepfun.com`, balances in CNY).
     StepFun,
+    /// StepFun international (`api.stepfun.ai`, balances in USD).
+    StepFunIntl,
     SiliconFlow,
     SiliconFlowEn,
     OpenRouter,
@@ -27,7 +30,10 @@ fn detect_provider(base_url: &str) -> Option<BalanceProvider> {
     let url = base_url.to_lowercase();
     if url.contains("api.deepseek.com") {
         Some(BalanceProvider::DeepSeek)
-    } else if url.contains("api.stepfun.ai") || url.contains("api.stepfun.com") {
+    } else if url.contains("api.stepfun.ai") {
+        // International keys only work on the .ai platform.
+        Some(BalanceProvider::StepFunIntl)
+    } else if url.contains("api.stepfun.com") {
         Some(BalanceProvider::StepFun)
     } else if url.contains("api.siliconflow.cn") {
         Some(BalanceProvider::SiliconFlow)
@@ -73,6 +79,7 @@ impl BalanceProvider {
             BalanceProvider::DeepSeek => "https://api.deepseek.com/user/balance",
             // Response: { object, type, balance, total_cash_balance, total_voucher_balance }
             BalanceProvider::StepFun => "https://api.stepfun.com/v1/accounts",
+            BalanceProvider::StepFunIntl => "https://api.stepfun.ai/v1/accounts",
             // Response: { code, data: { balance, chargeBalance, totalBalance, status } }
             BalanceProvider::SiliconFlow => "https://api.siliconflow.cn/v1/user/info",
             BalanceProvider::SiliconFlowEn => "https://api.siliconflow.com/v1/user/info",
@@ -87,7 +94,8 @@ impl BalanceProvider {
     fn parse_response(&self, body: &serde_json::Value) -> UsageResult {
         match self {
             BalanceProvider::DeepSeek => parse_deepseek(body),
-            BalanceProvider::StepFun => parse_stepfun(body),
+            BalanceProvider::StepFun => parse_stepfun(body, true),
+            BalanceProvider::StepFunIntl => parse_stepfun(body, false),
             BalanceProvider::SiliconFlow => parse_siliconflow(body, true),
             BalanceProvider::SiliconFlowEn => parse_siliconflow(body, false),
             BalanceProvider::OpenRouter => parse_openrouter(body),
@@ -204,19 +212,28 @@ fn parse_deepseek(body: &serde_json::Value) -> UsageResult {
 
 // ── StepFun ─────────────────────────────────────────────────
 
-fn parse_stepfun(body: &serde_json::Value) -> UsageResult {
+/// StepFun `/v1/accounts`. The unit comes from the response's `currency`
+/// when present, otherwise from the region (CN platform: CNY, international: USD).
+fn parse_stepfun(body: &serde_json::Value, is_cn: bool) -> UsageResult {
     let Some(balance) = parse_f64_field(body, "balance") else {
         return missing_field("balance");
     };
+    let unit = body
+        .get("currency")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .map(str::to_uppercase)
+        .unwrap_or_else(|| if is_cn { "CNY" } else { "USD" }.to_string());
 
     UsageResult {
         success: true,
         data: Some(vec![UsageData {
-            plan_name: Some("StepFun".to_string()),
+            plan_name: Some(if is_cn { "StepFun" } else { "StepFun (EN)" }.to_string()),
             remaining: Some(balance),
             total: None,
             used: None,
-            unit: Some("CNY".to_string()),
+            unit: Some(unit),
             is_valid: Some(true),
             invalid_message: None,
             extra: None,
@@ -423,7 +440,11 @@ mod tests {
             ),
             (
                 "https://API.StepFun.ai",
-                "https://api.stepfun.com/v1/accounts",
+                "https://api.stepfun.ai/v1/accounts",
+            ),
+            (
+                "https://api.stepfun.ai/step_plan/v1",
+                "https://api.stepfun.ai/v1/accounts",
             ),
             (
                 "https://api.siliconflow.cn/v1",
@@ -447,6 +468,26 @@ mod tests {
             assert_eq!(provider.endpoint(), endpoint, "{base_url}");
         }
         assert!(detect_provider("https://example.com").is_none());
+    }
+
+    /// The usage-script BALANCE_PROVIDERS entry must offer the balance
+    /// template for both StepFun hosts the backend routes.
+    #[test]
+    fn frontend_balance_table_covers_both_stepfun_hosts() {
+        let src = include_str!("../../../src/components/usageScript/templates.ts");
+        let line = src
+            .lines()
+            .find(|l| l.contains("id: \"stepfun\""))
+            .expect("stepfun entry in BALANCE_PROVIDERS");
+        assert!(line.contains(r"/api\.stepfun\.(ai|com)/i"), "{line}");
+        assert!(matches!(
+            detect_provider("https://api.stepfun.ai/v1"),
+            Some(BalanceProvider::StepFunIntl)
+        ));
+        assert!(matches!(
+            detect_provider("https://api.stepfun.com/v1"),
+            Some(BalanceProvider::StepFun)
+        ));
     }
 
     #[test]
@@ -486,11 +527,21 @@ mod tests {
 
     #[test]
     fn stepfun_complete_and_partial_payloads() {
-        let result = parse_stepfun(&json!({ "object": "account", "balance": "12.34" }));
+        let result = parse_stepfun(&json!({ "object": "account", "balance": "12.34" }), true);
         assert!(result.success);
         let entry = only_entry(&result);
         assert_eq!(entry.remaining, Some(12.34));
         assert_eq!(entry.unit.as_deref(), Some("CNY"));
+        assert_eq!(entry.plan_name.as_deref(), Some("StepFun"));
+
+        // International platform: USD by default, or whatever the response reports.
+        let result = parse_stepfun(&json!({ "object": "account", "balance": 3.5 }), false);
+        let entry = only_entry(&result);
+        assert_eq!(entry.remaining, Some(3.5));
+        assert_eq!(entry.unit.as_deref(), Some("USD"));
+        assert_eq!(entry.plan_name.as_deref(), Some("StepFun (EN)"));
+        let result = parse_stepfun(&json!({ "balance": 1, "currency": "cny" }), false);
+        assert_eq!(only_entry(&result).unit.as_deref(), Some("CNY"));
 
         // Missing / non-numeric balance: parse error, never a fabricated 0.
         for body in [
@@ -498,7 +549,7 @@ mod tests {
             json!({ "balance": "n/a" }),
             json!({}),
         ] {
-            assert_missing(&parse_stepfun(&body), "balance");
+            assert_missing(&parse_stepfun(&body, true), "balance");
         }
     }
 
