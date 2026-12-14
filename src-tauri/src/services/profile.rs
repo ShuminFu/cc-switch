@@ -33,7 +33,7 @@ use crate::store::AppState;
 /// 因此各自拥有独立的项目分组。两者 live 文件零交集
 ///（`~/.claude` / `Application Support/Claude-3p`），分组切换互不干扰。
 ///
-/// 每个应用一个分组（PRODUCT-17）。各应用在快照中支持的维度不同，见
+/// 每个应用一个分组（PRODUCT-17；Pi 暂无分组）。各应用在快照中支持的维度不同，见
 /// [`ProfileScope::captures_provider`] / [`ProfileScope::captures_mcp`] /
 /// [`ProfileScope::captures_skills`]：
 /// - Claude Code / Codex / Gemini / Grok Build：供应商 + MCP + Skills + Prompt
@@ -121,7 +121,7 @@ impl ProfileScope {
         }
     }
 
-    /// 应用页 → 所属分组（每个应用都有自己的分组）
+    /// 应用页 → 所属分组（除 Pi 外每个应用都有自己的分组）
     pub fn for_app(app: &AppType) -> Option<Self> {
         Some(match app {
             AppType::Claude => ProfileScope::Claude,
@@ -132,6 +132,10 @@ impl ProfileScope {
             AppType::OpenCode => ProfileScope::OpenCode,
             AppType::OpenClaw => ProfileScope::OpenClaw,
             AppType::Hermes => ProfileScope::Hermes,
+            // Pi derives its provider and prompt state from native files
+            // (models.json / AGENTS.md) and has no MCP, so it has no project
+            // scope yet (CCS-021 follow-up).
+            AppType::Pi => return None,
         })
     }
 
@@ -189,6 +193,7 @@ impl<T> PerApp<T> {
             AppType::OpenCode => &self.opencode,
             AppType::OpenClaw => &self.openclaw,
             AppType::Hermes => &self.hermes,
+            AppType::Pi => return None,
         })
     }
 
@@ -202,6 +207,7 @@ impl<T> PerApp<T> {
             AppType::OpenCode => &mut self.opencode,
             AppType::OpenClaw => &mut self.openclaw,
             AppType::Hermes => &mut self.hermes,
+            AppType::Pi => return None,
         })
     }
 }
