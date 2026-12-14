@@ -834,6 +834,11 @@ impl Database {
         // 任何失败都发生在改动主库与创建安全备份之前。
         let (_staged_file, staged_conn) = Self::stage_backup_for_restore(&backup_path)?;
 
+        // 本机凭据（如代理调用方 token）不随备份回滚：live 接管文件里写的是当前值，
+        // 换成备份中的旧值（或缺失后重新生成）会让所有经代理的请求 401。
+        let local_snapshot = self.snapshot_to_memory()?;
+        Self::restore_device_local_settings(&local_snapshot, &staged_conn, TransferKind::Backup)?;
+
         // Step 2: 创建当前数据库的安全备份；轮转时保留恢复源
         let safety_backup = self.backup_database_file_keeping(&[backup_path.as_path()])?;
         let safety_id = safety_backup
@@ -1271,6 +1276,52 @@ mod tests {
             paths.push(path);
         }
         paths
+    }
+
+    #[test]
+    #[serial]
+    fn restore_from_backup_keeps_local_proxy_caller_token() {
+        let _home = TestHome::new();
+        update_settings(AppSettings::default()).expect("reset settings");
+        let db = Database::init().expect("init file db");
+        let token_a = crate::proxy::caller_auth::get_or_create_token(&db).expect("token A");
+        save_provider(&db, "p");
+        let backup = make_backups(&db, 1).remove(0);
+        // 模拟 CCS-023 之前的备份：没有 token 行
+        {
+            let conn = rusqlite::Connection::open(&backup).expect("open backup");
+            conn.execute("DELETE FROM settings WHERE key = 'proxy_caller_token'", [])
+                .expect("delete token");
+        }
+
+        let filename = backup.file_name().unwrap().to_string_lossy().to_string();
+        db.restore_from_backup(&filename).expect("restore");
+
+        assert_eq!(
+            db.get_setting("proxy_caller_token").unwrap().as_deref(),
+            Some(token_a.as_str())
+        );
+        // access_guard 比对的就是 get_or_create_token 的结果
+        assert_eq!(
+            crate::proxy::caller_auth::get_or_create_token(&db).unwrap(),
+            token_a
+        );
+
+        // 备份里是另一个旧 token 时同样保留本机值
+        {
+            let conn = rusqlite::Connection::open(&backup).expect("open backup");
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('proxy_caller_token', 'PROXY_MANAGED_old')",
+                [],
+            )
+            .expect("set old token");
+        }
+        db.restore_from_backup(&filename).expect("restore again");
+        assert_eq!(
+            db.get_setting("proxy_caller_token").unwrap().as_deref(),
+            Some(token_a.as_str())
+        );
+        update_settings(AppSettings::default()).expect("reset settings");
     }
 
     fn restore_oldest_with_retain(retain: u32) {
