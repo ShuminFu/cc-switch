@@ -100,7 +100,6 @@ pub(crate) fn invoke_handler(
         crate::commands::get_custom_endpoints,
         crate::commands::add_custom_endpoint,
         crate::commands::remove_custom_endpoint,
-        crate::commands::update_endpoint_last_used,
         // app_config_dir override via Store
         crate::commands::get_app_config_dir_override,
         crate::commands::set_app_config_dir_override,

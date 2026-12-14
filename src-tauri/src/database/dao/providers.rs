@@ -5,6 +5,24 @@ use indexmap::IndexMap;
 use rusqlite::params;
 use std::collections::{HashMap, HashSet};
 
+/// Parse a stored `settings_config`. A malformed value is logged and read as
+/// `Null`; [`Database::save_provider`] never writes `Null` back over the
+/// stored text, so the original survives a re-save (CCS-181).
+fn parse_settings_config(id: &str, raw: &str) -> serde_json::Value {
+    serde_json::from_str(raw).unwrap_or_else(|e| {
+        log::error!("Provider '{id}' has malformed settings_config, keeping it as stored: {e}");
+        serde_json::Value::Null
+    })
+}
+
+/// Parse stored meta without dropping unknown or unparseable fields.
+fn parse_meta(id: &str, raw: &str) -> ProviderMeta {
+    ProviderMeta::parse_lenient(raw).unwrap_or_else(|| {
+        log::error!("Provider '{id}' has malformed meta JSON; using defaults");
+        ProviderMeta::default()
+    })
+}
+
 type OmoProviderRow = (
     String,
     String,
@@ -43,9 +61,8 @@ impl Database {
                 let meta_str: String = row.get(10)?;
                 let in_failover_queue: bool = row.get(11)?;
 
-                let settings_config =
-                    serde_json::from_str(&settings_config_str).unwrap_or(serde_json::Value::Null);
-                let meta: ProviderMeta = serde_json::from_str(&meta_str).unwrap_or_default();
+                let settings_config = parse_settings_config(&id, &settings_config_str);
+                let meta = parse_meta(&id, &meta_str);
 
                 Ok((
                     id,
@@ -150,8 +167,8 @@ impl Database {
                 let meta_str: String = row.get(9)?;
                 let in_failover_queue: bool = row.get(10)?;
 
-                let settings_config = serde_json::from_str(&settings_config_str).unwrap_or(serde_json::Value::Null);
-                let meta: ProviderMeta = serde_json::from_str(&meta_str).unwrap_or_default();
+                let settings_config = parse_settings_config(id, &settings_config_str);
+                let meta = parse_meta(id, &meta_str);
 
                 Ok(Provider {
                     id: id.to_string(),
@@ -175,6 +192,29 @@ impl Database {
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(AppError::Database(e.to_string())),
         }
+    }
+
+    /// Set only `sort_index` for each `(id, sort_index)`, in one transaction.
+    /// Every other column is left byte-identical.
+    pub fn update_provider_sort_indices(
+        &self,
+        app_type: &str,
+        updates: &[(String, usize)],
+    ) -> Result<(), AppError> {
+        let mut conn = lock_conn!(self.conn);
+        let tx = conn
+            .transaction()
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        {
+            let mut stmt = tx
+                .prepare("UPDATE providers SET sort_index = ?1 WHERE id = ?2 AND app_type = ?3")
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            for (id, sort_index) in updates {
+                stmt.execute(params![*sort_index as i64, id, app_type])
+                    .map_err(|e| AppError::Database(e.to_string()))?;
+            }
+        }
+        tx.commit().map_err(|e| AppError::Database(e.to_string()))
     }
 
     pub fn save_provider(&self, app_type: &str, provider: &Provider) -> Result<(), AppError> {
@@ -202,7 +242,7 @@ impl Database {
             tx.execute(
                 "UPDATE providers SET
                     name = ?1,
-                    settings_config = ?2,
+                    settings_config = COALESCE(?2, settings_config),
                     website_url = ?3,
                     category = ?4,
                     created_at = ?5,
@@ -216,9 +256,18 @@ impl Database {
                 WHERE id = ?13 AND app_type = ?14",
                 params![
                     provider.name,
-                    serde_json::to_string(&provider.settings_config).map_err(|e| {
-                        AppError::Database(format!("Failed to serialize settings_config: {e}"))
-                    })?,
+                    // Null means "unreadable on load": keep the stored text.
+                    if provider.settings_config.is_null() {
+                        None
+                    } else {
+                        Some(
+                            serde_json::to_string(&provider.settings_config).map_err(|e| {
+                                AppError::Database(format!(
+                                    "Failed to serialize settings_config: {e}"
+                                ))
+                            })?,
+                        )
+                    },
                     provider.website_url,
                     provider.category,
                     provider.created_at,
@@ -803,5 +852,172 @@ mod ensure_official_seed_tests {
         let result =
             db.ensure_official_seed_by_id(CLAUDE_DESKTOP_OFFICIAL_PROVIDER_ID, AppType::Claude);
         assert!(result.is_err(), "(id, app_type) mismatch should be Err");
+    }
+}
+
+#[cfg(test)]
+mod lossless_meta_tests {
+    use crate::database::Database;
+    use rusqlite::params;
+
+    type Row = (
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+        Option<i64>,
+        Option<String>,
+        String,
+        bool,
+        bool,
+        String,
+    );
+
+    fn insert_raw(db: &Database, id: &str, settings: &str, meta: &str, sort_index: i64) {
+        let conn = db.conn.lock().expect("lock");
+        conn.execute(
+            "INSERT INTO providers (id, app_type, name, settings_config, website_url, category,
+                created_at, sort_index, notes, meta, is_current, in_failover_queue, cost_multiplier)
+             VALUES (?1, 'claude', ?2, ?3, 'https://example.com', 'custom', 1700000000000,
+                ?4, 'note', ?5, 0, 1, '1.5')",
+            params![id, format!("Name {id}"), settings, sort_index, meta],
+        )
+        .expect("insert raw row");
+    }
+
+    fn read_row(db: &Database, id: &str) -> Row {
+        let conn = db.conn.lock().expect("lock");
+        conn.query_row(
+            "SELECT id, name, settings_config, website_url, category, created_at, sort_index,
+                notes, meta, is_current, in_failover_queue, cost_multiplier
+             FROM providers WHERE id = ?1 AND app_type = 'claude'",
+            params![id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                    r.get(10)?,
+                    r.get(11)?,
+                ))
+            },
+        )
+        .expect("row exists")
+    }
+
+    fn meta_json(db: &Database, id: &str) -> serde_json::Value {
+        serde_json::from_str(&read_row(db, id).8).expect("meta is json")
+    }
+
+    #[test]
+    fn unknown_meta_key_survives_load_and_save() {
+        let db = Database::memory().expect("memory db");
+        insert_raw(
+            &db,
+            "p1",
+            r#"{"env":{}}"#,
+            r#"{"futureFlag":{"nested":[1,2]},"commonConfigEnabled":true}"#,
+            0,
+        );
+
+        let providers = db.get_all_providers("claude").expect("load");
+        let p = providers.get("p1").expect("provider").clone();
+        db.save_provider("claude", &p).expect("save");
+
+        let meta = meta_json(&db, "p1");
+        assert_eq!(meta["futureFlag"], serde_json::json!({"nested":[1,2]}));
+        assert_eq!(meta["commonConfigEnabled"], serde_json::json!(true));
+    }
+
+    #[test]
+    fn unparseable_known_meta_value_keeps_the_rest() {
+        let db = Database::memory().expect("memory db");
+        insert_raw(
+            &db,
+            "p1",
+            r#"{"env":{}}"#,
+            r#"{"claudeDesktopMode":"future","commonConfigEnabled":true,"futureFlag":7}"#,
+            0,
+        );
+
+        let providers = db.get_all_providers("claude").expect("load");
+        let p = providers.get("p1").expect("provider").clone();
+        let meta = p.meta.clone().expect("meta kept");
+        assert_eq!(meta.common_config_enabled, Some(true));
+        assert_eq!(meta.extra["claudeDesktopMode"], serde_json::json!("future"));
+
+        db.save_provider("claude", &p).expect("save");
+        let stored = meta_json(&db, "p1");
+        assert_eq!(stored["claudeDesktopMode"], serde_json::json!("future"));
+        assert_eq!(stored["commonConfigEnabled"], serde_json::json!(true));
+        assert_eq!(stored["futureFlag"], serde_json::json!(7));
+    }
+
+    #[test]
+    fn sort_update_touches_only_sort_index() {
+        let db = Database::memory().expect("memory db");
+        let meta = r#"{"claudeDesktopMode":"future","futureFlag":7}"#;
+        insert_raw(&db, "a", "{not json", meta, 0);
+        insert_raw(&db, "b", r#"{"env":{"X":"1"}}"#, meta, 1);
+        let before_a = read_row(&db, "a");
+        let before_b = read_row(&db, "b");
+
+        db.update_provider_sort_indices("claude", &[("a".into(), 5), ("b".into(), 3)])
+            .expect("sort update");
+
+        let after_a = read_row(&db, "a");
+        let after_b = read_row(&db, "b");
+        assert_eq!(after_a.6, Some(5));
+        assert_eq!(after_b.6, Some(3));
+        let strip = |mut r: Row| {
+            r.6 = None;
+            r
+        };
+        assert_eq!(strip(after_a), strip(before_a));
+        assert_eq!(strip(after_b), strip(before_b));
+    }
+
+    #[test]
+    fn sort_update_is_all_or_nothing() {
+        let db = Database::memory().expect("memory db");
+        insert_raw(&db, "a", "{}", "{}", 0);
+        insert_raw(&db, "b", "{}", "{}", 1);
+        {
+            let conn = db.conn.lock().expect("lock");
+            conn.execute_batch(
+                "CREATE TRIGGER fail_b BEFORE UPDATE OF sort_index ON providers
+                 WHEN NEW.id = 'b' BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+            )
+            .expect("trigger");
+        }
+
+        let err = db.update_provider_sort_indices("claude", &[("a".into(), 9), ("b".into(), 8)]);
+        assert!(err.is_err());
+        assert_eq!(read_row(&db, "a").6, Some(0), "first update rolled back");
+    }
+
+    #[test]
+    fn malformed_settings_config_is_not_overwritten_on_save() {
+        let db = Database::memory().expect("memory db");
+        insert_raw(&db, "p1", "{not json", "{}", 0);
+
+        let providers = db.get_all_providers("claude").expect("load");
+        let mut p = providers.get("p1").expect("provider").clone();
+        assert!(p.settings_config.is_null());
+        p.name = "Renamed".into();
+        db.save_provider("claude", &p).expect("save");
+
+        let row = read_row(&db, "p1");
+        assert_eq!(row.1, "Renamed");
+        assert_eq!(row.2, "{not json");
     }
 }

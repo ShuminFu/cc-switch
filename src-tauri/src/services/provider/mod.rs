@@ -4082,31 +4082,19 @@ impl ProviderService {
         endpoints::remove_custom_endpoint(state, app_type, provider_id, url)
     }
 
-    /// Update endpoint last used timestamp (re-export)
-    pub fn update_endpoint_last_used(
-        state: &AppState,
-        app_type: AppType,
-        provider_id: &str,
-        url: String,
-    ) -> Result<(), AppError> {
-        endpoints::update_endpoint_last_used(state, app_type, provider_id, url)
-    }
-
     /// Update provider sort order
     pub fn update_sort_order(
         state: &AppState,
         app_type: AppType,
         updates: Vec<ProviderSortUpdate>,
     ) -> Result<bool, AppError> {
-        let mut providers = state.db.get_all_providers(app_type.as_str())?;
-
-        for update in updates {
-            if let Some(provider) = providers.get_mut(&update.id) {
-                provider.sort_index = Some(update.sort_index);
-                state.db.save_provider(app_type.as_str(), provider)?;
-            }
-        }
-
+        // Touch only sort_index: a full-row re-save would rewrite every row's meta
+        // and settings with whatever this version could parse (CCS-181).
+        let updates: Vec<(String, usize)> =
+            updates.into_iter().map(|u| (u.id, u.sort_index)).collect();
+        state
+            .db
+            .update_provider_sort_indices(app_type.as_str(), &updates)?;
         Ok(true)
     }
 

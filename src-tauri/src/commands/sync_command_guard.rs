@@ -78,7 +78,6 @@ const SYNC_COMMAND_ALLOWLIST: &[&str] = &[
     "set_openclaw_tools",
     "sync_universal_provider",
     "take_pending_deeplinks",
-    "update_endpoint_last_used",
     "update_profile",
     "update_provider",
     "update_providers_sort_order",

@@ -577,6 +577,39 @@ pub struct ProviderMeta {
     /// 用于多账号支持，关联到特定的 GitHub 账号
     #[serde(rename = "githubAccountId", skip_serializing_if = "Option::is_none")]
     pub github_account_id: Option<String>,
+    /// Meta keys this version does not know (written by a newer app version and
+    /// synced over WebDAV/S3), or known keys whose value this version cannot
+    /// parse. Kept verbatim so a re-save does not drop them (CCS-181).
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
+}
+
+impl ProviderMeta {
+    /// Parse stored meta JSON without losing data: unknown keys land in
+    /// [`Self::extra`] and a known key whose value fails to parse (e.g. a
+    /// future `claudeDesktopMode` variant) is kept there verbatim instead of
+    /// turning the whole meta into defaults. Returns `None` only when `raw` is
+    /// not a JSON object at all.
+    pub fn parse_lenient(raw: &str) -> Option<Self> {
+        let value: Value = serde_json::from_str(raw).ok()?;
+        let obj = value.as_object()?;
+        if let Ok(meta) = serde_json::from_value::<Self>(value.clone()) {
+            return Some(meta);
+        }
+        let mut good = serde_json::Map::new();
+        let mut bad = serde_json::Map::new();
+        for (key, val) in obj {
+            let single = Value::Object(serde_json::Map::from_iter([(key.clone(), val.clone())]));
+            if serde_json::from_value::<Self>(single).is_ok() {
+                good.insert(key.clone(), val.clone());
+            } else {
+                bad.insert(key.clone(), val.clone());
+            }
+        }
+        let mut meta: Self = serde_json::from_value(Value::Object(good)).ok()?;
+        meta.extra.extend(bad);
+        Some(meta)
+    }
 }
 
 /// 解析 Provider 级自定义 User-Agent 字符串（单一真理来源）。
