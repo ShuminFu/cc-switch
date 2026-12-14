@@ -2525,12 +2525,18 @@
       "hintDetail": "After adding, you can install specific Skills from the Skills management page."
     },
     "usageScript": "Usage Query",
-    "usageScriptEnabled": "Enabled",
-    "usageScriptDisabled": "Disabled",
     "usageApiKey": "Usage API Key",
     "usageBaseUrl": "Usage Query URL",
     "usageAutoInterval": "Auto Query",
-    "usageAutoIntervalValue": "Every {{minutes}} minutes"
+    "usageAutoIntervalValue": "Every {{minutes}} minutes",
+    "usageScriptEnable": "Enable this usage query script",
+    "usageScriptOptIn": "The script stays disabled unless you enable it. It runs on a schedule and can send your API key to its query URL.",
+    "usageHostLocal": "The usage query URL points to your own computer or a private network address. Only enable it if you trust this link.",
+    "usageHostDifferent": "The usage query URL is on a different host than the API endpoint; your API key may be sent there.",
+    "extraEnvWarning": "This link also sets environment variables that are not standard provider settings. They are not written unless you confirm:",
+    "extraEnvDangerous": "can run code or intercept traffic",
+    "extraEnvKeep": "Write these environment variables too",
+    "willActivate": "This provider will become the active {{app}} provider right after import, and its configuration will be written to the live config files."
   },
   "iconPicker": {
     "search": "Search Icons",

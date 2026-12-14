@@ -1,7 +1,8 @@
 use crate::deeplink::{
-    import_mcp_from_deeplink, import_prompt_from_deeplink, import_provider_from_deeplink,
-    import_skill_from_deeplink, parse_deeplink_url, preview_mcp_deeplink as preview_mcp,
-    DeepLinkImportRequest, McpDeeplinkPreview, PendingDeeplink, PendingDeeplinks,
+    import_mcp_from_deeplink, import_prompt_from_deeplink,
+    import_provider_from_deeplink_with_consent, import_skill_from_deeplink, parse_deeplink_url,
+    preview_mcp_deeplink as preview_mcp, DeepLinkImportRequest, DeepLinkProviderConsent,
+    McpDeeplinkPreview, PendingDeeplink, PendingDeeplinks,
 };
 use crate::store::AppState;
 use crate::url_redact::redact_url_for_log;
@@ -47,13 +48,18 @@ pub fn preview_mcp_deeplink(
 pub async fn import_from_deeplink_unified(
     state: State<'_, AppState>,
     request: DeepLinkImportRequest,
+    consent: Option<DeepLinkProviderConsent>,
 ) -> Result<serde_json::Value, String> {
     log::info!("Importing {} resource from deep link", request.resource);
 
     match request.resource.as_str() {
         "provider" => {
-            let provider_id =
-                import_provider_from_deeplink(&state, request).map_err(|e| e.to_string())?;
+            let provider_id = import_provider_from_deeplink_with_consent(
+                &state,
+                request,
+                &consent.unwrap_or_default(),
+            )
+            .map_err(|e| e.to_string())?;
             Ok(serde_json::json!({
                 "type": "provider",
                 "id": provider_id

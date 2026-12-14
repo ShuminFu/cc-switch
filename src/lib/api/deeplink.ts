@@ -3,6 +3,14 @@ import type { McpServerSpec } from "@/types";
 
 export type ResourceType = "provider" | "prompt" | "mcp" | "skill";
 
+/** What the user confirmed in the provider import dialog (CCS-140). */
+export interface DeepLinkProviderConsent {
+  /** Run the link's usage query script (stored disabled otherwise). */
+  enableUsageScript: boolean;
+  /** Non-allowlisted Claude env keys from `config` to keep. */
+  allowedEnvKeys: string[];
+}
+
 export interface DeepLinkImportRequest {
   version: string;
   resource: ResourceType;
@@ -157,7 +165,11 @@ export const deeplinkApi = {
    */
   importFromDeeplink: async (
     request: DeepLinkImportRequest,
+    consent?: DeepLinkProviderConsent,
   ): Promise<ImportResult> => {
-    return invoke("import_from_deeplink_unified", { request });
+    return invoke("import_from_deeplink_unified", {
+      request,
+      consent: consent ?? null,
+    });
   },
 };

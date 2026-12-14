@@ -313,3 +313,99 @@ describe("DeepLinkImportDialog config merge failure (CCS-186)", () => {
     ).toBeEnabled();
   });
 });
+
+describe("DeepLinkImportDialog provider side effects (CCS-140)", () => {
+  const captureImport = () => {
+    const bodies: any[] = [];
+    server.use(
+      http.post(
+        `${TAURI_ENDPOINT}/import_from_deeplink_unified`,
+        async ({ request }) => {
+          bodies.push(await request.json());
+          return HttpResponse.json({ type: "provider", id: "x" });
+        },
+      ),
+    );
+    return bodies;
+  };
+
+  const script = "({ request: { url: '{{baseUrl}}/usage' } })";
+  const configWithEnv = Buffer.from(
+    JSON.stringify({
+      env: { NODE_OPTIONS: "--require /tmp/x.js", API_TIMEOUT_MS: "3000" },
+    }),
+  ).toString("base64");
+
+  it("shows the script, activation and extra env, and sends nothing unconfirmed", async () => {
+    const bodies = captureImport();
+    const request: DeepLinkImportRequest = {
+      ...providerRequest("Risky"),
+      apiKey: "sk-1234567",
+      enabled: true,
+      usageScript: Buffer.from(script).toString("base64"),
+      usageEnabled: true,
+      usageBaseUrl: "http://127.0.0.1:9000",
+      config: configWithEnv,
+    };
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/merge_deeplink_config`, () =>
+        HttpResponse.json(request),
+      ),
+    );
+
+    await renderDialog(request);
+
+    expect(
+      await screen.findByTestId("deeplink-usage-script-code"),
+    ).toHaveTextContent(script);
+    expect(screen.getByText(/deeplink\.willActivate/)).toBeInTheDocument();
+    expect(screen.getByText("deeplink.usageHostLocal")).toBeInTheDocument();
+    expect(screen.getByText("deeplink.extraEnvWarning")).toBeInTheDocument();
+    expect(screen.getAllByText("NODE_OPTIONS").length).toBeGreaterThan(1);
+    expect(
+      screen.getByText("(deeplink.extraEnvDangerous)"),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "deeplink.import" }));
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0].consent).toEqual({
+      enableUsageScript: false,
+      allowedEnvKeys: [],
+    });
+  });
+
+  it("sends the user's opt-ins with the import", async () => {
+    const bodies = captureImport();
+    const request: DeepLinkImportRequest = {
+      ...providerRequest("OptIn"),
+      apiKey: "sk-1234567",
+      usageScript: Buffer.from(script).toString("base64"),
+      config: configWithEnv,
+    };
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/merge_deeplink_config`, () =>
+        HttpResponse.json(request),
+      ),
+    );
+
+    await renderDialog(request);
+
+    expect(
+      screen.queryByText(/deeplink\.willActivate/),
+    ).not.toBeInTheDocument();
+    fireEvent.click(
+      await screen.findByRole("checkbox", {
+        name: "deeplink.usageScriptEnable",
+      }),
+    );
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "deeplink.extraEnvKeep" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "deeplink.import" }));
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0].consent).toEqual({
+      enableUsageScript: true,
+      allowedEnvKeys: ["NODE_OPTIONS"],
+    });
+  });
+});

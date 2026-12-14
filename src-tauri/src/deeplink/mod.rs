@@ -26,7 +26,10 @@ pub use intake::{IntakeOutcome, PendingDeeplink, PendingDeeplinks};
 pub use mcp::{import_mcp_from_deeplink, preview_mcp_deeplink, McpDeeplinkPreview};
 pub use parser::parse_deeplink_url;
 pub use prompt::import_prompt_from_deeplink;
-pub use provider::{import_provider_from_deeplink, parse_and_merge_config};
+pub use provider::{
+    import_provider_from_deeplink, import_provider_from_deeplink_with_consent,
+    parse_and_merge_config, DeepLinkProviderConsent,
+};
 pub use skill::import_skill_from_deeplink;
 
 /// Deep link import request model

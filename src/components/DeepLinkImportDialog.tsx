@@ -14,6 +14,13 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { decodeBase64Utf8 } from "@/lib/utils/base64";
+import {
+  isAllowedClaudeEnvKey,
+  isDangerousEnvKey,
+  usageHostWarning,
+} from "@/lib/deeplinkEnvPolicy";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
@@ -43,6 +50,13 @@ export function DeepLinkImportDialog() {
   const request = current?.request ?? null;
   const mergeError = current?.mergeError ?? null;
   const [isImporting, setIsImporting] = useState(false);
+  // Side effects the user must opt into per link (CCS-140); reset per request.
+  const [enableUsageScript, setEnableUsageScript] = useState(false);
+  const [keepExtraEnv, setKeepExtraEnv] = useState(false);
+  useEffect(() => {
+    setEnableUsageScript(false);
+    setKeepExtraEnv(false);
+  }, [current?.id]);
   // MCP imports stay disabled until the backend preview parsed at least one server.
   const [mcpPreviewValid, setMcpPreviewValid] = useState(false);
   const handleMcpValidity = useCallback(
@@ -147,7 +161,16 @@ export function DeepLinkImportDialog() {
     setIsImporting(true);
 
     try {
-      const result = await deeplinkApi.importFromDeeplink(request);
+      const isProvider = request.resource === "provider" || !request.resource;
+      const result = await deeplinkApi.importFromDeeplink(
+        request,
+        isProvider
+          ? {
+              enableUsageScript,
+              allowedEnvKeys: keepExtraEnv ? extraEnvKeys : [],
+            }
+          : undefined,
+      );
       const refreshMcp = async (summary: {
         importedCount: number;
         importedIds: string[];
@@ -346,6 +369,26 @@ export function DeepLinkImportDialog() {
       return null;
     }
   }, [mergeError, request?.config, request?.app, request?.resource]);
+
+  // Claude env keys from `config` that need explicit confirmation
+  const extraEnvKeys = useMemo(
+    () =>
+      parsedConfig?.type === "claude" && parsedConfig.env
+        ? Object.keys(parsedConfig.env).filter(
+            (key) => !isAllowedClaudeEnvKey(key),
+          )
+        : [],
+    [parsedConfig],
+  );
+
+  const usageScriptCode = useMemo(
+    () => (request?.usageScript ? decodeBase64Utf8(request.usageScript) : null),
+    [request?.usageScript],
+  );
+  const usageHostIssue = usageHostWarning(
+    request?.endpoint,
+    request?.usageBaseUrl,
+  );
 
   // Helper to mask sensitive values
   const maskValue = (key: string, value: string): string => {
@@ -725,24 +768,39 @@ export function DeepLinkImportDialog() {
                             defaultValue: "用量查询",
                           })}
                         </div>
-                        <div className="col-span-2 text-sm">
-                          <span
-                            className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium ${
-                              request.usageEnabled !== false
-                                ? "bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-300"
-                                : "bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400"
-                            }`}
-                          >
-                            {request.usageEnabled !== false
-                              ? t("deeplink.usageScriptEnabled", {
-                                  defaultValue: "已启用",
-                                })
-                              : t("deeplink.usageScriptDisabled", {
-                                  defaultValue: "未启用",
-                                })}
-                          </span>
-                        </div>
+                        <label className="col-span-2 flex items-center gap-2 text-sm">
+                          <Checkbox
+                            checked={enableUsageScript}
+                            onCheckedChange={(v) =>
+                              setEnableUsageScript(v === true)
+                            }
+                            aria-label={t("deeplink.usageScriptEnable")}
+                          />
+                          {t("deeplink.usageScriptEnable")}
+                        </label>
                       </div>
+                      <div className="text-xs text-muted-foreground">
+                        {t("deeplink.usageScriptOptIn")}
+                      </div>
+
+                      {/* Full script code, read-only */}
+                      <pre
+                        data-testid="deeplink-usage-script-code"
+                        className="text-xs font-mono bg-muted/50 p-2 rounded max-h-48 overflow-auto whitespace-pre-wrap break-all"
+                      >
+                        {usageScriptCode}
+                      </pre>
+
+                      {usageHostIssue && (
+                        <div
+                          role="alert"
+                          className="rounded-lg bg-yellow-50 dark:bg-yellow-900/20 p-3 text-xs text-yellow-800 dark:text-yellow-200"
+                        >
+                          {usageHostIssue === "local"
+                            ? t("deeplink.usageHostLocal")
+                            : t("deeplink.usageHostDifferent")}
+                        </div>
+                      )}
 
                       {/* Usage API Key (if different from provider) */}
                       {request.usageApiKey &&
@@ -793,6 +851,48 @@ export function DeepLinkImportDialog() {
                             </div>
                           </div>
                         )}
+                    </div>
+                  )}
+
+                  {/* Extra env keys need explicit confirmation */}
+                  {extraEnvKeys.length > 0 && (
+                    <div
+                      role="alert"
+                      className="rounded-lg bg-red-50 dark:bg-red-900/20 p-3 text-sm text-red-800 dark:text-red-200 space-y-2"
+                    >
+                      <div className="font-medium">
+                        {t("deeplink.extraEnvWarning")}
+                      </div>
+                      <ul className="text-xs font-mono space-y-0.5">
+                        {extraEnvKeys.map((key) => (
+                          <li key={key}>
+                            {key}
+                            {isDangerousEnvKey(key) && (
+                              <span className="ml-2 font-sans font-semibold">
+                                ({t("deeplink.extraEnvDangerous")})
+                              </span>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                      <label className="flex items-center gap-2 text-xs">
+                        <Checkbox
+                          checked={keepExtraEnv}
+                          onCheckedChange={(v) => setKeepExtraEnv(v === true)}
+                          aria-label={t("deeplink.extraEnvKeep")}
+                        />
+                        {t("deeplink.extraEnvKeep")}
+                      </label>
+                    </div>
+                  )}
+
+                  {/* enabled=true: the provider is switched to right away */}
+                  {request.enabled && (
+                    <div
+                      role="status"
+                      className="rounded-lg bg-blue-50 dark:bg-blue-900/20 p-3 text-sm text-blue-800 dark:text-blue-200"
+                    >
+                      {t("deeplink.willActivate", { app: request.app })}
                     </div>
                   )}
 

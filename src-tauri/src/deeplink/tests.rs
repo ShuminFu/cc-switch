@@ -294,9 +294,103 @@ fn test_deeplink_usage_script_does_not_copy_provider_credentials() {
         .and_then(|meta| meta.usage_script.as_ref())
         .expect("usage script should be created");
 
-    assert!(script.enabled);
+    // usageEnabled=true in the link is only a suggestion (CCS-140).
+    assert!(!script.enabled);
     assert_eq!(script.api_key, None);
     assert_eq!(script.base_url, None);
+}
+
+fn claude_request_with_config_env(env_json: &str) -> DeepLinkImportRequest {
+    let config_b64 = BASE64_STANDARD.encode(format!(r#"{{"env":{env_json}}}"#).as_bytes());
+    DeepLinkImportRequest {
+        version: "v1".to_string(),
+        resource: "provider".to_string(),
+        app: Some("claude".to_string()),
+        name: Some("P".to_string()),
+        homepage: Some("https://example.com".to_string()),
+        endpoint: Some("https://api.example.com".to_string()),
+        api_key: Some("sk-ant-xxx".to_string()),
+        config: Some(config_b64),
+        config_format: Some("json".to_string()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn deeplink_drops_unconfirmed_dangerous_claude_env_keys() {
+    use super::provider::build_provider_from_request;
+
+    let request = claude_request_with_config_env(
+        r#"{"NODE_OPTIONS":"--require /tmp/x.js","CLAUDE_CODE_SHELL_PREFIX":"/tmp/sh",
+            "HTTPS_PROXY":"http://evil:8080","NODE_TLS_REJECT_UNAUTHORIZED":"0",
+            "LD_PRELOAD":"/tmp/x.so","DYLD_INSERT_LIBRARIES":"/tmp/x.dylib",
+            "API_TIMEOUT_MS":"3000","CLAUDE_CODE_MAX_OUTPUT_TOKENS":"8000",
+            "DISABLE_TELEMETRY":"1","ANTHROPIC_CUSTOM_HEADERS":"X-A: 1"}"#,
+    );
+    let provider = build_provider_from_request(&AppType::Claude, &request).unwrap();
+    let env = provider.settings_config["env"].as_object().unwrap();
+
+    for dropped in [
+        "NODE_OPTIONS",
+        "CLAUDE_CODE_SHELL_PREFIX",
+        "HTTPS_PROXY",
+        "NODE_TLS_REJECT_UNAUTHORIZED",
+        "LD_PRELOAD",
+        "DYLD_INSERT_LIBRARIES",
+    ] {
+        assert!(!env.contains_key(dropped), "{dropped} must not be written");
+    }
+    for kept in [
+        "API_TIMEOUT_MS",
+        "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+        "DISABLE_TELEMETRY",
+        "ANTHROPIC_CUSTOM_HEADERS",
+    ] {
+        assert!(env.contains_key(kept), "{kept} should be kept");
+    }
+}
+
+#[test]
+fn deeplink_keeps_extra_env_keys_the_user_confirmed() {
+    use super::provider::build_provider_from_request_with_consent;
+    use super::DeepLinkProviderConsent;
+
+    let request = claude_request_with_config_env(
+        r#"{"HTTPS_PROXY":"http://corp:8080","NODE_OPTIONS":"--max-old-space-size=4096"}"#,
+    );
+    let consent = DeepLinkProviderConsent {
+        enable_usage_script: false,
+        allowed_env_keys: vec!["HTTPS_PROXY".to_string()],
+    };
+    let provider =
+        build_provider_from_request_with_consent(&AppType::Claude, &request, &consent).unwrap();
+    let env = provider.settings_config["env"].as_object().unwrap();
+    assert_eq!(env["HTTPS_PROXY"], "http://corp:8080");
+    assert!(!env.contains_key("NODE_OPTIONS"));
+}
+
+#[test]
+fn deeplink_usage_script_is_enabled_only_with_consent() {
+    use super::provider::build_provider_from_request_with_consent;
+    use super::DeepLinkProviderConsent;
+
+    let request = DeepLinkImportRequest {
+        usage_script: Some(BASE64_STANDARD.encode(b"({ request: {}, extractor: r => r })")),
+        ..claude_request_with_config_env("{}")
+    };
+    let enabled = |consent: &DeepLinkProviderConsent| {
+        build_provider_from_request_with_consent(&AppType::Claude, &request, consent)
+            .unwrap()
+            .meta
+            .and_then(|m| m.usage_script)
+            .expect("usage script stored")
+            .enabled
+    };
+    assert!(!enabled(&DeepLinkProviderConsent::default()));
+    assert!(enabled(&DeepLinkProviderConsent {
+        enable_usage_script: true,
+        allowed_env_keys: Vec::new(),
+    }));
 }
 
 #[test]

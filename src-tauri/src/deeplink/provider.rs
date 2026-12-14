@@ -12,6 +12,46 @@ use crate::AppType;
 use serde_json::json;
 use std::str::FromStr;
 
+/// What the user explicitly confirmed in the deep-link import dialog.
+///
+/// Without it (the default), a deep link cannot enable a usage script or write
+/// Claude env keys outside [`is_allowed_claude_env_key`]. The dialog sends it as
+/// a separate command argument, so a link cannot pre-approve itself.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeepLinkProviderConsent {
+    /// The user ticked "enable usage query script".
+    pub enable_usage_script: bool,
+    /// Non-allowlisted Claude env keys from `config` the user chose to keep.
+    pub allowed_env_keys: Vec<String>,
+}
+
+/// Claude env keys a deep link may write without extra confirmation: provider
+/// configuration (`ANTHROPIC_*`, `CLAUDE_CODE_*`, `DISABLE_*`, timeouts and token
+/// limits). Anything else — notably `NODE_OPTIONS`, `LD_PRELOAD`, `DYLD_*`,
+/// `*_PROXY`, `NODE_TLS_REJECT_UNAUTHORIZED` and `CLAUDE_CODE_SHELL_PREFIX`, which
+/// can run code or intercept traffic — needs the user's explicit confirmation.
+/// Mirrored by `src/lib/deeplinkEnvPolicy.ts`.
+fn is_allowed_claude_env_key(key: &str) -> bool {
+    if key == "CLAUDE_CODE_SHELL_PREFIX" {
+        return false;
+    }
+    key.starts_with("ANTHROPIC_")
+        || key.starts_with("CLAUDE_CODE_")
+        || key.starts_with("DISABLE_")
+        || matches!(
+            key,
+            "API_TIMEOUT_MS"
+                | "MAX_THINKING_TOKENS"
+                | "MAX_MCP_OUTPUT_TOKENS"
+                | "MCP_TIMEOUT"
+                | "MCP_TOOL_TIMEOUT"
+                | "BASH_DEFAULT_TIMEOUT_MS"
+                | "BASH_MAX_TIMEOUT_MS"
+                | "BASH_MAX_OUTPUT_LENGTH"
+        )
+}
+
 /// Import a provider from a deep link request
 ///
 /// This function:
@@ -23,6 +63,15 @@ use std::str::FromStr;
 pub fn import_provider_from_deeplink(
     state: &AppState,
     request: DeepLinkImportRequest,
+) -> Result<String, AppError> {
+    import_provider_from_deeplink_with_consent(state, request, &DeepLinkProviderConsent::default())
+}
+
+/// [`import_provider_from_deeplink`] with what the user confirmed in the dialog.
+pub fn import_provider_from_deeplink_with_consent(
+    state: &AppState,
+    request: DeepLinkImportRequest,
+    consent: &DeepLinkProviderConsent,
 ) -> Result<String, AppError> {
     // Verify this is a provider request
     if request.resource != "provider" {
@@ -96,7 +145,8 @@ pub fn import_provider_from_deeplink(
         .map_err(|_| AppError::InvalidInput(format!("Invalid app type: {app_str}")))?;
 
     // Build provider configuration based on app type
-    let mut provider = build_provider_from_request(&app_type, &merged_request)?;
+    let mut provider =
+        build_provider_from_request_with_consent(&app_type, &merged_request, consent)?;
 
     // Generate a unique ID for the provider using timestamp + sanitized name
     let timestamp = chrono::Utc::now().timestamp_millis();
@@ -136,13 +186,23 @@ pub fn import_provider_from_deeplink(
     Ok(provider_id)
 }
 
-/// Build a Provider structure from a deep link request
+/// Build a Provider structure from a deep link request (nothing confirmed).
+#[cfg(test)]
 pub(crate) fn build_provider_from_request(
     app_type: &AppType,
     request: &DeepLinkImportRequest,
 ) -> Result<Provider, AppError> {
+    build_provider_from_request_with_consent(app_type, request, &DeepLinkProviderConsent::default())
+}
+
+/// Build a Provider structure from a deep link request
+pub(crate) fn build_provider_from_request_with_consent(
+    app_type: &AppType,
+    request: &DeepLinkImportRequest,
+    consent: &DeepLinkProviderConsent,
+) -> Result<Provider, AppError> {
     let settings_config = match app_type {
-        AppType::Claude | AppType::ClaudeDesktop => build_claude_settings(request),
+        AppType::Claude | AppType::ClaudeDesktop => build_claude_settings(request, consent),
         AppType::Codex => build_codex_settings(request),
         AppType::Gemini => build_gemini_settings(request),
         AppType::GrokBuild => build_grokbuild_settings(request),
@@ -152,7 +212,7 @@ pub(crate) fn build_provider_from_request(
     };
 
     // Build usage script configuration if provided
-    let mut meta = build_provider_meta(request)?;
+    let mut meta = build_provider_meta(request, consent)?;
     if matches!(app_type, AppType::ClaudeDesktop) {
         meta.get_or_insert_with(ProviderMeta::default)
             .claude_desktop_mode = Some(ClaudeDesktopMode::Direct);
@@ -229,7 +289,10 @@ fn usage_base_url_override(request: &DeepLinkImportRequest) -> Option<String> {
 }
 
 /// Build provider meta with usage script configuration
-fn build_provider_meta(request: &DeepLinkImportRequest) -> Result<Option<ProviderMeta>, AppError> {
+fn build_provider_meta(
+    request: &DeepLinkImportRequest,
+    consent: &DeepLinkProviderConsent,
+) -> Result<Option<ProviderMeta>, AppError> {
     // Check if any usage script fields are provided
     if request.usage_script.is_none()
         && request.usage_enabled.is_none()
@@ -251,8 +314,9 @@ fn build_provider_meta(request: &DeepLinkImportRequest) -> Result<Option<Provide
         String::new()
     };
 
-    // Determine enabled state: explicit param > has code > false
-    let enabled = request.usage_enabled.unwrap_or(!code.is_empty());
+    // A link cannot enable a script on its own (`usageEnabled` is only shown as
+    // a suggestion): it runs only if the user ticked it in the import dialog.
+    let enabled = consent.enable_usage_script;
 
     let usage_script = UsageScript {
         enabled,
@@ -285,12 +349,22 @@ fn build_provider_meta(request: &DeepLinkImportRequest) -> Result<Option<Provide
 /// Non-standard env fields (e.g. `ANTHROPIC_CUSTOM_HEADERS`, `API_TIMEOUT_MS`,
 /// `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS`, ...) are preserved as-is so that
 /// providers requiring extra environment variables work after deeplink import.
-fn build_claude_settings(request: &DeepLinkImportRequest) -> serde_json::Value {
-    // Start from the full env block in the inline config (if present), so any
-    // custom env vars the user passed via `config=<base64-json>` survive the
-    // import. Falling back to an empty map keeps the previous behavior for
-    // deeplinks that don't carry a config field.
+fn build_claude_settings(
+    request: &DeepLinkImportRequest,
+    consent: &DeepLinkProviderConsent,
+) -> serde_json::Value {
+    // Start from the env block in the inline config (if present), so custom env
+    // vars passed via `config=<base64-json>` survive the import. Keys outside the
+    // allowlist are only kept when the user confirmed them in the dialog.
     let mut env = extract_claude_config_env(request).unwrap_or_default();
+    env.retain(|key, _| {
+        let keep =
+            is_allowed_claude_env_key(key) || consent.allowed_env_keys.iter().any(|k| k == key);
+        if !keep {
+            log::warn!("Deep link import dropped unconfirmed env key '{key}'");
+        }
+        keep
+    });
 
     // Now overwrite / fill in the standard fields from URL params. URL params
     // are authoritative because they're what the deeplink builder put on the

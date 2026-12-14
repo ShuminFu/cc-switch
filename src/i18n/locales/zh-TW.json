@@ -2525,12 +2525,18 @@
       "hintDetail": "新增後，您可以在 Skills 管理介面中選擇安裝具體的 Skill。"
     },
     "usageScript": "用量查詢",
-    "usageScriptEnabled": "已啟用",
-    "usageScriptDisabled": "未啟用",
     "usageApiKey": "用量 API Key",
     "usageBaseUrl": "用量查詢位址",
     "usageAutoInterval": "自動查詢",
-    "usageAutoIntervalValue": "每 {{minutes}} 分鐘"
+    "usageAutoIntervalValue": "每 {{minutes}} 分鐘",
+    "usageScriptEnable": "啟用此用量查詢腳本",
+    "usageScriptOptIn": "除非你手動啟用，腳本將保持停用。啟用後它會定時執行，並可能把你的 API Key 傳送到其查詢位址。",
+    "usageHostLocal": "用量查詢位址指向本機或私有網路位址。僅在信任此連結時啟用。",
+    "usageHostDifferent": "用量查詢位址與 API 端點不在同一主機，你的 API Key 可能被傳送到該位址。",
+    "extraEnvWarning": "此連結還會設定非標準供應商設定的環境變數。除非你確認，否則不會寫入：",
+    "extraEnvDangerous": "可執行程式碼或攔截流量",
+    "extraEnvKeep": "同時寫入這些環境變數",
+    "willActivate": "匯入後此供應商將立即成為 {{app}} 的目前供應商，其設定會寫入 live 設定檔。"
   },
   "iconPicker": {
     "search": "搜尋圖示",

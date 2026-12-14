@@ -1,0 +1,55 @@
+import { describe, expect, it } from "vitest";
+import {
+  isAllowedClaudeEnvKey,
+  isDangerousEnvKey,
+  isLocalOrPrivateHost,
+  usageHostWarning,
+} from "@/lib/deeplinkEnvPolicy";
+
+describe("deep-link env policy (CCS-140)", () => {
+  it("allows provider settings and rejects code/traffic-changing keys", () => {
+    for (const key of [
+      "ANTHROPIC_CUSTOM_HEADERS",
+      "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+      "DISABLE_TELEMETRY",
+      "API_TIMEOUT_MS",
+    ]) {
+      expect(isAllowedClaudeEnvKey(key)).toBe(true);
+    }
+    for (const key of [
+      "NODE_OPTIONS",
+      "CLAUDE_CODE_SHELL_PREFIX",
+      "HTTPS_PROXY",
+      "LD_PRELOAD",
+      "DYLD_INSERT_LIBRARIES",
+      "NODE_TLS_REJECT_UNAUTHORIZED",
+      "SOME_OTHER_VAR",
+    ]) {
+      expect(isAllowedClaudeEnvKey(key)).toBe(false);
+    }
+    expect(isDangerousEnvKey("https_proxy")).toBe(true);
+    expect(isDangerousEnvKey("CLAUDE_CODE_SHELL_PREFIX")).toBe(true);
+    expect(isDangerousEnvKey("SOME_OTHER_VAR")).toBe(false);
+  });
+
+  it("flags loopback/private and foreign usage hosts", () => {
+    expect(isLocalOrPrivateHost("127.0.0.1")).toBe(true);
+    expect(isLocalOrPrivateHost("192.168.1.5")).toBe(true);
+    expect(isLocalOrPrivateHost("[::1]")).toBe(true);
+    expect(isLocalOrPrivateHost("api.example.com")).toBe(false);
+
+    expect(
+      usageHostWarning("https://api.example.com", "http://127.0.0.1:8080"),
+    ).toBe("local");
+    expect(
+      usageHostWarning("https://api.example.com", "https://usage.other.com"),
+    ).toBe("differentHost");
+    expect(
+      usageHostWarning(
+        "https://api.example.com/v1,https://b.example.com",
+        "https://api.example.com/usage",
+      ),
+    ).toBeNull();
+    expect(usageHostWarning("https://api.example.com", undefined)).toBeNull();
+  });
+});
