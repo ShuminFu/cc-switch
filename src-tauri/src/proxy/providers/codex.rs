@@ -561,9 +561,13 @@ fn extract_codex_model_from_toml(config_text: &str) -> Option<String> {
 }
 
 fn extract_codex_base_url_from_toml(config_text: &str) -> Option<String> {
-    // Canonical parser lives in codex_config; keep this thin alias so the
-    // proxy hot path and the usage-credential resolver share one implementation.
-    crate::codex_config::extract_codex_base_url(config_text)
+    // Grok Build-shaped configs (`[models] default` + `[model."x"]`) can reach the
+    // Codex adapter; otherwise use the canonical Codex parser, which resolves the
+    // active `model_provider` section. Both the forwarder destination
+    // (`extract_base_url`) and protocol routing go through this one helper so
+    // they can never disagree.
+    crate::grok_config::extract_base_url(config_text)
+        .or_else(|| crate::codex_config::extract_codex_base_url(config_text))
 }
 
 impl CodexAdapter {
@@ -682,20 +686,8 @@ impl ProviderAdapter for CodexAdapter {
 
             // 尝试解析 TOML 字符串格式
             if let Some(config_str) = config.as_str() {
-                if let Some(url) = crate::grok_config::extract_base_url(config_str) {
+                if let Some(url) = extract_codex_base_url_from_toml(config_str) {
                     return Ok(url.trim_end_matches('/').to_string());
-                }
-                if let Some(start) = config_str.find("base_url = \"") {
-                    let rest = &config_str[start + 12..];
-                    if let Some(end) = rest.find('"') {
-                        return Ok(rest[..end].trim_end_matches('/').to_string());
-                    }
-                }
-                if let Some(start) = config_str.find("base_url = '") {
-                    let rest = &config_str[start + 12..];
-                    if let Some(end) = rest.find('\'') {
-                        return Ok(rest[..end].trim_end_matches('/').to_string());
-                    }
                 }
             }
         }
@@ -1508,5 +1500,104 @@ wire_api = "chat"
         assert_eq!(config.thinking_param.as_deref(), Some("enable_thinking"));
         assert_eq!(config.supports_effort, Some(false));
         assert_eq!(config.output_format.as_deref(), Some("reasoning_content"));
+    }
+
+    fn codex_toml_provider(config: &str) -> Provider {
+        create_provider(json!({ "config": config }))
+    }
+
+    #[test]
+    fn base_url_ignores_commented_line_above_active_provider() {
+        let provider = codex_toml_provider(
+            r#"
+# base_url = "https://old.example.com/v1"
+model_provider = "b"
+
+[model_providers.b]
+base_url = "https://active.example.com/v1/"
+"#,
+        );
+        assert_eq!(
+            CodexAdapter::new().extract_base_url(&provider).unwrap(),
+            "https://active.example.com/v1"
+        );
+    }
+
+    #[test]
+    fn base_url_uses_active_provider_not_first_section() {
+        let provider = codex_toml_provider(
+            r#"
+model_provider = "b"
+chatgpt_base_url = "https://chatgpt.example.com/backend-api"
+
+[model_providers.a]
+base_url = "https://inactive.example.com/v1/chat/completions"
+
+[model_providers.b]
+base_url = "https://active.example.com/v1"
+wire_api = "responses"
+"#,
+        );
+        assert_eq!(
+            CodexAdapter::new().extract_base_url(&provider).unwrap(),
+            "https://active.example.com/v1"
+        );
+        assert!(!codex_provider_uses_chat_completions(&provider));
+    }
+
+    #[test]
+    fn base_url_accepts_unspaced_aligned_and_literal_assignments() {
+        for config in [
+            "base_url=\"https://x.example.com/v1\"",
+            "base_url   = \"https://x.example.com/v1\"",
+            "base_url = 'https://x.example.com/v1'",
+            "model_provider = \"p\"\n[model_providers.p]\nbase_url='https://x.example.com/v1'",
+        ] {
+            let provider = codex_toml_provider(config);
+            assert_eq!(
+                CodexAdapter::new().extract_base_url(&provider).unwrap(),
+                "https://x.example.com/v1",
+                "config: {config}"
+            );
+        }
+    }
+
+    #[test]
+    fn base_url_and_chat_routing_read_the_same_url() {
+        // No explicit wire_api/api_format, so routing falls back to the URL.
+        let fixtures = [
+            (
+                "# base_url = \"https://old.example.com/v1\"\nbase_url = \"https://x.example.com/v1/chat/completions\"",
+                "https://x.example.com/v1/chat/completions",
+            ),
+            (
+                "model_provider = \"b\"\n[model_providers.a]\nbase_url = \"https://a.example.com/v1/chat/completions\"\n[model_providers.b]\nbase_url = \"https://b.example.com/v1\"",
+                "https://b.example.com/v1",
+            ),
+            (
+                "model_provider = \"b\"\n[model_providers.a]\nbase_url = \"https://a.example.com/v1\"\n[model_providers.b]\nbase_url=\"https://b.example.com/v1/chat/completions\"",
+                "https://b.example.com/v1/chat/completions",
+            ),
+        ];
+        for (config, expected) in fixtures {
+            let provider = codex_toml_provider(config);
+            let url = CodexAdapter::new().extract_base_url(&provider).unwrap();
+            assert_eq!(url, expected, "config: {config}");
+            assert_eq!(
+                codex_provider_uses_chat_completions(&provider),
+                is_chat_completions_url(&url),
+                "config: {config}"
+            );
+        }
+    }
+
+    #[test]
+    fn base_url_missing_returns_config_error() {
+        let provider =
+            codex_toml_provider("# base_url = \"https://old.example.com\"\nmodel = \"x\"");
+        assert!(matches!(
+            CodexAdapter::new().extract_base_url(&provider),
+            Err(ProxyError::ConfigError(_))
+        ));
     }
 }
