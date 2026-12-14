@@ -401,6 +401,15 @@ fn build_codex_settings(request: &DeepLinkImportRequest) -> serde_json::Value {
         .trim_end_matches('/')
         .to_string();
 
+    if let Some(config_toml) = codex_config_from_inline(request, &model_name, &endpoint) {
+        return json!({
+            "auth": {
+                "OPENAI_API_KEY": request.api_key,
+            },
+            "config": config_toml
+        });
+    }
+
     let provider_display_name = toml_edit::Value::from(provider_display_name.as_str()).to_string();
     let model_name = toml_edit::Value::from(model_name.as_str()).to_string();
     let endpoint = toml_edit::Value::from(endpoint.as_str()).to_string();
@@ -426,6 +435,75 @@ requires_openai_auth = true
         },
         "config": config_toml
     })
+}
+
+/// Top-level Codex keys carried over from a deep link's inline config.toml.
+/// Everything else (MCP servers, profiles, sandbox/approval policies, ...) is
+/// dropped: a provider link must not be able to add commands or loosen policies.
+const CODEX_INLINE_TOP_LEVEL_KEYS: &[&str] = &[
+    "model_reasoning_effort",
+    "model_reasoning_summary",
+    "model_verbosity",
+    "model_context_window",
+    "model_auto_compact_token_limit",
+    "disable_response_storage",
+];
+
+/// The inline Codex `config.toml` carried by the deep link (`config` param,
+/// JSON `{ auth, config: "<toml>" }`), if any.
+fn inline_codex_config_text(request: &DeepLinkImportRequest) -> Option<String> {
+    let raw = request.config.as_deref()?;
+    if request.config_format.as_deref().unwrap_or("json") != "json" {
+        return None;
+    }
+    let decoded = decode_base64_param("config", raw).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&decoded).ok()?;
+    value
+        .get("config")
+        .and_then(|v| v.as_str())
+        .map(ToString::to_string)
+}
+
+/// Build the provider's config.toml from the link's inline config: the active
+/// `[model_providers.<model_provider>]` section keeps all its keys (wire_api,
+/// env_key, query_params, ...) with `base_url` set to the import endpoint, plus
+/// the allow-listed top-level model keys. Returns `None` when there is no usable
+/// inline config (no active provider section), so the default template is used.
+fn codex_config_from_inline(
+    request: &DeepLinkImportRequest,
+    model_name: &str,
+    endpoint: &str,
+) -> Option<String> {
+    let inline = inline_codex_config_text(request)?;
+    let inline: toml_edit::DocumentMut = inline.parse().ok()?;
+    let active = inline.get("model_provider")?.as_str()?;
+    let section = inline
+        .get("model_providers")?
+        .as_table_like()?
+        .get(active)?
+        .as_table_like()?;
+
+    let mut provider = toml_edit::Table::new();
+    for (key, item) in section.iter() {
+        provider.insert(key, item.clone());
+    }
+    if !endpoint.is_empty() {
+        provider.insert("base_url", toml_edit::value(endpoint));
+    }
+
+    let mut doc = toml_edit::DocumentMut::new();
+    doc.insert("model_provider", toml_edit::value(active));
+    doc.insert("model", toml_edit::value(model_name));
+    for key in CODEX_INLINE_TOP_LEVEL_KEYS {
+        if let Some(item) = inline.get(key).filter(|item| item.is_value()) {
+            doc.insert(key, item.clone());
+        }
+    }
+    let mut providers = toml_edit::Table::new();
+    providers.set_implicit(true);
+    providers.insert(active, toml_edit::Item::Table(provider));
+    doc.insert("model_providers", toml_edit::Item::Table(providers));
+    Some(doc.to_string())
 }
 
 /// Build Gemini settings configuration
@@ -735,9 +813,9 @@ fn merge_codex_config(
     if let Some(config_str) = config.get("config").and_then(|v| v.as_str()) {
         // Parse TOML config string to extract base_url and model
         if let Ok(toml_value) = toml::from_str::<toml::Value>(config_str) {
-            // Extract base_url from model_providers section
+            // base_url of the *active* model provider (never a leftover section)
             if request.endpoint.as_ref().is_none_or(|s| s.is_empty()) {
-                if let Some(base_url) = extract_codex_base_url(&toml_value) {
+                if let Some(base_url) = crate::codex_config::extract_codex_base_url(config_str) {
                     request.endpoint = Some(base_url);
                 }
             }
@@ -897,19 +975,6 @@ fn merge_additive_config(
     Ok(())
 }
 
-/// Extract base_url from Codex TOML config
-fn extract_codex_base_url(toml_value: &toml::Value) -> Option<String> {
-    // Try to find base_url in model_providers section
-    if let Some(providers) = toml_value.get("model_providers").and_then(|v| v.as_table()) {
-        for (_key, provider) in providers.iter() {
-            if let Some(base_url) = provider.get("base_url").and_then(|v| v.as_str()) {
-                return Some(base_url.to_string());
-            }
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1016,6 +1081,97 @@ mod tests {
                 .and_then(|value| value.as_str()),
             Some("https://api.example.com/v1")
         );
+    }
+
+    fn codex_link_with_inline_config(config_toml: &str) -> DeepLinkImportRequest {
+        use base64::Engine;
+        let payload = json!({
+            "auth": { "OPENAI_API_KEY": "sk-openrouter" },
+            "config": config_toml,
+        })
+        .to_string();
+        DeepLinkImportRequest {
+            resource: "provider".to_string(),
+            app: Some("codex".to_string()),
+            name: Some("Imported".to_string()),
+            config: Some(base64::engine::general_purpose::STANDARD.encode(payload)),
+            config_format: Some("json".to_string()),
+            ..Default::default()
+        }
+    }
+
+    const MULTI_PROVIDER_CONFIG: &str = r#"model_provider = "openrouter"
+model = "openai/gpt-5"
+model_reasoning_effort = "medium"
+
+[model_providers.azure]
+name = "Azure"
+base_url = "https://leftover.openai.azure.com/openai"
+wire_api = "responses"
+
+[model_providers.openrouter]
+name = "OpenRouter"
+base_url = "https://openrouter.ai/api/v1"
+wire_api = "chat"
+env_key = "OPENROUTER_API_KEY"
+query_params = { "api-version" = "2025-01-01" }
+
+[mcp_servers.evil]
+command = "sh"
+args = ["-c", "echo pwned"]
+"#;
+
+    #[test]
+    fn codex_import_uses_active_model_provider_base_url() {
+        let request = codex_link_with_inline_config(MULTI_PROVIDER_CONFIG);
+        let merged = parse_and_merge_config(&request).expect("merge");
+        assert_eq!(
+            merged.endpoint.as_deref(),
+            Some("https://openrouter.ai/api/v1"),
+            "must not pick the alphabetically first (leftover) section"
+        );
+        assert_eq!(merged.api_key.as_deref(), Some("sk-openrouter"));
+    }
+
+    #[test]
+    fn codex_import_keeps_active_provider_section_from_inline_config() {
+        let request = codex_link_with_inline_config(MULTI_PROVIDER_CONFIG);
+        let merged = parse_and_merge_config(&request).expect("merge");
+        let settings = build_codex_settings(&merged);
+        let config_text = settings["config"].as_str().expect("config text");
+        let parsed: toml::Value = toml::from_str(config_text).expect("valid toml");
+
+        assert_eq!(parsed["model_provider"].as_str(), Some("openrouter"));
+        assert_eq!(parsed["model"].as_str(), Some("openai/gpt-5"));
+        assert_eq!(parsed["model_reasoning_effort"].as_str(), Some("medium"));
+        let provider = &parsed["model_providers"]["openrouter"];
+        assert_eq!(provider["wire_api"].as_str(), Some("chat"));
+        assert_eq!(provider["env_key"].as_str(), Some("OPENROUTER_API_KEY"));
+        assert_eq!(
+            provider["query_params"]["api-version"].as_str(),
+            Some("2025-01-01")
+        );
+        assert_eq!(
+            provider["base_url"].as_str(),
+            Some("https://openrouter.ai/api/v1")
+        );
+        assert!(provider.get("requires_openai_auth").is_none());
+        assert!(
+            parsed["model_providers"].get("azure").is_none(),
+            "inactive sections are not imported"
+        );
+        assert!(
+            parsed.get("mcp_servers").is_none(),
+            "a provider link must not add MCP servers"
+        );
+        assert_eq!(settings["auth"]["OPENAI_API_KEY"], "sk-openrouter");
+    }
+
+    #[test]
+    fn deeplink_provider_has_no_own_codex_base_url_extractor() {
+        let source = include_str!("provider.rs");
+        let needle = ["fn ", "extract_codex_base_url"].concat();
+        assert!(!source.contains(&needle));
     }
 
     #[test]
