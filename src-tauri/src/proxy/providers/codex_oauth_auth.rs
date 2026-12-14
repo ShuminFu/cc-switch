@@ -91,6 +91,39 @@ pub enum CodexOAuthError {
 
     #[error("账号不存在: {0}")]
     AccountNotFound(String),
+
+    /// The token endpoint answered 5xx: transient, retry later.
+    #[error("OAuth 服务暂时不可用: {0}")]
+    ServerUnavailable(String),
+
+    /// The token endpoint answered 429.
+    #[error("OAuth 请求过于频繁: {0}")]
+    RateLimited(String),
+}
+
+/// Classify a non-success answer from the refresh endpoint.
+///
+/// 401/403 and a 400 `invalid_grant` mean the refresh token is dead (the user
+/// must log in again); 429 is rate limiting and 5xx is a transient outage,
+/// neither of which says anything about the token.
+pub(crate) fn classify_refresh_failure(status: u16, body: &str) -> CodexOAuthError {
+    let detail = format!("Refresh 失败: {status} - {body}");
+    match status {
+        401 | 403 => CodexOAuthError::RefreshTokenInvalid,
+        400 => {
+            let error = serde_json::from_str::<serde_json::Value>(body)
+                .ok()
+                .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string));
+            if error.as_deref() == Some("invalid_grant") {
+                CodexOAuthError::RefreshTokenInvalid
+            } else {
+                CodexOAuthError::TokenFetchFailed(detail)
+            }
+        }
+        429 => CodexOAuthError::RateLimited(detail),
+        500..=599 => CodexOAuthError::ServerUnavailable(detail),
+        _ => CodexOAuthError::TokenFetchFailed(detail),
+    }
 }
 
 impl From<reqwest::Error> for CodexOAuthError {
@@ -490,15 +523,9 @@ impl CodexOAuthManager {
             .await?;
 
         let status = response.status();
-        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-            return Err(CodexOAuthError::RefreshTokenInvalid);
-        }
-
         if !status.is_success() {
             let text = response.text().await.unwrap_or_default();
-            return Err(CodexOAuthError::TokenFetchFailed(format!(
-                "Refresh 失败: {status} - {text}"
-            )));
+            return Err(classify_refresh_failure(status.as_u16(), &text));
         }
 
         response
@@ -1015,6 +1042,61 @@ mod tests {
             }
         });
         (format!("http://{addr}/oauth/token"), handle)
+    }
+
+    /// Answers every request with the given status and body.
+    async fn spawn_status_server(
+        status: &'static str,
+        body: &'static str,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 16 * 1024];
+                let _ = socket.read(&mut buf).await;
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        (format!("http://{addr}/oauth/token"), handle)
+    }
+
+    #[tokio::test]
+    async fn refresh_failures_are_classified_by_status() {
+        type Case = (&'static str, &'static str, fn(&CodexOAuthError) -> bool);
+        let cases: [Case; 4] = [
+            ("503 Service Unavailable", "{}", |e| {
+                matches!(e, CodexOAuthError::ServerUnavailable(_))
+            }),
+            ("429 Too Many Requests", "{}", |e| {
+                matches!(e, CodexOAuthError::RateLimited(_))
+            }),
+            ("400 Bad Request", r#"{"error":"invalid_grant"}"#, |e| {
+                matches!(e, CodexOAuthError::RefreshTokenInvalid)
+            }),
+            ("400 Bad Request", r#"{"error":"invalid_request"}"#, |e| {
+                matches!(e, CodexOAuthError::TokenFetchFailed(_))
+            }),
+        ];
+        for (status, body, check) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let mut manager = test_manager(dir.path());
+            let (url, server) = spawn_status_server(status, body).await;
+            manager.oauth_token_url = url;
+            insert_account(&manager, "acct", None).await;
+            let err = manager
+                .get_valid_token_for_account("acct")
+                .await
+                .expect_err("refresh fails");
+            assert!(check(&err), "{status} {body}: {err:?}");
+            server.abort();
+        }
     }
 
     /// Answers every request with a 200 JSON body.

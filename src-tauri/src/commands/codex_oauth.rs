@@ -69,7 +69,16 @@ pub async fn get_codex_oauth_quota(
 fn map_codex_token_error(err: CodexOAuthError) -> Result<SubscriptionQuota, String> {
     const TOOL: &str = "codex_oauth";
     match err {
-        CodexOAuthError::NetworkError(_) => Err(format!("Codex OAuth token refresh failed: {err}")),
+        // Transient: Err keeps the last good quota and lets the frontend retry.
+        CodexOAuthError::NetworkError(_) | CodexOAuthError::ServerUnavailable(_) => {
+            Err(format!("Codex OAuth token refresh failed: {err}"))
+        }
+        CodexOAuthError::RateLimited(_) => Ok(SubscriptionQuota::error(
+            TOOL,
+            CredentialStatus::Valid,
+            format!("Codex OAuth token refresh rate limited: {err}"),
+        )
+        .with_kind(crate::provider::UsageErrorKind::RateLimited, Some(429))),
         CodexOAuthError::RefreshTokenInvalid => Ok(SubscriptionQuota::error(
             TOOL,
             CredentialStatus::Expired,
@@ -127,6 +136,17 @@ mod tests {
     #[test]
     fn codex_token_errors_are_classified() {
         assert!(map_codex_token_error(CodexOAuthError::NetworkError("reset".into())).is_err());
+        assert!(map_codex_token_error(CodexOAuthError::ServerUnavailable("503".into())).is_err());
+        let limited = map_codex_token_error(CodexOAuthError::RateLimited("429".into())).unwrap();
+        assert!(!limited.success);
+        assert_eq!(
+            limited.error_kind,
+            Some(crate::provider::UsageErrorKind::RateLimited)
+        );
+        assert!(!matches!(
+            limited.credential_status,
+            CredentialStatus::Expired
+        ));
 
         let expired = map_codex_token_error(CodexOAuthError::RefreshTokenInvalid).unwrap();
         assert!(matches!(
