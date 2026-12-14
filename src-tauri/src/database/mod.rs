@@ -85,6 +85,65 @@ pub(crate) use lock_conn;
 /// rusqlite::Connection 本身不是 Sync 的，因此需要这层包装。
 pub struct Database {
     pub(crate) conn: Mutex<Connection>,
+    /// Read-only connection for dashboard queries (CCS-150). With WAL, reads
+    /// on it neither block nor wait for writes on `conn`. `None` for in-memory
+    /// databases and when WAL is unavailable; use [`Database::read_conn`].
+    pub(crate) read_conn: Option<Mutex<Connection>>,
+}
+
+/// Run database work from async code without stalling a tokio worker: on a
+/// multi-threaded runtime it runs under `block_in_place`, so the worker's other
+/// tasks move to another thread while this one waits for the connection lock
+/// and the query (CCS-150). Elsewhere (current-thread runtime, plain threads)
+/// it runs inline.
+pub(crate) fn run_db_blocking<T>(f: impl FnOnce() -> T) -> T {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    match Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(f)
+        }
+        _ => f(),
+    }
+}
+
+/// How long a connection waits on a locked database before failing.
+pub(crate) const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Switch a file database to WAL with synchronous=NORMAL. Returns whether WAL
+/// is active; some filesystems (e.g. network shares) refuse it, in which case
+/// the default rollback journal (and synchronous=FULL) stays in place.
+fn enable_wal(conn: &Connection) -> bool {
+    let mode = conn.query_row("PRAGMA journal_mode = WAL;", [], |row| {
+        row.get::<_, String>(0)
+    });
+    match mode {
+        Ok(mode) if mode.eq_ignore_ascii_case("wal") => {
+            if let Err(e) = conn.pragma_update(None, "synchronous", "NORMAL") {
+                log::warn!("Failed to set synchronous=NORMAL: {e}");
+            }
+            true
+        }
+        Ok(mode) => {
+            log::warn!("WAL journal mode unavailable, using {mode}");
+            false
+        }
+        Err(e) => {
+            log::warn!("Failed to enable WAL journal mode: {e}");
+            false
+        }
+    }
+}
+
+fn open_read_connection(path: &std::path::Path) -> Option<Connection> {
+    use rusqlite::OpenFlags;
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| log::warn!("Failed to open read connection: {e}"))
+    .ok()?;
+    conn.busy_timeout(BUSY_TIMEOUT).ok()?;
+    Some(conn)
 }
 
 fn register_db_change_hook(conn: &Connection) {
@@ -133,10 +192,15 @@ impl Database {
             return Err(Self::future_schema_version_error(version));
         }
 
+        conn.busy_timeout(BUSY_TIMEOUT)
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let wal = enable_wal(&conn);
+
         register_db_change_hook(&conn);
 
-        let db = Self {
+        let mut db = Self {
             conn: Mutex::new(conn),
+            read_conn: None,
         };
 
         // Pre-migration backup: only when upgrading from an existing database.
@@ -164,6 +228,10 @@ impl Database {
         // not run here: they would delay the window during setup and the
         // post-setup maintenance (`periodic_backup_if_needed`) already runs
         // them in the background (CCS-139).
+
+        if wal {
+            db.read_conn = open_read_connection(&db_path).map(Mutex::new);
+        }
 
         Ok(db)
     }
@@ -233,10 +301,17 @@ impl Database {
         Self::create_tables_and_migrate_on_conn(&conn)?;
         let db = Self {
             conn: Mutex::new(conn),
+            read_conn: None,
         };
         db.ensure_model_pricing_seeded()?;
 
         Ok(db)
+    }
+
+    /// Connection for read-only queries: the dedicated read connection when
+    /// there is one, otherwise the main connection.
+    pub(crate) fn read_conn(&self) -> &Mutex<Connection> {
+        self.read_conn.as_ref().unwrap_or(&self.conn)
     }
 
     pub(crate) fn get_auto_vacuum_mode(conn: &Connection) -> Result<i32, AppError> {

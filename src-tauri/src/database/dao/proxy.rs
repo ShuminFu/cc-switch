@@ -9,7 +9,7 @@ use crate::proxy::types::*;
 use rusqlite::OptionalExtension;
 use rust_decimal::Decimal;
 
-use super::super::{lock_conn, Database};
+use super::super::{lock_conn, run_db_blocking, Database};
 
 pub(crate) const PRICING_SOURCE_RESPONSE: &str = "response";
 pub(crate) const PRICING_SOURCE_REQUEST: &str = "request";
@@ -61,26 +61,29 @@ impl Database {
     /// 从 claude 行读取（三行镜像一致）
     pub async fn get_global_proxy_config(&self) -> Result<GlobalProxyConfig, AppError> {
         // 使用 block 限制 conn 的作用域，避免跨 await 持有锁
-        let result = {
-            let conn = lock_conn!(self.conn);
-            conn.query_row(
-                "SELECT proxy_enabled, listen_address, listen_port, enable_logging
+        let result = run_db_blocking(|| -> Result<_, AppError> {
+            Ok({
+                let conn = lock_conn!(self.conn);
+                conn.query_row(
+                    "SELECT proxy_enabled, listen_address, listen_port, enable_logging
                  FROM proxy_config WHERE app_type = 'claude'",
-                [],
-                |row| {
-                    Ok(GlobalProxyConfig {
-                        proxy_enabled: row.get::<_, i32>(0)? != 0,
-                        listen_address: row.get(1)?,
-                        listen_port: row.get::<_, i32>(2)? as u16,
-                        enable_logging: row.get::<_, i32>(3)? != 0,
-                        allow_unauthenticated_callers: false,
-                    })
-                },
-            )
-        };
+                    [],
+                    |row| {
+                        Ok(GlobalProxyConfig {
+                            proxy_enabled: row.get::<_, i32>(0)? != 0,
+                            listen_address: row.get(1)?,
+                            listen_port: row.get::<_, i32>(2)? as u16,
+                            enable_logging: row.get::<_, i32>(3)? != 0,
+                            allow_unauthenticated_callers: false,
+                        })
+                    },
+                )
+            })
+        })?;
         // conn 已在 block 结束时释放
 
-        let allow_unauthenticated_callers = crate::proxy::caller_auth::allow_unauthenticated(self);
+        let allow_unauthenticated_callers =
+            run_db_blocking(|| crate::proxy::caller_auth::allow_unauthenticated(self));
         match result {
             Ok(config) => Ok(GlobalProxyConfig {
                 allow_unauthenticated_callers,
@@ -106,41 +109,47 @@ impl Database {
         &self,
         config: GlobalProxyConfig,
     ) -> Result<(), AppError> {
-        crate::proxy::caller_auth::set_allow_unauthenticated(
-            self,
-            config.allow_unauthenticated_callers,
-        )?;
-        let conn = lock_conn!(self.conn);
+        run_db_blocking(|| {
+            crate::proxy::caller_auth::set_allow_unauthenticated(
+                self,
+                config.allow_unauthenticated_callers,
+            )
+        })?;
+        run_db_blocking(|| {
+            let conn = lock_conn!(self.conn);
 
-        conn.execute(
-            "UPDATE proxy_config SET
+            conn.execute(
+                "UPDATE proxy_config SET
                 proxy_enabled = ?1,
                 listen_address = ?2,
                 listen_port = ?3,
                 enable_logging = ?4,
                 updated_at = datetime('now')",
-            rusqlite::params![
-                if config.proxy_enabled { 1 } else { 0 },
-                config.listen_address,
-                config.listen_port as i32,
-                if config.enable_logging { 1 } else { 0 },
-            ],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
+                rusqlite::params![
+                    if config.proxy_enabled { 1 } else { 0 },
+                    config.listen_address,
+                    config.listen_port as i32,
+                    if config.enable_logging { 1 } else { 0 },
+                ],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
 
-        Ok(())
+            Ok(())
+        })
     }
 
     /// 获取默认成本倍率
     pub async fn get_default_cost_multiplier(&self, app_type: &str) -> Result<String, AppError> {
-        let result = {
-            let conn = lock_conn!(self.conn);
-            conn.query_row(
-                "SELECT default_cost_multiplier FROM proxy_config WHERE app_type = ?1",
-                [app_type],
-                |row| row.get(0),
-            )
-        };
+        let result = run_db_blocking(|| -> Result<_, AppError> {
+            Ok({
+                let conn = lock_conn!(self.conn);
+                conn.query_row(
+                    "SELECT default_cost_multiplier FROM proxy_config WHERE app_type = ?1",
+                    [app_type],
+                    |row| row.get(0),
+                )
+            })
+        })?;
 
         match result {
             Ok(value) => Ok(value),
@@ -161,32 +170,35 @@ impl Database {
         validate_cost_multiplier(value)?;
         let trimmed = value.trim();
 
-        // 确保行存在
-        self.ensure_proxy_config_row_exists(app_type)?;
-
-        let conn = lock_conn!(self.conn);
-        conn.execute(
-            "UPDATE proxy_config SET
+        run_db_blocking(|| {
+            // 确保行存在
+            self.ensure_proxy_config_row_exists(app_type)?;
+            let conn = lock_conn!(self.conn);
+            conn.execute(
+                "UPDATE proxy_config SET
                 default_cost_multiplier = ?2,
                 updated_at = datetime('now')
              WHERE app_type = ?1",
-            rusqlite::params![app_type, trimmed],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
+                rusqlite::params![app_type, trimmed],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
 
-        Ok(())
+            Ok(())
+        })
     }
 
     /// 获取计费模式来源
     pub async fn get_pricing_model_source(&self, app_type: &str) -> Result<String, AppError> {
-        let result = {
-            let conn = lock_conn!(self.conn);
-            conn.query_row(
-                "SELECT pricing_model_source FROM proxy_config WHERE app_type = ?1",
-                [app_type],
-                |row| row.get(0),
-            )
-        };
+        let result = run_db_blocking(|| -> Result<_, AppError> {
+            Ok({
+                let conn = lock_conn!(self.conn);
+                conn.query_row(
+                    "SELECT pricing_model_source FROM proxy_config WHERE app_type = ?1",
+                    [app_type],
+                    |row| row.get(0),
+                )
+            })
+        })?;
 
         match result {
             Ok(value) => Ok(value),
@@ -206,20 +218,21 @@ impl Database {
     ) -> Result<(), AppError> {
         let trimmed = validate_pricing_source(value)?;
 
-        // 确保行存在
-        self.ensure_proxy_config_row_exists(app_type)?;
-
-        let conn = lock_conn!(self.conn);
-        conn.execute(
-            "UPDATE proxy_config SET
+        run_db_blocking(|| {
+            // 确保行存在
+            self.ensure_proxy_config_row_exists(app_type)?;
+            let conn = lock_conn!(self.conn);
+            conn.execute(
+                "UPDATE proxy_config SET
                 pricing_model_source = ?2,
                 updated_at = datetime('now')
              WHERE app_type = ?1",
-            rusqlite::params![app_type, trimmed],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
+                rusqlite::params![app_type, trimmed],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
 
-        Ok(())
+            Ok(())
+        })
     }
 
     /// 获取应用级代理配置
@@ -230,11 +243,11 @@ impl Database {
         &self,
         app_type: &str,
     ) -> Result<AppProxyConfig, AppError> {
-        if let Some(config) = self.query_proxy_config_for_app(app_type)? {
+        if let Some(config) = run_db_blocking(|| self.query_proxy_config_for_app(app_type))? {
             return Ok(config);
         }
         self.init_proxy_config_rows().await?;
-        if let Some(config) = self.query_proxy_config_for_app(app_type)? {
+        if let Some(config) = run_db_blocking(|| self.query_proxy_config_for_app(app_type))? {
             return Ok(config);
         }
         // 不在 seed 列表中的 app_type：返回通用默认值
@@ -297,10 +310,11 @@ impl Database {
         &self,
         tuning: FailoverTuning,
     ) -> Result<(), AppError> {
-        let conn = lock_conn!(self.conn);
+        run_db_blocking(|| {
+            let conn = lock_conn!(self.conn);
 
-        conn.execute(
-            "UPDATE proxy_config SET
+            conn.execute(
+                "UPDATE proxy_config SET
                 max_retries = ?2,
                 streaming_first_byte_timeout = ?3,
                 streaming_idle_timeout = ?4,
@@ -312,22 +326,23 @@ impl Database {
                 circuit_min_requests = ?10,
                 updated_at = datetime('now')
              WHERE app_type = ?1",
-            rusqlite::params![
-                tuning.app_type,
-                tuning.max_retries as i32,
-                tuning.streaming_first_byte_timeout as i32,
-                tuning.streaming_idle_timeout as i32,
-                tuning.non_streaming_timeout as i32,
-                tuning.circuit_failure_threshold as i32,
-                tuning.circuit_success_threshold as i32,
-                tuning.circuit_timeout_seconds as i32,
-                tuning.circuit_error_rate_threshold,
-                tuning.circuit_min_requests as i32,
-            ],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
+                rusqlite::params![
+                    tuning.app_type,
+                    tuning.max_retries as i32,
+                    tuning.streaming_first_byte_timeout as i32,
+                    tuning.streaming_idle_timeout as i32,
+                    tuning.non_streaming_timeout as i32,
+                    tuning.circuit_failure_threshold as i32,
+                    tuning.circuit_success_threshold as i32,
+                    tuning.circuit_timeout_seconds as i32,
+                    tuning.circuit_error_rate_threshold,
+                    tuning.circuit_min_requests as i32,
+                ],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
 
-        Ok(())
+            Ok(())
+        })
     }
 
     /// 设置应用的代理接管状态（`enabled` 列的唯一写入者）。
@@ -401,58 +416,60 @@ impl Database {
     ///
     /// 使用与 schema.rs seed 相同的 per-app 默认值
     async fn init_proxy_config_rows(&self) -> Result<(), AppError> {
-        let conn = lock_conn!(self.conn);
+        run_db_blocking(|| {
+            let conn = lock_conn!(self.conn);
 
-        // 使用与 schema.rs seed 相同的 per-app 默认值
-        // claude: 更激进的重试和超时配置
-        conn.execute(
-            "INSERT OR IGNORE INTO proxy_config (
+            // 使用与 schema.rs seed 相同的 per-app 默认值
+            // claude: 更激进的重试和超时配置
+            conn.execute(
+                "INSERT OR IGNORE INTO proxy_config (
                 app_type, max_retries,
                 streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout,
                 circuit_failure_threshold, circuit_success_threshold, circuit_timeout_seconds,
                 circuit_error_rate_threshold, circuit_min_requests
             ) VALUES ('claude', 6, 90, 180, 600, 8, 3, 90, 0.7, 15)",
-            [],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
+                [],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
 
-        // codex: 默认配置
-        conn.execute(
-            "INSERT OR IGNORE INTO proxy_config (
+            // codex: 默认配置
+            conn.execute(
+                "INSERT OR IGNORE INTO proxy_config (
                 app_type, max_retries,
                 streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout,
                 circuit_failure_threshold, circuit_success_threshold, circuit_timeout_seconds,
                 circuit_error_rate_threshold, circuit_min_requests
             ) VALUES ('codex', 3, 60, 120, 600, 4, 2, 60, 0.6, 10)",
-            [],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
+                [],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
 
-        // gemini: 稍高的重试次数
-        conn.execute(
-            "INSERT OR IGNORE INTO proxy_config (
+            // gemini: 稍高的重试次数
+            conn.execute(
+                "INSERT OR IGNORE INTO proxy_config (
                 app_type, max_retries,
                 streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout,
                 circuit_failure_threshold, circuit_success_threshold, circuit_timeout_seconds,
                 circuit_error_rate_threshold, circuit_min_requests
             ) VALUES ('gemini', 5, 60, 120, 600, 4, 2, 60, 0.6, 10)",
-            [],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
+                [],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
 
-        // grokbuild: Responses protocol, same timeout defaults as Codex.
-        conn.execute(
-            "INSERT OR IGNORE INTO proxy_config (
+            // grokbuild: Responses protocol, same timeout defaults as Codex.
+            conn.execute(
+                "INSERT OR IGNORE INTO proxy_config (
                 app_type, max_retries,
                 streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout,
                 circuit_failure_threshold, circuit_success_threshold, circuit_timeout_seconds,
                 circuit_error_rate_threshold, circuit_min_requests
             ) VALUES ('grokbuild', 3, 60, 120, 600, 4, 2, 60, 0.6, 10)",
-            [],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
+                [],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
 
-        Ok(())
+            Ok(())
+        })
     }
 
     // ==================== Legacy Proxy Config (兼容旧代码) ====================
@@ -460,29 +477,31 @@ impl Database {
     /// 获取代理配置（兼容旧接口，返回 claude 行的配置）
     pub async fn get_proxy_config(&self) -> Result<ProxyConfig, AppError> {
         // 使用 block 限制 conn 的作用域，避免跨 await 持有锁
-        let result = {
-            let conn = lock_conn!(self.conn);
-            conn.query_row(
-                "SELECT listen_address, listen_port, max_retries,
+        let result = run_db_blocking(|| -> Result<_, AppError> {
+            Ok({
+                let conn = lock_conn!(self.conn);
+                conn.query_row(
+                    "SELECT listen_address, listen_port, max_retries,
                         enable_logging,
                         streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout
                  FROM proxy_config WHERE app_type = 'claude'",
-                [],
-                |row| {
-                    Ok(ProxyConfig {
-                        listen_address: row.get(0)?,
-                        listen_port: row.get::<_, i32>(1)? as u16,
-                        max_retries: row.get::<_, i32>(2)? as u8,
-                        request_timeout: 600, // 废弃字段，返回默认值
-                        enable_logging: row.get::<_, i32>(3)? != 0,
-                        live_takeover_active: false, // 废弃字段
-                        streaming_first_byte_timeout: row.get::<_, i32>(4).unwrap_or(60) as u64,
-                        streaming_idle_timeout: row.get::<_, i32>(5).unwrap_or(120) as u64,
-                        non_streaming_timeout: row.get::<_, i32>(6).unwrap_or(600) as u64,
-                    })
-                },
-            )
-        };
+                    [],
+                    |row| {
+                        Ok(ProxyConfig {
+                            listen_address: row.get(0)?,
+                            listen_port: row.get::<_, i32>(1)? as u16,
+                            max_retries: row.get::<_, i32>(2)? as u8,
+                            request_timeout: 600, // 废弃字段，返回默认值
+                            enable_logging: row.get::<_, i32>(3)? != 0,
+                            live_takeover_active: false, // 废弃字段
+                            streaming_first_byte_timeout: row.get::<_, i32>(4).unwrap_or(60) as u64,
+                            streaming_idle_timeout: row.get::<_, i32>(5).unwrap_or(120) as u64,
+                            non_streaming_timeout: row.get::<_, i32>(6).unwrap_or(600) as u64,
+                        })
+                    },
+                )
+            })
+        })?;
         // conn 已在 block 结束时释放
 
         match result {
@@ -503,49 +522,55 @@ impl Database {
     /// `update_proxy_config_for_app` 按 app_type 修改；这里忽略它们，
     /// 避免把 Claude 行的值复制到 Codex/Gemini/Grok Build 行。
     pub async fn update_proxy_config(&self, config: ProxyConfig) -> Result<(), AppError> {
-        let conn = lock_conn!(self.conn);
+        run_db_blocking(|| {
+            let conn = lock_conn!(self.conn);
 
-        conn.execute(
-            "UPDATE proxy_config SET
+            conn.execute(
+                "UPDATE proxy_config SET
                 listen_address = ?1,
                 listen_port = ?2,
                 enable_logging = ?3,
                 updated_at = datetime('now')",
-            rusqlite::params![
-                config.listen_address,
-                config.listen_port as i32,
-                if config.enable_logging { 1 } else { 0 },
-            ],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
+                rusqlite::params![
+                    config.listen_address,
+                    config.listen_port as i32,
+                    if config.enable_logging { 1 } else { 0 },
+                ],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
 
-        Ok(())
+            Ok(())
+        })
     }
 
     /// 只更新监听端口（所有行共享同一个监听端口）
     pub async fn set_listen_port(&self, port: u16) -> Result<(), AppError> {
-        let conn = lock_conn!(self.conn);
-        conn.execute(
-            "UPDATE proxy_config SET listen_port = ?1, updated_at = datetime('now')",
-            rusqlite::params![port as i32],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
-        Ok(())
+        run_db_blocking(|| {
+            let conn = lock_conn!(self.conn);
+            conn.execute(
+                "UPDATE proxy_config SET listen_port = ?1, updated_at = datetime('now')",
+                rusqlite::params![port as i32],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+            Ok(())
+        })
     }
 
     /// 检查是否处于 Live 接管模式
     ///
     /// 检查是否有任一 app 的 enabled = true
     pub async fn is_live_takeover_active(&self) -> Result<bool, AppError> {
-        let conn = lock_conn!(self.conn);
-        let count: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM proxy_config WHERE enabled = 1",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(|e| AppError::Database(e.to_string()))?;
-        Ok(count > 0)
+        run_db_blocking(|| {
+            let conn = lock_conn!(self.conn);
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM proxy_config WHERE enabled = 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            Ok(count > 0)
+        })
     }
 
     /// 同步版本：检查是否有任一 app 的 enabled = true
@@ -573,29 +598,31 @@ impl Database {
         provider_id: &str,
         app_type: &str,
     ) -> Result<ProviderHealth, AppError> {
-        let result = {
-            let conn = lock_conn!(self.conn);
+        let result = run_db_blocking(|| -> Result<_, AppError> {
+            Ok({
+                let conn = lock_conn!(self.conn);
 
-            conn.query_row(
-                "SELECT provider_id, app_type, is_healthy, consecutive_failures,
+                conn.query_row(
+                    "SELECT provider_id, app_type, is_healthy, consecutive_failures,
                         last_success_at, last_failure_at, last_error, updated_at
                  FROM provider_health
                  WHERE provider_id = ?1 AND app_type = ?2",
-                rusqlite::params![provider_id, app_type],
-                |row| {
-                    Ok(ProviderHealth {
-                        provider_id: row.get(0)?,
-                        app_type: row.get(1)?,
-                        is_healthy: row.get::<_, i64>(2)? != 0,
-                        consecutive_failures: row.get::<_, i64>(3)? as u32,
-                        last_success_at: row.get(4)?,
-                        last_failure_at: row.get(5)?,
-                        last_error: row.get(6)?,
-                        updated_at: row.get(7)?,
-                    })
-                },
-            )
-        };
+                    rusqlite::params![provider_id, app_type],
+                    |row| {
+                        Ok(ProviderHealth {
+                            provider_id: row.get(0)?,
+                            app_type: row.get(1)?,
+                            is_healthy: row.get::<_, i64>(2)? != 0,
+                            consecutive_failures: row.get::<_, i64>(3)? as u32,
+                            last_success_at: row.get(4)?,
+                            last_failure_at: row.get(5)?,
+                            last_error: row.get(6)?,
+                            updated_at: row.get(7)?,
+                        })
+                    },
+                )
+            })
+        })?;
 
         match result {
             Ok(health) => Ok(health),
@@ -702,38 +729,39 @@ impl Database {
         error_msg: Option<String>,
         failure_threshold: u32,
     ) -> Result<(), AppError> {
-        let conn = lock_conn!(self.conn);
+        run_db_blocking(|| {
+            let conn = lock_conn!(self.conn);
 
-        let now = chrono::Utc::now().to_rfc3339();
+            let now = chrono::Utc::now().to_rfc3339();
 
-        // 先查询当前状态
-        let current = conn.query_row(
-            "SELECT consecutive_failures FROM provider_health
+            // 先查询当前状态
+            let current = conn.query_row(
+                "SELECT consecutive_failures FROM provider_health
              WHERE provider_id = ?1 AND app_type = ?2",
-            rusqlite::params![provider_id, app_type],
-            |row| Ok(row.get::<_, i64>(0)? as u32),
-        );
+                rusqlite::params![provider_id, app_type],
+                |row| Ok(row.get::<_, i64>(0)? as u32),
+            );
 
-        let (is_healthy, consecutive_failures) = if success {
-            // 成功：重置失败计数
-            (1, 0)
-        } else {
-            // 失败：增加失败计数
-            let failures = current.unwrap_or(0) + 1;
-            // 使用传入的阈值而非硬编码
-            let healthy = if failures >= failure_threshold { 0 } else { 1 };
-            (healthy, failures)
-        };
+            let (is_healthy, consecutive_failures) = if success {
+                // 成功：重置失败计数
+                (1, 0)
+            } else {
+                // 失败：增加失败计数
+                let failures = current.unwrap_or(0) + 1;
+                // 使用传入的阈值而非硬编码
+                let healthy = if failures >= failure_threshold { 0 } else { 1 };
+                (healthy, failures)
+            };
 
-        let (last_success_at, last_failure_at) = if success {
-            (Some(now.clone()), None)
-        } else {
-            (None, Some(now.clone()))
-        };
+            let (last_success_at, last_failure_at) = if success {
+                (Some(now.clone()), None)
+            } else {
+                (None, Some(now.clone()))
+            };
 
-        // UPSERT
-        conn.execute(
-            "INSERT OR REPLACE INTO provider_health
+            // UPSERT
+            conn.execute(
+                "INSERT OR REPLACE INTO provider_health
              (provider_id, app_type, is_healthy, consecutive_failures,
               last_success_at, last_failure_at, last_error, updated_at)
              VALUES (?1, ?2, ?3, ?4,
@@ -742,20 +770,21 @@ impl Database {
                      COALESCE(?6, (SELECT last_failure_at FROM provider_health
                                    WHERE provider_id = ?1 AND app_type = ?2)),
                      ?7, ?8)",
-            rusqlite::params![
-                provider_id,
-                app_type,
-                is_healthy,
-                consecutive_failures as i64,
-                last_success_at,
-                last_failure_at,
-                error_msg,
-                &now,
-            ],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
+                rusqlite::params![
+                    provider_id,
+                    app_type,
+                    is_healthy,
+                    consecutive_failures as i64,
+                    last_success_at,
+                    last_failure_at,
+                    error_msg,
+                    &now,
+                ],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
 
-        Ok(())
+            Ok(())
+        })
     }
 
     /// 重置Provider健康状态
@@ -764,42 +793,48 @@ impl Database {
         provider_id: &str,
         app_type: &str,
     ) -> Result<(), AppError> {
-        let conn = lock_conn!(self.conn);
+        run_db_blocking(|| {
+            let conn = lock_conn!(self.conn);
 
-        conn.execute(
-            "DELETE FROM provider_health WHERE provider_id = ?1 AND app_type = ?2",
-            rusqlite::params![provider_id, app_type],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
+            conn.execute(
+                "DELETE FROM provider_health WHERE provider_id = ?1 AND app_type = ?2",
+                rusqlite::params![provider_id, app_type],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
 
-        log::debug!("Reset health status for provider {provider_id} (app: {app_type})");
+            log::debug!("Reset health status for provider {provider_id} (app: {app_type})");
 
-        Ok(())
+            Ok(())
+        })
     }
 
     /// 清空指定应用的健康状态（关闭单个代理时使用）
     pub async fn clear_provider_health_for_app(&self, app_type: &str) -> Result<(), AppError> {
-        let conn = lock_conn!(self.conn);
+        run_db_blocking(|| {
+            let conn = lock_conn!(self.conn);
 
-        conn.execute(
-            "DELETE FROM provider_health WHERE app_type = ?1",
-            [app_type],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
+            conn.execute(
+                "DELETE FROM provider_health WHERE app_type = ?1",
+                [app_type],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
 
-        log::debug!("Cleared provider health records for app {app_type}");
-        Ok(())
+            log::debug!("Cleared provider health records for app {app_type}");
+            Ok(())
+        })
     }
 
     /// 清空所有Provider健康状态（代理停止时调用）
     pub async fn clear_all_provider_health(&self) -> Result<(), AppError> {
-        let conn = lock_conn!(self.conn);
+        run_db_blocking(|| {
+            let conn = lock_conn!(self.conn);
 
-        conn.execute("DELETE FROM provider_health", [])
-            .map_err(|e| AppError::Database(e.to_string()))?;
+            conn.execute("DELETE FROM provider_health", [])
+                .map_err(|e| AppError::Database(e.to_string()))?;
 
-        log::debug!("Cleared all provider health records");
-        Ok(())
+            log::debug!("Cleared all provider health records");
+            Ok(())
+        })
     }
 
     // ==================== Circuit Breaker Config (Legacy Compatibility) ====================
@@ -812,9 +847,10 @@ impl Database {
         &self,
     ) -> Result<crate::proxy::circuit_breaker::CircuitBreakerConfig, AppError> {
         // 使用 block 限制 conn 的作用域，避免跨 await 持有锁
-        let result = {
-            let conn = lock_conn!(self.conn);
-            conn.query_row(
+        let result = run_db_blocking(|| -> Result<_, AppError> {
+            Ok({
+                let conn = lock_conn!(self.conn);
+                conn.query_row(
                 "SELECT circuit_failure_threshold, circuit_success_threshold, circuit_timeout_seconds,
                         circuit_error_rate_threshold, circuit_min_requests
                  FROM proxy_config WHERE app_type = 'claude'",
@@ -829,7 +865,8 @@ impl Database {
                     })
                 },
             )
-        };
+            })
+        })?;
         // conn 已在 block 结束时释放
 
         match result {
@@ -851,28 +888,30 @@ impl Database {
         &self,
         config: &crate::proxy::circuit_breaker::CircuitBreakerConfig,
     ) -> Result<(), AppError> {
-        let conn = lock_conn!(self.conn);
+        run_db_blocking(|| {
+            let conn = lock_conn!(self.conn);
 
-        // 更新所有三行的熔断器配置
-        conn.execute(
-            "UPDATE proxy_config SET
+            // 更新所有三行的熔断器配置
+            conn.execute(
+                "UPDATE proxy_config SET
                 circuit_failure_threshold = ?1,
                 circuit_success_threshold = ?2,
                 circuit_timeout_seconds = ?3,
                 circuit_error_rate_threshold = ?4,
                 circuit_min_requests = ?5,
                 updated_at = datetime('now')",
-            rusqlite::params![
-                config.failure_threshold as i32,
-                config.success_threshold as i32,
-                config.timeout_seconds as i64,
-                config.error_rate_threshold,
-                config.min_requests as i32,
-            ],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
+                rusqlite::params![
+                    config.failure_threshold as i32,
+                    config.success_threshold as i32,
+                    config.timeout_seconds as i64,
+                    config.error_rate_threshold,
+                    config.min_requests as i32,
+                ],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
 
-        Ok(())
+            Ok(())
+        })
     }
 
     // ==================== Live Backup ====================
@@ -883,36 +922,41 @@ impl Database {
         app_type: &str,
         config_json: &str,
     ) -> Result<(), AppError> {
-        let conn = lock_conn!(self.conn);
-        let now = chrono::Utc::now().to_rfc3339();
+        run_db_blocking(|| {
+            let conn = lock_conn!(self.conn);
+            let now = chrono::Utc::now().to_rfc3339();
 
-        conn.execute(
-            "INSERT OR REPLACE INTO proxy_live_backup (app_type, original_config, backed_up_at)
+            conn.execute(
+                "INSERT OR REPLACE INTO proxy_live_backup (app_type, original_config, backed_up_at)
              VALUES (?1, ?2, ?3)",
-            rusqlite::params![app_type, config_json, now],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
+                rusqlite::params![app_type, config_json, now],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
 
-        log::info!("已备份 {app_type} Live 配置");
-        Ok(())
+            log::info!("已备份 {app_type} Live 配置");
+            Ok(())
+        })
     }
 
     /// 检查是否存在任意 Live 配置备份
     pub async fn has_any_live_backup(&self) -> Result<bool, AppError> {
-        let conn = lock_conn!(self.conn);
-        let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM proxy_live_backup", [], |row| {
-                row.get(0)
-            })
-            .map_err(|e| AppError::Database(e.to_string()))?;
-        Ok(count > 0)
+        run_db_blocking(|| {
+            let conn = lock_conn!(self.conn);
+            let count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM proxy_live_backup", [], |row| {
+                    row.get(0)
+                })
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            Ok(count > 0)
+        })
     }
 
     /// 获取 Live 配置备份
     pub async fn get_live_backup(&self, app_type: &str) -> Result<Option<LiveBackup>, AppError> {
-        let conn = lock_conn!(self.conn);
+        run_db_blocking(|| {
+            let conn = lock_conn!(self.conn);
 
-        let result = conn.query_row(
+            let result = conn.query_row(
             "SELECT app_type, original_config, backed_up_at FROM proxy_live_backup WHERE app_type = ?1",
             rusqlite::params![app_type],
             |row| {
@@ -924,25 +968,28 @@ impl Database {
             },
         );
 
-        match result {
-            Ok(backup) => Ok(Some(backup)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(AppError::Database(e.to_string())),
-        }
+            match result {
+                Ok(backup) => Ok(Some(backup)),
+                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+                Err(e) => Err(AppError::Database(e.to_string())),
+            }
+        })
     }
 
     /// 删除 Live 配置备份
     pub async fn delete_live_backup(&self, app_type: &str) -> Result<(), AppError> {
-        let conn = lock_conn!(self.conn);
+        run_db_blocking(|| {
+            let conn = lock_conn!(self.conn);
 
-        conn.execute(
-            "DELETE FROM proxy_live_backup WHERE app_type = ?1",
-            rusqlite::params![app_type],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
+            conn.execute(
+                "DELETE FROM proxy_live_backup WHERE app_type = ?1",
+                rusqlite::params![app_type],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
 
-        log::info!("已删除 {app_type} Live 配置备份");
-        Ok(())
+            log::info!("已删除 {app_type} Live 配置备份");
+            Ok(())
+        })
     }
 
     // ==================== Sync Methods for Tray Menu ====================

@@ -380,9 +380,15 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
         }
     }
 
-    // 写入数据库
+    // 写入数据库：整个文件的新行与同步进度在同一个事务中提交（CCS-150），
+    // 而不是每行一次自动提交 + 一次锁往返。
     let mut imported: u32 = 0;
     let mut skipped: u32 = 0;
+
+    let conn = lock_conn!(db.conn);
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| AppError::Database(format!("启动会话导入事务失败: {e}")))?;
 
     for msg in messages.values() {
         // 只要产生了真实计费 token 就导入，不再强制要求 stop_reason 或 output>0。
@@ -411,7 +417,7 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
             msg.message_id
         );
 
-        match insert_session_log_entry(db, &request_id, msg) {
+        match insert_session_log_entry(&tx, &request_id, msg) {
             Ok(true) => imported += 1,
             Ok(false) => skipped += 1,
             Err(e) => {
@@ -422,7 +428,15 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
     }
 
     // 更新同步状态
-    update_sync_state(db, &file_path_str, file_modified, line_offset)?;
+    update_sync_state_on(&tx, &file_path_str, file_modified, line_offset)?;
+    tx.commit()
+        .map_err(|e| AppError::Database(format!("提交会话导入事务失败: {e}")))?;
+    drop(conn);
+
+    // 仅在确实写入新行时通知前端，避免 INSERT OR IGNORE 跳过时产生空刷新
+    if imported > 0 {
+        crate::usage_events::notify_log_recorded();
+    }
 
     Ok((imported, skipped))
 }
@@ -462,12 +476,21 @@ pub(crate) fn update_sync_state(
     last_modified: i64,
     last_offset: i64,
 ) -> Result<(), AppError> {
+    let conn = lock_conn!(db.conn);
+    update_sync_state_on(&conn, file_path, last_modified, last_offset)
+}
+
+fn update_sync_state_on(
+    conn: &rusqlite::Connection,
+    file_path: &str,
+    last_modified: i64,
+    last_offset: i64,
+) -> Result<(), AppError> {
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
 
-    let conn = lock_conn!(db.conn);
     conn.execute(
         "INSERT OR REPLACE INTO session_log_sync (file_path, last_modified, last_line_offset, last_synced_at)
          VALUES (?1, ?2, ?3, ?4)",
@@ -479,12 +502,10 @@ pub(crate) fn update_sync_state(
 
 /// 插入单条会话日志到 proxy_request_logs，返回是否成功插入 (true=新插入, false=已存在)
 fn insert_session_log_entry(
-    db: &Database,
+    conn: &rusqlite::Connection,
     request_id: &str,
     msg: &ParsedAssistantUsage,
 ) -> Result<bool, AppError> {
-    let conn = lock_conn!(db.conn);
-
     let created_at = msg
         .timestamp
         .as_ref()
@@ -509,7 +530,7 @@ fn insert_session_log_entry(
         cache_creation_tokens: msg.cache_creation_tokens,
         created_at,
     };
-    if should_skip_session_insert(&conn, request_id, &dedup_key)? {
+    if should_skip_session_insert(conn, request_id, &dedup_key)? {
         return Ok(false);
     }
 
@@ -523,7 +544,7 @@ fn insert_session_log_entry(
         message_id: None,
     };
 
-    let pricing = find_model_pricing_for_session(&conn, &msg.model);
+    let pricing = find_model_pricing_for_session(conn, &msg.model);
     let multiplier = Decimal::from(1);
     let (input_cost, output_cost, cache_read_cost, cache_creation_cost, total_cost) = match pricing
     {
@@ -584,12 +605,7 @@ fn insert_session_log_entry(
         )
         .map_err(|e| AppError::Database(format!("插入会话日志失败: {e}")))?;
 
-    // 仅在确实写入新行时通知前端，避免 INSERT OR IGNORE 跳过时产生空刷新
-    if inserted_rows > 0 {
-        crate::usage_events::notify_log_recorded();
-    }
-
-    Ok(true)
+    Ok(inserted_rows > 0)
 }
 
 /// 从 model_pricing 表查找模型定价（支持模糊匹配）
@@ -767,7 +783,7 @@ mod tests {
             session_id: Some("session-1".to_string()),
         };
 
-        let inserted = insert_session_log_entry(&db, "session:msg_1", &msg)?;
+        let inserted = insert_session_log_entry(&*lock_conn!(db.conn), "session:msg_1", &msg)?;
         assert!(!inserted);
 
         let conn = lock_conn!(db.conn);
@@ -835,6 +851,47 @@ mod tests {
         );
 
         fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// CCS-150: a session file with N new lines is imported in one commit.
+    #[test]
+    fn test_sync_single_file_commits_once_per_file() -> Result<(), AppError> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let db = Database::memory()?;
+        let tmp = std::env::temp_dir().join(format!("cc-switch-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let file = tmp.join("session.jsonl");
+        let lines: Vec<String> = (0..20)
+            .map(|i| {
+                format!(
+                    r#"{{"type":"assistant","message":{{"id":"msg_{i}","model":"claude-sonnet-4","usage":{{"input_tokens":10,"output_tokens":5}},"stop_reason":"end_turn"}},"timestamp":"2026-06-07T13:01:{:02}Z","sessionId":"s"}}"#,
+                    i
+                )
+            })
+            .collect();
+        fs::write(&file, lines.join("\n") + "\n").unwrap();
+
+        let commits = Arc::new(AtomicUsize::new(0));
+        {
+            let counter = commits.clone();
+            lock_conn!(db.conn).commit_hook(Some(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                false
+            }));
+        }
+        let (imported, _) = sync_single_file(&db, &file)?;
+        lock_conn!(db.conn).commit_hook(None::<fn() -> bool>);
+
+        assert_eq!(imported, 20);
+        assert_eq!(
+            commits.load(Ordering::SeqCst),
+            1,
+            "one commit for the whole file"
+        );
+        fs::remove_dir_all(&tmp).ok();
+        Ok(())
     }
 
     #[test]

@@ -566,6 +566,13 @@ impl Database {
                 backup
                     .step(-1)
                     .map_err(|e| AppError::Database(e.to_string()))?;
+                drop(backup);
+                // The copy inherits WAL mode from the live database; store it as
+                // a self-contained rollback-journal file so it can be opened
+                // read-only (restore validation) without -wal/-shm files.
+                dest_conn
+                    .query_row("PRAGMA journal_mode = DELETE;", [], |_| Ok(()))
+                    .map_err(|e| AppError::Database(e.to_string()))?;
                 Ok(())
             })();
             if let Err(e) = result {

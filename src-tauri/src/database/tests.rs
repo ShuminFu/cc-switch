@@ -1299,3 +1299,94 @@ fn init_leaves_rollup_and_prune_to_background_maintenance() {
     db.periodic_backup_if_needed().expect("maintenance");
     assert_eq!(count(&db), 0, "background maintenance rolls up and prunes");
 }
+
+/// CCS-150: a file database runs in WAL with a separate read connection;
+/// backups stay self-contained and a restore keeps WAL.
+#[test]
+#[serial_test::serial]
+fn init_enables_wal_and_backups_restore_under_it() {
+    let _home = crate::test_support::TestHome::new();
+    let db = Database::init().expect("init");
+    let mode = |conn: &Connection| -> String {
+        conn.query_row("PRAGMA journal_mode;", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(mode(&db.conn.lock().unwrap()), "wal");
+    let synchronous: i64 = db
+        .conn
+        .lock()
+        .unwrap()
+        .query_row("PRAGMA synchronous;", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(synchronous, 1, "synchronous=NORMAL");
+    assert!(db.read_conn.is_some(), "read connection opened");
+
+    let backup = db.backup_database_file().expect("backup").expect("path");
+    let backup_conn = Connection::open(&backup).unwrap();
+    assert_eq!(mode(&backup_conn), "delete");
+    drop(backup_conn);
+
+    let name = backup.file_name().unwrap().to_string_lossy().to_string();
+    db.restore_from_backup(&name).expect("restore");
+    assert_eq!(mode(&db.conn.lock().unwrap()), "wal");
+}
+
+/// CCS-150: a proxy log insert on the main connection completes while a
+/// dashboard query holds the read connection mid-statement.
+#[test]
+#[serial_test::serial]
+fn log_insert_completes_while_read_connection_is_busy() {
+    let _home = crate::test_support::TestHome::new();
+    let db = std::sync::Arc::new(Database::init().expect("init"));
+    {
+        let conn = db.conn.lock().unwrap();
+        for i in 0..50 {
+            conn.execute(
+                "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model,
+                    input_tokens, output_tokens, total_cost_usd, latency_ms, status_code, created_at)
+                 VALUES (?1, 'p', 'claude', 'm', 1, 1, '0', 1, 200, ?2)",
+                rusqlite::params![format!("seed-{i}"), 1_700_000_000 + i],
+            )
+            .unwrap();
+        }
+    }
+
+    // A "long" dashboard read: a statement stepped part-way on the read
+    // connection keeps its read transaction (and the read mutex) open.
+    let read_guard = db.read_conn().lock().unwrap();
+    let mut stmt = read_guard
+        .prepare("SELECT request_id FROM proxy_request_logs ORDER BY created_at")
+        .unwrap();
+    let mut rows = stmt.query([]).unwrap();
+    assert!(rows.next().unwrap().is_some());
+
+    let writer = {
+        let db = db.clone();
+        std::thread::spawn(move || {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model,
+                    input_tokens, output_tokens, total_cost_usd, latency_ms, status_code, created_at)
+                 VALUES ('during-read', 'p', 'claude', 'm', 1, 1, '0', 1, 200, 1800000000)",
+                [],
+            )
+        })
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while !writer.is_finished() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "insert blocked behind the read"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(writer.join().unwrap().unwrap(), 1);
+    drop(rows);
+    drop(stmt);
+    drop(read_guard);
+
+    let summary = db
+        .get_usage_summary(None, None, None, None, None)
+        .expect("summary on read connection");
+    assert_eq!(summary.total_requests, 51);
+}
