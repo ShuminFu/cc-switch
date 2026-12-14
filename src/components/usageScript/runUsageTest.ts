@@ -111,7 +111,9 @@ export async function runUsageTest({
         isZenMux ? (script.apiKey ?? "") : (credentials.apiKey ?? ""),
         isVolcengine ? script.accessKeyId : undefined,
         isVolcengine ? script.secretAccessKey : undefined,
-        isZhipuTeam ? planProvider : undefined,
+        // Same routing as the saved query: an explicit id wins; the backend
+        // only falls back to detecting it from base_url when it is missing.
+        planProvider,
         isZhipuTeam ? script.teamOrganizationId : undefined,
         isZhipuTeam ? script.teamProjectId : undefined,
       );

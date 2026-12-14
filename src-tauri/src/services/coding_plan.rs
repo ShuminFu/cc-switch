@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 // ── 供应商检测 ──────────────────────────────────────────────
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CodingPlanProvider {
     Kimi,
     ZhipuCn,
@@ -20,6 +21,71 @@ enum CodingPlanProvider {
     /// 火山方舟 Agent Plan / Coding Plan（base_url 形如
     /// `https://ark.cn-beijing.volces.com/api/coding[/v3]`）。
     Volcengine,
+}
+
+impl CodingPlanProvider {
+    /// Resolve the vendor for a quota query.
+    ///
+    /// A known explicit id (the `codingPlanProvider` the user picked in the
+    /// usage modal) wins, so gateways/relays such as `http://127.0.0.1:4000`
+    /// still reach the vendor the user selected. For vendors with regional
+    /// hosts (zhipu, minimax) the base_url only picks the region; an
+    /// unrecognised host defaults to the international endpoint (same default
+    /// as the international-first Zhipu routing). `zhipu_team` is routed before this is called.
+    /// With no id, or an unknown one, fall back to [`detect_provider`].
+    fn resolve(explicit_id: Option<&str>, base_url: &str) -> Option<Self> {
+        let detected = detect_provider(base_url);
+        let id = explicit_id.map(|id| id.trim().to_ascii_lowercase());
+        match id.as_deref() {
+            Some("kimi") => Some(Self::Kimi),
+            // The quota endpoint lives on the same host family as the coding
+            // endpoint (bigmodel.cn = CN, api.z.ai = international).
+            Some("zhipu") => Some(match detected {
+                Some(Self::ZhipuCn) => Self::ZhipuCn,
+                _ => Self::ZhipuEn,
+            }),
+            Some("minimax") => Some(match detected {
+                Some(Self::MiniMaxCn) => Self::MiniMaxCn,
+                _ => Self::MiniMaxEn,
+            }),
+            Some("zenmux") => Some(Self::ZenMux),
+            Some("volcengine") => Some(Self::Volcengine),
+            _ => detected,
+        }
+    }
+}
+
+/// Backend ids accepted as `coding_plan_provider`; must match the frontend
+/// `CODING_PLAN_PROVIDERS` ids (contract-tested on both sides).
+#[cfg(test)]
+const KNOWN_PROVIDER_IDS: [&str; 6] = [
+    "kimi",
+    "zhipu",
+    "zhipu_team",
+    "minimax",
+    "zenmux",
+    "volcengine",
+];
+
+/// Vendor quota endpoints; injectable so routing can be verified in tests.
+struct QuotaEndpoints {
+    kimi_usages_url: String,
+    zhipu_cn_base: String,
+    zhipu_en_base: String,
+    minimax_cn_base: String,
+    minimax_en_base: String,
+}
+
+impl Default for QuotaEndpoints {
+    fn default() -> Self {
+        Self {
+            kimi_usages_url: "https://api.kimi.com/coding/v1/usages".to_string(),
+            zhipu_cn_base: "https://open.bigmodel.cn".to_string(),
+            zhipu_en_base: "https://api.z.ai".to_string(),
+            minimax_cn_base: "https://api.minimaxi.com".to_string(),
+            minimax_en_base: "https://api.minimax.io".to_string(),
+        }
+    }
 }
 
 fn detect_provider(base_url: &str) -> Option<CodingPlanProvider> {
@@ -99,11 +165,11 @@ fn make_error(msg: String) -> SubscriptionQuota {
 
 // ── Kimi For Coding ─────────────────────────────────────────
 
-async fn query_kimi(api_key: &str) -> Result<SubscriptionQuota, String> {
+async fn query_kimi(url: &str, api_key: &str) -> Result<SubscriptionQuota, String> {
     let client = crate::proxy::http_client::get();
 
     let resp = client
-        .get("https://api.kimi.com/coding/v1/usages")
+        .get(url)
         .header("Authorization", format!("Bearer {api_key}"))
         .header("Accept", "application/json")
         .timeout(std::time::Duration::from_secs(15))
@@ -294,28 +360,9 @@ fn parse_zhipu_token_tiers(data: &serde_json::Value) -> Vec<QuotaTier> {
     tiers
 }
 
-/// Resolve the Zhipu quota endpoint from the user's configured `base_url`.
-///
-/// Zhipu ships as two distinct presets (Zhipu GLM = `open.bigmodel.cn`,
-/// Zhipu GLM en = `api.z.ai`) that share the same quota path and JSON shape.
-/// The quota endpoint lives on the same host as the user's coding endpoint,
-/// so we route by `base_url` and let the caller's existing reachability
-/// (they're already using this host to run coding) determine success — no
-/// cross-host fallback, no auth-error heuristics.
-fn zhipu_quota_base(base_url: &str) -> &'static str {
-    if base_url.to_lowercase().contains("bigmodel.cn") {
-        "https://open.bigmodel.cn"
-    } else {
-        "https://api.z.ai"
-    }
-}
-
-async fn query_zhipu(base_url: &str, api_key: &str) -> Result<SubscriptionQuota, String> {
+async fn query_zhipu(quota_base: &str, api_key: &str) -> Result<SubscriptionQuota, String> {
     let client = crate::proxy::http_client::get();
-    let url = format!(
-        "{}/api/monitor/usage/quota/limit",
-        zhipu_quota_base(base_url)
-    );
+    let url = format!("{quota_base}/api/monitor/usage/quota/limit");
 
     let resp = client
         .get(&url)
@@ -404,15 +451,10 @@ fn zhipu_quota_from_body(body: &serde_json::Value) -> SubscriptionQuota {
 
 // ── MiniMax ─────────────────────────────────────────────────
 
-async fn query_minimax(api_key: &str, is_cn: bool) -> Result<SubscriptionQuota, String> {
+async fn query_minimax(api_base: &str, api_key: &str) -> Result<SubscriptionQuota, String> {
     let client = crate::proxy::http_client::get();
 
-    let api_domain = if is_cn {
-        "api.minimaxi.com"
-    } else {
-        "api.minimax.io"
-    };
-    let url = format!("https://{api_domain}/v1/api/openplatform/coding_plan/remains");
+    let url = format!("{api_base}/v1/api/openplatform/coding_plan/remains");
 
     let resp = client
         .get(&url)
@@ -1252,8 +1294,33 @@ async fn query_zhipu_team_at(
 /// 返回 `Ok(success:false)` 立即透出文案。判定按 reqwest 错误种类在折叠点完成。
 ///
 /// `coding_plan_provider` 显式标识用于无法靠 base_url 区分的供应商（当前为智谱团队版
-/// `zhipu_team`——其 base_url 与个人版智谱相同）；其余情况走 `detect_provider`。
+/// `zhipu_team`——其 base_url 与个人版智谱相同），其余已知标识经
+/// [`CodingPlanProvider::resolve`] 直接决定供应商；缺省或未知标识才走 `detect_provider`。
 pub async fn get_coding_plan_quota(
+    base_url: &str,
+    api_key: &str,
+    access_key_id: Option<&str>,
+    secret_access_key: Option<&str>,
+    coding_plan_provider: Option<&str>,
+    team_organization_id: Option<&str>,
+    team_project_id: Option<&str>,
+) -> Result<SubscriptionQuota, String> {
+    get_coding_plan_quota_at(
+        &QuotaEndpoints::default(),
+        base_url,
+        api_key,
+        access_key_id,
+        secret_access_key,
+        coding_plan_provider,
+        team_organization_id,
+        team_project_id,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn get_coding_plan_quota_at(
+    endpoints: &QuotaEndpoints,
     base_url: &str,
     api_key: &str,
     access_key_id: Option<&str>,
@@ -1279,7 +1346,7 @@ pub async fn get_coding_plan_quota(
         return query_zhipu_team(api_key, organization_id, project_id).await;
     }
 
-    let provider = match detect_provider(base_url) {
+    let provider = match CodingPlanProvider::resolve(coding_plan_provider, base_url) {
         Some(p) => p,
         // 域名未命中已知套餐供应商（如第三方中转站）：给出明确错误而非静默失败
         None => return Ok(coding_plan_not_found("Unknown coding plan provider")),
@@ -1305,12 +1372,11 @@ pub async fn get_coding_plan_quota(
     }
 
     match provider {
-        CodingPlanProvider::Kimi => query_kimi(api_key).await,
-        CodingPlanProvider::ZhipuCn | CodingPlanProvider::ZhipuEn => {
-            query_zhipu(base_url, api_key).await
-        }
-        CodingPlanProvider::MiniMaxCn => query_minimax(api_key, true).await,
-        CodingPlanProvider::MiniMaxEn => query_minimax(api_key, false).await,
+        CodingPlanProvider::Kimi => query_kimi(&endpoints.kimi_usages_url, api_key).await,
+        CodingPlanProvider::ZhipuCn => query_zhipu(&endpoints.zhipu_cn_base, api_key).await,
+        CodingPlanProvider::ZhipuEn => query_zhipu(&endpoints.zhipu_en_base, api_key).await,
+        CodingPlanProvider::MiniMaxCn => query_minimax(&endpoints.minimax_cn_base, api_key).await,
+        CodingPlanProvider::MiniMaxEn => query_minimax(&endpoints.minimax_en_base, api_key).await,
         CodingPlanProvider::ZenMux => query_zenmux(base_url, api_key).await,
         // 火山已在上面的 AK/SK 分支提前返回，此处不可达。
         CodingPlanProvider::Volcengine => {
@@ -1324,7 +1390,7 @@ mod tests {
     use super::{
         parse_afp_tiers, parse_coding_plan_tiers, parse_minimax_tiers, parse_zhipu_token_tiers,
         query_zhipu_team_at, volcengine_canonical_query, volcengine_is_auth_error_code,
-        volcengine_region, volcengine_response_error, volcengine_sign, zhipu_quota_base,
+        volcengine_region, volcengine_response_error, volcengine_sign, CodingPlanProvider,
         TIER_FIVE_HOUR, TIER_MONTHLY, TIER_WEEKLY_LIMIT,
     };
     use serde_json::json;
@@ -1717,19 +1783,23 @@ mod tests {
         assert_eq!(tiers[0].utilization, 20.0);
     }
 
+    fn zhipu_region(base_url: &str) -> Option<CodingPlanProvider> {
+        CodingPlanProvider::resolve(Some("zhipu"), base_url)
+    }
+
     #[test]
     fn zhipu_quota_base_routes_bigmodel_url_to_cn_endpoint() {
         assert_eq!(
-            zhipu_quota_base("https://open.bigmodel.cn/api/paas/v4"),
-            "https://open.bigmodel.cn"
+            zhipu_region("https://open.bigmodel.cn/api/paas/v4"),
+            Some(CodingPlanProvider::ZhipuCn)
         );
     }
 
     #[test]
     fn zhipu_quota_base_routes_z_ai_url_to_en_endpoint() {
         assert_eq!(
-            zhipu_quota_base("https://api.z.ai/api/paas/v4"),
-            "https://api.z.ai"
+            zhipu_region("https://api.z.ai/api/paas/v4"),
+            Some(CodingPlanProvider::ZhipuEn)
         );
     }
 
@@ -1737,8 +1807,8 @@ mod tests {
     fn zhipu_quota_base_defaults_to_en_for_unknown_url() {
         // 没有明显 Zhipu 域名特征时,默认走国际站(更通用的入口)
         assert_eq!(
-            zhipu_quota_base("https://example.com/zhipu"),
-            "https://api.z.ai"
+            zhipu_region("https://example.com/zhipu"),
+            Some(CodingPlanProvider::ZhipuEn)
         );
     }
 
@@ -1746,12 +1816,12 @@ mod tests {
     fn zhipu_quota_base_routes_uppercase_cn_url_to_cn_endpoint() {
         // 大小写不敏感:与 detect_provider 保持一致的约定,避免大写 preset URL 静默路由到国际站
         assert_eq!(
-            zhipu_quota_base("HTTPS://OPEN.BIGMODEL.CN/api/paas/v4"),
-            "https://open.bigmodel.cn"
+            zhipu_region("HTTPS://OPEN.BIGMODEL.CN/api/paas/v4"),
+            Some(CodingPlanProvider::ZhipuCn)
         );
         assert_eq!(
-            zhipu_quota_base("https://Open.BigModel.cn/api/paas/v4"),
-            "https://open.bigmodel.cn"
+            zhipu_region("https://Open.BigModel.cn/api/paas/v4"),
+            Some(CodingPlanProvider::ZhipuCn)
         );
     }
 
@@ -2256,5 +2326,154 @@ mod missing_field_tests {
         assert_eq!(tiers[0].name, "weekly_limit");
 
         assert!(parse_zenmux_tiers(&json!({})).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod routing_tests {
+    use super::{
+        detect_provider, get_coding_plan_quota_at, CodingPlanProvider, QuotaEndpoints,
+        KNOWN_PROVIDER_IDS,
+    };
+    use crate::test_support::loopback::{
+        ensure_no_proxy_for_loopback, http_response, spawn_once_server,
+    };
+
+    const GATEWAY: &str = "http://127.0.0.1:4000/anthropic";
+
+    #[test]
+    fn detect_provider_routes_every_known_host() {
+        use CodingPlanProvider::*;
+        let cases = [
+            ("https://api.kimi.com/coding/", Some(Kimi)),
+            ("https://open.bigmodel.cn/api/anthropic", Some(ZhipuCn)),
+            ("https://bigmodel.cn/api/anthropic", Some(ZhipuCn)),
+            ("https://api.z.ai/api/anthropic", Some(ZhipuEn)),
+            ("https://api.minimaxi.com/anthropic", Some(MiniMaxCn)),
+            ("https://api.minimax.io/anthropic", Some(MiniMaxEn)),
+            ("https://zenmux.ai/api/anthropic", Some(ZenMux)),
+            (
+                "https://ark.cn-beijing.volces.com/api/coding",
+                Some(Volcengine),
+            ),
+            ("https://ark.cn-beijing.volces.com/api/v3", None),
+            (GATEWAY, None),
+        ];
+        for (url, expected) in cases {
+            assert_eq!(detect_provider(url), expected, "url={url}");
+            // With no explicit id, routing is exactly detect_provider.
+            assert_eq!(
+                CodingPlanProvider::resolve(None, url),
+                expected,
+                "url={url}"
+            );
+            // An unknown id also falls back to detection.
+            assert_eq!(
+                CodingPlanProvider::resolve(Some("not-a-vendor"), url),
+                expected,
+                "url={url}"
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_id_wins_over_base_url() {
+        use CodingPlanProvider::*;
+        assert_eq!(
+            CodingPlanProvider::resolve(Some("kimi"), GATEWAY),
+            Some(Kimi)
+        );
+        assert_eq!(
+            CodingPlanProvider::resolve(Some("KIMI "), GATEWAY),
+            Some(Kimi)
+        );
+        // A zenmux-looking relay does not override the user's pick.
+        assert_eq!(
+            CodingPlanProvider::resolve(Some("kimi"), "https://my-zenmux-relay.example/v1"),
+            Some(Kimi)
+        );
+        assert_eq!(
+            CodingPlanProvider::resolve(Some("volcengine"), GATEWAY),
+            Some(Volcengine)
+        );
+        assert_eq!(
+            CodingPlanProvider::resolve(Some("zenmux"), GATEWAY),
+            Some(ZenMux)
+        );
+        // Regional vendors: base_url only picks the region, default international.
+        assert_eq!(
+            CodingPlanProvider::resolve(Some("zhipu"), GATEWAY),
+            Some(ZhipuEn)
+        );
+        assert_eq!(
+            CodingPlanProvider::resolve(Some("zhipu"), "https://open.bigmodel.cn/api/anthropic"),
+            Some(ZhipuCn)
+        );
+        assert_eq!(
+            CodingPlanProvider::resolve(Some("minimax"), GATEWAY),
+            Some(MiniMaxEn)
+        );
+        assert_eq!(
+            CodingPlanProvider::resolve(Some("minimax"), "https://api.minimaxi.com/anthropic"),
+            Some(MiniMaxCn)
+        );
+    }
+
+    /// Contract: every id the frontend can store as `codingPlanProvider` maps to
+    /// a backend route (zhipu_team is routed before `resolve`).
+    #[test]
+    fn frontend_provider_ids_all_map_to_backend_variants() {
+        let src = include_str!("../../../src/config/codingPlanProviders.ts");
+        let union = src
+            .lines()
+            .find(|l| l.trim_start().starts_with("id: \"kimi\" |"))
+            .expect("id union in codingPlanProviders.ts");
+        let mut frontend_ids: Vec<&str> = union.split('"').skip(1).step_by(2).collect();
+        frontend_ids.sort_unstable();
+        let mut backend_ids = KNOWN_PROVIDER_IDS.to_vec();
+        backend_ids.sort_unstable();
+        assert_eq!(frontend_ids, backend_ids);
+        assert_eq!(frontend_ids.len(), 6);
+
+        for id in KNOWN_PROVIDER_IDS {
+            if id == "zhipu_team" {
+                continue;
+            }
+            assert!(
+                CodingPlanProvider::resolve(Some(id), GATEWAY).is_some(),
+                "id {id} has no backend variant"
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn explicit_kimi_on_local_gateway_queries_kimi_endpoint() {
+        let _no_proxy = ensure_no_proxy_for_loopback();
+        let body = serde_json::json!({
+            "usage": { "limit": "100", "remaining": "40", "resetTime": "2030-01-01T00:00:00Z" }
+        })
+        .to_string();
+        let (kimi_base, handle) = spawn_once_server(Some(http_response("200 OK", &body)));
+        let endpoints = QuotaEndpoints {
+            kimi_usages_url: format!("{kimi_base}/coding/v1/usages"),
+            ..QuotaEndpoints::default()
+        };
+
+        let quota = get_coding_plan_quota_at(
+            &endpoints,
+            GATEWAY,
+            "sk-kimi",
+            None,
+            None,
+            Some("kimi"),
+            None,
+            None,
+        )
+        .await
+        .expect("kimi endpoint answered");
+        handle.join().expect("server thread");
+        assert!(quota.success, "err={:?}", quota.error);
+        assert!(!quota.tiers.is_empty());
     }
 }

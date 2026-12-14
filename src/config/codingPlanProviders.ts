@@ -1,6 +1,9 @@
 /**
  * Coding Plan 供应商的 base_url 路由表。
  *
+ * id 联合类型与后端 `coding_plan.rs::KNOWN_PROVIDER_IDS` 由 Rust 契约测试锁定
+ * （测试直接解析下方 `id:` 这一行）；显式 id 优先路由，pattern 仅用于自动检测。
+ *
  * 与后端 `src-tauri/src/services/coding_plan.rs::detect_provider` 保持一致：
  * 后端靠 `url.contains(...)` 做子串判断，前端这里用 RegExp 做同效匹配。
  * 新增供应商时改这一处即可（UsageScriptModal 下拉 + useProviderActions
