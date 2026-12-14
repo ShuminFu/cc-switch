@@ -70,8 +70,7 @@ fn import_default_config_claude_persists_provider() {
 
 #[test]
 fn import_default_config_grokbuild_seeds_official_alongside_default() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     let config_path = get_grok_config_path();
@@ -127,8 +126,7 @@ context_window = 500000
 
 #[test]
 fn import_default_config_grokbuild_official_live_imports_official_as_current() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     // 官方登录态的 live：无自定义模型表（允许 MCP 等其它内容）。
@@ -174,8 +172,7 @@ fn import_default_config_grokbuild_official_live_imports_official_as_current() {
 
 #[test]
 fn startup_import_grokbuild_official_live_does_not_resurrect_official() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     // 启动自动导入走 service 层（lib.rs 启动循环直接调用它）：官方态 live
@@ -207,8 +204,7 @@ fn startup_import_grokbuild_official_live_does_not_resurrect_official() {
 
 #[test]
 fn import_default_config_grokbuild_broken_custom_live_still_errors() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     // 有自定义痕迹但残缺（[models] 存在、缺 [model.*]）：必须报真实错误，

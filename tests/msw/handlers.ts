@@ -303,6 +303,32 @@ export const handlers = [
     success({ success: true }),
   ),
 
+  // Sync encryption status (SyncEncryptionSettings inside WebdavSyncSection)
+  http.post(`${TAURI_ENDPOINT}/sync_encryption_get_status`, () =>
+    success({
+      enabled: false,
+      hasPassphrase: false,
+      storage: "none",
+      minPassphraseLength: 12,
+    }),
+  ),
+
+  // Usage panels added upstream (v3.20): models.dev sync config, data sources
+  http.post(`${TAURI_ENDPOINT}/get_models_dev_sync_config`, () =>
+    success({
+      config: {
+        autoSyncEnabled: false,
+        includeCommonModels: true,
+        selectedModelKeys: [],
+        excludedCommonModelKeys: [],
+        lastSyncAt: null,
+        lastSyncError: null,
+      },
+      configPath: "/tmp/models-dev-sync.json",
+    }),
+  ),
+  http.post(`${TAURI_ENDPOINT}/get_usage_data_sources`, () => success([])),
+
   http.post(`${TAURI_ENDPOINT}/get_pi_current_state`, () =>
     success({
       enabledProviderIds: [],

@@ -618,7 +618,10 @@ mod tests {
         store
             .lock()
             .unwrap()
-            .get(&format!("/dav/cc-switch-sync/v2/db-v6/default/{name}"))
+            .get(&format!(
+                "/dav/cc-switch-sync/v2/db-v{}/default/{name}",
+                super::super::sync_protocol::DB_COMPAT_VERSION
+            ))
             .map(|(bytes, _)| bytes.clone())
             .unwrap_or_else(|| panic!("remote {name} present"))
     }

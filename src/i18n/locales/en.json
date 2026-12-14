@@ -943,6 +943,21 @@
       "minutes": "{{count}} min",
       "seconds": "{{count}} s",
       "title": "Background health probing"
+    },
+    "syncEncryption": {
+      "change": "Change passphrase",
+      "confirm": "Repeat passphrase",
+      "description": "Encrypt the synced database (including API keys) and skills with a passphrase before upload. Every device needs the same passphrase. If you lose it, the remote copy cannot be recovered. Update CC Switch on all devices first.",
+      "disabled": "Sync encryption is off.",
+      "mismatch": "The passphrases do not match.",
+      "passphrase": "Passphrase",
+      "save": "Save passphrase",
+      "saved": "Sync encryption is on. The next upload will be encrypted.",
+      "storedInFile": "No system keychain available: passphrase stored in settings.json (owner-only).",
+      "storedInKeychain": "Passphrase stored in the system keychain.",
+      "title": "End-to-end encryption",
+      "tooShort": "Use at least {{count}} characters.",
+      "unavailable": "The passphrase cannot be read from the system keychain. Uploads are paused until you enter it again."
     }
   },
   "apps": {

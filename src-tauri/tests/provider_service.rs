@@ -791,8 +791,7 @@ requires_openai_auth = true
 
 #[test]
 fn provider_service_switch_codex_default_injects_bearer_token_into_config() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     // Preservation stays OFF (default). Since Codex 0.149 (openai/codex#39214)
     // custom providers no longer inherit ambient auth, so third-party switches
     // are config-only on every path: the key travels as a provider-scoped
@@ -849,8 +848,7 @@ requires_openai_auth = false
 
 #[test]
 fn provider_service_switch_codex_preserved_login_rejects_empty_third_party_config() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     // Preservation ON + third-party provider with an empty config: auth.json is
     // not written, and an empty config.toml has no provider table to carry the
     // bearer token, so the API key has nowhere to land while the official
@@ -892,8 +890,7 @@ fn provider_service_switch_codex_preserved_login_rejects_empty_third_party_confi
 
 #[test]
 fn provider_service_switch_codex_preserved_login_normalizes_legacy_reroute_config() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     // Preservation ON + a legacy-shape third-party config (top-level
     // openai_base_url rerouting the built-in `openai` provider): the shape
     // has no provider table to carry the bearer token — since 0.149 the
@@ -969,8 +966,7 @@ openai_base_url = "https://relay.example/v1"
 
 #[test]
 fn provider_service_switch_codex_preserved_login_normalizes_config_carried_token() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     // Same legacy reroute shape, but the key sits in the config text itself
     // (raw-edited provider with `auth = {}`): normalization must see
     // config-carried tokens too, not only auth.OPENAI_API_KEY, and the
@@ -1027,8 +1023,7 @@ experimental_bearer_token = "config-carried-key"
 
 #[test]
 fn provider_service_switch_codex_default_normalizes_legacy_reroute_config() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     // Same legacy shape with preservation OFF (default): the switch is
     // config-only on every path, so instead of feeding the built-in
     // provider's ambient auth through auth.json the shape is normalized into
@@ -1080,8 +1075,7 @@ openai_base_url = "https://relay.example/v1"
 
 #[test]
 fn provider_service_switch_codex_preserved_login_rejects_keyless_official_auth_fallback() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     // Preservation ON + a header-auth card with NO API key anywhere
     // (`auth = {}`) whose config also sets `requires_openai_auth = true`:
     // there is no token to inject, so Codex 0.149 resolves auth from the
@@ -1167,8 +1161,7 @@ wire_api = "responses"
 
 #[test]
 fn provider_service_switch_codex_preserved_login_allows_keyless_header_auth_provider() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     // Same keyless header-auth card WITHOUT the fallback flag: 0.149 resolves
     // this provider as unauthenticated, provider headers survive untouched,
     // and the third-party key in http_headers.Authorization does the auth.
@@ -1311,8 +1304,7 @@ requires_openai_auth = true
 
 #[test]
 fn provider_service_switch_codex_official_clears_stale_third_party_auth() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     // preservation stays OFF (default): switching to the third-party provider
     // wrote its key into live auth.json, and that residue is what this test
     // expects the official switch to clean up.
@@ -1402,8 +1394,7 @@ requires_openai_auth = true
 
 #[test]
 fn provider_service_reswitch_current_official_keeps_live_auth() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     // Re-selecting the already-current provider performs no backfill, so the
@@ -1449,8 +1440,7 @@ fn provider_service_reswitch_current_official_keeps_live_auth() {
 
 #[test]
 fn read_codex_live_settings_tolerates_missing_auth_when_config_file_exists() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     assert!(
