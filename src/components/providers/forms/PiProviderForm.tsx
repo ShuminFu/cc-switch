@@ -35,7 +35,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import type { ProviderFormProps, ProviderFormValues } from "./ProviderForm";
+import type { ProviderFormProps, ProviderFormValues } from "./adapters/types";
+import { getPresetEntries } from "@/config/presetRegistry";
 import JsonEditor from "@/components/JsonEditor";
 import { BasicFormFields } from "./BasicFormFields";
 import { ProviderPresetSelector } from "./ProviderPresetSelector";
@@ -758,14 +759,8 @@ export function PiProviderForm({
     onSubmitReadyChange?.(isSubmitReady);
   }, [isSubmitReady, onSubmitReadyChange]);
 
-  const presetEntries = useMemo(
-    () =>
-      piProviderPresets.map((preset, index) => ({
-        id: `pi-${index}`,
-        preset,
-      })),
-    [],
-  );
+  // Stable preset ids from the shared registry (FE-PROV-19).
+  const presetEntries = useMemo(() => getPresetEntries("pi"), []);
 
   const selectPreset = (id: string) => {
     setFormError(null);
