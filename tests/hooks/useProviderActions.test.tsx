@@ -382,7 +382,7 @@ describe("useProviderActions", () => {
 
     expect(toastWarningMock).toHaveBeenCalledTimes(1);
     expect(toastWarningMock).toHaveBeenCalledWith(
-      expect.stringContaining("Claude Desktop 本地路由模式"),
+      expect.stringContaining("Claude Desktop local routing mode"),
     );
   });
 

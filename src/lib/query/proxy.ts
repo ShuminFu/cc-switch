@@ -1,10 +1,13 @@
+import { useSyncExternalStore } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { proxyApi } from "@/lib/api/proxy";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
+import { useTauriEvent } from "@/hooks/useTauriEvent";
 import type {
   GlobalProxyConfig,
   AppProxyConfig,
+  ProxyStatus,
   ProxyTakeoverStatus,
 } from "@/types/proxy";
 
@@ -16,16 +19,42 @@ export const proxyKeys = {
 };
 
 // ========== 代理服务器状态 Hooks ==========
+//
+// The single proxy-status poller is `useProxyStatusQuery` below (key
+// proxyKeys.status, polled only while the server runs), consumed through
+// `@/hooks/useProxyStatus` and the proxy panel. The former duplicate
+// 5 s `useProxyStatus` and the unused 2 s `useIsProxyRunning` /
+// `useIsLiveTakeoverActive` pollers were removed (PERF-13).
+
+/** Fallback refresh for takeover state changed outside this window. */
+const TAKEOVER_FALLBACK_REFETCH_MS = 30_000;
 
 /**
- * 获取代理服务器状态
+ * Whether the cached ["proxyStatus"] says the proxy server is running.
+ *
+ * Reads the cache only (never fetches), so components can gate their own
+ * polling on proxy state without adding another `get_proxy_status` poller.
+ */
+export function useCachedProxyRunning(): boolean {
+  const queryClient = useQueryClient();
+  const queryCache = queryClient.getQueryCache();
+  return useSyncExternalStore(
+    (onChange) => queryCache.subscribe(onChange),
+    () =>
+      queryClient.getQueryData<ProxyStatus>(proxyKeys.status)?.running === true,
+  );
+}
+
+/**
+ * 获取代理服务器状态（唯一的 get_proxy_status 轮询者）
  */
 export function useProxyStatusQuery() {
   return useQuery({
     queryKey: proxyKeys.status,
     queryFn: () => proxyApi.getProxyStatus(),
-    // 仅在服务运行时轮询
+    // 仅在服务运行时轮询，窗口隐藏时暂停
     refetchInterval: (query) => (query.state.data?.running ? 2000 : false),
+    refetchIntervalInBackground: false,
     // 保持之前的数据，避免闪烁
     placeholderData: (previousData) => previousData,
   });
@@ -33,12 +62,23 @@ export function useProxyStatusQuery() {
 
 /**
  * 获取各应用接管状态
+ *
+ * Takeover changes made from this window go through mutations that invalidate
+ * this key; changes made from the tray emit `proxy-flags-changed`. A slow
+ * fallback poll covers anything else, and pauses while the window is hidden.
  */
 export function useProxyTakeoverStatus(poll = true) {
+  const queryClient = useQueryClient();
+
+  useTauriEvent("proxy-flags-changed", () => {
+    void queryClient.invalidateQueries({ queryKey: proxyKeys.takeoverStatus });
+  });
+
   return useQuery({
     queryKey: proxyKeys.takeoverStatus,
     queryFn: () => proxyApi.getProxyTakeoverStatus(),
-    refetchInterval: poll ? 2000 : false,
+    refetchInterval: poll ? TAKEOVER_FALLBACK_REFETCH_MS : false,
+    refetchIntervalInBackground: false,
     ...(poll
       ? {}
       : {
