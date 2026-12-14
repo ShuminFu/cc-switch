@@ -444,6 +444,8 @@ impl Database {
             Self::complete_backup(&backup, "替换主数据库")?;
             backup_path
         };
+        // 整库替换不触发行级 update_hook，显式使代理请求配置快照失效
+        self.invalidate_proxy_request_cache();
 
         let backup_id = backup_path
             .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
@@ -1548,6 +1550,8 @@ impl Database {
             Self::complete_backup(&backup, "恢复主数据库")?;
             safety_backup
         };
+        // 整库替换不触发行级 update_hook，显式使代理请求配置快照失效
+        self.invalidate_proxy_request_cache();
         let safety_id = safety_backup
             .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
             .unwrap_or_default();
