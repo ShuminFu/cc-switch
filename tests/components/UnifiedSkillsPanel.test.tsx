@@ -253,6 +253,23 @@ describe("UnifiedSkillsPanel", () => {
     });
   });
 
+  it("reveals the row actions when they receive keyboard focus", async () => {
+    installedSkillsMock = [makeInstalledSkill({ id: "local:skill" })];
+    renderPanel();
+
+    const user = userEvent.setup();
+    const uninstall = screen.getByTitle("skills.uninstall");
+    for (let i = 0; i < 50 && document.activeElement !== uninstall; i++) {
+      await user.tab();
+    }
+    expect(uninstall).toHaveFocus();
+    // Hover-only reveal left focused actions invisible (opacity-0); the
+    // wrapper must also reveal on focus inside the row (FE-UI-11).
+    const wrapper = uninstall.parentElement as HTMLElement;
+    expect(wrapper).toHaveClass("opacity-0", "group-focus-within:opacity-100");
+    expect(wrapper.closest(".group")).not.toBeNull();
+  });
+
   it("warns when uninstall preserves an unverified Pi directory", async () => {
     installedSkillsMock = [makeInstalledSkill({ name: "Pi Skill" })];
     uninstallSkillMock.mockResolvedValueOnce({

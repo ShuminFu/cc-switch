@@ -28,15 +28,15 @@ import type {
   ProviderCategory,
   ProviderMeta,
 } from "@/types";
-import type { ProviderFormProps, ProviderFormValues } from "./ProviderForm";
+import type { ProviderFormProps, ProviderFormValues } from "./adapters/types";
 import { BasicFormFields } from "./BasicFormFields";
 import { CodexFormFields } from "./CodexFormFields";
 import { ProviderPresetSelector } from "./ProviderPresetSelector";
 import {
   grokBuildOfficialPreset,
-  grokBuildProviderPresets,
   type GrokBuildProviderPreset,
 } from "@/config/grokBuildProviderPresets";
+import { getPresetEntries } from "@/config/presetRegistry";
 import {
   codexApiFormatFromWireApi,
   extractCodexBaseUrl,
@@ -47,11 +47,10 @@ import {
   buildGrokBuildConfig,
   GROK_BUILD_DEFAULT_API_BACKEND,
   parseGrokBuildConfig,
-  updateGrokBuildConfig,
+  updateGrokBuildConfigPreservingFormat,
   validateGrokBuildConfig,
 } from "@/utils/grokBuildConfig";
 import { resolveProviderIcon } from "@/utils/providerIcon";
-import { GROKBUILD_OFFICIAL_PROVIDER_ID } from "@/utils/providerCapabilities";
 
 type GrokBuildProviderFormProps = Omit<ProviderFormProps, "appId">;
 
@@ -60,13 +59,7 @@ type GrokBuildProviderFormProps = Omit<ProviderFormProps, "appId">;
 const grokPresetEntries: Array<{
   id: string;
   preset: GrokBuildProviderPreset;
-}> = [
-  { id: GROKBUILD_OFFICIAL_PROVIDER_ID, preset: grokBuildOfficialPreset },
-  ...grokBuildProviderPresets.map((preset, index) => ({
-    id: `grokbuild-${index}`,
-    preset,
-  })),
-];
+}> = getPresetEntries("grokbuild");
 
 export function GrokBuildProviderForm({
   providerId,
@@ -220,7 +213,9 @@ export function GrokBuildProviderForm({
       ...overrides,
       apiBackend: GROK_BUILD_DEFAULT_API_BACKEND,
     };
-    setRawConfig((current) => updateGrokBuildConfig(current, next));
+    setRawConfig((current) =>
+      updateGrokBuildConfigPreservingFormat(current, next),
+    );
   };
 
   const handlePresetChange = (presetId: string) => {
@@ -233,7 +228,12 @@ export function GrokBuildProviderForm({
       return;
     }
 
-    if (presetId === GROKBUILD_OFFICIAL_PROVIDER_ID) {
+    const entry = grokPresetEntries.find(
+      (candidate) => candidate.id === presetId,
+    );
+    if (!entry) return;
+
+    if (entry.preset === grokBuildOfficialPreset) {
       // 官方登录：无 API Key / 地址 / 模型表可填，提交走 ensure seed 流程
       form.setValue("name", grokBuildOfficialPreset.name);
       form.setValue("websiteUrl", grokBuildOfficialPreset.websiteUrl);
@@ -247,10 +247,6 @@ export function GrokBuildProviderForm({
       return;
     }
 
-    const entry = grokPresetEntries.find(
-      (candidate) => candidate.id === presetId,
-    );
-    if (!entry) return;
     const preset = entry.preset;
     const presetName = preset.nameKey ? String(t(preset.nameKey)) : preset.name;
     const presetBaseUrl = extractCodexBaseUrl(preset.config) ?? "";
@@ -345,7 +341,7 @@ export function GrokBuildProviderForm({
       return;
     }
 
-    const finalConfig = updateGrokBuildConfig(rawConfig, {
+    const finalConfig = updateGrokBuildConfigPreservingFormat(rawConfig, {
       model: profile,
       upstreamModel,
       baseUrl,
@@ -419,12 +415,17 @@ export function GrokBuildProviderForm({
     await onSubmit(payload);
   };
 
-  const rawConfigError = validateGrokBuildConfig(rawConfig);
+  // Validate once per config change, not on every render (FE-PROV-31).
+  const rawConfigError = useMemo(
+    () => validateGrokBuildConfig(rawConfig),
+    [rawConfig],
+  );
 
   return (
     <Form {...form}>
       <form
         id="provider-form"
+        noValidate
         onSubmit={form.handleSubmit(handleSubmit)}
         className="space-y-6 glass rounded-xl p-6 border border-white/10"
       >

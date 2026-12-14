@@ -186,7 +186,10 @@
       }
     },
     "duplicateLiveIdsLoadFailed": "Failed to read provider identifiers from config, please fix the config and try again",
-    "loadFailed": "Failed to load providers"
+    "loadFailed": "Failed to load providers",
+    "tabProviderFor": "{{app}} Provider",
+    "configStatusLoading": "Checking the app config…",
+    "copyName": "{{name}} copy"
   },
   "claudeCode": {
     "needsRouting": "Needs Routing",
@@ -301,7 +304,8 @@
     "windowControlFailed": "Window control failed: {{error}}",
     "officialBlockedByProxy": "Cannot switch to official provider while local routing is active. Using routing with official APIs may cause account bans.",
     "proxyOfficialWarning": "Current provider {{name}} is official. Consider switching to a third-party provider before using local routing.",
-    "proxyReasonClaudeDesktop": "Using Claude Desktop local routing mode"
+    "proxyReasonClaudeDesktop": "Using Claude Desktop local routing mode",
+    "openclawModelsRegisterFailed": "Provider added, but its models could not be registered in OpenClaw: {{error}}"
   },
   "confirm": {
     "deleteProvider": "Delete Provider",
@@ -1447,7 +1451,14 @@
     "codexAuthNotObject": "auth.json must be a JSON object.",
     "codexConfigInvalid": "config.toml has a syntax error. Fix it before saving.",
     "geminiConfigInvalid": "Gemini config.json is not valid JSON. Fix it before saving.",
-    "geminiConfigNotObject": "Gemini config.json must be a JSON object."
+    "geminiConfigNotObject": "Gemini config.json must be a JSON object.",
+    "settingsConfigInvalid": "The provider configuration is not a valid JSON object.",
+    "providerKeyStatusUnavailable": "Could not check whether this provider key is already in use. Reload and try again.",
+    "moveModelUp": "Move model up",
+    "moveModelDown": "Move model down",
+    "endpointRequiredInline": "Enter the API endpoint",
+    "endpointInvalid": "Enter a valid URL, e.g. https://api.example.com/v1",
+    "endpointScheme": "The endpoint must start with http:// or https://"
   },
   "copilot": {
     "authSection": "GitHub Copilot Authentication",
@@ -1579,7 +1590,9 @@
     "testUnavailable": "Speed test unavailable",
     "noResult": "No result returned",
     "testFailed": "Speed test failed: {{error}}",
-    "empty": "No endpoints"
+    "empty": "No endpoints",
+    "endpointCount": "{{count}} endpoints",
+    "removeEndpoint": "Remove endpoint"
   },
   "providerAdvanced": {
     "pricingConfig": "Pricing Config",
@@ -1744,7 +1757,8 @@
     "modelExtraFieldKeyPlaceholder": "variants",
     "sdkOptions": "SDK Options",
     "modelOptionKeyPlaceholder": "provider",
-    "modelOptionValuePlaceholder": "{\"order\": [\"baseten\"]}"
+    "modelOptionValuePlaceholder": "{\"order\": [\"baseten\"]}",
+    "modelIdDuplicate": "A model with ID {{id}} already exists"
   },
   "providerPreset": {
     "label": "Provider Preset",
@@ -2947,7 +2961,8 @@
       "disabled": "Enable {{app}} failover\nSwitches to queue P1 immediately, then falls back on failures",
       "takeoverRequired": "Take over {{app}} first, then enable failover"
     },
-    "toggleLabel": "{{app}} failover"
+    "toggleLabel": "{{app}} failover",
+    "priorityBadge": "P{{priority}}"
   },
   "proxy": {
     "panel": {
@@ -3216,7 +3231,8 @@
     "savedAndSynced": "Saved and synced to all apps",
     "saveAndSyncError": "Failed to save and sync",
     "configJsonPreview": "Config JSON Preview",
-    "configJsonPreviewHint": "The following configurations will be synced to each app (only the displayed fields will be overwritten, other custom settings will be preserved)"
+    "configJsonPreviewHint": "The following configurations will be synced to each app (only the displayed fields will be overwritten, other custom settings will be preserved)",
+    "savedButSyncFailed": "Universal provider saved, but sync failed"
   },
   "omo": {
     "editProfile": "Edit OMO Config",

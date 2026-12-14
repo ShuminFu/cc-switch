@@ -186,7 +186,10 @@
       }
     },
     "duplicateLiveIdsLoadFailed": "讀取設定中的供應商識別碼失敗，請先修復設定後再試",
-    "loadFailed": "載入供應商失敗"
+    "loadFailed": "載入供應商失敗",
+    "tabProviderFor": "{{app}} 供應商",
+    "configStatusLoading": "正在檢查應用程式設定…",
+    "copyName": "{{name}} 副本"
   },
   "claudeCode": {
     "needsRouting": "需要路由",
@@ -301,7 +304,8 @@
     "windowControlFailed": "視窗控制失敗：{{error}}",
     "officialBlockedByProxy": "本地路由模式下不能切換至官方供應商，使用路由存取官方 API 可能導致帳號被封鎖",
     "proxyOfficialWarning": "目前供應商 {{name}} 是官方供應商，建議切換至第三方供應商後再使用本地路由",
-    "proxyReasonClaudeDesktop": "使用 Claude Desktop 本機路由模式"
+    "proxyReasonClaudeDesktop": "使用 Claude Desktop 本機路由模式",
+    "openclawModelsRegisterFailed": "供應商已新增，但其模型無法註冊到 OpenClaw：{{error}}"
   },
   "confirm": {
     "deleteProvider": "刪除供應商",
@@ -1447,7 +1451,14 @@
     "codexAuthNotObject": "auth.json 必須是 JSON 物件。",
     "codexConfigInvalid": "config.toml 有語法錯誤，請修正後再儲存。",
     "geminiConfigInvalid": "Gemini config.json 不是有效的 JSON，請修正後再儲存。",
-    "geminiConfigNotObject": "Gemini config.json 必須是 JSON 物件。"
+    "geminiConfigNotObject": "Gemini config.json 必須是 JSON 物件。",
+    "settingsConfigInvalid": "供應商設定不是有效的 JSON 物件。",
+    "providerKeyStatusUnavailable": "無法檢查此供應商識別碼是否已被使用。請重新載入後重試。",
+    "moveModelUp": "上移模型",
+    "moveModelDown": "下移模型",
+    "endpointRequiredInline": "請填寫 API 端點",
+    "endpointInvalid": "請輸入有效的 URL，例如 https://api.example.com/v1",
+    "endpointScheme": "端點必須以 http:// 或 https:// 開頭"
   },
   "copilot": {
     "authSection": "GitHub Copilot 驗證",
@@ -1579,7 +1590,9 @@
     "testUnavailable": "測速功能不可用",
     "noResult": "未回傳結果",
     "testFailed": "測速失敗：{{error}}",
-    "empty": "暫無端點"
+    "empty": "暫無端點",
+    "endpointCount": "{{count}} 個端點",
+    "removeEndpoint": "刪除端點"
   },
   "providerAdvanced": {
     "pricingConfig": "計費設定",
@@ -1744,7 +1757,8 @@
     "modelExtraFieldKeyPlaceholder": "variants",
     "sdkOptions": "SDK 選項",
     "modelOptionKeyPlaceholder": "provider",
-    "modelOptionValuePlaceholder": "{\"order\": [\"baseten\"]}"
+    "modelOptionValuePlaceholder": "{\"order\": [\"baseten\"]}",
+    "modelIdDuplicate": "ID 為 {{id}} 的模型已存在"
   },
   "providerPreset": {
     "label": "預設供應商",
@@ -2947,7 +2961,8 @@
       "disabled": "啟用 {{app}} 故障轉移\n將立即切換至佇列 P1，並在失敗時自動切換至下一個",
       "takeoverRequired": "請先接管 {{app}}，再啟用故障轉移"
     },
-    "toggleLabel": "{{app}} 故障轉移"
+    "toggleLabel": "{{app}} 故障轉移",
+    "priorityBadge": "P{{priority}}"
   },
   "proxy": {
     "panel": {
@@ -3216,7 +3231,8 @@
     "savedAndSynced": "已儲存並同步至所有應用程式",
     "saveAndSyncError": "儲存並同步失敗",
     "configJsonPreview": "設定 JSON 預覽",
-    "configJsonPreviewHint": "以下是將要同步至各應用程式的設定內容（僅覆寫顯示的欄位，保留其他自訂設定）"
+    "configJsonPreviewHint": "以下是將要同步至各應用程式的設定內容（僅覆寫顯示的欄位，保留其他自訂設定）",
+    "savedButSyncFailed": "通用供應商已儲存，但同步失敗"
   },
   "omo": {
     "editProfile": "編輯 OMO 設定",
