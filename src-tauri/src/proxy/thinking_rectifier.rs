@@ -189,7 +189,7 @@ pub fn rectify_anthropic_request(body: &mut Value) -> RectifyResult {
 }
 
 /// 判断是否需要删除顶层 thinking 字段
-fn should_remove_top_level_thinking(body: &Value, messages: &[Value]) -> bool {
+pub(crate) fn should_remove_top_level_thinking(body: &Value, messages: &[Value]) -> bool {
     // 检查 thinking 是否启用
     let thinking_type = body
         .get("thinking")

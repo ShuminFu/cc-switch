@@ -1070,6 +1070,13 @@ impl RequestForwarder {
                     provider,
                     api_format,
                 );
+                if api_format == "anthropic" {
+                    // History written while the session ran on a Responses provider
+                    // carries bridge envelopes native Anthropic cannot verify.
+                    super::providers::reasoning_bridge::strip_bridge_thinking_blocks(
+                        &mut mapped_body,
+                    );
+                }
                 self.apply_media_prevention(&mut mapped_body, provider);
             }
         }
@@ -1257,6 +1264,14 @@ impl RequestForwarder {
             mapped_body
         };
 
+        if matches!(app_type, AppType::Codex)
+            && !codex_responses_to_chat
+            && !codex_responses_to_anthropic
+        {
+            // Native Responses upstream (openai_responses / official ChatGPT): drop
+            // reasoning items the Anthropic bridge wrapped; OpenAI cannot verify them.
+            super::providers::reasoning_bridge::strip_bridge_reasoning_items(&mut request_body);
+        }
         if matches!(app_type, AppType::Codex | AppType::GrokBuild) {
             self.apply_media_prevention(&mut request_body, provider);
         }
@@ -3456,6 +3471,107 @@ mod tests {
             .await;
         let hits = (first.hits(), second.hits());
         (result, forwarder, hits.0, hits.1)
+    }
+
+    #[tokio::test]
+    async fn codex_switch_from_anthropic_provider_drops_bridge_reasoning() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let upstream = MockUpstream::always(Reply::json(
+            200,
+            r#"{"id":"resp_1","object":"response","status":"completed","output":[]}"#,
+        ))
+        .await;
+        let mut provider = test_provider_with_type(None);
+        provider.settings_config = json!({
+            "base_url": format!("{}/v1", upstream.url()),
+            "env": { "OPENAI_API_KEY": "sk-test" }
+        });
+        // History produced while the session ran on an Anthropic-format provider.
+        let body = json!({
+            "model": "gpt-5.4",
+            "stream": false,
+            "input": [
+                {"type": "message", "role": "user", "content": "hi"},
+                {"type": "reasoning", "id": "rs_bridge", "summary": [],
+                 "encrypted_content": "ccswitch-anthropic-thinking-v1:eyJ4Ijox"},
+                {"type": "function_call", "call_id": "c1", "name": "f", "arguments": "{}"},
+                {"type": "reasoning", "id": "rs_native", "summary": [],
+                 "encrypted_content": "gAAAAnative"},
+                {"type": "function_call_output", "call_id": "c1", "output": "ok"}
+            ]
+        });
+        let forwarder = test_forwarder(Duration::from_secs(30), Duration::from_secs(30));
+        let result = forwarder
+            .forward_with_retry(
+                &AppType::Codex,
+                http::Method::POST,
+                "/v1/responses",
+                body,
+                HeaderMap::new(),
+                Extensions::new(),
+                vec![provider],
+            )
+            .await;
+        assert!(result.is_ok(), "native upstream should accept the request");
+        let sent = upstream.last_request().body_json();
+        let ids: Vec<&str> = sent["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().or(item["type"].as_str()).unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                "message",
+                "function_call",
+                "rs_native",
+                "function_call_output"
+            ]
+        );
+        assert_eq!(sent["input"][2]["encrypted_content"], "gAAAAnative");
+    }
+
+    #[tokio::test]
+    async fn claude_native_anthropic_drops_openai_bridge_thinking_without_retry() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let upstream =
+            MockUpstream::always(Reply::json(200, r#"{"type":"message","content":[]}"#)).await;
+        let envelope = super::super::providers::reasoning_bridge::encode_openai_reasoning_item(
+            &json!({"type": "reasoning", "id": "rs_1", "encrypted_content": "opaque"}),
+        )
+        .unwrap();
+        let body = json!({
+            "model": "claude-sonnet-4-5",
+            "max_tokens": 1024,
+            "thinking": {"type": "enabled", "budget_tokens": 512},
+            "messages": [
+                {"role": "user", "content": "go"},
+                {"role": "assistant", "content": [
+                    {"type": "thinking", "thinking": "plan", "signature": envelope},
+                    {"type": "tool_use", "id": "t1", "name": "f", "input": {}}
+                ]},
+                {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "t1", "content": "ok"}
+                ]}
+            ]
+        });
+        let forwarder = test_forwarder(Duration::from_secs(30), Duration::from_secs(30));
+        let result = forwarder
+            .forward_with_retry(
+                &AppType::Claude,
+                http::Method::POST,
+                "/v1/messages",
+                body,
+                HeaderMap::new(),
+                Extensions::new(),
+                vec![claude_provider_with_base_url("native", &upstream.url())],
+            )
+            .await;
+        assert!(result.is_ok());
+        assert_eq!(upstream.hits(), 1, "no rectifier retry");
+        let sent = String::from_utf8(upstream.last_request().body).unwrap();
+        assert!(!sent.contains("ccswitch-openai-reasoning-v1:"));
     }
 
     #[tokio::test]
