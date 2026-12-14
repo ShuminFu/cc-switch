@@ -922,6 +922,27 @@
       },
       "insecureTransport": "该端点使用明文 HTTP：凭据和同步数据将以未加密形式传输。除非是在受信任的本地网络中，否则请使用 HTTPS。",
       "remoteChangedNotice": "自本设备上次同步以来，其他设备已上传过数据。覆盖这些数据前会先征求你的确认。"
+    },
+    "notifications": {
+      "budgetExceeded": "已达到预算上限",
+      "budgetExceededDescription": "当供应商超出每日或每月上限时通知",
+      "circuitOpen": "熔断器已打开",
+      "circuitOpenDescription": "当供应商因连续失败被暂停时通知",
+      "failover": "故障转移切换",
+      "failoverDescription": "当路由服务故障转移到其他供应商时通知",
+      "hint": "即使窗口已关闭也会显示。每个供应商的每类通知每 5 分钟最多触发一次。",
+      "quotaExhausted": "订阅额度已用尽",
+      "quotaExhaustedDescription": "当订阅用量窗口达到 100% 时通知",
+      "syncError": "同步错误",
+      "syncErrorDescription": "当 WebDAV 或 S3 自动同步失败时通知",
+      "title": "系统通知"
+    },
+    "healthProbe": {
+      "description": "路由服务运行期间，定期向故障转移队列中处于熔断状态的供应商发送轻量请求，使其无需占用你的真实请求即可恢复",
+      "interval": "探测间隔",
+      "minutes": "{{count}} 分钟",
+      "seconds": "{{count}} 秒",
+      "title": "后台健康探测"
     }
   },
   "apps": {
