@@ -233,3 +233,83 @@ describe("DeepLinkImportDialog MCP import gating (CCS-026)", () => {
     ).toBeDisabled();
   });
 });
+
+describe("DeepLinkImportDialog config merge failure (CCS-186)", () => {
+  const trackImports = () => {
+    const imported = vi.fn();
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/import_from_deeplink_unified`, () => {
+        imported();
+        return HttpResponse.json({ type: "provider", id: "x" });
+      }),
+    );
+    return imported;
+  };
+
+  it("shows the merge error inline and blocks Import", async () => {
+    const imported = trackImports();
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/merge_deeplink_config`, () =>
+        HttpResponse.text("Invalid base64 config", { status: 500 }),
+      ),
+    );
+
+    await renderDialog({ ...providerRequest("Broken"), config: "%%%" });
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("deeplink.configMergeError");
+    expect(alert).toHaveTextContent("Invalid base64 config");
+    expect(screen.queryByText("deeplink.configSource")).not.toBeInTheDocument();
+    const importButton = screen.getByRole("button", {
+      name: "deeplink.import",
+    });
+    expect(importButton).toBeDisabled();
+    fireEvent.click(importButton);
+    expect(screen.getByRole("button", { name: "common.cancel" })).toBeEnabled();
+    expect(imported).not.toHaveBeenCalled();
+  });
+
+  it("never enables Import for a provider link with only configUrl", async () => {
+    const imported = trackImports();
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/merge_deeplink_config`, () =>
+        HttpResponse.text("Remote config URL is not yet supported", {
+          status: 500,
+        }),
+      ),
+    );
+
+    await renderDialog({
+      ...providerRequest("Remote"),
+      configUrl: "https://example.com/config.json",
+    });
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Remote config URL is not yet supported",
+    );
+    expect(
+      screen.getByRole("button", { name: "deeplink.import" }),
+    ).toBeDisabled();
+    expect(screen.queryByText("deeplink.configRemote")).not.toBeInTheDocument();
+    expect(imported).not.toHaveBeenCalled();
+  });
+
+  it("opens with Import enabled after a successful merge", async () => {
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/merge_deeplink_config`, () =>
+        HttpResponse.json({
+          ...providerRequest("Merged"),
+          apiKey: "sk-merged",
+        }),
+      ),
+    );
+
+    await renderDialog({ ...providerRequest("Raw"), config: "e30" });
+
+    expect(await screen.findByText("Merged")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "deeplink.import" }),
+    ).toBeEnabled();
+  });
+});

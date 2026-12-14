@@ -28,6 +28,8 @@ interface QueuedRequest {
   request: DeepLinkImportRequest;
   /** False while config/configUrl is still being merged. */
   ready: boolean;
+  /** Set when merging config/configUrl failed; the entry cannot be imported. */
+  mergeError?: string;
 }
 
 export function DeepLinkImportDialog() {
@@ -39,6 +41,7 @@ export function DeepLinkImportDialog() {
   const nextId = useRef(0);
   const current = queue[0]?.ready ? queue[0] : null;
   const request = current?.request ?? null;
+  const mergeError = current?.mergeError ?? null;
   const [isImporting, setIsImporting] = useState(false);
   // MCP imports stay disabled until the backend preview parsed at least one server.
   const [mcpPreviewValid, setMcpPreviewValid] = useState(false);
@@ -85,11 +88,16 @@ export function DeepLinkImportDialog() {
       );
     deeplinkApi.mergeDeeplinkConfig(raw).then(resolve, (error) => {
       console.error("Failed to merge config:", error);
-      toast.error(tRef.current("deeplink.configMergeError"), {
-        description: error instanceof Error ? error.message : String(error),
-      });
-      // Fall back to original request
-      resolve(raw);
+      // Show the dialog in an error state: the backend import would merge
+      // again and fail the same way, so Import stays disabled.
+      const mergeError =
+        (error instanceof Error ? error.message : String(error)) ||
+        tRef.current("deeplink.configMergeError");
+      setQueue((q) =>
+        q.map((item) =>
+          item.id === id ? { ...item, ready: true, mergeError } : item,
+        ),
+      );
     });
   }, []);
 
@@ -133,7 +141,7 @@ export function DeepLinkImportDialog() {
   }, [enqueue]);
 
   const handleImport = async () => {
-    if (!request || !current) return;
+    if (!request || !current || current.mergeError) return;
     const currentId = current.id;
 
     setIsImporting(true);
@@ -300,6 +308,7 @@ export function DeepLinkImportDialog() {
   const parsedConfig = useMemo((): ParsedConfig | null => {
     // Only the provider view renders this; MCP previews are parsed by the backend.
     if (
+      mergeError ||
       !request?.config ||
       (request.resource && request.resource !== "provider")
     )
@@ -336,7 +345,7 @@ export function DeepLinkImportDialog() {
       console.error("Failed to parse config:", e);
       return null;
     }
-  }, [request?.config, request?.app, request?.resource]);
+  }, [mergeError, request?.config, request?.app, request?.resource]);
 
   // Helper to mask sensitive values
   const maskValue = (key: string, value: string): string => {
@@ -399,6 +408,19 @@ export function DeepLinkImportDialog() {
               key={current?.id}
               className="space-y-4 px-8 py-4 max-h-[60vh] overflow-y-auto [scrollbar-width:thin] [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar]:block [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-gray-200 dark:[&::-webkit-scrollbar-thumb]:bg-gray-700"
             >
+              {/* Config merge failed: explain inline instead of a preview */}
+              {mergeError && (
+                <div
+                  role="alert"
+                  className="rounded-lg bg-red-50 dark:bg-red-900/20 p-3 text-sm text-red-800 dark:text-red-200 space-y-1"
+                >
+                  <div className="font-medium">
+                    {t("deeplink.configMergeError")}
+                  </div>
+                  <div className="break-all text-xs">{mergeError}</div>
+                </div>
+              )}
+
               {request.resource === "prompt" && (
                 <PromptConfirmation request={request} />
               )}
@@ -566,7 +588,7 @@ export function DeepLinkImportDialog() {
                   )}
 
                   {/* Config File Details (v3.8+) */}
-                  {hasConfigFile && (
+                  {hasConfigFile && !mergeError && (
                     <div className="space-y-3 pt-2 border-t border-border-default">
                       <div className="grid grid-cols-3 items-center gap-4">
                         <div className="font-medium text-sm text-muted-foreground">
@@ -794,6 +816,7 @@ export function DeepLinkImportDialog() {
                 onClick={handleImport}
                 disabled={
                   isImporting ||
+                  !!mergeError ||
                   (request.resource === "mcp" && !mcpPreviewValid)
                 }
               >
