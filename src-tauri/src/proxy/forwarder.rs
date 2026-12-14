@@ -1563,6 +1563,13 @@ impl RequestForwarder {
         // ============================================================
         // 构建有序 HeaderMap — 内联替换，保持客户端原始顺序
         // ============================================================
+        let header_policy = HeaderPolicy::for_request(
+            headers,
+            upstream_host.as_deref(),
+            auth_headers
+                .iter()
+                .any(|(name, _)| name.as_str() == "chatgpt-account-id"),
+        );
         let mut ordered_headers = http::HeaderMap::new();
         let mut saw_auth = false;
         let mut saw_accept_encoding = false;
@@ -1584,37 +1591,9 @@ impl RequestForwarder {
                 continue;
             }
 
-            // --- 连接 / 追踪 / CDN 类 — 无条件跳过 ---
-            if matches!(
-                key_str,
-                "content-length"
-                    | "transfer-encoding"
-                    | "x-forwarded-host"
-                    | "x-forwarded-port"
-                    | "x-forwarded-proto"
-                    | "forwarded"
-                    | "cf-connecting-ip"
-                    | "cf-ipcountry"
-                    | "cf-ray"
-                    | "cf-visitor"
-                    | "true-client-ip"
-                    | "fastly-client-ip"
-                    | "x-azure-clientip"
-                    | "x-azure-fdid"
-                    | "x-azure-ref"
-                    | "akamai-origin-hop"
-                    | "x-akamai-config-log-detail"
-                    | "x-request-id"
-                    | "x-correlation-id"
-                    | "x-trace-id"
-                    | "x-amzn-trace-id"
-                    | "x-b3-traceid"
-                    | "x-b3-spanid"
-                    | "x-b3-parentspanid"
-                    | "x-b3-sampled"
-                    | "traceparent"
-                    | "tracestate"
-            ) {
+            // --- hop-by-hop / framing / tracing / CDN, and client OpenAI identity
+            //     headers bound for a non-OpenAI upstream — see HeaderPolicy ---
+            if header_policy.skips(key_str) {
                 continue;
             }
 
@@ -2617,6 +2596,125 @@ fn base_url_is_full_endpoint(base_url: &str, endpoint_suffix: &str) -> bool {
         .ends_with(endpoint_suffix)
 }
 
+/// Request headers never forwarded upstream: hop-by-hop headers (RFC 9110
+/// §7.6.1, plus the legacy `keep-alive`/`proxy-connection`), message framing
+/// (rebuilt by the HTTP client), and client-side tracing/CDN headers.
+///
+/// Shared by the forwarding loop and the local-proxy override protection.
+const SKIPPED_REQUEST_HEADERS: &[&str] = &[
+    // hop-by-hop
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "proxy-authorization",
+    "proxy-authenticate",
+    "te",
+    "trailer",
+    "upgrade",
+    // framing
+    "content-length",
+    "transfer-encoding",
+    // forwarding / CDN
+    "x-forwarded-host",
+    "x-forwarded-port",
+    "x-forwarded-proto",
+    "forwarded",
+    "cf-connecting-ip",
+    "cf-ipcountry",
+    "cf-ray",
+    "cf-visitor",
+    "true-client-ip",
+    "fastly-client-ip",
+    "x-azure-clientip",
+    "x-azure-fdid",
+    "x-azure-ref",
+    "akamai-origin-hop",
+    "x-akamai-config-log-detail",
+    // tracing
+    "x-request-id",
+    "x-correlation-id",
+    "x-trace-id",
+    "x-amzn-trace-id",
+    "x-b3-traceid",
+    "x-b3-spanid",
+    "x-b3-parentspanid",
+    "x-b3-sampled",
+    "traceparent",
+    "tracestate",
+];
+
+fn is_skipped_request_header(name: &str) -> bool {
+    SKIPPED_REQUEST_HEADERS.contains(&name)
+}
+
+/// OpenAI/ChatGPT account identity a Codex client attaches to its requests.
+/// Only the official OpenAI/ChatGPT backend may receive these.
+fn is_openai_identity_header(name: &str) -> bool {
+    matches!(
+        name,
+        "chatgpt-account-id"
+            | "openai-organization"
+            | "openai-project"
+            | "originator"
+            | "x-openai-subagent"
+    ) || name.starts_with("x-codex-")
+}
+
+/// Whether `host` (an authority, possibly with a port) is OpenAI's own API or
+/// ChatGPT backend.
+fn is_official_openai_host(host: &str) -> bool {
+    let host = host
+        .rsplit_once(':')
+        .filter(|(_, port)| port.chars().all(|c| c.is_ascii_digit()))
+        .map_or(host, |(name, _)| name)
+        .to_ascii_lowercase();
+    ["openai.com", "chatgpt.com"]
+        .iter()
+        .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
+}
+
+/// Which client request headers the forwarder drops before the per-header
+/// rewrites (auth, accept, user-agent, ...).
+#[derive(Debug, Default)]
+struct HeaderPolicy {
+    /// The upstream is OpenAI's own backend, so client OpenAI identity may pass.
+    forward_openai_identity: bool,
+    /// The proxy injects its own managed `chatgpt-account-id`.
+    injects_account_id: bool,
+    /// Extra hop-by-hop headers named by the client's `Connection` header.
+    connection_tokens: Vec<String>,
+}
+
+impl HeaderPolicy {
+    fn for_request(
+        headers: &axum::http::HeaderMap,
+        upstream_host: Option<&str>,
+        injects_account_id: bool,
+    ) -> Self {
+        let connection_tokens = headers
+            .get_all(http::header::CONNECTION)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(','))
+            .map(|token| token.trim().to_ascii_lowercase())
+            .filter(|token| !token.is_empty())
+            .collect();
+        Self {
+            forward_openai_identity: upstream_host.is_some_and(is_official_openai_host),
+            injects_account_id,
+            connection_tokens,
+        }
+    }
+
+    /// `name` must be lowercase (as `http::HeaderName` guarantees).
+    fn skips(&self, name: &str) -> bool {
+        is_skipped_request_header(name)
+            || self.connection_tokens.iter().any(|token| token == name)
+            || (!self.forward_openai_identity && is_openai_identity_header(name))
+            || (self.injects_account_id && name == "chatgpt-account-id")
+    }
+}
+
 fn is_codex_client_fingerprint_header(key_str: &str) -> bool {
     matches!(
         key_str,
@@ -3124,52 +3222,20 @@ fn apply_local_proxy_header_overrides(
 }
 
 fn is_protected_local_proxy_override_header(name: &http::HeaderName) -> bool {
-    matches!(
-        name.as_str(),
-        "host"
-            | "content-length"
-            | "transfer-encoding"
-            | "connection"
-            | "proxy-authorization"
-            | "proxy-authenticate"
-            | "te"
-            | "trailer"
-            | "upgrade"
-            | "accept-encoding"
-            | "content-type"
-            | "authorization"
-            | "x-api-key"
-            | "x-goog-api-key"
-            | "chatgpt-account-id"
-            | "session_id"
-            | "x-client-request-id"
-            | "x-codex-window-id"
-            | "x-forwarded-host"
-            | "x-forwarded-port"
-            | "x-forwarded-proto"
-            | "forwarded"
-            | "cf-connecting-ip"
-            | "cf-ipcountry"
-            | "cf-ray"
-            | "cf-visitor"
-            | "true-client-ip"
-            | "fastly-client-ip"
-            | "x-azure-clientip"
-            | "x-azure-fdid"
-            | "x-azure-ref"
-            | "akamai-origin-hop"
-            | "x-akamai-config-log-detail"
-            | "x-request-id"
-            | "x-correlation-id"
-            | "x-trace-id"
-            | "x-amzn-trace-id"
-            | "x-b3-traceid"
-            | "x-b3-spanid"
-            | "x-b3-parentspanid"
-            | "x-b3-sampled"
-            | "traceparent"
-            | "tracestate"
-    )
+    is_skipped_request_header(name.as_str())
+        || matches!(
+            name.as_str(),
+            "host"
+                | "accept-encoding"
+                | "content-type"
+                | "authorization"
+                | "x-api-key"
+                | "x-goog-api-key"
+                | "chatgpt-account-id"
+                | "session_id"
+                | "x-client-request-id"
+                | "x-codex-window-id"
+        )
 }
 
 fn prepare_upstream_request_body(request_body: Value) -> Value {
@@ -3530,6 +3596,154 @@ mod tests {
             ]
         );
         assert_eq!(sent["input"][2]["encrypted_content"], "gAAAAnative");
+    }
+
+    #[tokio::test]
+    async fn codex_relay_never_receives_hop_by_hop_or_chatgpt_identity_headers() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let upstream = MockUpstream::always(Reply::json(
+            200,
+            r#"{"id":"resp_1","object":"response","status":"completed","output":[]}"#,
+        ))
+        .await;
+        let mut provider = test_provider_with_type(None);
+        provider.settings_config = json!({
+            "base_url": format!("{}/v1", upstream.url()),
+            "env": { "OPENAI_API_KEY": "sk-test" }
+        });
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("connection", "keep-alive, x-hop"),
+            ("x-hop", "1"),
+            ("keep-alive", "timeout=5"),
+            ("te", "trailers"),
+            ("trailer", "x-sum"),
+            ("upgrade", "h2c"),
+            ("proxy-authorization", "Basic c2VjcmV0"),
+            ("chatgpt-account-id", "acct_123"),
+            ("openai-organization", "org_1"),
+            ("originator", "codex_cli_rs"),
+            ("x-codex-window-id", "w1"),
+            ("session_id", "sess_1"),
+            ("x-custom", "kept"),
+        ] {
+            headers.insert(
+                http::HeaderName::from_static(name),
+                HeaderValue::from_static(value),
+            );
+        }
+        let forwarder = test_forwarder(Duration::from_secs(30), Duration::from_secs(30));
+        let result = forwarder
+            .forward_with_retry(
+                &AppType::Codex,
+                http::Method::POST,
+                "/v1/responses",
+                json!({"model": "gpt-5.4", "stream": false, "input": "hi"}),
+                headers,
+                Extensions::new(),
+                vec![provider],
+            )
+            .await;
+        assert!(result.is_ok());
+
+        let request = upstream.last_request();
+        for name in [
+            "connection",
+            "x-hop",
+            "keep-alive",
+            "te",
+            "trailer",
+            "upgrade",
+            "proxy-authorization",
+            "chatgpt-account-id",
+            "openai-organization",
+            "originator",
+            "x-codex-window-id",
+        ] {
+            assert_eq!(
+                request.header(name),
+                None,
+                "{name} must not reach the relay"
+            );
+        }
+        assert_eq!(request.header("session_id"), Some("sess_1"));
+        assert_eq!(request.header("x-custom"), Some("kept"));
+    }
+
+    #[test]
+    fn header_policy_forwards_openai_identity_only_to_openai_backends() {
+        let headers = HeaderMap::new();
+        let identity = [
+            "chatgpt-account-id",
+            "openai-organization",
+            "openai-project",
+            "originator",
+            "x-openai-subagent",
+            "x-codex-window-id",
+            "x-codex-turn-state",
+        ];
+        for host in [
+            "relay.example.com",
+            "api.openai.com.evil.test",
+            "127.0.0.1:8080",
+        ] {
+            let policy = HeaderPolicy::for_request(&headers, Some(host), false);
+            for name in identity {
+                assert!(policy.skips(name), "{name} must be dropped for {host}");
+            }
+            assert!(!policy.skips("session_id"));
+            assert!(!policy.skips("authorization"));
+        }
+        for host in [
+            "chatgpt.com",
+            "chatgpt.com:443",
+            "api.openai.com",
+            "API.OpenAI.com",
+        ] {
+            let policy = HeaderPolicy::for_request(&headers, Some(host), false);
+            for name in identity {
+                assert!(!policy.skips(name), "{name} must reach {host}");
+            }
+        }
+        // A proxy-managed account replaces the client's account id even upstream of ChatGPT.
+        let policy = HeaderPolicy::for_request(&headers, Some("chatgpt.com"), true);
+        assert!(policy.skips("chatgpt-account-id"));
+        assert!(!policy.skips("x-codex-window-id"));
+        assert!(HeaderPolicy::for_request(&headers, None, false).skips("chatgpt-account-id"));
+    }
+
+    #[test]
+    fn header_policy_drops_hop_by_hop_and_connection_listed_headers() {
+        let mut headers = HeaderMap::new();
+        headers.append("connection", HeaderValue::from_static("Keep-Alive, X-Hop"));
+        headers.append("connection", HeaderValue::from_static("x-other"));
+        let policy = HeaderPolicy::for_request(&headers, Some("relay.example.com"), false);
+        for name in [
+            "connection",
+            "keep-alive",
+            "proxy-connection",
+            "te",
+            "trailer",
+            "upgrade",
+            "proxy-authorization",
+            "content-length",
+            "transfer-encoding",
+            "traceparent",
+            "cf-ray",
+            "x-hop",
+            "x-other",
+        ] {
+            assert!(policy.skips(name), "{name}");
+        }
+        for name in ["content-type", "accept", "user-agent", "anthropic-version"] {
+            assert!(!policy.skips(name), "{name}");
+        }
+        // The local-proxy override protection shares the same list.
+        for name in SKIPPED_REQUEST_HEADERS {
+            assert!(is_protected_local_proxy_override_header(
+                &http::HeaderName::from_static(name)
+            ));
+        }
     }
 
     #[tokio::test]
