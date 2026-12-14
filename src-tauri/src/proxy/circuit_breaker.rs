@@ -408,7 +408,9 @@ impl CircuitBreaker {
     #[allow(dead_code)]
     pub async fn get_stats(&self) -> CircuitBreakerStats {
         let inner = self.lock();
-        let seconds_until_half_open = match (inner.state, inner.opened_at) {
+        // The Open→HalfOpen transition happens lazily on the next request, so
+        // an elapsed timeout is reported as "probe on next request", not 0s.
+        let remaining = match (inner.state, inner.opened_at) {
             (CircuitState::Open, Some(opened_at)) => Some(
                 inner
                     .config
@@ -417,6 +419,8 @@ impl CircuitBreaker {
             ),
             _ => None,
         };
+        let probe_on_next_request = remaining == Some(0);
+        let seconds_until_half_open = remaining.filter(|seconds| *seconds > 0);
         CircuitBreakerStats {
             state: inner.state,
             consecutive_failures: inner.consecutive_failures,
@@ -425,6 +429,7 @@ impl CircuitBreaker {
             failed_requests: inner.window_failures,
             half_open_in_flight: inner.half_open_in_flight,
             seconds_until_half_open,
+            probe_on_next_request,
         }
     }
 
@@ -605,6 +610,9 @@ pub struct CircuitBreakerStats {
     pub half_open_in_flight: u32,
     /// While Open: seconds until the next probe is admitted.
     pub seconds_until_half_open: Option<u64>,
+    /// While Open: the timeout elapsed, so the next request is admitted as a
+    /// probe (the breaker moves to HalfOpen only then).
+    pub probe_on_next_request: bool,
 }
 
 #[cfg(test)]
@@ -846,5 +854,29 @@ mod tests {
         breaker.record_for_epoch(late.epoch(), false);
         assert_eq!(breaker.get_state().await, CircuitState::HalfOpen);
         late.release_neutral();
+    }
+
+    #[tokio::test]
+    async fn stats_report_probe_on_next_request_once_the_open_timeout_elapsed() {
+        let breaker = CircuitBreaker::new(CircuitBreakerConfig {
+            failure_threshold: 1,
+            timeout_seconds: 0,
+            ..Default::default()
+        });
+        breaker.record_for_epoch(None, true);
+        let stats = breaker.get_stats().await;
+        assert_eq!(stats.state, CircuitState::Open);
+        assert_eq!(stats.seconds_until_half_open, None);
+        assert!(stats.probe_on_next_request);
+
+        let breaker = CircuitBreaker::new(CircuitBreakerConfig {
+            failure_threshold: 1,
+            timeout_seconds: 60,
+            ..Default::default()
+        });
+        breaker.record_for_epoch(None, true);
+        let stats = breaker.get_stats().await;
+        assert!(!stats.probe_on_next_request);
+        assert!(stats.seconds_until_half_open.is_some_and(|s| s > 0));
     }
 }

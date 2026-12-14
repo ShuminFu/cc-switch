@@ -2584,7 +2584,8 @@
     "circuitOpen": "熔断",
     "consecutiveFailures": "连续失败 {{count}} 次",
     "halfOpen": "探测中",
-    "nextProbeIn": "{{seconds}} 秒后探测"
+    "nextProbeIn": "{{seconds}} 秒后探测",
+    "probeOnNextRequest": "下次请求时探测"
   },
   "failover": {
     "enabled": "{{app}} 故障转移已启用",

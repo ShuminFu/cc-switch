@@ -83,6 +83,8 @@ export interface CircuitBreakerStats {
   halfOpenInFlight: number;
   /** While open: seconds until the next probe is admitted. */
   secondsUntilHalfOpen: number | null;
+  /** Open, but the timeout elapsed: the next request is admitted as a probe. */
+  probeOnNextRequest: boolean;
 }
 
 // 供应商健康状态枚举

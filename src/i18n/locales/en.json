@@ -2584,7 +2584,8 @@
     "circuitOpen": "Circuit Open",
     "consecutiveFailures": "{{count}} consecutive failures",
     "halfOpen": "Probing",
-    "nextProbeIn": "next probe in {{seconds}}s"
+    "nextProbeIn": "next probe in {{seconds}}s",
+    "probeOnNextRequest": "probes on next request"
   },
   "failover": {
     "enabled": "{{app}} failover enabled",

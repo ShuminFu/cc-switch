@@ -29,6 +29,7 @@ export function ProviderCircuitBadge({
       isHealthy={health?.is_healthy}
       circuitState={stats?.state}
       secondsUntilHalfOpen={stats?.secondsUntilHalfOpen}
+      probeOnNextRequest={stats?.probeOnNextRequest}
       className={className}
     />
   );

@@ -9,6 +9,8 @@ interface ProviderHealthBadgeProps {
   circuitState?: CircuitState;
   /** While open: seconds until the next probe. */
   secondsUntilHalfOpen?: number | null;
+  /** While open: the timeout elapsed and the next request will probe. */
+  probeOnNextRequest?: boolean;
   className?: string;
 }
 
@@ -21,6 +23,7 @@ export function ProviderHealthBadge({
   isHealthy,
   circuitState,
   secondsUntilHalfOpen,
+  probeOnNextRequest,
   className,
 }: ProviderHealthBadgeProps) {
   const { t } = useTranslation();
@@ -72,13 +75,20 @@ export function ProviderHealthBadge({
   const baseLabel = t(statusConfig.labelKey, {
     defaultValue: statusConfig.labelFallback,
   });
-  const label =
-    circuitState === "open" && typeof secondsUntilHalfOpen === "number"
-      ? `${baseLabel} · ${t("health.nextProbeIn", {
-          seconds: secondsUntilHalfOpen,
-          defaultValue: `${secondsUntilHalfOpen}s 后探测`,
-        })}`
-      : baseLabel;
+  let label = baseLabel;
+  if (circuitState === "open" && probeOnNextRequest) {
+    label = `${baseLabel} · ${t("health.probeOnNextRequest", {
+      defaultValue: "下次请求时探测",
+    })}`;
+  } else if (
+    circuitState === "open" &&
+    typeof secondsUntilHalfOpen === "number"
+  ) {
+    label = `${baseLabel} · ${t("health.nextProbeIn", {
+      seconds: secondsUntilHalfOpen,
+      defaultValue: `${secondsUntilHalfOpen}s 后探测`,
+    })}`;
+  }
 
   return (
     <div

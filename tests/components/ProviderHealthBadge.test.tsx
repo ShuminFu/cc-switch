@@ -25,6 +25,20 @@ describe("ProviderHealthBadge circuit state", () => {
     ).toBeInTheDocument();
   });
 
+  it("shows probe-on-next-request once the open timeout elapsed", () => {
+    render(
+      <ProviderHealthBadge
+        consecutiveFailures={5}
+        circuitState="open"
+        secondsUntilHalfOpen={null}
+        probeOnNextRequest
+      />,
+    );
+    expect(
+      screen.getByText("health.circuitOpen · health.probeOnNextRequest"),
+    ).toBeInTheDocument();
+  });
+
   it("shows HalfOpen as probing", () => {
     render(
       <ProviderHealthBadge consecutiveFailures={3} circuitState="half_open" />,

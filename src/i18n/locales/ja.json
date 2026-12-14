@@ -2584,7 +2584,8 @@
     "circuitOpen": "サーキットオープン",
     "consecutiveFailures": "{{count}} 回連続失敗",
     "halfOpen": "プローブ中",
-    "nextProbeIn": "{{seconds}} 秒後にプローブ"
+    "nextProbeIn": "{{seconds}} 秒後にプローブ",
+    "probeOnNextRequest": "次のリクエストでプローブ"
   },
   "failover": {
     "enabled": "{{app}} フェイルオーバーが有効になりました",
