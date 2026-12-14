@@ -25,8 +25,8 @@ None of this is encrypted by CC Switch. It relies on your operating system's fil
 
 | When | Destination | What is sent |
 | --- | --- | --- |
-| About one second after start-up, and when you click "Check for updates" | `github.com/farion1231/cc-switch/releases/latest/download/latest.json` (Tauri updater), then the release asset if you choose to update | A standard HTTPS request (your IP address and the updater's user agent). Updates are verified against the public key in `tauri.conf.json`. |
-| When you open Settings → About, or refresh tool versions | `registry.npmjs.org`, `api.github.com`, `pypi.org` | Package names only (`@anthropic-ai/claude-code`, `@openai/codex`, `@google/gemini-cli`, `@xai-official/grok`, `opencode-ai`, `openclaw`, `hermes-agent`) to look up the latest versions. |
+| About one second after start-up, and when you click "Check for updates" | `dl.ccswitch.io/latest.json` (a mirror of the GitHub release), falling back to `github.com/farion1231/cc-switch/releases/latest/download/latest.json` (Tauri updater), then the release asset if you choose to update | A standard HTTPS request (your IP address and the updater's user agent). Updates are verified against the public key in `tauri.conf.json`. |
+| When you open Settings → About, or refresh tool versions | `registry.npmjs.org`, `api.github.com`, `pypi.org` | Package names only (`@anthropic-ai/claude-code`, `@openai/codex`, `@google/gemini-cli`, `@xai-official/grok`, `opencode-ai`, `openclaw`, `hermes-agent`, `@earendil-works/pi-coding-agent`) to look up the latest versions. |
 
 There is no other background traffic unless you enable one of the features below.
 
@@ -41,6 +41,7 @@ There is no other background traffic unless you enable one of the features below
 | Official subscription quota (off until you enable it on an official provider) | `api.anthropic.com/api/oauth/usage`, `chatgpt.com/backend-api/wham/usage`, `cloudcode-pa.googleapis.com`, `oauth2.googleapis.com` (Gemini token refresh) | The OAuth token that **Claude Code, Codex or Gemini CLI already stored on your machine**. To get it, CC Switch reads the CLI's credential file (for example `~/.claude/.credentials.json`) or, on macOS, the CLI's Keychain item (`Claude Code-credentials`, `Codex Auth`, and Gemini's entry) using the `security` tool. The token is used only for that quota request. |
 | GitHub Copilot sign-in | `github.com` (device flow), `api.github.com`, `api.githubcopilot.com` (or your GitHub Enterprise domain) | The OAuth device flow and, afterwards, proxied requests with the Copilot token. |
 | ChatGPT (Codex OAuth) sign-in | `auth.openai.com`, `chatgpt.com` | The OAuth flow and, afterwards, proxied requests and model-list requests with that token. |
+| xAI (Grok OAuth) sign-in | `auth.x.ai`, `accounts.x.ai`, `api.x.ai` | The OAuth flow and token refresh and, afterwards, proxied requests with that token. |
 
 A provider sees everything you send through it. Third-party relays, including the sponsored presets listed in the README, receive your prompts and code in the same way the official APIs do. Only use providers you trust.
 
