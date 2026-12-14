@@ -44,7 +44,12 @@
     "enabled": "已啟用",
     "notSet": "未設定",
     "collapse": "收合",
-    "retry": "重試"
+    "retry": "重試",
+    "unsavedChanges": "有未儲存的變更",
+    "copyFailed": "複製失敗",
+    "unsavedChangesTitle": "捨棄未儲存的變更？",
+    "unsavedChangesMessage": "你的編輯尚未儲存，將會遺失。",
+    "discard": "捨棄"
   },
   "firstRunNotice": {
     "title": "歡迎使用 CC Switch",
@@ -2204,7 +2209,10 @@
       "headers": "請求標頭（選填）",
       "headersPlaceholder": "Authorization: Bearer your_token_here\nContent-Type: application/json",
       "preview": "設定預覽",
-      "apply": "套用設定"
+      "apply": "套用設定",
+      "invalidLines": "部分行無法解析，請先修正。",
+      "cwd": "工作目錄",
+      "unparsedLines": "無法解析：{{lines}}"
     },
     "id": "標識 (唯一)",
     "type": "類型",
@@ -2230,7 +2238,8 @@
       "commandRequired": "請填寫命令",
       "singleServerObjectRequired": "此處只需單個伺服器物件，請不要貼上包含 mcpServers 的整份設定",
       "saveFailed": "儲存失敗",
-      "deleteFailed": "刪除失敗"
+      "deleteFailed": "刪除失敗",
+      "jsonInvalidDetail": "JSON 無效：{{error}}"
     },
     "validation": {
       "ok": "命令可用",
@@ -2482,7 +2491,9 @@
       "legacyTimeoutDescription": "目前設定仍在使用 agents.defaults.timeout。儲存本頁面時會遷移為 timeoutSeconds。",
       "saveSuccess": "Agents 設定已儲存",
       "saveFailed": "儲存 Agents 設定失敗",
-      "loadFailed": "讀取 Agents 設定失敗"
+      "loadFailed": "讀取 Agents 設定失敗",
+      "primaryRequired": "新增備用模型前請先選擇主模型。",
+      "positiveInteger": "請輸入不小於 {{min}} 的整數。"
     },
     "health": {
       "title": "檢測到 OpenClaw 設定警告",
@@ -2491,7 +2502,9 @@
       "stringifiedEnvVars": "env.vars 應為物件，但目前值看起來像被字串化或已損壞。",
       "stringifiedShellEnv": "env.shellEnv 應為物件，但目前值看起來像被字串化或已損壞。",
       "parseFailed": "openclaw.json 不是合法 JSON5。請先修復檔案，再透過這裡編輯。"
-    }
+    },
+    "externalChange": "此設定已在磁碟上被修改。你未儲存的編輯已保留。",
+    "reloadFromDisk": "捨棄編輯並重新載入"
   },
   "hermes": {
     "form": {
@@ -2565,7 +2578,9 @@
       "selectAll": "全選",
       "clearSelection": "取消選擇",
       "deleteSelected": "刪除選取 ({{count}})",
-      "deleting": "刪除中..."
+      "deleting": "刪除中...",
+      "hideValue": "隱藏值",
+      "showValue": "顯示值"
     },
     "field": {
       "value": "值",
@@ -2578,7 +2593,8 @@
     },
     "delete": {
       "success": "環境變數已成功刪除",
-      "error": "刪除環境變數失敗"
+      "error": "刪除環境變數失敗",
+      "undo": "復原"
     },
     "backup": {
       "location": "備份位置：{{path}}"
@@ -2591,6 +2607,10 @@
     },
     "error": {
       "noSelection": "請選擇要刪除的環境變數"
+    },
+    "restore": {
+      "success": "環境變數已還原",
+      "error": "還原環境變數失敗"
     }
   },
   "skills": {
@@ -2888,7 +2908,11 @@
     "skillsFailedDescription": "請開啟 Skills 頁面點擊「匯入現有」手動匯入（或重新啟動後再試）。"
   },
   "agents": {
-    "title": "Agent"
+    "title": "Agent",
+    "comingSoon": {
+      "title": "即將推出",
+      "description": "Agent 管理功能正在開發中，敬請期待強大的自主能力。"
+    }
   },
   "health": {
     "operational": "正常",
@@ -2910,7 +2934,8 @@
       "enabled": "{{app}} 故障轉移已啟用\n按佇列優先順序（P1→P2→...）選擇供應商",
       "disabled": "啟用 {{app}} 故障轉移\n將立即切換至佇列 P1，並在失敗時自動切換至下一個",
       "takeoverRequired": "請先接管 {{app}}，再啟用故障轉移"
-    }
+    },
+    "toggleLabel": "{{app}} 故障轉移"
   },
   "proxy": {
     "panel": {
@@ -3086,7 +3111,8 @@
       "maxRetriesHint": "請求失敗時的重試次數（0-10）",
       "streamingFirstByteHint": "等待首個資料區塊的最大時間，範圍 1-120 秒，預設 60 秒",
       "streamingIdleHint": "資料區塊之間的最大間隔，範圍 60-600 秒，填 0 停用（防止中途卡住）",
-      "nonStreamingHint": "非串流請求的總逾時時間，範圍 60-1200 秒，預設 600 秒（10 分鐘）"
+      "nonStreamingHint": "非串流請求的總逾時時間，範圍 60-1200 秒，預設 600 秒（10 分鐘）",
+      "rangeError": "請輸入 {{min}} 到 {{max}} 之間的整數。"
     },
     "logging": {
       "enabled": "日誌紀錄已啟用",

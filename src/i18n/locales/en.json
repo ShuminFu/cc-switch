@@ -44,7 +44,12 @@
     "enabled": "Enabled",
     "notSet": "Not Set",
     "collapse": "Collapse",
-    "retry": "Retry"
+    "retry": "Retry",
+    "unsavedChanges": "Unsaved changes",
+    "copyFailed": "Copy failed",
+    "unsavedChangesTitle": "Discard unsaved changes?",
+    "unsavedChangesMessage": "Your edits have not been saved and will be lost.",
+    "discard": "Discard"
   },
   "firstRunNotice": {
     "title": "Welcome to CC Switch",
@@ -2204,7 +2209,10 @@
       "headers": "Headers (optional)",
       "headersPlaceholder": "Authorization: Bearer your_token_here\nContent-Type: application/json",
       "preview": "Configuration Preview",
-      "apply": "Apply Configuration"
+      "apply": "Apply Configuration",
+      "invalidLines": "Some lines could not be parsed; fix them first.",
+      "cwd": "Working directory",
+      "unparsedLines": "Cannot parse: {{lines}}"
     },
     "id": "Identifier (unique)",
     "type": "Type",
@@ -2230,7 +2238,8 @@
       "commandRequired": "Please enter command",
       "singleServerObjectRequired": "Please paste a single MCP server object (do not include top-level mcpServers)",
       "saveFailed": "Save failed",
-      "deleteFailed": "Delete failed"
+      "deleteFailed": "Delete failed",
+      "jsonInvalidDetail": "Invalid JSON: {{error}}"
     },
     "validation": {
       "ok": "Command available",
@@ -2482,7 +2491,9 @@
       "legacyTimeoutDescription": "This config still uses agents.defaults.timeout. Saving here will migrate it to timeoutSeconds.",
       "saveSuccess": "Agents config saved",
       "saveFailed": "Failed to save agents config",
-      "loadFailed": "Failed to load agents config"
+      "loadFailed": "Failed to load agents config",
+      "primaryRequired": "Choose a primary model before adding fallbacks.",
+      "positiveInteger": "Enter a whole number of at least {{min}}."
     },
     "health": {
       "title": "OpenClaw config warnings detected",
@@ -2491,7 +2502,9 @@
       "stringifiedEnvVars": "env.vars should be an object, but the current value looks stringified or malformed.",
       "stringifiedShellEnv": "env.shellEnv should be an object, but the current value looks stringified or malformed.",
       "parseFailed": "openclaw.json could not be parsed as valid JSON5. Fix the file before editing it here."
-    }
+    },
+    "externalChange": "This config changed on disk. Your unsaved edits are kept.",
+    "reloadFromDisk": "Discard edits and reload"
   },
   "hermes": {
     "form": {
@@ -2565,7 +2578,9 @@
       "selectAll": "Select All",
       "clearSelection": "Clear Selection",
       "deleteSelected": "Delete Selected ({{count}})",
-      "deleting": "Deleting..."
+      "deleting": "Deleting...",
+      "hideValue": "Hide value",
+      "showValue": "Show value"
     },
     "field": {
       "value": "Value",
@@ -2578,7 +2593,8 @@
     },
     "delete": {
       "success": "Environment variables deleted successfully",
-      "error": "Failed to delete environment variables"
+      "error": "Failed to delete environment variables",
+      "undo": "Undo"
     },
     "backup": {
       "location": "Backup location: {{path}}"
@@ -2591,6 +2607,10 @@
     },
     "error": {
       "noSelection": "Please select environment variables to delete"
+    },
+    "restore": {
+      "success": "Environment variables restored",
+      "error": "Failed to restore environment variables"
     }
   },
   "skills": {
@@ -2888,7 +2908,11 @@
     "skillsFailedDescription": "Open the Skills page and click \"Import Existing\" to import manually (or restart and try again)."
   },
   "agents": {
-    "title": "Agents"
+    "title": "Agents",
+    "comingSoon": {
+      "title": "Coming Soon",
+      "description": "The Agents management feature is currently under development. Stay tuned for powerful autonomous capabilities."
+    }
   },
   "health": {
     "operational": "Operational",
@@ -2910,7 +2934,8 @@
       "enabled": "{{app}} failover enabled\nRequests follow queue priority (P1→P2→...)",
       "disabled": "Enable {{app}} failover\nSwitches to queue P1 immediately, then falls back on failures",
       "takeoverRequired": "Take over {{app}} first, then enable failover"
-    }
+    },
+    "toggleLabel": "{{app}} failover"
   },
   "proxy": {
     "panel": {
@@ -3086,7 +3111,8 @@
       "maxRetriesHint": "Number of retries on request failure (0-10)",
       "streamingFirstByteHint": "Max time to wait for first data chunk, range 1-120s, default 60s",
       "streamingIdleHint": "Max interval between data chunks, range 60-600s, 0 to disable (prevents mid-stream stalls)",
-      "nonStreamingHint": "Total timeout for non-streaming requests, range 60-1200s, default 600s (10 min)"
+      "nonStreamingHint": "Total timeout for non-streaming requests, range 60-1200s, default 600s (10 min)",
+      "rangeError": "Enter a whole number from {{min}} to {{max}}."
     },
     "logging": {
       "enabled": "Logging enabled",
