@@ -499,6 +499,18 @@ fn parse_agents_lock() -> HashMap<String, LockRepoInfo> {
 
 pub struct SkillService;
 
+/// 在阻塞线程上运行同步文件操作（目录复制、ZIP 解压、哈希），
+/// 避免在 async 方法里直接阻塞 tokio 工作线程。
+async fn run_blocking<T, F>(f: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T> + Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| anyhow!("blocking task failed: {e}"))?
+}
+
 impl Default for SkillService {
     fn default() -> Self {
         Self::new()
@@ -667,14 +679,19 @@ impl SkillService {
                     // 同一仓库的同名 skill，返回现有记录（可能需要更新启用状态）
                     let mut updated = existing.clone();
                     updated.apps.set_enabled_for(current_app, true);
-                    db.save_skill(&updated)?;
-                    Self::sync_to_app_dir(&updated.directory, current_app)?;
-                    log::info!(
-                        "Skill {} 已存在，更新 {:?} 启用状态",
-                        updated.name,
-                        current_app
-                    );
-                    return Ok(updated);
+                    let db = db.clone();
+                    let current_app = current_app.clone();
+                    return run_blocking(move || {
+                        db.save_skill(&updated)?;
+                        Self::sync_to_app_dir(&updated.directory, &current_app)?;
+                        log::info!(
+                            "Skill {} 已存在，更新 {:?} 启用状态",
+                            updated.name,
+                            current_app
+                        );
+                        Ok(updated)
+                    })
+                    .await;
                 } else {
                     // 不同仓库的同名 skill，报错
                     return Err(anyhow!(format_skill_error(
@@ -702,10 +719,8 @@ impl SkillService {
 
         let dest = ssot_dir.join(&install_name);
 
-        let repo_branch;
-
         // 始终下载：SSOT 中已存在的同名目录可能来自其他来源，不能未经校验直接认领
-        {
+        let (temp_dir, repo_branch) = {
             let repo = SkillRepo {
                 owner: skill.repo_owner.clone(),
                 name: skill.repo_name.clone(),
@@ -714,7 +729,7 @@ impl SkillService {
             };
 
             // 下载仓库
-            let (temp_dir, used_branch) = timeout(
+            timeout(
                 std::time::Duration::from_secs(60),
                 self.download_repo(&repo),
             )
@@ -729,13 +744,45 @@ impl SkillService {
                     ],
                     Some("checkNetwork"),
                 ))
-            })??;
-            repo_branch = used_branch;
+            })??
+        };
 
+        // 复制、哈希、写入应用目录均为同步文件操作：放到阻塞线程上
+        let db = db.clone();
+        let skill = skill.clone();
+        let current_app = current_app.clone();
+        run_blocking(move || {
+            Self::finish_install(
+                &db,
+                &skill,
+                &current_app,
+                temp_dir,
+                repo_branch,
+                &source_rel,
+                &install_name,
+                &dest,
+            )
+        })
+        .await
+    }
+
+    /// 安装的同步部分：从解压的仓库复制到 SSOT、计算哈希、写数据库并同步到应用目录。
+    #[allow(clippy::too_many_arguments)]
+    fn finish_install(
+        db: &Arc<Database>,
+        skill: &DiscoverableSkill,
+        current_app: &AppType,
+        temp_dir: PathBuf,
+        repo_branch: String,
+        source_rel: &Path,
+        install_name: &str,
+        dest: &Path,
+    ) -> Result<InstalledSkill> {
+        {
             // 复制到 SSOT
             let source =
                 Self::resolve_skill_source_dir(&temp_dir, &skill.directory).ok_or_else(|| {
-                    let missing = temp_dir.join(&source_rel).display().to_string();
+                    let missing = temp_dir.join(source_rel).display().to_string();
                     let _ = fs::remove_dir_all(&temp_dir);
                     anyhow!(format_skill_error(
                         "SKILL_DIR_NOT_FOUND",
@@ -761,7 +808,7 @@ impl SkillService {
                 )));
             }
 
-            let placed = Self::materialize_into_ssot(&canonical_source, &dest, &install_name);
+            let placed = Self::materialize_into_ssot(&canonical_source, dest, install_name);
             let _ = fs::remove_dir_all(&temp_dir);
             placed?;
 
@@ -799,7 +846,7 @@ impl SkillService {
 
         // 创建 InstalledSkill 记录
         // 计算内容哈希
-        let content_hash = Self::compute_dir_hash(&dest).map(Some).unwrap_or_else(|e| {
+        let content_hash = Self::compute_dir_hash(dest).map(Some).unwrap_or_else(|e| {
             log::warn!("Failed to compute content hash for {}: {e}", install_name);
             None
         });
@@ -812,7 +859,7 @@ impl SkillService {
             } else {
                 Some(skill.description.clone())
             },
-            directory: install_name.clone(),
+            directory: install_name.to_string(),
             repo_owner: Some(skill.repo_owner.clone()),
             repo_name: Some(skill.repo_name.clone()),
             repo_branch: Some(repo_branch),
@@ -827,7 +874,7 @@ impl SkillService {
         db.save_skill(&installed_skill)?;
 
         // 同步到当前应用目录
-        Self::sync_to_app_dir(&install_name, current_app)?;
+        Self::sync_to_app_dir(install_name, current_app)?;
 
         log::info!(
             "Skill {} 安装成功，已启用 {:?}",
@@ -997,71 +1044,92 @@ impl SkillService {
                 }
             };
 
-            // 扫描仓库中的所有 Skill 目录
-            let mut remote_skills: Vec<DiscoverableSkill> = Vec::new();
-            let _ = self.scan_dir_recursive(&temp_dir, &temp_dir, &repo, &mut remote_skills);
+            // 扫描与哈希计算为同步文件操作：放到阻塞线程上
+            let db = db.clone();
+            let ssot_dir = ssot_dir.clone();
+            let owner = owner.clone();
+            let name = name.clone();
+            let group_skills = group_skills.clone();
+            let (group_updates, group_failed) = run_blocking(move || {
+                let mut updates = Vec::new();
+                let mut failed = Vec::new();
+                // 扫描仓库中的所有 Skill 目录
+                let mut remote_skills: Vec<DiscoverableSkill> = Vec::new();
+                let _ = SkillService.scan_dir_recursive(
+                    &temp_dir,
+                    &temp_dir,
+                    &repo,
+                    &mut remote_skills,
+                );
 
-            for skill in group_skills {
-                // 在远程仓库中找到匹配的 Skill 目录
-                let remote_match = remote_skills.iter().find(|rs| {
-                    // 匹配方式：安装名称的最后一段
-                    let remote_install_name =
-                        rs.directory.rsplit('/').next().unwrap_or(&rs.directory);
-                    remote_install_name.eq_ignore_ascii_case(&skill.directory)
-                });
-
-                let remote_skill_dir = match remote_match {
-                    Some(rs) => match Self::resolve_skill_source_dir(&temp_dir, &rs.directory) {
-                        Some(path) => path,
-                        None => continue,
-                    },
-                    None => continue,
-                };
-
-                let remote_hash = match Self::compute_dir_hash(&remote_skill_dir) {
-                    Ok(h) => h,
-                    Err(e) => {
-                        log::warn!("计算远程哈希失败 {}: {e}", skill.id);
-                        failed.extend(repo_check_failures(
-                            owner,
-                            name,
-                            std::slice::from_ref(skill),
-                            &e.to_string(),
-                        ));
-                        continue;
-                    }
-                };
-
-                // 本地哈希：优先数据库，否则实时计算
-                let local_hash = match &skill.content_hash {
-                    Some(h) => Some(h.clone()),
-                    None => {
-                        let local_dir = ssot_dir.join(&skill.directory);
-                        if local_dir.exists() {
-                            match Self::compute_dir_hash(&local_dir) {
-                                Ok(h) => {
-                                    let _ = db.update_skill_hash(&skill.id, &h, 0);
-                                    Some(h)
-                                }
-                                Err(_) => None,
-                            }
-                        } else {
-                            None
-                        }
-                    }
-                };
-
-                if local_hash.as_deref() != Some(&remote_hash) {
-                    updates.push(SkillUpdateInfo {
-                        id: skill.id.clone(),
-                        name: skill.name.clone(),
-                        current_hash: local_hash,
-                        remote_hash,
+                for skill in &group_skills {
+                    // 在远程仓库中找到匹配的 Skill 目录
+                    let remote_match = remote_skills.iter().find(|rs| {
+                        // 匹配方式：安装名称的最后一段
+                        let remote_install_name =
+                            rs.directory.rsplit('/').next().unwrap_or(&rs.directory);
+                        remote_install_name.eq_ignore_ascii_case(&skill.directory)
                     });
-                }
-            }
 
-            let _ = fs::remove_dir_all(&temp_dir);
+                    let remote_skill_dir = match remote_match {
+                        Some(rs) => {
+                            match Self::resolve_skill_source_dir(&temp_dir, &rs.directory) {
+                                Some(path) => path,
+                                None => continue,
+                            }
+                        }
+                        None => continue,
+                    };
+
+                    let remote_hash = match Self::compute_dir_hash(&remote_skill_dir) {
+                        Ok(h) => h,
+                        Err(e) => {
+                            log::warn!("计算远程哈希失败 {}: {e}", skill.id);
+                            failed.extend(repo_check_failures(
+                                &owner,
+                                &name,
+                                std::slice::from_ref(skill),
+                                &e.to_string(),
+                            ));
+                            continue;
+                        }
+                    };
+
+                    // 本地哈希：优先数据库，否则实时计算
+                    let local_hash = match &skill.content_hash {
+                        Some(h) => Some(h.clone()),
+                        None => {
+                            let local_dir = ssot_dir.join(&skill.directory);
+                            if local_dir.exists() {
+                                match Self::compute_dir_hash(&local_dir) {
+                                    Ok(h) => {
+                                        let _ = db.update_skill_hash(&skill.id, &h, 0);
+                                        Some(h)
+                                    }
+                                    Err(_) => None,
+                                }
+                            } else {
+                                None
+                            }
+                        }
+                    };
+
+                    if local_hash.as_deref() != Some(&remote_hash) {
+                        updates.push(SkillUpdateInfo {
+                            id: skill.id.clone(),
+                            name: skill.name.clone(),
+                            current_hash: local_hash,
+                            remote_hash,
+                        });
+                    }
+                }
+
+                let _ = fs::remove_dir_all(&temp_dir);
+                Ok((updates, failed))
+            })
+            .await?;
+            updates.extend(group_updates);
+            failed.extend(group_failed);
         }
 
         Ok(SkillUpdateCheckResult { updates, failed })
@@ -1108,91 +1176,99 @@ impl SkillService {
             ))
         })??;
 
-        // 在解压的仓库中查找 Skill 源目录
-        let mut remote_skills: Vec<DiscoverableSkill> = Vec::new();
-        let _ = self.scan_dir_recursive(&temp_dir, &temp_dir, &repo, &mut remote_skills);
+        // 扫描、复制、哈希、写应用目录均为同步文件操作：放到阻塞线程上
+        let db = db.clone();
+        run_blocking(move || {
+            // 在解压的仓库中查找 Skill 源目录
+            let mut remote_skills: Vec<DiscoverableSkill> = Vec::new();
+            let _ =
+                SkillService.scan_dir_recursive(&temp_dir, &temp_dir, &repo, &mut remote_skills);
 
-        let remote_match = remote_skills
-            .iter()
-            .find(|rs| {
-                let remote_install_name = rs.directory.rsplit('/').next().unwrap_or(&rs.directory);
-                remote_install_name.eq_ignore_ascii_case(&skill.directory)
-            })
-            .ok_or_else(|| {
-                let _ = fs::remove_dir_all(&temp_dir);
-                anyhow!(format_skill_error(
-                    "SKILL_DIR_NOT_FOUND",
-                    &[("path", &skill.directory)],
-                    Some("checkRepoUrl"),
-                ))
-            })?;
+            let remote_match = remote_skills
+                .iter()
+                .find(|rs| {
+                    let remote_install_name =
+                        rs.directory.rsplit('/').next().unwrap_or(&rs.directory);
+                    remote_install_name.eq_ignore_ascii_case(&skill.directory)
+                })
+                .ok_or_else(|| {
+                    let _ = fs::remove_dir_all(&temp_dir);
+                    anyhow!(format_skill_error(
+                        "SKILL_DIR_NOT_FOUND",
+                        &[("path", &skill.directory)],
+                        Some("checkRepoUrl"),
+                    ))
+                })?;
 
-        let source = Self::resolve_skill_source_dir(&temp_dir, &remote_match.directory)
-            .ok_or_else(|| {
-                let missing = temp_dir.join(&remote_match.directory).display().to_string();
-                let _ = fs::remove_dir_all(&temp_dir);
-                anyhow!(format_skill_error(
-                    "SKILL_DIR_NOT_FOUND",
-                    &[("path", &missing)],
-                    Some("checkRepoUrl"),
-                ))
-            })?;
+            let source = Self::resolve_skill_source_dir(&temp_dir, &remote_match.directory)
+                .ok_or_else(|| {
+                    let missing = temp_dir.join(&remote_match.directory).display().to_string();
+                    let _ = fs::remove_dir_all(&temp_dir);
+                    anyhow!(format_skill_error(
+                        "SKILL_DIR_NOT_FOUND",
+                        &[("path", &missing)],
+                        Some("checkRepoUrl"),
+                    ))
+                })?;
 
-        // 备份旧文件
-        let _ = Self::create_uninstall_backup(&skill);
+            // 备份旧文件
+            let _ = Self::create_uninstall_backup(&skill);
 
-        // 删除旧 SSOT 目录并复制新文件
-        let dest = ssot_dir.join(&skill.directory);
-        if dest.exists() {
-            fs::remove_dir_all(&dest)?;
-        }
-        Self::copy_dir_recursive(&source, &dest)?;
-        let _ = fs::remove_dir_all(&temp_dir);
-
-        // 计算新哈希 + 解析新元数据
-        let new_hash = Self::compute_dir_hash(&dest).ok();
-        let skill_md = dest.join("SKILL.md");
-        let (new_name, new_description) = Self::read_skill_name_desc(&skill_md, &skill.directory);
-
-        // 更新 readme_url
-        let doc_path = skill
-            .readme_url
-            .as_deref()
-            .and_then(Self::extract_doc_path_from_url)
-            .unwrap_or_else(|| format!("{}/SKILL.md", skill.directory.trim_end_matches('/')));
-        let readme_url = Some(Self::build_skill_doc_url(
-            &owner,
-            &name,
-            &used_branch,
-            &doc_path,
-        ));
-
-        let updated_skill = InstalledSkill {
-            id: skill.id.clone(),
-            name: new_name,
-            description: new_description,
-            directory: skill.directory.clone(),
-            repo_owner: skill.repo_owner.clone(),
-            repo_name: skill.repo_name.clone(),
-            repo_branch: Some(used_branch),
-            readme_url,
-            apps: skill.apps.clone(),
-            installed_at: skill.installed_at,
-            content_hash: new_hash,
-            updated_at: chrono::Utc::now().timestamp(),
-        };
-
-        db.save_skill(&updated_skill)?;
-
-        // 同步到所有已启用的应用目录
-        for app in updated_skill.apps.enabled_apps() {
-            if let Err(e) = Self::sync_to_app_dir(&updated_skill.directory, &app) {
-                log::warn!("同步更新后的 skill 到 {:?} 失败: {e}", app);
+            // 删除旧 SSOT 目录并复制新文件
+            let dest = ssot_dir.join(&skill.directory);
+            if dest.exists() {
+                fs::remove_dir_all(&dest)?;
             }
-        }
+            Self::copy_dir_recursive(&source, &dest)?;
+            let _ = fs::remove_dir_all(&temp_dir);
 
-        log::info!("Skill {} 更新成功", updated_skill.name);
-        Ok(updated_skill)
+            // 计算新哈希 + 解析新元数据
+            let new_hash = Self::compute_dir_hash(&dest).ok();
+            let skill_md = dest.join("SKILL.md");
+            let (new_name, new_description) =
+                Self::read_skill_name_desc(&skill_md, &skill.directory);
+
+            // 更新 readme_url
+            let doc_path = skill
+                .readme_url
+                .as_deref()
+                .and_then(Self::extract_doc_path_from_url)
+                .unwrap_or_else(|| format!("{}/SKILL.md", skill.directory.trim_end_matches('/')));
+            let readme_url = Some(Self::build_skill_doc_url(
+                &owner,
+                &name,
+                &used_branch,
+                &doc_path,
+            ));
+
+            let updated_skill = InstalledSkill {
+                id: skill.id.clone(),
+                name: new_name,
+                description: new_description,
+                directory: skill.directory.clone(),
+                repo_owner: skill.repo_owner.clone(),
+                repo_name: skill.repo_name.clone(),
+                repo_branch: Some(used_branch),
+                readme_url,
+                apps: skill.apps.clone(),
+                installed_at: skill.installed_at,
+                content_hash: new_hash,
+                updated_at: chrono::Utc::now().timestamp(),
+            };
+
+            db.save_skill(&updated_skill)?;
+
+            // 同步到所有已启用的应用目录
+            for app in updated_skill.apps.enabled_apps() {
+                if let Err(e) = Self::sync_to_app_dir(&updated_skill.directory, &app) {
+                    log::warn!("同步更新后的 skill 到 {:?} 失败: {e}", app);
+                }
+            }
+
+            log::info!("Skill {} 更新成功", updated_skill.name);
+            Ok(updated_skill)
+        })
+        .await
     }
 
     /// 为缺少 content_hash 的已安装 Skill 补算哈希
@@ -2397,22 +2473,19 @@ impl SkillService {
 
         let mut archive = zip::ZipArchive::new(archive_file)?;
         let extract_dest = dest.to_path_buf();
-        let extracted = tokio::task::spawn_blocking(move || {
-            skill_archive::extract_zip_safely(
+        run_blocking(move || {
+            let extracted = skill_archive::extract_zip_safely(
                 &mut archive,
                 &extract_dest,
                 true,
                 skill_archive::ExtractLimits::default(),
-            )
+            )?;
+
+            // 解析 symlink，将目标内容复制到 symlink 位置（仅限仓库内）
+            let mut budget = extracted.budget;
+            Self::resolve_symlinks_in_dir(&extract_dest, &extracted.symlinks, &mut budget)
         })
         .await
-        .map_err(|e| anyhow::anyhow!("extract task failed: {e}"))??;
-
-        // 解析 symlink，将目标内容复制到 symlink 位置（仅限仓库内）
-        let mut budget = extracted.budget;
-        Self::resolve_symlinks_in_dir(dest, &extracted.symlinks, &mut budget)?;
-
-        Ok(())
     }
 
     /// 递归复制目录

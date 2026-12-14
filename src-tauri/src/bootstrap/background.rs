@@ -207,40 +207,42 @@ pub(crate) fn spawn_startup_tasks(app_handle: tauri::AppHandle) {
             }
         });
 
-        // Session log usage sync: 启动时同步一次，之后每 60 秒检查
+        // Session log usage sync: 启动时同步一次，之后每 60 秒检查。
+        // 解析在阻塞线程上进行，不占用代理也在用的 tokio 工作线程；
+        // 与手动同步共用 session_usage::sync_all 的单飞锁。
         let db_for_session_sync = state.db.clone();
         tauri::async_runtime::spawn(async move {
             const SESSION_SYNC_INTERVAL_SECS: u64 = 60;
 
-            fn run_step<T>(name: &str, result: Result<T, crate::error::AppError>) {
-                if let Err(e) = result {
-                    log::warn!("{name} failed: {e}");
+            async fn run_sync(db: &std::sync::Arc<crate::database::Database>, label: &str) {
+                let db = db.clone();
+                let outcome = tauri::async_runtime::spawn_blocking(move || {
+                    crate::services::session_usage::sync_all(&db)
+                })
+                .await;
+                match outcome {
+                    Ok(Some(Err(e))) => log::warn!("Session usage {label} sync failed: {e}"),
+                    Ok(Some(Ok(result))) => {
+                        for error in result.errors {
+                            log::warn!("Session usage {label} sync: {error}");
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => log::warn!("Session usage {label} sync task failed: {e}"),
                 }
             }
 
-            let db = &db_for_session_sync;
-
             // 首次同步
-            run_step(
-                "Usage cost startup backfill",
-                db.backfill_missing_usage_costs(),
-            );
-            run_step(
-                "Session usage initial sync",
-                crate::services::session_usage::sync_claude_session_logs(db),
-            );
-            run_step(
-                "Codex usage initial sync",
-                crate::services::session_usage_codex::sync_codex_usage(db),
-            );
-            run_step(
-                "Gemini usage initial sync",
-                crate::services::session_usage_gemini::sync_gemini_usage(db),
-            );
-            run_step(
-                "OpenCode usage initial sync",
-                crate::services::session_usage_opencode::sync_opencode_usage(db),
-            );
+            {
+                let db = db_for_session_sync.clone();
+                let backfill =
+                    tauri::async_runtime::spawn_blocking(move || db.backfill_missing_usage_costs())
+                        .await;
+                if let Ok(Err(e)) = backfill {
+                    log::warn!("Usage cost startup backfill failed: {e}");
+                }
+            }
+            run_sync(&db_for_session_sync, "initial").await;
 
             // 定期同步
             let mut interval =
@@ -248,22 +250,7 @@ pub(crate) fn spawn_startup_tasks(app_handle: tauri::AppHandle) {
             interval.tick().await; // skip immediate first tick
             loop {
                 interval.tick().await;
-                run_step(
-                    "Session usage periodic sync",
-                    crate::services::session_usage::sync_claude_session_logs(db),
-                );
-                run_step(
-                    "Codex usage periodic sync",
-                    crate::services::session_usage_codex::sync_codex_usage(db),
-                );
-                run_step(
-                    "Gemini usage periodic sync",
-                    crate::services::session_usage_gemini::sync_gemini_usage(db),
-                );
-                run_step(
-                    "OpenCode usage periodic sync",
-                    crate::services::session_usage_opencode::sync_opencode_usage(db),
-                );
+                run_sync(&db_for_session_sync, "periodic").await;
             }
         });
     });

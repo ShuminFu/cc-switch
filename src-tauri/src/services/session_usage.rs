@@ -57,6 +57,77 @@ struct ParsedAssistantUsage {
     session_id: Option<String>,
 }
 
+/// 全局单飞锁：周期同步与手动同步共享，避免两次全量解析重叠、I/O 翻倍。
+static SYNC_ALL_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// 依次同步 Claude / Codex / Gemini / OpenCode 的会话用量并汇总结果。
+///
+/// 阻塞调用（大量文件 I/O 与解析）：请在阻塞线程上调用。已有同步在运行时
+/// 立即返回 `None`，不做任何解析。
+pub fn sync_all(db: &Database) -> Option<Result<SessionSyncResult, AppError>> {
+    sync_all_guarded(&SYNC_ALL_GUARD, || sync_all_unguarded(db))
+}
+
+fn sync_all_guarded<T>(guard: &std::sync::Mutex<()>, run: impl FnOnce() -> T) -> Option<T> {
+    let _held = match guard.try_lock() {
+        Ok(held) => held,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            log::debug!("Session usage sync already running; skipping");
+            return None;
+        }
+    };
+    Some(run())
+}
+
+fn sync_all_unguarded(db: &Database) -> Result<SessionSyncResult, AppError> {
+    // Claude 失败仍继续同步其他来源（各自独立），最后再把 Claude 的错误返回
+    let (mut result, claude_error) = match sync_claude_session_logs(db) {
+        Ok(result) => (result, None),
+        Err(e) => (
+            SessionSyncResult {
+                imported: 0,
+                skipped: 0,
+                files_scanned: 0,
+                errors: Vec::new(),
+            },
+            Some(e),
+        ),
+    };
+
+    type SourceSync = fn(&Database) -> Result<SessionSyncResult, AppError>;
+    let others: [(&str, SourceSync); 3] = [
+        (
+            "Codex",
+            crate::services::session_usage_codex::sync_codex_usage,
+        ),
+        (
+            "Gemini",
+            crate::services::session_usage_gemini::sync_gemini_usage,
+        ),
+        (
+            "OpenCode",
+            crate::services::session_usage_opencode::sync_opencode_usage,
+        ),
+    ];
+    for (name, sync) in others {
+        match sync(db) {
+            Ok(part) => {
+                result.imported += part.imported;
+                result.skipped += part.skipped;
+                result.files_scanned += part.files_scanned;
+                result.errors.extend(part.errors);
+            }
+            Err(e) => result.errors.push(format!("{name} 同步失败: {e}")),
+        }
+    }
+
+    match claude_error {
+        Some(e) => Err(e),
+        None => Ok(result),
+    }
+}
+
 /// 同步 Claude Code 会话日志到使用统计数据库
 pub fn sync_claude_session_logs(db: &Database) -> Result<SessionSyncResult, AppError> {
     let projects_dir = get_claude_config_dir().join("projects");
@@ -564,6 +635,17 @@ pub fn get_data_source_breakdown(db: &Database) -> Result<Vec<DataSourceSummary>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_sync_all_returns_immediately_without_running() {
+        let guard = std::sync::Mutex::new(());
+        let held = guard.lock().unwrap();
+        let mut ran = false;
+        assert!(sync_all_guarded(&guard, || ran = true).is_none());
+        assert!(!ran, "second call must not parse anything");
+        drop(held);
+        assert_eq!(sync_all_guarded(&guard, || 7), Some(7));
+    }
 
     #[test]
     fn test_parse_usage_from_jsonl_line() {
