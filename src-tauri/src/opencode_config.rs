@@ -347,4 +347,29 @@ mod tests {
         assert!(text.contains("// my favourite model"), "{text}");
         assert!(!get_mcp_servers().unwrap().contains_key("fetch"));
     }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn provider_write_produces_owner_only_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let _home = crate::test_support::TestHome::new();
+        let path = get_opencode_config_path();
+        set_provider(
+            "p1",
+            serde_json::json!({ "npm": "@ai-sdk/openai-compatible", "options": { "apiKey": "sk-secret" } }),
+        )
+        .unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        set_provider(
+            "p2",
+            serde_json::json!({ "options": { "apiKey": "sk-other" } }),
+        )
+        .unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
 }

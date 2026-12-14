@@ -14,7 +14,7 @@ use jsonc_parser::cst::{CstInputValue, CstRootNode};
 use jsonc_parser::ParseOptions;
 use serde_json::{Map, Value};
 
-use crate::config::atomic_write;
+use crate::config::atomic_write_private;
 use crate::error::AppError;
 
 /// A JSON/JSONC file loaded for in-place editing of its top-level object.
@@ -120,6 +120,11 @@ impl JsoncDocument {
     }
 
     /// Write the document atomically if its text changed. Returns whether a write happened.
+    ///
+    /// Every JSONC config edited through this type (Gemini settings/MCP,
+    /// OpenCode, OpenClaw) can hold API keys or MCP tokens, so the file is
+    /// written owner-only: new files are 0600 and existing files are tightened
+    /// to min(current, 0600) on Unix.
     pub(crate) fn save(&self) -> Result<bool, AppError> {
         if self.original_source.as_deref() == Some(self.source.as_str()) {
             return Ok(false);
@@ -131,7 +136,7 @@ impl JsoncDocument {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
         }
-        atomic_write(&self.path, self.source.as_bytes())?;
+        atomic_write_private(&self.path, self.source.as_bytes())?;
         Ok(true)
     }
 }
@@ -306,5 +311,27 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_writes_owner_only_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+
+        // New file
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new.json");
+        let mut doc = JsoncDocument::load(&path).unwrap();
+        doc.set_root_entry("apiKey", &json!("sk-secret")).unwrap();
+        assert!(doc.save().unwrap());
+        assert_eq!(mode(&path), 0o600);
+
+        // Existing 0644 file is tightened
+        let (_dir, path, mut doc) = doc_from(FIXTURE);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        doc.set_root_entry("model", &json!("other")).unwrap();
+        assert!(doc.save().unwrap());
+        assert_eq!(mode(&path), 0o600);
     }
 }
