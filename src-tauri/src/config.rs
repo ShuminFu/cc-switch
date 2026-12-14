@@ -295,6 +295,24 @@ pub fn write_json_file_with_contents<T: Serialize>(
     path: &Path,
     data: &T,
 ) -> Result<Vec<u8>, AppError> {
+    write_json_file_with_mode(path, data, WriteMode::Default)
+}
+
+/// 写入 JSON 配置文件（键按字母排序，确保确定性输出）
+pub fn write_json_file<T: Serialize>(path: &Path, data: &T) -> Result<(), AppError> {
+    write_json_file_with_contents(path, data).map(|_| ())
+}
+
+/// 写入携带密钥的 JSON 配置文件：新建文件权限为 0600（已有文件保留原权限）
+pub fn write_json_file_secret<T: Serialize>(path: &Path, data: &T) -> Result<(), AppError> {
+    write_json_file_with_mode(path, data, WriteMode::Secret).map(|_| ())
+}
+
+fn write_json_file_with_mode<T: Serialize>(
+    path: &Path,
+    data: &T,
+    mode: WriteMode,
+) -> Result<Vec<u8>, AppError> {
     // 确保目录存在
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
@@ -306,48 +324,161 @@ pub fn write_json_file_with_contents<T: Serialize>(
         .map_err(|e| AppError::JsonSerialize { source: e })?;
 
     let contents = json.into_bytes();
-    atomic_write(path, &contents)?;
+    atomic_write_with_mode(path, &contents, mode)?;
     Ok(contents)
-}
-
-/// 写入 JSON 配置文件（键按字母排序，确保确定性输出）
-pub fn write_json_file<T: Serialize>(path: &Path, data: &T) -> Result<(), AppError> {
-    write_json_file_with_contents(path, data).map(|_| ())
 }
 
 /// 原子写入文本文件（用于 TOML/纯文本）
 pub fn write_text_file(path: &Path, data: &str) -> Result<(), AppError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
-    }
     atomic_write(path, data.as_bytes())
 }
 
-/// 原子写入：写入临时文件后 rename 替换，避免半写状态
+/// 原子写入携带密钥的文本文件：新建文件权限为 0600（已有文件保留原权限）
+pub fn write_text_file_secret(path: &Path, data: &str) -> Result<(), AppError> {
+    atomic_write_secret(path, data.as_bytes())
+}
+
+/// 原子写入时的文件权限策略（仅 Unix 生效）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WriteMode {
+    /// 已有文件保留原权限；新建文件遵循进程 umask（与 `File::create` 相同）
+    Default,
+    /// 已有文件保留原权限；新建文件为 0600。用于携带 API Key / Token 的 live 文件
+    Secret,
+    /// 无论新建还是替换，结果始终为 0600。用于 CC Switch 自己的凭据文件
+    Private,
+}
+
+/// 原子写入：写入同目录临时文件后替换目标，避免半写状态
+///
+/// - 临时文件在替换前 `sync_all()`；Unix 上替换后还会 fsync 父目录，
+///   避免断电后出现零长度的配置文件；
+/// - 任何失败路径都会删除临时文件，原文件保持不变；
+/// - Windows 上使用 `ReplaceFileW`，遇到共享冲突（杀毒软件、索引器）短暂重试；
+///   WSL UNC 路径不支持 `ReplaceFileW` 时回退到 `rename`；
+/// - 目标为符号链接时写入其指向的真实文件，保留链接本身；
+/// - 目录不可写（如 Flatpak 只授予了单个文件的访问权限）或目标是挂载点、
+///   无法被 rename 替换时，回退为对已有文件的原地截断写入 + fsync；
+/// - 已有文件保留原权限；新建文件遵循 umask。携带密钥的文件请用 [`atomic_write_secret`]。
 pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), AppError> {
-    atomic_write_with_unix_mode(path, data, None)
+    atomic_write_with_mode(path, data, WriteMode::Default)
+}
+
+/// 与 [`atomic_write`] 相同，但新建文件的权限为 0600（Unix）。
+pub fn atomic_write_secret(path: &Path, data: &[u8]) -> Result<(), AppError> {
+    atomic_write_with_mode(path, data, WriteMode::Secret)
 }
 
 /// 原子写入包含凭据的文件。Unix 上新文件和替换文件始终使用 0600。
 pub fn atomic_write_private(path: &Path, data: &[u8]) -> Result<(), AppError> {
-    atomic_write_with_unix_mode(path, data, Some(0o600))
+    atomic_write_with_mode(path, data, WriteMode::Private)
 }
 
-fn atomic_write_with_unix_mode(
-    path: &Path,
-    data: &[u8],
-    unix_mode: Option<u32>,
-) -> Result<(), AppError> {
-    #[cfg(not(unix))]
-    let _ = unix_mode;
+/// 临时文件守卫：除非替换成功后 `disarm()`，否则在 drop 时删除临时文件
+struct TempFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
 
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
+impl TempFileGuard {
+    fn disarm(&mut self) {
+        self.armed = false;
     }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// 若 `path` 是符号链接，返回其最终指向的文件路径，以便替换真实文件而不是链接本身
+fn resolve_write_target(path: &Path) -> PathBuf {
+    let is_symlink = fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false);
+    if !is_symlink {
+        return path.to_path_buf();
+    }
+    if let Ok(real) = fs::canonicalize(path) {
+        return real;
+    }
+    // 悬空链接：跟随一层链接内容
+    match fs::read_link(path) {
+        Ok(link) if link.is_absolute() => link,
+        Ok(link) => path.parent().map(|p| p.join(&link)).unwrap_or(link),
+        Err(_) => path.to_path_buf(),
+    }
+}
+
+/// 无法在目标目录创建临时文件（目录不可写 / 只读挂载）
+fn is_dir_not_writable_error(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::PermissionDenied {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        // EROFS
+        if error.raw_os_error() == Some(30) {
+            return true;
+        }
+    }
+    false
+}
+
+/// rename 无法替换目标：目标是 bind mount（Flatpak 单文件授权，EBUSY）或跨设备（EXDEV）
+fn is_unreplaceable_target_error(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        matches!(error.raw_os_error(), Some(16) | Some(18))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = error;
+        false
+    }
+}
+
+/// 回退路径：原地截断写入已有文件并 fsync。只在目标已存在、但同目录无法放置
+/// 临时文件或无法通过 rename 替换时使用（决策 3：Flatpak 单文件授权）。
+fn write_in_place(path: &Path, data: &[u8], mode: WriteMode) -> Result<(), AppError> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(path)
+        .map_err(|e| AppError::io(path, e))?;
+    file.write_all(data).map_err(|e| AppError::io(path, e))?;
+    file.flush().map_err(|e| AppError::io(path, e))?;
+    file.sync_all().map_err(|e| AppError::io(path, e))?;
+
+    #[cfg(unix)]
+    if mode == WriteMode::Private {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+
+    Ok(())
+}
+
+fn atomic_write_with_mode(path: &Path, data: &[u8], mode: WriteMode) -> Result<(), AppError> {
+    let target = resolve_write_target(path);
+    let path = target.as_path();
 
     let parent = path
         .parent()
         .ok_or_else(|| AppError::Config("无效的路径".to_string()))?;
+    let target_exists = path.is_file();
+    if !parent.as_os_str().is_empty() {
+        if let Err(source) = fs::create_dir_all(parent) {
+            if !target_exists {
+                return Err(AppError::io(parent, source));
+            }
+        }
+    }
     let file_name = path
         .file_name()
         .ok_or_else(|| AppError::Config("无效的文件名".to_string()))?
@@ -357,8 +488,11 @@ fn atomic_write_with_unix_mode(
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
+
+    let existing_perms = fs::metadata(path).ok().map(|m| m.permissions());
+
     static TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let (tmp, mut file) = (|| -> Result<(PathBuf, fs::File), AppError> {
+    let created = (|| -> std::io::Result<(PathBuf, fs::File)> {
         let mut last_collision = None;
         for _ in 0..16 {
             let counter = TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -369,133 +503,324 @@ fn atomic_write_with_unix_mode(
             let mut options = fs::OpenOptions::new();
             options.write(true).create_new(true);
             #[cfg(unix)]
-            if let Some(mode) = unix_mode {
+            {
                 use std::os::unix::fs::OpenOptionsExt;
-                options.mode(mode);
+                // 已有文件（权限稍后复制）或密钥文件：先以 0600 创建，避免写入期间被其他用户读取
+                if existing_perms.is_some() || mode != WriteMode::Default {
+                    options.mode(0o600);
+                }
             }
             match options.open(&candidate) {
                 Ok(file) => return Ok((candidate, file)),
                 Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {
-                    last_collision = Some((candidate, source));
+                    last_collision = Some(source);
                 }
-                Err(source) => return Err(AppError::io(&candidate, source)),
+                Err(source) => return Err(source),
             }
         }
+        Err(last_collision.expect("temporary filename loop must run"))
+    })();
 
-        let (candidate, source) = last_collision.expect("temporary filename loop must run");
-        Err(AppError::io(&candidate, source))
-    })()?;
+    let (tmp, mut file) = match created {
+        Ok(created) => created,
+        Err(source) if target_exists && is_dir_not_writable_error(&source) => {
+            log::warn!(
+                "目录 {} 不可写，回退为原地写入 {}: {source}",
+                parent.display(),
+                path.display()
+            );
+            return write_in_place(path, data, mode);
+        }
+        Err(source) => return Err(AppError::io(parent, source)),
+    };
+    let mut guard = TempFileGuard {
+        path: tmp.clone(),
+        armed: true,
+    };
 
-    if let Err(source) = file.write_all(data).and_then(|_| file.flush()) {
-        drop(file);
-        let _ = fs::remove_file(&tmp);
-        return Err(AppError::io(&tmp, source));
-    }
+    file.write_all(data).map_err(|e| AppError::io(&tmp, e))?;
+    file.flush().map_err(|e| AppError::io(&tmp, e))?;
+    file.sync_all().map_err(|e| AppError::io(&tmp, e))?;
     drop(file);
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if let Some(mode) = unix_mode {
-            if let Err(source) = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode)) {
-                let _ = fs::remove_file(&tmp);
-                return Err(AppError::io(&tmp, source));
-            }
-        } else if let Ok(meta) = fs::metadata(path) {
-            let perm = meta.permissions().mode();
-            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(perm));
+        if mode == WriteMode::Private {
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
+                .map_err(|e| AppError::io(&tmp, e))?;
+        } else if let Some(perms) = existing_perms {
+            fs::set_permissions(&tmp, perms).map_err(|e| AppError::io(&tmp, e))?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = existing_perms;
+
+    match rename_replace(&tmp, path) {
+        Ok(()) => guard.disarm(),
+        Err(source) if target_exists && is_unreplaceable_target_error(&source) => {
+            drop(guard);
+            log::warn!(
+                "无法通过 rename 替换 {}，回退为原地写入: {source}",
+                path.display()
+            );
+            return write_in_place(path, data, mode);
+        }
+        Err(source) => {
+            return Err(AppError::IoContext {
+                context: format!("原子替换失败: {} -> {}", tmp.display(), path.display()),
+                source,
+            });
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(unix)]
     {
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::{
-            Foundation::ERROR_NOT_SUPPORTED, Storage::FileSystem::ReplaceFileW,
+        // fsync 父目录以持久化 rename（部分文件系统不支持，忽略错误）
+        let dir = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
         };
+        if let Ok(dir) = fs::File::open(dir) {
+            let _ = dir.sync_all();
+        }
+    }
 
-        let replaced: Vec<u16> = path
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        let replacement: Vec<u16> = tmp
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        let mut completed = false;
-        let mut last_error = None;
+    Ok(())
+}
 
-        for _ in 0..3 {
-            // SAFETY: both path buffers are NUL-terminated UTF-16 and remain alive for the
-            // duration of the call. Backup, exclusion, and reserved pointers are intentionally null.
-            let replaced_ok = unsafe {
-                ReplaceFileW(
-                    replaced.as_ptr(),
-                    replacement.as_ptr(),
-                    std::ptr::null(),
-                    0,
-                    std::ptr::null(),
-                    std::ptr::null(),
-                )
-            };
-            if replaced_ok != 0 {
-                completed = true;
-                break;
-            }
+/// 用 `tmp` 原子替换 `path`。失败时 `path` 保持不变，`tmp` 由调用方清理。
+#[cfg(windows)]
+fn rename_replace(tmp: &Path, path: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::{Foundation::ERROR_NOT_SUPPORTED, Storage::FileSystem::ReplaceFileW};
 
-            let replace_error = std::io::Error::last_os_error();
-            // WSL UNC paths reject ReplaceFileW with ERROR_NOT_SUPPORTED (50).
-            // std::fs::rename uses a different replace-existing API on Windows.
-            let replace_not_supported =
-                replace_error.raw_os_error() == Some(ERROR_NOT_SUPPORTED as i32);
-            if replace_error.kind() != std::io::ErrorKind::NotFound && !replace_not_supported {
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+    let is_transient = |error: &std::io::Error| {
+        matches!(
+            error.raw_os_error(),
+            Some(ERROR_ACCESS_DENIED) | Some(ERROR_SHARING_VIOLATION) | Some(ERROR_LOCK_VIOLATION)
+        )
+    };
+
+    let replaced: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let replacement: Vec<u16> = tmp
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut last_error = None;
+
+    for attempt in 0..5u64 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(20 * attempt));
+        }
+        // SAFETY: both path buffers are NUL-terminated UTF-16 and remain alive for the
+        // duration of the call. Backup, exclusion, and reserved pointers are intentionally null.
+        let replaced_ok = unsafe {
+            ReplaceFileW(
+                replaced.as_ptr(),
+                replacement.as_ptr(),
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        };
+        if replaced_ok != 0 {
+            return Ok(());
+        }
+
+        let replace_error = std::io::Error::last_os_error();
+        // 目标不存在时 ReplaceFileW 返回 NotFound；WSL UNC 路径返回
+        // ERROR_NOT_SUPPORTED (50)。两种情况都改用 std::fs::rename
+        // （MoveFileExW + MOVEFILE_REPLACE_EXISTING）。
+        let replace_not_supported =
+            replace_error.raw_os_error() == Some(ERROR_NOT_SUPPORTED as i32);
+        if replace_error.kind() != std::io::ErrorKind::NotFound && !replace_not_supported {
+            if is_transient(&replace_error) {
                 last_error = Some(replace_error);
-                break;
+                continue;
             }
+            return Err(replace_error);
+        }
 
-            match fs::rename(&tmp, path) {
-                Ok(()) => {
-                    completed = true;
-                    break;
-                }
-                Err(source)
-                    if matches!(
+        match fs::rename(tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(source)
+                if is_transient(&source)
+                    || matches!(
                         source.kind(),
                         std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::PermissionDenied
                     ) =>
-                {
-                    last_error = Some(source);
-                }
-                Err(source) => {
-                    last_error = Some(source);
-                    break;
-                }
+            {
+                last_error = Some(source);
+            }
+            Err(source) => return Err(source),
+        }
+    }
+
+    Err(last_error.unwrap_or_else(std::io::Error::last_os_error))
+}
+
+/// 用 `tmp` 原子替换 `path`。失败时 `path` 保持不变，`tmp` 由调用方清理。
+#[cfg(not(windows))]
+fn rename_replace(tmp: &Path, path: &Path) -> std::io::Result<()> {
+    fs::rename(tmp, path)
+}
+
+// ============================================================================
+// Live 配置文件备份
+// ============================================================================
+
+/// 覆盖 live 配置文件前创建备份：`~/.cc-switch/backups/<app>/<stem>_<时间戳>.<ext>`
+///
+/// - 文件不存在时不备份；
+/// - 内容与最近一次备份相同时不重复备份；
+/// - 保留数量与 Hermes/OpenClaw 备份一致（`effective_backup_retain_count`）；
+/// - 备份失败只记录警告，不阻断写入。
+pub fn backup_live_file(app: &str, path: &Path) -> Option<PathBuf> {
+    let dir = get_app_config_dir().join("backups").join(app);
+    let retain = crate::settings::effective_backup_retain_count();
+    match backup_file_into_dir(path, &dir, retain) {
+        Ok(result) => {
+            if let Some(backup) = &result {
+                log::debug!("已备份 {} -> {}", path.display(), backup.display());
+            }
+            result
+        }
+        Err(e) => {
+            log::warn!("备份 live 配置文件失败 {}: {e}", path.display());
+            None
+        }
+    }
+}
+
+/// 备份文件名的前缀与后缀：`settings.json` -> ("settings", ".json")，`.env` -> ("env", ".bak")
+fn backup_name_parts(path: &Path) -> Option<(String, String)> {
+    let name = path.file_name()?.to_string_lossy();
+    let trimmed = name.trim_start_matches('.');
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(match trimmed.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => {
+            (sanitize_provider_name(stem), format!(".{ext}"))
+        }
+        _ => (sanitize_provider_name(trimmed), ".bak".to_string()),
+    })
+}
+
+/// 备份排序键：(`YYYYmmdd_HHMMSS` 时间戳, 同一秒内的序号)
+type BackupKey = (String, u64);
+
+/// 解析备份文件名 `<stem>_<YYYYmmdd_HHMMSS>[_<n>]<suffix>`
+fn parse_backup_key(name: &str, stem: &str, suffix: &str) -> Option<BackupKey> {
+    let middle = name
+        .strip_prefix(stem)?
+        .strip_prefix('_')?
+        .strip_suffix(suffix)?;
+    let parts: Vec<&str> = middle.split('_').collect();
+    if parts.is_empty()
+        || parts
+            .iter()
+            .any(|p| p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()))
+    {
+        return None;
+    }
+    match parts.as_slice() {
+        [date, time] => Some((format!("{date}_{time}"), 0)),
+        [date, time, n] => Some((format!("{date}_{time}"), n.parse().ok()?)),
+        _ => None,
+    }
+}
+
+/// 列出 `dir` 中属于 `stem`/`suffix` 的备份，按时间戳与序号升序
+fn list_backups_with_keys(dir: &Path, stem: &str, suffix: &str) -> Vec<(BackupKey, PathBuf)> {
+    let mut entries: Vec<(BackupKey, PathBuf)> = match fs::read_dir(dir) {
+        Ok(rd) => rd
+            .filter_map(|e| e.ok())
+            .filter_map(|e| {
+                let path = e.path();
+                let key = parse_backup_key(path.file_name()?.to_str()?, stem, suffix)?;
+                Some((key, path))
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    entries.sort();
+    entries
+}
+
+fn list_backups(dir: &Path, stem: &str, suffix: &str) -> Vec<PathBuf> {
+    list_backups_with_keys(dir, stem, suffix)
+        .into_iter()
+        .map(|(_, p)| p)
+        .collect()
+}
+
+pub(crate) fn backup_file_into_dir(
+    src: &Path,
+    dir: &Path,
+    retain: usize,
+) -> Result<Option<PathBuf>, AppError> {
+    if !src.is_file() {
+        return Ok(None);
+    }
+    let Some((stem, suffix)) = backup_name_parts(src) else {
+        return Ok(None);
+    };
+    let content = fs::read(src).map_err(|e| AppError::io(src, e))?;
+
+    let existing = list_backups_with_keys(dir, &stem, &suffix);
+    if let Some((_, latest)) = existing.last() {
+        if fs::read(latest).ok().as_deref() == Some(content.as_slice()) {
+            return Ok(Some(latest.clone()));
+        }
+    }
+
+    fs::create_dir_all(dir).map_err(|e| AppError::io(dir, e))?;
+    let ts = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
+    // 同一秒内的多次备份使用递增序号，保证新备份总是排在最后（即使旧序号已被清理）
+    let next_counter = existing
+        .iter()
+        .filter(|((t, _), _)| *t == ts)
+        .map(|((_, n), _)| n + 1)
+        .max();
+    let mut counter = next_counter.unwrap_or(0);
+    let name_for = |n: u64| {
+        if n == 0 {
+            format!("{stem}_{ts}{suffix}")
+        } else {
+            format!("{stem}_{ts}_{n}{suffix}")
+        }
+    };
+    let mut backup_path = dir.join(name_for(counter));
+    while backup_path.exists() {
+        counter += 1;
+        backup_path = dir.join(name_for(counter));
+    }
+    // 备份内容可能包含密钥
+    atomic_write_secret(&backup_path, &content)?;
+
+    let all = list_backups(dir, &stem, &suffix);
+    let retain = retain.max(1);
+    if all.len() > retain {
+        for old in &all[..all.len() - retain] {
+            if let Err(e) = fs::remove_file(old) {
+                log::warn!("删除旧备份失败 {}: {e}", old.display());
             }
         }
-
-        if !completed {
-            let source = last_error.unwrap_or_else(std::io::Error::last_os_error);
-            let _ = fs::remove_file(&tmp);
-            return Err(AppError::IoContext {
-                context: format!("原子替换失败: {} -> {}", tmp.display(), path.display()),
-                source,
-            });
-        }
     }
 
-    #[cfg(not(windows))]
-    {
-        if let Err(source) = fs::rename(&tmp, path) {
-            let _ = fs::remove_file(&tmp);
-            return Err(AppError::IoContext {
-                context: format!("原子替换失败: {} -> {}", tmp.display(), path.display()),
-                source,
-            });
-        }
-    }
-    Ok(())
+    Ok(Some(backup_path))
 }
 
 #[cfg(test)]
@@ -749,6 +1074,218 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&sorted_a).unwrap(),
             serde_json::to_string(&sorted_b).unwrap(),
+        );
+    }
+
+    fn leftover_tmp_files(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.contains(".tmp."))
+            .collect()
+    }
+
+    #[test]
+    fn atomic_write_replaces_existing_file_and_leaves_no_tmp() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, b"old").unwrap();
+
+        atomic_write(&path, b"new").unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert!(leftover_tmp_files(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn atomic_write_failed_rename_keeps_original_and_cleans_tmp() {
+        let dir = tempfile::tempdir().unwrap();
+        // 目标是非空目录：rename 一定失败
+        let path = dir.path().join("config.toml");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("keep.txt"), b"original").unwrap();
+
+        let err = atomic_write(&path, b"new content");
+        assert!(err.is_err(), "rename over a non-empty directory must fail");
+
+        assert!(path.is_dir());
+        assert_eq!(fs::read(path.join("keep.txt")).unwrap(), b"original");
+        assert!(
+            leftover_tmp_files(dir.path()).is_empty(),
+            "temp file must be removed on failure"
+        );
+    }
+
+    #[test]
+    fn atomic_write_failed_create_leaves_no_tmp() {
+        let dir = tempfile::tempdir().unwrap();
+        // 父路径是普通文件：创建目录/临时文件失败
+        let blocker = dir.path().join("blocker");
+        fs::write(&blocker, b"x").unwrap();
+        let path = blocker.join("settings.json");
+
+        assert!(atomic_write(&path, b"data").is_err());
+        assert_eq!(fs::read(&blocker).unwrap(), b"x");
+        assert!(leftover_tmp_files(dir.path()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_through_symlink_updates_target_and_keeps_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("dotfiles").join("settings.json");
+        fs::create_dir_all(real.parent().unwrap()).unwrap();
+        fs::write(&real, b"old").unwrap();
+        let link = dir.path().join("settings.json");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        atomic_write(&link, b"new").unwrap();
+
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read(&real).unwrap(), b"new");
+        assert!(leftover_tmp_files(dir.path()).is_empty());
+        assert!(leftover_tmp_files(real.parent().unwrap()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_secret_creates_new_file_with_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+
+        write_json_file_secret(&path, &serde_json::json!({"OPENAI_API_KEY": "sk"})).unwrap();
+
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_preserves_existing_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, b"a = 1").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+
+        write_text_file_secret(&path, "a = 2").unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+
+        atomic_write(&path, b"a = 3").unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_private_forces_0600_on_existing_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, b"{}").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+
+        atomic_write_private(&path, b"{\"a\":1}").unwrap();
+
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(leftover_tmp_files(dir.path()).is_empty());
+    }
+
+    /// Decision 3 (Flatpak file-level grants): when no temp file can be placed
+    /// next to the target, the existing file is rewritten in place.
+    #[cfg(unix)]
+    #[test]
+    fn write_in_place_fallback_truncates_existing_file_and_keeps_inode() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, b"a much longer original body").unwrap();
+        let inode = fs::metadata(&path).unwrap().ino();
+
+        write_in_place(&path, b"short", WriteMode::Default).unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), b"short");
+        assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+        assert!(leftover_tmp_files(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn write_in_place_fallback_never_creates_a_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing.json");
+        assert!(write_in_place(&path, b"x", WriteMode::Default).is_err());
+        assert!(!path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fallback_error_classification_matches_flatpak_failures() {
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let read_only = std::io::Error::from_raw_os_error(30); // EROFS
+        let busy = std::io::Error::from_raw_os_error(16); // EBUSY: bind-mounted file
+        let cross_device = std::io::Error::from_raw_os_error(18); // EXDEV
+        let not_found = std::io::Error::from(std::io::ErrorKind::NotFound);
+
+        assert!(is_dir_not_writable_error(&denied));
+        assert!(is_dir_not_writable_error(&read_only));
+        assert!(!is_dir_not_writable_error(&not_found));
+        assert!(is_unreplaceable_target_error(&busy));
+        assert!(is_unreplaceable_target_error(&cross_device));
+        assert!(!is_unreplaceable_target_error(&denied));
+    }
+
+    #[test]
+    fn backup_file_into_dir_copies_dedupes_and_prunes() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("settings.json");
+        let backups = dir.path().join("backups").join("claude");
+
+        // 文件不存在：不备份
+        assert!(backup_file_into_dir(&src, &backups, 2).unwrap().is_none());
+
+        fs::write(&src, b"v1").unwrap();
+        let b1 = backup_file_into_dir(&src, &backups, 2).unwrap().unwrap();
+        assert_eq!(fs::read(&b1).unwrap(), b"v1");
+        let name = b1.file_name().unwrap().to_string_lossy().to_string();
+        assert!(name.starts_with("settings_") && name.ends_with(".json"));
+
+        // 内容未变化：复用最近一次备份
+        let again = backup_file_into_dir(&src, &backups, 2).unwrap().unwrap();
+        assert_eq!(again, b1);
+
+        for v in ["v2", "v3", "v4"] {
+            fs::write(&src, v.as_bytes()).unwrap();
+            backup_file_into_dir(&src, &backups, 2).unwrap().unwrap();
+        }
+
+        let remaining = list_backups(&backups, "settings", ".json");
+        assert_eq!(remaining.len(), 2, "retention must prune old backups");
+        let contents: Vec<Vec<u8>> = remaining.iter().map(|p| fs::read(p).unwrap()).collect();
+        assert_eq!(contents, vec![b"v3".to_vec(), b"v4".to_vec()]);
+    }
+
+    #[test]
+    fn backup_name_parts_handles_dotfiles() {
+        assert_eq!(
+            backup_name_parts(Path::new("/x/.env")),
+            Some(("env".to_string(), ".bak".to_string()))
+        );
+        assert_eq!(
+            backup_name_parts(Path::new("/x/config.toml")),
+            Some(("config".to_string(), ".toml".to_string()))
         );
     }
 }

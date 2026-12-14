@@ -326,6 +326,47 @@ const DIRECTORY_BUDGET_COST: u64 = 4096;
 /// 128 MiB 的压缩包已经远超正常规模。
 const MAX_ARCHIVE_DOWNLOAD_BYTES: u64 = 128 * 1024 * 1024;
 
+/// A directory that has been swapped into place by `SkillService::stage_dir_swap`,
+/// with the previous version (if any) kept aside until `commit` or `rollback`.
+#[must_use = "call commit() or rollback() to finish the swap"]
+struct StagedDirSwap {
+    dest: PathBuf,
+    previous: Option<PathBuf>,
+}
+
+impl StagedDirSwap {
+    /// Keep the new content and delete the previous version.
+    fn commit(self) {
+        if let Some(previous) = &self.previous {
+            if let Err(err) = SkillService::remove_path(previous) {
+                log::warn!(
+                    "Failed to remove previous skill version {}: {err:#}",
+                    previous.display()
+                );
+            }
+        }
+    }
+
+    /// Discard the new content and put the previous version (if any) back.
+    fn rollback(self) {
+        if let Err(err) = SkillService::remove_path(&self.dest) {
+            log::warn!(
+                "Failed to remove staged skill {}: {err:#}",
+                self.dest.display()
+            );
+        }
+        if let Some(previous) = &self.previous {
+            if let Err(err) = fs::rename(previous, &self.dest) {
+                log::warn!(
+                    "Failed to restore previous skill version {} -> {}: {err:#}",
+                    previous.display(),
+                    self.dest.display()
+                );
+            }
+        }
+    }
+}
+
 /// 技能元数据 (从 SKILL.md 解析)
 #[derive(Debug, Clone, Deserialize)]
 pub struct SkillMetadata {
@@ -901,13 +942,16 @@ impl SkillService {
             return Ok(existing);
         }
 
+        let mut staged: Option<StagedDirSwap> = None;
         if !dest.exists() {
             let source = downloaded_source
                 .as_ref()
                 .map(|(_, source)| source)
                 .ok_or_else(|| anyhow!("Skill directory changed during install; please retry"))?;
             Self::preflight_install_destination(source, &install_name, current_app)?;
-            Self::copy_dir_recursive(source, &dest)?;
+            // Stage the copy and rename it into place so a failed copy never leaves
+            // a partial SSOT directory behind (SVC-07).
+            staged = Some(Self::stage_dir_swap(source, &dest)?);
         }
 
         // 创建 InstalledSkill 记录
@@ -936,7 +980,16 @@ impl SkillService {
             updated_at: 0,
         };
 
-        Self::persist_and_sync_new_skill(db, &installed_skill, current_app)?;
+        // 保存到数据库并同步；失败时回滚本次放入 SSOT 的目录，避免留下无记录的孤儿目录
+        if let Err(err) = Self::persist_and_sync_new_skill(db, &installed_skill, current_app) {
+            if let Some(staged) = staged {
+                staged.rollback();
+            }
+            return Err(err);
+        }
+        if let Some(staged) = staged {
+            staged.commit();
+        }
 
         log::info!(
             "Skill {} 安装成功，已启用 {:?}",
@@ -1466,14 +1519,12 @@ impl SkillService {
             None
         };
 
-        // 备份旧文件
-        let _ = Self::create_uninstall_backup(&skill);
+        // 备份旧文件：备份是更新失败后的唯一恢复手段，失败时中止更新（SVC-07）
+        Self::create_uninstall_backup(&skill)?;
 
-        // 删除旧 SSOT 目录并复制新文件
-        if dest.exists() {
-            fs::remove_dir_all(&dest)?;
-        }
-        Self::copy_dir_recursive(&source, &dest)?;
+        // 复制到暂存目录后原子替换 SSOT 目录；旧版本保留到元数据提交成功为止，
+        // 任一步骤失败都恢复旧版本（SVC-07）
+        let staged = Self::stage_dir_swap(&source, &dest)?;
 
         // 计算新哈希 + 解析新元数据
         let new_hash = Self::compute_dir_hash(&dest).ok();
@@ -1503,18 +1554,29 @@ impl SkillService {
             updated_at: chrono::Utc::now().timestamp(),
         };
 
-        if let Some(deployment) = pi_deployment {
-            let pi_destination =
-                Self::get_app_skills_dir(&AppType::Pi)?.join(&updated_metadata.directory);
-            Self::refresh_pi_skill_destination(
-                &dest,
-                &pi_destination,
-                &updated_metadata.directory,
-                &deployment,
-            )?;
-        }
-
-        let mut updated_skill = Self::persist_updated_skill_metadata(db, &updated_metadata)?;
+        let committed = (|| -> Result<InstalledSkill> {
+            if let Some(deployment) = pi_deployment {
+                let pi_destination =
+                    Self::get_app_skills_dir(&AppType::Pi)?.join(&updated_metadata.directory);
+                Self::refresh_pi_skill_destination(
+                    &dest,
+                    &pi_destination,
+                    &updated_metadata.directory,
+                    &deployment,
+                )?;
+            }
+            Self::persist_updated_skill_metadata(db, &updated_metadata)
+        })();
+        let mut updated_skill = match committed {
+            Ok(updated_skill) => {
+                staged.commit();
+                updated_skill
+            }
+            Err(err) => {
+                staged.rollback();
+                return Err(err);
+            }
+        };
         updated_skill.apps.pi = Self::skill_exists_in_app(&updated_skill.directory, &AppType::Pi);
 
         // 同步到所有已启用的应用目录
@@ -3363,6 +3425,71 @@ impl SkillService {
     }
 
     /// 递归复制目录
+    /// Copy `source` into a hidden staging directory next to `dest`, then swap
+    /// it into place with renames. Any existing `dest` is moved aside (not
+    /// deleted) so the caller can `commit()` or `rollback()` once the rest of
+    /// the operation (e.g. the DB write) has finished.
+    ///
+    /// If the copy or the swap fails, `dest` is left exactly as it was before
+    /// (old content, or absent) and no staging directory is leaked.
+    fn stage_dir_swap(source: &Path, dest: &Path) -> Result<StagedDirSwap> {
+        let parent = dest
+            .parent()
+            .ok_or_else(|| anyhow!("Invalid skill destination: {}", dest.display()))?;
+        fs::create_dir_all(parent)?;
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let slug = Self::sanitize_backup_segment(
+            &dest
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_default(),
+        );
+        let pid = std::process::id();
+        let tmp = parent.join(format!(".{slug}.tmp-{pid}-{nonce}"));
+        let old = parent.join(format!(".{slug}.old-{pid}-{nonce}"));
+
+        if let Err(err) = Self::copy_dir_recursive(source, &tmp) {
+            let _ = Self::remove_path(&tmp);
+            return Err(err.context(format!(
+                "failed to stage skill files for {}",
+                dest.display()
+            )));
+        }
+
+        let previous = if dest.exists() || Self::is_symlink(dest) {
+            if let Err(err) = fs::rename(dest, &old) {
+                let _ = Self::remove_path(&tmp);
+                return Err(anyhow!(err).context(format!(
+                    "failed to move existing skill aside: {}",
+                    dest.display()
+                )));
+            }
+            Some(old)
+        } else {
+            None
+        };
+
+        if let Err(err) = fs::rename(&tmp, dest) {
+            if let Some(previous) = &previous {
+                let _ = fs::rename(previous, dest);
+            }
+            let _ = Self::remove_path(&tmp);
+            return Err(anyhow!(err).context(format!(
+                "failed to move staged skill into place: {}",
+                dest.display()
+            )));
+        }
+
+        Ok(StagedDirSwap {
+            dest: dest.to_path_buf(),
+            previous,
+        })
+    }
+
     fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
         fs::create_dir_all(dest)?;
 
@@ -5985,5 +6112,94 @@ mod tests {
             SkillService::doc_path_for_source(temp.path(), std::path::Path::new("/elsewhere")),
             None
         );
+    }
+
+    // ---------- SVC-07: staged install / update ----------
+
+    fn leftovers(parent: &Path) -> Vec<String> {
+        fs::read_dir(parent)
+            .expect("read parent")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|name| name.starts_with('.'))
+            .collect()
+    }
+
+    /// A source tree whose copy fails part-way: one regular file followed by a
+    /// dangling symlink that `fs::copy` cannot follow.
+    #[cfg(unix)]
+    fn failing_source(root: &Path) -> PathBuf {
+        let source = root.join("new-version");
+        write_skill(&source, "New");
+        fs::write(source.join("a.txt"), "new").expect("write file");
+        std::os::unix::fs::symlink(root.join("does-not-exist"), source.join("z-broken"))
+            .expect("create dangling symlink");
+        source
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stage_dir_swap_failed_copy_keeps_previous_version() {
+        let temp = tempdir().expect("tempdir");
+        let ssot = temp.path().join("ssot");
+        let dest = ssot.join("demo");
+        write_skill(&dest, "Old");
+        fs::write(dest.join("old.txt"), "old").expect("write old file");
+        let source = failing_source(temp.path());
+
+        assert!(SkillService::stage_dir_swap(&source, &dest).is_err());
+
+        assert_eq!(fs::read_to_string(dest.join("old.txt")).unwrap(), "old");
+        assert!(!dest.join("a.txt").exists(), "no partial new content");
+        assert!(leftovers(&ssot).is_empty(), "staging dir cleaned up");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stage_dir_swap_failed_copy_leaves_dest_absent() {
+        let temp = tempdir().expect("tempdir");
+        let ssot = temp.path().join("ssot");
+        let dest = ssot.join("demo");
+        let source = failing_source(temp.path());
+
+        assert!(SkillService::stage_dir_swap(&source, &dest).is_err());
+
+        assert!(
+            !dest.exists(),
+            "a failed install must not leave a partial dir"
+        );
+        assert!(leftovers(&ssot).is_empty(), "staging dir cleaned up");
+    }
+
+    #[test]
+    fn stage_dir_swap_commit_and_rollback() {
+        let temp = tempdir().expect("tempdir");
+        let ssot = temp.path().join("ssot");
+        let dest = ssot.join("demo");
+        let source = temp.path().join("src");
+        write_skill(&source, "New");
+        fs::write(source.join("new.txt"), "new").expect("write new");
+
+        // Rollback restores the previous version.
+        write_skill(&dest, "Old");
+        fs::write(dest.join("old.txt"), "old").expect("write old");
+        let staged = SkillService::stage_dir_swap(&source, &dest).expect("swap");
+        assert!(dest.join("new.txt").exists() && !dest.join("old.txt").exists());
+        staged.rollback();
+        assert!(dest.join("old.txt").exists() && !dest.join("new.txt").exists());
+        assert!(leftovers(&ssot).is_empty());
+
+        // Rollback without a previous version removes the new dir.
+        let fresh = ssot.join("fresh");
+        SkillService::stage_dir_swap(&source, &fresh)
+            .expect("swap")
+            .rollback();
+        assert!(!fresh.exists());
+
+        // Commit keeps the new version and drops the old one.
+        let staged = SkillService::stage_dir_swap(&source, &dest).expect("swap");
+        staged.commit();
+        assert!(dest.join("new.txt").exists() && !dest.join("old.txt").exists());
+        assert!(leftovers(&ssot).is_empty());
     }
 }
