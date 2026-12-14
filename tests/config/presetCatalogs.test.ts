@@ -68,19 +68,39 @@ describe("vendor registry (CCS-199)", () => {
     ).toHaveLength(1);
   });
 
+  // Preset name -> vendor id, read from `name: "...", ...vendorFields("id")`.
+  const vendorByName = () => {
+    const byName: Record<string, Set<string>> = {};
+    const usage: Record<string, Set<string>> = {};
+    for (const [path, source] of Object.entries(sources)) {
+      for (const match of source.matchAll(
+        /name: "([^"]+)",\s*\.\.\.vendorFields\("([^"]+)"\)/g,
+      )) {
+        (byName[match[1]] ??= new Set()).add(match[2]);
+        (usage[match[2]] ??= new Set()).add(path);
+      }
+    }
+    return { byName, usage };
+  };
+
   it("every catalog preset of a registered vendor carries its shared fields", () => {
-    const byName: Record<string, keyof typeof VENDORS> = {
-      Shengsuanyun: "shengsuanyun",
-      "Kimi For Coding": "kimi-for-coding",
-    };
+    const { byName } = vendorByName();
+    expect(byName["Shengsuanyun"]).toEqual(new Set(["shengsuanyun"]));
     for (const app of apps) {
       for (const preset of PRESET_CATALOGS[app]) {
-        const vendor = byName[preset.name];
-        if (vendor)
-          expect(preset, `${app}:${preset.name}`).toMatchObject(
-            VENDORS[vendor],
-          );
+        const vendors = byName[preset.name];
+        if (!vendors) continue;
+        expect(vendors.size, preset.name).toBe(1);
+        const [vendor] = [...vendors] as (keyof typeof VENDORS)[];
+        expect(preset, `${app}:${preset.name}`).toMatchObject(VENDORS[vendor]);
       }
+    }
+  });
+
+  it("only registers vendors shared by several catalogs, and uses each one", () => {
+    const { usage } = vendorByName();
+    for (const id of Object.keys(VENDORS)) {
+      expect(usage[id]?.size ?? 0, id).toBeGreaterThanOrEqual(2);
     }
   });
 });
