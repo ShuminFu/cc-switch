@@ -131,6 +131,16 @@ The headless proxy follows the GUI's lifecycle exactly:
   restored to the direct provider settings while the per-app takeover switches
   are kept, so the next start takes over again. Queued usage logs are flushed.
 - Daily maintenance (database backups, log pruning) runs as in the app.
+- **Managed-account providers** (Codex OAuth / managed ChatGPT accounts,
+  GitHub Copilot, xAI Grok OAuth) work: the headless proxy loads the same
+  account stores the app uses (`codex_oauth_auth.json`, `copilot_auth.json`,
+  `xai_oauth_auth.json` in the data dir) and refreshes access tokens itself.
+  Limitations: signing in, adding or removing accounts, and choosing the
+  default account can only be done in the desktop app (there is no device-code
+  login in `ccs`), so log in there first. Accounts changed in the app are seen
+  by the headless proxy after its next start. An account whose refresh token
+  was revoked fails with an authentication error until you sign in again in
+  the app.
 
 `ccs proxy stop` asks the headless process to shut down through a request file
 (`<data dir>/proxy-daemon.stop`) and waits for it to release the writer lock,

@@ -57,6 +57,9 @@ pub fn run_foreground(
         .map_err(|e| CliError::Failed(format!("Failed to start async runtime: {e}")))?;
 
     let state = AppState::new(db.clone());
+    // No AppHandle here: give the proxy its own Copilot / xAI OAuth managers
+    // (Codex OAuth shares AppState's), so managed-account providers work.
+    state.proxy_service.use_standalone_auth_managers();
     let started = runtime.block_on(start(&state, args.no_takeover))?;
 
     let event = json!({

@@ -6,6 +6,7 @@ use crate::app_config::AppType;
 use crate::config::{get_claude_settings_path, read_json_file, write_json_file};
 use crate::database::Database;
 use crate::provider::Provider;
+use crate::proxy::pipeline::auth::AuthManagers;
 use crate::proxy::providers::codex_oauth_auth::CodexOAuthManager;
 use crate::proxy::server::ProxyServer;
 use crate::proxy::switch_lock::SwitchLockManager;
@@ -392,6 +393,10 @@ pub struct ProxyService {
     server: Arc<RwLock<Option<ProxyServer>>>,
     /// AppHandle，用于传递给 ProxyServer 以支持故障转移时的 UI 更新
     app_handle: Arc<RwLock<Option<tauri::AppHandle>>>,
+    /// Managed-account auth managers the proxy uses when the AppHandle does
+    /// not provide them. Holds the shared Codex manager; the headless proxy
+    /// adds Copilot and xAI ([`ProxyService::use_standalone_auth_managers`]).
+    fallback_auth: Arc<std::sync::RwLock<AuthManagers>>,
     switch_locks: SwitchLockManager,
 }
 
@@ -412,11 +417,16 @@ impl ProxyService {
         db: Arc<Database>,
         codex_oauth_manager: Arc<CodexOAuthManager>,
     ) -> Self {
+        let fallback_auth = AuthManagers {
+            codex: Some(codex_oauth_manager.clone()),
+            ..Default::default()
+        };
         Self {
             db,
             codex_oauth_manager,
             server: Arc::new(RwLock::new(None)),
             app_handle: Arc::new(RwLock::new(None)),
+            fallback_auth: Arc::new(std::sync::RwLock::new(fallback_auth)),
             switch_locks: SwitchLockManager::new(),
         }
     }
@@ -914,6 +924,27 @@ impl ProxyService {
             .ok_or_else(|| format!("{app_type:?} 当前供应商不存在，无法接管 Live 配置"))
     }
 
+    /// Headless proxy: there is no AppHandle holding the Copilot and xAI OAuth
+    /// managers, so load them from the app config dir (the same storage the GUI
+    /// uses). Codex OAuth already shares this service's manager.
+    pub fn use_standalone_auth_managers(&self) {
+        let managers = AuthManagers::standalone(
+            &crate::config::get_app_config_dir(),
+            self.codex_oauth_manager.clone(),
+        );
+        *self
+            .fallback_auth
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = managers;
+    }
+
+    fn fallback_auth_managers(&self) -> AuthManagers {
+        self.fallback_auth
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     /// 设置 AppHandle（在应用初始化时调用）
     pub fn set_app_handle(&self, handle: tauri::AppHandle) {
         futures::executor::block_on(async {
@@ -970,7 +1001,8 @@ impl ProxyService {
 
         // 4. 创建并启动服务器
         let app_handle = self.app_handle.read().await.clone();
-        let server = ProxyServer::new(config.clone(), self.db.clone(), app_handle);
+        let server = ProxyServer::new(config.clone(), self.db.clone(), app_handle)
+            .with_auth_managers(self.fallback_auth_managers());
         let info = server
             .start()
             .await
@@ -3994,7 +4026,8 @@ impl ProxyService {
             }
 
             let app_handle = self.app_handle.read().await.clone();
-            let new_server = ProxyServer::new(new_config.clone(), self.db.clone(), app_handle);
+            let new_server = ProxyServer::new(new_config.clone(), self.db.clone(), app_handle)
+                .with_auth_managers(self.fallback_auth_managers());
             let info = new_server
                 .start()
                 .await
