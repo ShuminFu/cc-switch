@@ -42,13 +42,13 @@ const QUERY_REJECTED_PLACEHOLDER: SubscriptionQuota = {
  * `scopeKey` 标识查询身份（appId / 绑定的账号 id）：身份变化时丢弃旧快照，
  * 避免用上一个账号的额度掩盖新账号的瞬时失败。
  */
-function useQuotaKeepLastGood(
-  query: UseQueryResult<SubscriptionQuota>,
+export function useQuotaKeepLastGood<T extends SubscriptionQuota>(
+  query: UseQueryResult<T>,
   scopeKey: string,
 ) {
   const lastGoodRef = useRef<{
     key: string;
-    snap: LastGoodSnapshot<SubscriptionQuota> | null;
+    snap: LastGoodSnapshot<T> | null;
   }>({ key: scopeKey, snap: null });
   if (lastGoodRef.current.key !== scopeKey) {
     lastGoodRef.current = { key: scopeKey, snap: null };
@@ -66,10 +66,10 @@ function useQuotaKeepLastGood(
     data:
       data ??
       (query.isError
-        ? {
+        ? ({
             ...QUERY_REJECTED_PLACEHOLDER,
             error: extractErrorMessage(query.error) || null,
-          }
+          } as T)
         : undefined),
   };
 }

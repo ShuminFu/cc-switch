@@ -19,6 +19,8 @@ interface SubscriptionQuotaViewProps {
   /** 用于 `subscription.expiredHint` 的 {tool} 插值；解耦了 hook 的 appId */
   appIdForExpiredHint: string;
   inline?: boolean;
+  /** Optional plan name (e.g. Copilot plan) shown in the header. */
+  planLabel?: string | null;
 }
 
 /** 已知 tier 名称的显示映射（官方订阅 + Token Plan 共用） */
@@ -107,6 +109,7 @@ export const SubscriptionQuotaView: React.FC<SubscriptionQuotaViewProps> = ({
   refetch,
   appIdForExpiredHint,
   inline = false,
+  planLabel,
 }) => {
   const { t } = useTranslation();
 
@@ -176,7 +179,9 @@ export const SubscriptionQuotaView: React.FC<SubscriptionQuotaViewProps> = ({
         <div className="inline-flex items-center gap-2 text-xs rounded-lg border border-border-default bg-card px-3 py-2 shadow-sm">
           <div className="flex items-center gap-1.5 text-red-500 dark:text-red-400">
             <AlertCircle size={12} />
-            <span>{t("subscription.queryFailed")}</span>
+            <span title={quota.error ?? undefined}>
+              {t("subscription.queryFailed")}
+            </span>
           </div>
           <button
             onClick={() => refetch()}
@@ -221,6 +226,11 @@ export const SubscriptionQuotaView: React.FC<SubscriptionQuotaViewProps> = ({
       <div className="flex flex-col items-end gap-1 text-xs whitespace-nowrap flex-shrink-0">
         {/* 第一行：查询时间 + 刷新 */}
         <div className="flex items-center gap-2 justify-end">
+          {planLabel && (
+            <span className="text-[10px] text-muted-foreground/70">
+              {planLabel}
+            </span>
+          )}
           <span className="text-[10px] text-muted-foreground/70 flex items-center gap-1">
             <Clock size={10} />
             {quota.queriedAt
@@ -257,7 +267,8 @@ export const SubscriptionQuotaView: React.FC<SubscriptionQuotaViewProps> = ({
     <div className="mt-3 rounded-xl border border-border-default bg-card px-4 py-3 shadow-sm">
       <div className="flex items-center justify-between mb-2">
         <span className="text-xs text-gray-500 dark:text-gray-400 font-medium">
-          {t("subscription.title", { defaultValue: "Subscription Quota" })}
+          {planLabel ||
+            t("subscription.title", { defaultValue: "Subscription Quota" })}
         </span>
         <div className="flex items-center gap-2">
           {quota.queriedAt && (
