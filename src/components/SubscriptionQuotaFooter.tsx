@@ -179,8 +179,11 @@ export const SubscriptionQuotaView: React.FC<SubscriptionQuotaViewProps> = ({
         <div className="inline-flex items-center gap-2 text-xs rounded-lg border border-border-default bg-card px-3 py-2 shadow-sm">
           <div className="flex items-center gap-1.5 text-red-500 dark:text-red-400">
             <AlertCircle size={12} />
-            <span title={quota.error ?? undefined}>
-              {t("subscription.queryFailed")}
+            <span
+              className="max-w-[16rem] truncate"
+              title={quota.error ?? undefined}
+            >
+              {quota.error || t("subscription.queryFailed")}
             </span>
           </div>
           <button
