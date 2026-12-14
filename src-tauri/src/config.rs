@@ -550,7 +550,11 @@ fn atomic_write_with_mode(path: &Path, data: &[u8], mode: WriteMode) -> Result<(
             fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
                 .map_err(|e| AppError::io(&tmp, e))?;
         } else if let Some(perms) = existing_perms {
-            fs::set_permissions(&tmp, perms).map_err(|e| AppError::io(&tmp, e))?;
+            // 与上游一致：复制原权限是尽力而为。部分文件系统（CIFS/SMB、FUSE、沙箱门户）
+            // 的 chmod 会返回错误，此时保留 0600 的临时文件继续替换，而不是让整次写入失败。
+            if let Err(e) = fs::set_permissions(&tmp, perms) {
+                log::warn!("无法将原权限复制到临时文件 {}: {e}", tmp.display());
+            }
         }
     }
     #[cfg(not(unix))]
