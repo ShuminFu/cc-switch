@@ -20,7 +20,7 @@ There are many ways to contribute:
 
 ### Prerequisites
 
-- **Node.js** `^20.19.0` or `>=22.12.0` (required by Vite 7). `.node-version` pins `22.12.0`; CI runs Node 20.
+- **Node.js** `>=22.12.0` (`engines.node` in `package.json`). `.node-version` pins `22.12.0`, and CI reads its Node version from that file.
 - **pnpm 10** — CI uses `10.12.3` (`pnpm-lock.yaml` is lockfile v9, which pnpm 8 cannot read). With corepack: `corepack prepare pnpm@10.12.3 --activate`.
 - **Rust** via [rustup](https://rustup.rs/). You do not need to pick a version: `rust-toolchain.toml` pins channel `1.95` (with `rustfmt` and `clippy`), and rustup installs it automatically on the first `cargo` command.
 - [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS (WebView2 on Windows, `webkit2gtk` etc. on Linux, Xcode Command Line Tools on macOS). The Tauri CLI comes from `devDependencies` (`@tauri-apps/cli` 2.8+), so no global install is needed.
@@ -165,7 +165,7 @@ CC Switch ships four UI languages. English is the source language and the fallba
 
 ### 前提条件
 
-- **Node.js** `^20.19.0` 或 `>=22.12.0`（Vite 7 的要求）。`.node-version` 固定为 `22.12.0`，CI 使用 Node 20。
+- **Node.js** `>=22.12.0`（`package.json` 中的 `engines.node`）。`.node-version` 固定为 `22.12.0`，CI 从该文件读取 Node 版本。
 - **pnpm 10** — CI 使用 `10.12.3`（`pnpm-lock.yaml` 为 v9 格式，pnpm 8 无法读取）。使用 corepack：`corepack prepare pnpm@10.12.3 --activate`。
 - **Rust**：通过 [rustup](https://rustup.rs/) 安装即可，无需手动选择版本。`rust-toolchain.toml` 固定了 `1.95` 工具链（含 `rustfmt` 与 `clippy`），首次运行 `cargo` 时 rustup 会自动安装。
 - 对应操作系统的 [Tauri 2 开发环境](https://v2.tauri.app/start/prerequisites/)（Windows 需 WebView2，Linux 需 `webkit2gtk` 等，macOS 需 Xcode Command Line Tools）。Tauri CLI 已在 `devDependencies`（`@tauri-apps/cli` 2.8+）中，无需全局安装。
