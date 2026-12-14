@@ -41,8 +41,7 @@ export function useCachedProxyRunning(): boolean {
   return useSyncExternalStore(
     (onChange) => queryCache.subscribe(onChange),
     () =>
-      queryClient.getQueryData<ProxyStatus>(proxyKeys.status)?.running ===
-      true,
+      queryClient.getQueryData<ProxyStatus>(proxyKeys.status)?.running === true,
   );
 }
 
