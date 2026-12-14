@@ -198,6 +198,49 @@ describe("useProviderActions", () => {
     );
   });
 
+  it("reports MCP servers imported before a Codex switch without the backfill warning", async () => {
+    switchProviderMutateAsync.mockResolvedValueOnce({
+      warnings: ["mcp_imported:hand_written,other"],
+    });
+    const { wrapper } = createWrapper();
+    const provider = createProvider({ category: "custom" });
+
+    const { result } = renderHook(() => useProviderActions("codex"), {
+      wrapper,
+    });
+
+    await act(async () => {
+      await result.current.switchProvider(provider);
+    });
+
+    expect(toastInfoMock).toHaveBeenCalledTimes(1);
+    expect(String(toastInfoMock.mock.calls[0]?.[0])).toContain(
+      "hand_written, other",
+    );
+    expect(toastWarningMock).not.toHaveBeenCalled();
+  });
+
+  it("warns when unmanaged MCP servers were dropped by a switch", async () => {
+    switchProviderMutateAsync.mockResolvedValueOnce({
+      warnings: ["mcp_dropped:hand_written"],
+    });
+    const { wrapper } = createWrapper();
+    const provider = createProvider({ category: "custom" });
+
+    const { result } = renderHook(() => useProviderActions("codex"), {
+      wrapper,
+    });
+
+    await act(async () => {
+      await result.current.switchProvider(provider);
+    });
+
+    expect(toastWarningMock).toHaveBeenCalledTimes(1);
+    expect(String(toastWarningMock.mock.calls[0]?.[0])).toContain(
+      "hand_written",
+    );
+  });
+
   it("warns but still switches providers that require proxy when proxy is not running", async () => {
     switchProviderMutateAsync.mockResolvedValueOnce(undefined);
     const { wrapper } = createWrapper();

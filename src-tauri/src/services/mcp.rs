@@ -482,6 +482,33 @@ impl McpService {
             .collect())
     }
 
+    /// 把 `app` live 配置中数据库不认识的 MCP 服务器导入数据库（为该应用启用），
+    /// 返回导入的 id。
+    ///
+    /// Codex / Grok Build 切换前调用：切换会整体重写 config.toml 并只从数据库
+    /// 重投影 `[mcp_servers]`，先导入才能让用户手写的条目随切换保留。
+    /// 已存在的同 id 服务器不做任何改动（与 [`Self::unmanaged_live_server_ids`] 一致）。
+    pub fn import_unmanaged_live_servers(
+        state: &AppState,
+        app: &AppType,
+    ) -> Result<Vec<String>, AppError> {
+        let live_servers = Self::read_live_servers(app, &mut Vec::new())?;
+        if live_servers.is_empty() {
+            return Ok(Vec::new());
+        }
+        let existing = state.db.get_all_mcp_servers()?;
+        let mut imported = Vec::new();
+        for mut server in live_servers {
+            if existing.contains_key(&server.id) {
+                continue;
+            }
+            server.apps.set_enabled_for(app, true);
+            state.db.save_mcp_server(&server)?;
+            imported.push(server.id);
+        }
+        Ok(imported)
+    }
+
     /// 从所有支持 MCP 的应用导入服务器，返回新导入的数量。
     ///
     /// Best-effort：单个应用导入失败（如坏 config.toml）不阻断其余应用；

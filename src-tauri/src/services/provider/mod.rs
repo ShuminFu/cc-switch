@@ -134,6 +134,12 @@ pub fn reapply_current_codex_official_live(state: &AppState) -> Result<bool, App
 /// Provider business logic service
 pub struct ProviderService;
 
+/// `SwitchResult.warnings` entry: live MCP servers imported before a Codex /
+/// Grok Build switch (comma-separated ids follow the prefix).
+pub const MCP_IMPORTED_WARNING_PREFIX: &str = "mcp_imported:";
+/// `SwitchResult.warnings` entry: unmanaged live MCP servers dropped by a switch.
+pub const MCP_DROPPED_WARNING_PREFIX: &str = "mcp_dropped:";
+
 /// Result of a provider switch operation, including any non-fatal warnings
 #[derive(Debug, serde::Serialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -3029,20 +3035,41 @@ impl ProviderService {
         }
 
         // Codex / Grok Build keep [mcp_servers] in the same config.toml the switch
-        // rewrites, and only DB servers are re-projected afterwards. Warn about live
-        // entries the DB does not know (they are dropped) so the loss is traceable;
-        // importing them first via "Import from apps" keeps them.
+        // rewrites, and only DB servers are re-projected afterwards. Import live
+        // entries the DB does not know first (enabled for this app) so they survive
+        // the switch, and tell the UI which ones were imported. If the import fails,
+        // warn that they will be dropped.
         if matches!(app_type, AppType::Codex | AppType::GrokBuild) {
-            match McpService::unmanaged_live_server_ids(state, &app_type) {
-                Ok(ids) if !ids.is_empty() => log::warn!(
-                    "Switching {} drops MCP servers that were never imported into CC Switch: {ids:?}",
-                    app_type.as_str()
-                ),
+            match McpService::import_unmanaged_live_servers(state, &app_type) {
+                Ok(ids) if !ids.is_empty() => {
+                    log::info!(
+                        "Imported MCP servers from live {} config before switching: {ids:?}",
+                        app_type.as_str()
+                    );
+                    result
+                        .warnings
+                        .push(format!("{MCP_IMPORTED_WARNING_PREFIX}{}", ids.join(",")));
+                }
                 Ok(_) => {}
-                Err(e) => log::debug!(
-                    "Could not inspect live {} MCP servers before switching: {e}",
-                    app_type.as_str()
-                ),
+                Err(e) => {
+                    let unmanaged =
+                        McpService::unmanaged_live_server_ids(state, &app_type).unwrap_or_default();
+                    if unmanaged.is_empty() {
+                        log::debug!(
+                            "Could not inspect live {} MCP servers before switching: {e}",
+                            app_type.as_str()
+                        );
+                    } else {
+                        log::warn!(
+                            "Switching {} drops MCP servers that could not be imported: {unmanaged:?} ({e})",
+                            app_type.as_str()
+                        );
+                        result.warnings.push(format!(
+                            "{MCP_DROPPED_WARNING_PREFIX}{}",
+                            unmanaged.join(",")
+                        ));
+                    }
+                }
             }
         }
 

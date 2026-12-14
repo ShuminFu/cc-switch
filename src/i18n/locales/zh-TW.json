@@ -278,7 +278,9 @@
     "officialBlockedByProxy": "本地路由模式下不能切換至官方供應商，使用路由存取官方 API 可能導致帳號被封鎖",
     "proxyOfficialWarning": "目前供應商 {{name}} 是官方供應商，建議切換至第三方供應商後再使用本地路由",
     "trayActionFailed": "系統匣操作失敗：{{error}}",
-    "proxyReasonClaudeDesktop": "使用 Claude Desktop 本地路由模式"
+    "proxyReasonClaudeDesktop": "使用 Claude Desktop 本地路由模式",
+    "mcpImportedBeforeSwitch": "已將設定檔中未受管理的 MCP 伺服器匯入 CC Switch：{{ids}}",
+    "mcpDroppedOnSwitch": "無法匯入設定檔中未受管理的 MCP 伺服器，切換後它們已被移除：{{ids}}"
   },
   "confirm": {
     "deleteProvider": "刪除供應商",

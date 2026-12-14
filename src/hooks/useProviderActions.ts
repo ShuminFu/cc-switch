@@ -269,8 +269,38 @@ export function useProviderActions(
         const result = await switchProviderMutation.mutateAsync(provider.id);
         await syncClaudePlugin(provider);
 
+        const warnings = result?.warnings ?? [];
+        // Codex / Grok Build: hand-added MCP servers found in config.toml
+        const mcpIds = (prefix: string) =>
+          warnings
+            .filter((w) => w.startsWith(prefix))
+            .flatMap((w) => w.slice(prefix.length).split(","))
+            .filter(Boolean);
+        const importedMcp = mcpIds("mcp_imported:");
+        if (importedMcp.length) {
+          toast.info(
+            t("notifications.mcpImportedBeforeSwitch", {
+              ids: importedMcp.join(", "),
+              defaultValue:
+                "已将配置文件中未受管理的 MCP 服务器导入 CC Switch：{{ids}}",
+            }),
+            { duration: 6000, closeButton: true },
+          );
+        }
+        const droppedMcp = mcpIds("mcp_dropped:");
+        if (droppedMcp.length) {
+          toast.warning(
+            t("notifications.mcpDroppedOnSwitch", {
+              ids: droppedMcp.join(", "),
+              defaultValue:
+                "无法导入配置文件中未受管理的 MCP 服务器，切换后它们已被移除：{{ids}}",
+            }),
+            { duration: 8000, closeButton: true },
+          );
+        }
+
         // Show backfill warning if present
-        if (result?.warnings?.length) {
+        if (warnings.some((w) => !w.startsWith("mcp_"))) {
           toast.warning(
             t("notifications.backfillWarning", {
               defaultValue:

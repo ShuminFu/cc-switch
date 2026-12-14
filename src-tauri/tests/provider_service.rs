@@ -2385,13 +2385,20 @@ command = "ghost-cmd"
         !live_after.contains("sk-a-live-secret"),
         "provider A's bearer token must not leak into B's live, got: {live_after}"
     );
+    // Hand-added live MCP servers (including the legacy [mcp.servers] table) are
+    // imported into the DB before the switch (CCS-138), so they survive it as
+    // DB-managed [mcp_servers] entries instead of being dropped.
+    let servers = state.db.get_all_mcp_servers().expect("servers");
+    assert!(servers.get("echo").is_some_and(|s| s.apps.codex));
+    assert!(servers.get("ghost-legacy").is_some_and(|s| s.apps.codex));
     assert!(
-        !live_after.contains("mcp_servers"),
-        "no DB-enabled MCP servers, so live must not resurrect stale entries, got: {live_after}"
+        live_after.contains("[mcp_servers.echo]")
+            && live_after.contains("[mcp_servers.ghost-legacy]"),
+        "imported MCP servers must be re-projected, got: {live_after}"
     );
     assert!(
-        !live_after.contains("ghost-legacy"),
-        "the legacy [mcp.servers] orphan must not propagate to B's live, got: {live_after}"
+        !live_after.contains("[mcp.servers"),
+        "the legacy [mcp.servers] table itself must not propagate to B's live, got: {live_after}"
     );
     assert!(
         !live_after.contains("wire_api = \"chat\""),
@@ -3037,4 +3044,53 @@ fn unmanaged_live_codex_mcp_servers_are_detected() {
 
     let ids = McpService::unmanaged_live_server_ids(&state, &AppType::Codex).expect("inspect");
     assert_eq!(ids, vec!["hand_written".to_string()]);
+}
+
+/// A hand-added `[mcp_servers.x]` in Codex config.toml survives a provider switch:
+/// it is imported into the DB first and reported in the switch warnings.
+#[test]
+fn switching_codex_keeps_hand_added_mcp_servers() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    write_codex_live_atomic(
+        &json!({ "OPENAI_API_KEY": "sk-old" }),
+        Some("[mcp_servers.hand_written]\ncommand = \"echo\"\nargs = [\"hi\"]\n"),
+    )
+    .expect("seed codex live");
+
+    let state =
+        create_test_state_with_config(&codex_provider_config("p")).expect("create test state");
+
+    let result = ProviderService::switch(&state, AppType::Codex, "p").expect("switch codex");
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w == "mcp_imported:hand_written"),
+        "{:?}",
+        result.warnings
+    );
+
+    let live =
+        std::fs::read_to_string(cc_switch_lib::get_codex_config_path()).expect("read config.toml");
+    assert!(live.contains("[mcp_servers.hand_written]"), "{live}");
+
+    let servers = state.db.get_all_mcp_servers().expect("servers");
+    let imported = servers.get("hand_written").expect("imported into DB");
+    assert!(imported.apps.codex);
+    assert!(
+        McpService::unmanaged_live_server_ids(&state, &AppType::Codex)
+            .expect("inspect")
+            .is_empty()
+    );
+
+    // A second switch has nothing new to import and reports no MCP warning.
+    let again = ProviderService::switch(&state, AppType::Codex, "p").expect("switch again");
+    assert!(
+        !again.warnings.iter().any(|w| w.starts_with("mcp_")),
+        "{:?}",
+        again.warnings
+    );
 }
