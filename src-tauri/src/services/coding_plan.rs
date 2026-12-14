@@ -145,52 +145,11 @@ async fn query_kimi(api_key: &str) -> Result<SubscriptionQuota, String> {
         Err(e) => return Ok(make_error(format!("Failed to parse response: {e}"))),
     };
 
-    let mut tiers = Vec::new();
-
-    // 5 小时窗口限额（优先显示）
-    if let Some(limits) = body.get("limits").and_then(|v| v.as_array()) {
-        for limit_item in limits {
-            if let Some(detail) = limit_item.get("detail") {
-                let limit = detail.get("limit").and_then(parse_f64).unwrap_or(1.0);
-                let remaining = detail.get("remaining").and_then(parse_f64).unwrap_or(0.0);
-                let resets_at = detail.get("resetTime").and_then(extract_reset_time);
-
-                let used = (limit - remaining).max(0.0);
-                let utilization = if limit > 0.0 {
-                    (used / limit) * 100.0
-                } else {
-                    0.0
-                };
-                tiers.push(QuotaTier {
-                    name: "five_hour".to_string(),
-                    utilization,
-                    resets_at,
-                    used_value_usd: None,
-                    max_value_usd: None,
-                });
-            }
-        }
-    }
-
-    // 总体用量（周限额）
-    if let Some(usage) = body.get("usage") {
-        let limit = usage.get("limit").and_then(parse_f64).unwrap_or(1.0);
-        let remaining = usage.get("remaining").and_then(parse_f64).unwrap_or(0.0);
-        let resets_at = usage.get("resetTime").and_then(extract_reset_time);
-
-        let used = (limit - remaining).max(0.0);
-        let utilization = if limit > 0.0 {
-            (used / limit) * 100.0
-        } else {
-            0.0
-        };
-        tiers.push(QuotaTier {
-            name: "weekly_limit".to_string(),
-            utilization,
-            resets_at,
-            used_value_usd: None,
-            max_value_usd: None,
-        });
+    let tiers = parse_kimi_tiers(&body);
+    if tiers.is_empty() {
+        return Ok(make_error(
+            "Response missing quota fields (limit/remaining)".to_string(),
+        ));
     }
 
     Ok(SubscriptionQuota {
@@ -203,6 +162,44 @@ async fn query_kimi(api_key: &str) -> Result<SubscriptionQuota, String> {
         error: None,
         queried_at: Some(now_millis()),
     })
+}
+
+/// 从 Kimi 响应中解析额度窗口。缺少 `limit` 或 `remaining`（或非数字）的窗口
+/// 直接跳过，绝不编造为 100% 已用。
+fn parse_kimi_tiers(body: &serde_json::Value) -> Vec<QuotaTier> {
+    fn tier(name: &str, detail: &serde_json::Value) -> Option<QuotaTier> {
+        let limit = detail.get("limit").and_then(parse_f64)?;
+        let remaining = detail.get("remaining").and_then(parse_f64)?;
+        let used = (limit - remaining).max(0.0);
+        let utilization = if limit > 0.0 {
+            (used / limit) * 100.0
+        } else {
+            0.0
+        };
+        Some(QuotaTier {
+            name: name.to_string(),
+            utilization,
+            resets_at: detail.get("resetTime").and_then(extract_reset_time),
+            used_value_usd: None,
+            max_value_usd: None,
+        })
+    }
+
+    let mut tiers = Vec::new();
+    // 5 小时窗口限额（优先显示）
+    if let Some(limits) = body.get("limits").and_then(|v| v.as_array()) {
+        tiers.extend(
+            limits
+                .iter()
+                .filter_map(|item| item.get("detail"))
+                .filter_map(|detail| tier("five_hour", detail)),
+        );
+    }
+    // 总体用量（周限额）
+    if let Some(usage) = body.get("usage") {
+        tiers.extend(tier("weekly_limit", usage));
+    }
+    tiers
 }
 
 // ── 智谱 GLM ────────────────────────────────────────────────
@@ -492,6 +489,31 @@ async fn query_minimax(api_key: &str, is_cn: bool) -> Result<SubscriptionQuota, 
 
 // ── ZenMux ──────────────────────────────────────────────────
 
+/// 从 ZenMux `data` 中解析额度窗口。缺少 `usage_percentage`（或非数字）的窗口
+/// 直接跳过，而不是显示为 0% 已用。
+fn parse_zenmux_tiers(data: &serde_json::Value) -> Vec<QuotaTier> {
+    [
+        ("quota_5_hour", "five_hour"),
+        ("quota_7_day", "weekly_limit"),
+    ]
+    .into_iter()
+    .filter_map(|(key, name)| {
+        let window = data.get(key)?;
+        let usage_pct = window.get("usage_percentage").and_then(parse_f64)?;
+        Some(QuotaTier {
+            name: name.to_string(),
+            utilization: usage_pct * 100.0,
+            resets_at: window
+                .get("resets_at")
+                .and_then(|v| v.as_str())
+                .map(String::from),
+            used_value_usd: window.get("used_value_usd").and_then(parse_f64),
+            max_value_usd: window.get("max_value_usd").and_then(parse_f64),
+        })
+    })
+    .collect()
+}
+
 async fn query_zenmux(base_url: &str, api_key: &str) -> Result<SubscriptionQuota, String> {
     let client = crate::proxy::http_client::get();
 
@@ -552,48 +574,11 @@ async fn query_zenmux(base_url: &str, api_key: &str) -> Result<SubscriptionQuota
         None => return Ok(make_error("Missing 'data' field in response".to_string())),
     };
 
-    let mut tiers = Vec::new();
-
-    // 5 小时窗口限额
-    if let Some(q5h) = data.get("quota_5_hour") {
-        let usage_pct = q5h
-            .get("usage_percentage")
-            .and_then(parse_f64)
-            .unwrap_or(0.0);
-        let resets_at = q5h
-            .get("resets_at")
-            .and_then(|v| v.as_str())
-            .map(String::from);
-        let used_usd = q5h.get("used_value_usd").and_then(parse_f64);
-        let max_usd = q5h.get("max_value_usd").and_then(parse_f64);
-        tiers.push(QuotaTier {
-            name: "five_hour".to_string(),
-            utilization: usage_pct * 100.0,
-            resets_at,
-            used_value_usd: used_usd,
-            max_value_usd: max_usd,
-        });
-    }
-
-    // 7 天窗口限额
-    if let Some(q7d) = data.get("quota_7_day") {
-        let usage_pct = q7d
-            .get("usage_percentage")
-            .and_then(parse_f64)
-            .unwrap_or(0.0);
-        let resets_at = q7d
-            .get("resets_at")
-            .and_then(|v| v.as_str())
-            .map(String::from);
-        let used_usd = q7d.get("used_value_usd").and_then(parse_f64);
-        let max_usd = q7d.get("max_value_usd").and_then(parse_f64);
-        tiers.push(QuotaTier {
-            name: "weekly_limit".to_string(),
-            utilization: usage_pct * 100.0,
-            resets_at,
-            used_value_usd: used_usd,
-            max_value_usd: max_usd,
-        });
+    let tiers = parse_zenmux_tiers(data);
+    if tiers.is_empty() {
+        return Ok(make_error(
+            "Response missing quota fields (usage_percentage)".to_string(),
+        ));
     }
 
     // 套餐等级和账户状态存入 credential_message
@@ -2215,5 +2200,61 @@ mod tests {
         assert_eq!(quota.tiers[0].utilization, 26.0);
         assert_eq!(quota.tiers[1].name, TIER_WEEKLY_LIMIT);
         assert_eq!(quota.tiers[1].utilization, 5.0);
+    }
+}
+
+/// CCS-153: missing fields never become fabricated 100% / 0% tiers.
+#[cfg(test)]
+mod missing_field_tests {
+    use super::{parse_kimi_tiers, parse_zenmux_tiers};
+    use serde_json::json;
+
+    #[test]
+    fn kimi_tiers_complete_partial_and_empty() {
+        let complete = json!({
+            "limits": [{ "detail": { "limit": "100", "remaining": "25", "resetTime": "2026-01-01T00:00:00Z" } }],
+            "usage": { "limit": 1000, "remaining": 900 }
+        });
+        let tiers = parse_kimi_tiers(&complete);
+        assert_eq!(tiers.len(), 2);
+        assert_eq!(tiers[0].name, "five_hour");
+        assert!((tiers[0].utilization - 75.0).abs() < 1e-9);
+        assert_eq!(tiers[1].name, "weekly_limit");
+        assert!((tiers[1].utilization - 10.0).abs() < 1e-9);
+
+        // Renamed / missing fields: the tier is skipped, not shown as 100% used.
+        let partial = json!({
+            "limits": [{ "detail": { "quota": 100, "left": 25 } }, { "detail": { "limit": 10 } }],
+            "usage": { "limit": 1000, "remaining": 400 }
+        });
+        let tiers = parse_kimi_tiers(&partial);
+        assert_eq!(tiers.len(), 1);
+        assert_eq!(tiers[0].name, "weekly_limit");
+
+        assert!(parse_kimi_tiers(&json!({})).is_empty());
+        assert!(parse_kimi_tiers(&json!({ "usage": { "remaining": 1 } })).is_empty());
+    }
+
+    #[test]
+    fn zenmux_tiers_complete_partial_and_empty() {
+        let complete = json!({
+            "quota_5_hour": { "usage_percentage": 0.25, "used_value_usd": 1.0, "max_value_usd": 4.0 },
+            "quota_7_day": { "usage_percentage": "0.5", "resets_at": "2026-01-01" }
+        });
+        let tiers = parse_zenmux_tiers(&complete);
+        assert_eq!(tiers.len(), 2);
+        assert!((tiers[0].utilization - 25.0).abs() < 1e-9);
+        assert_eq!(tiers[0].max_value_usd, Some(4.0));
+        assert!((tiers[1].utilization - 50.0).abs() < 1e-9);
+
+        let partial = json!({
+            "quota_5_hour": { "used_value_usd": 1.0 },
+            "quota_7_day": { "usage_percentage": 0.1 }
+        });
+        let tiers = parse_zenmux_tiers(&partial);
+        assert_eq!(tiers.len(), 1);
+        assert_eq!(tiers[0].name, "weekly_limit");
+
+        assert!(parse_zenmux_tiers(&json!({})).is_empty());
     }
 }

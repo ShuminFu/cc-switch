@@ -200,7 +200,9 @@ fn parse_deepseek(body: &serde_json::Value) -> UsageResult {
 // ── StepFun ─────────────────────────────────────────────────
 
 fn parse_stepfun(body: &serde_json::Value) -> UsageResult {
-    let balance = parse_f64_field(body, "balance").unwrap_or(0.0);
+    let Some(balance) = parse_f64_field(body, "balance") else {
+        return missing_field("balance");
+    };
 
     UsageResult {
         success: true,
@@ -226,7 +228,9 @@ fn parse_siliconflow(body: &serde_json::Value, is_cn: bool) -> UsageResult {
         None => return make_error("Missing 'data' field in response".to_string()),
     };
 
-    let total_balance = parse_f64_field(data, "totalBalance").unwrap_or(0.0);
+    let Some(total_balance) = parse_f64_field(data, "totalBalance") else {
+        return missing_field("totalBalance");
+    };
 
     let unit = if is_cn { "CNY" } else { "USD" };
     let plan_name = if is_cn {
@@ -255,8 +259,12 @@ fn parse_siliconflow(body: &serde_json::Value, is_cn: bool) -> UsageResult {
 
 fn parse_openrouter(body: &serde_json::Value) -> UsageResult {
     let data = body.get("data").unwrap_or(body);
-    let total_credits = parse_f64_field(data, "total_credits").unwrap_or(0.0);
-    let total_usage = parse_f64_field(data, "total_usage").unwrap_or(0.0);
+    let Some(total_credits) = parse_f64_field(data, "total_credits") else {
+        return missing_field("total_credits");
+    };
+    let Some(total_usage) = parse_f64_field(data, "total_usage") else {
+        return missing_field("total_usage");
+    };
     let remaining = total_credits - total_usage;
 
     UsageResult {
@@ -284,7 +292,10 @@ fn parse_openrouter(body: &serde_json::Value) -> UsageResult {
 
 fn parse_novita(body: &serde_json::Value) -> UsageResult {
     // Novita 金额单位为 0.0001 USD，需除以 10000 转为 USD
-    let available = parse_f64_field(body, "availableBalance").unwrap_or(0.0) / 10000.0;
+    let Some(available) = parse_f64_field(body, "availableBalance") else {
+        return missing_field("availableBalance");
+    };
+    let available = available / 10000.0;
 
     UsageResult {
         success: true,
@@ -307,6 +318,11 @@ fn parse_novita(body: &serde_json::Value) -> UsageResult {
 }
 
 // ── 工具函数 ────────────────────────────────────────────────
+
+/// 响应缺少必需的余额字段：报告解析错误，而不是编造 0 余额或“已用尽”。
+fn missing_field(field: &str) -> UsageResult {
+    make_error(format!("Response missing '{field}' field"))
+}
 
 /// 解析 JSON 字段为 f64，兼容数字和字符串格式
 fn parse_f64_field(obj: &serde_json::Value, field: &str) -> Option<f64> {
@@ -350,6 +366,17 @@ mod tests {
         ensure_no_proxy_for_loopback, http_response, refused_base_url, spawn_once_server,
     };
     use serde_json::json;
+
+    /// A missing balance field is a parse error (success:false), never an
+    /// invented isValid:false entry.
+    fn assert_missing(result: &UsageResult, field: &str) {
+        assert!(!result.success);
+        assert!(result.data.is_none(), "no fabricated entry");
+        assert_eq!(
+            result.error.as_deref(),
+            Some(format!("Response missing '{field}' field").as_str())
+        );
+    }
 
     fn only_entry(result: &UsageResult) -> &UsageData {
         let data = result.data.as_ref().expect("data");
@@ -439,8 +466,14 @@ mod tests {
         assert_eq!(entry.remaining, Some(12.34));
         assert_eq!(entry.unit.as_deref(), Some("CNY"));
 
-        let result = parse_stepfun(&json!({ "object": "account" }));
-        assert_eq!(only_entry(&result).remaining, Some(0.0));
+        // Missing / non-numeric balance: parse error, never a fabricated 0.
+        for body in [
+            json!({ "object": "account" }),
+            json!({ "balance": "n/a" }),
+            json!({}),
+        ] {
+            assert_missing(&parse_stepfun(&body), "balance");
+        }
     }
 
     #[test]
@@ -456,8 +489,12 @@ mod tests {
         assert_eq!(entry.unit.as_deref(), Some("USD"));
         assert_eq!(entry.plan_name.as_deref(), Some("SiliconFlow (EN)"));
 
-        let partial = parse_siliconflow(&json!({ "data": {} }), true);
-        assert_eq!(only_entry(&partial).remaining, Some(0.0));
+        let partial = parse_siliconflow(&json!({ "data": { "balance": "1" } }), true);
+        assert_missing(&partial, "totalBalance");
+        assert_missing(
+            &parse_siliconflow(&json!({ "data": {} }), false),
+            "totalBalance",
+        );
 
         let missing = parse_siliconflow(&json!({ "code": 401 }), true);
         assert!(!missing.success);
@@ -478,9 +515,15 @@ mod tests {
         assert_eq!(entry.remaining, Some(14.5));
         assert_eq!(entry.is_valid, Some(true));
 
-        // Partial: fields at top level, usage missing; exhausted credits.
-        let result = parse_openrouter(&json!({ "total_credits": 3.0 }));
-        assert_eq!(only_entry(&result).remaining, Some(3.0));
+        // Fields at top level are accepted; missing fields are parse errors.
+        let result = parse_openrouter(&json!({ "total_credits": 3.0, "total_usage": 1 }));
+        assert_eq!(only_entry(&result).remaining, Some(2.0));
+        assert_missing(
+            &parse_openrouter(&json!({ "total_credits": 3.0 })),
+            "total_usage",
+        );
+        assert_missing(&parse_openrouter(&json!({ "data": {} })), "total_credits");
+        // Genuinely exhausted credits are still flagged.
         let result = parse_openrouter(&json!({ "data": { "total_credits": 1, "total_usage": 1 } }));
         let entry = only_entry(&result);
         assert_eq!(entry.remaining, Some(0.0));
@@ -499,13 +542,19 @@ mod tests {
         assert_eq!(entry.unit.as_deref(), Some("USD"));
         assert_eq!(entry.is_valid, Some(true));
 
-        let result = parse_novita(&json!({}));
+        let result = parse_novita(&json!({ "availableBalance": 0 }));
         let entry = only_entry(&result);
         assert_eq!(entry.remaining, Some(0.0));
         assert_eq!(entry.is_valid, Some(false));
         assert_eq!(
             entry.invalid_message.as_deref(),
             Some("No balance remaining")
+        );
+
+        assert_missing(&parse_novita(&json!({})), "availableBalance");
+        assert_missing(
+            &parse_novita(&json!({ "cashBalance": "1" })),
+            "availableBalance",
         );
     }
 
