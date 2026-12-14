@@ -178,7 +178,8 @@
     "discardChangesTitle": "変更を破棄しますか？",
     "discardChangesMessage": "このプロバイダーフォームには保存されていない変更があります。閉じると変更は破棄されます。",
     "discardChanges": "破棄",
-    "keepEditing": "編集を続ける"
+    "keepEditing": "編集を続ける",
+    "universal_child_current": "この統合プロバイダーから生成された {{app}} のプロバイダー {{id}} は使用中です。先に別のプロバイダーに切り替えてください"
   },
   "claudeCode": {
     "needsRouting": "ルーティングが必要",
@@ -2275,7 +2276,8 @@
       "confirm": "削除を確認"
     },
     "error": {
-      "noSelection": "削除する環境変数を選択してください"
+      "noSelection": "削除する環境変数を選択してください",
+      "processEnvNotDeletable": "{{name}} はログインセッションから引き継がれたプロセス環境の変数のため、CC Switch では削除できません。設定している場所（~/.profile や launchd など）から削除し、再度ログインしてください。"
     }
   },
   "skills": {

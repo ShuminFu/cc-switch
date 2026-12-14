@@ -98,3 +98,44 @@ describe("structured command errors", () => {
     );
   });
 });
+
+describe("backend-keyed messages exist in every locale (CCS-180/135)", () => {
+  it.each(["en", "zh", "zh-TW", "ja"])(
+    "%s resolves the keys with their params",
+    async (lng) => {
+      const { default: i18next } = await import("i18next");
+      const resources = (await import(`@/i18n/locales/${lng}.json`)).default;
+      const i18n = i18next.createInstance();
+      await i18n.init({
+        lng,
+        resources: { [lng]: { translation: resources } },
+      });
+      const tr = i18n.t.bind(i18n) as unknown as (
+        key: string,
+        opts?: Record<string, unknown>,
+      ) => string;
+
+      const child = translateCommandError(
+        {
+          code: "localized",
+          key: "provider.universal_child_current",
+          params: { app: "claude", id: "universal-claude-u1" },
+        },
+        tr,
+      );
+      expect(child).toContain("universal-claude-u1");
+      expect(child).toContain("claude");
+
+      const env = translateCommandError(
+        {
+          code: "localized",
+          key: "env.error.processEnvNotDeletable",
+          params: { name: "ANTHROPIC_API_KEY" },
+        },
+        tr,
+      );
+      expect(env).toContain("ANTHROPIC_API_KEY");
+      expect(env).not.toContain("{{");
+    },
+  );
+});

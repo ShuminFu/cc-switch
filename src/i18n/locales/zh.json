@@ -178,7 +178,8 @@
     "discardChangesTitle": "放弃更改？",
     "discardChangesMessage": "当前供应商表单有未保存的更改，关闭后这些更改将丢失。",
     "discardChanges": "放弃",
-    "keepEditing": "继续编辑"
+    "keepEditing": "继续编辑",
+    "universal_child_current": "统一供应商生成的 {{app}} 供应商 {{id}} 正在使用中，请先切换到其他供应商"
   },
   "claudeCode": {
     "needsRouting": "需要路由",
@@ -2275,7 +2276,8 @@
       "confirm": "确认删除"
     },
     "error": {
-      "noSelection": "请选择要删除的环境变量"
+      "noSelection": "请选择要删除的环境变量",
+      "processEnvNotDeletable": "{{name}} 来自进程环境（继承自登录会话），CC Switch 无法删除。请在设置它的位置（如 ~/.profile 或 launchd）移除后重新登录。"
     }
   },
   "skills": {

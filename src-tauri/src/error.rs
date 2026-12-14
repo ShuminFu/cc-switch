@@ -52,6 +52,15 @@ pub enum AppError {
         zh: String,
         en: String,
     },
+    /// [`Self::Localized`] whose translation needs values (`{{name}}` in the
+    /// frontend locale); they are sent as the command error's `params`.
+    #[error("{zh} ({en})")]
+    LocalizedWithParams {
+        key: &'static str,
+        zh: String,
+        en: String,
+        params: Vec<(&'static str, String)>,
+    },
     #[error("数据库错误: {0}")]
     Database(String),
     #[error("OMO 配置文件不存在")]
@@ -89,6 +98,21 @@ impl AppError {
             key,
             zh: zh.into(),
             en: en.into(),
+        }
+    }
+
+    /// [`Self::localized`] with translation parameters.
+    pub fn localized_with_params(
+        key: &'static str,
+        zh: impl Into<String>,
+        en: impl Into<String>,
+        params: Vec<(&'static str, String)>,
+    ) -> Self {
+        Self::LocalizedWithParams {
+            key,
+            zh: zh.into(),
+            en: en.into(),
+            params,
         }
     }
 }
@@ -164,6 +188,21 @@ impl CommandError {
                     crate::settings::localized_text(language, &zh, &en).to_string(),
                 )
             },
+            AppError::LocalizedWithParams {
+                key,
+                zh,
+                en,
+                params,
+            } => params.into_iter().fold(
+                Self {
+                    key: Some(key),
+                    ..Self::new(
+                        code,
+                        crate::settings::localized_text(language, &zh, &en).to_string(),
+                    )
+                },
+                |err, (name, value)| err.with_param(name, value),
+            ),
             AppError::HttpStatus { status, body } => {
                 Self::new(code, format!("HTTP {status}: {body}")).with_param("status", status)
             }
@@ -205,7 +244,7 @@ impl AppError {
             Self::McpValidation(_) => "mcp_validation",
             Self::Message(_) => "message",
             Self::HttpStatus { .. } => "http_status",
-            Self::Localized { .. } => "localized",
+            Self::Localized { .. } | Self::LocalizedWithParams { .. } => "localized",
             Self::Database(_) => "database",
             Self::OmoConfigNotFound => "omo_config_not_found",
             Self::AllProvidersCircuitOpen => "all_providers_circuit_open",
@@ -242,6 +281,26 @@ pub fn format_skill_error(
 #[cfg(test)]
 mod command_error_tests {
     use super::*;
+
+    #[test]
+    fn localized_error_with_params_sends_them() {
+        let err = AppError::localized_with_params(
+            "provider.universal_child_current",
+            "正在使用",
+            "in use",
+            vec![("app", "claude".into()), ("id", "u-1".into())],
+        );
+        let value = serde_json::to_value(CommandError::from_app_error(err, "en")).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "code": "localized",
+                "key": "provider.universal_child_current",
+                "params": { "app": "claude", "id": "u-1" },
+                "message": "in use"
+            })
+        );
+    }
 
     #[test]
     fn localized_error_serializes_as_object_with_its_key() {

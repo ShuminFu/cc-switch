@@ -899,13 +899,22 @@ pub fn upsert_universal_provider(
 }
 
 #[tauri::command]
-pub fn delete_universal_provider(
+pub async fn delete_universal_provider(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
-) -> Result<bool, String> {
-    let result =
-        ProviderService::delete_universal(state.inner(), &id).map_err(|e| e.to_string())?;
+) -> Result<bool, CommandError> {
+    // DB and live-config work on the blocking pool (CCS-185); structured
+    // errors keep their i18n key and params for the frontend.
+    let state = state.inner().clone();
+    let task_id = id.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let id = task_id;
+        ProviderService::delete_universal(&state, &id)
+    })
+    .await
+    .map_err(|e| CommandError::from(e.to_string()))?
+    .map_err(CommandError::from)?;
 
     emit_universal_provider_synced(&app, "delete", &id);
 
@@ -913,13 +922,22 @@ pub fn delete_universal_provider(
 }
 
 #[tauri::command]
-pub fn sync_universal_provider(
+pub async fn sync_universal_provider(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
-) -> Result<bool, String> {
-    let result =
-        ProviderService::sync_universal_to_apps(state.inner(), &id).map_err(|e| e.to_string())?;
+) -> Result<bool, CommandError> {
+    // DB and live-config work on the blocking pool (CCS-185); structured
+    // errors keep their i18n key and params for the frontend.
+    let state = state.inner().clone();
+    let task_id = id.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let id = task_id;
+        ProviderService::sync_universal_to_apps(&state, &id)
+    })
+    .await
+    .map_err(|e| CommandError::from(e.to_string()))?
+    .map_err(CommandError::from)?;
 
     emit_universal_provider_synced(&app, "sync", &id);
 

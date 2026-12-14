@@ -6,6 +6,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import type { EnvConflict } from "@/types/env";
 import { deleteEnvVars, restoreEnvBackup } from "@/lib/api/env";
 import { toast } from "sonner";
+import { translateCommandError } from "@/utils/errorUtils";
 import {
   Dialog,
   DialogContent,
@@ -106,7 +107,7 @@ export function EnvWarningBanner({
     } catch (error) {
       console.error("删除环境变量失败:", error);
       toast.error(t("env.delete.error"), {
-        description: String(error),
+        description: translateCommandError(error, t) || String(error),
       });
     } finally {
       setIsDeleting(false);
