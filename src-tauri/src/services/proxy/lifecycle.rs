@@ -168,31 +168,16 @@ impl ProxyService {
             log::warn!("停止代理服务器失败（将继续恢复 Live 配置）: {e}");
         }
 
-        // 2. 恢复原始 Live 配置
-        self.restore_live_configs().await?;
-
-        // 3. 清除所有应用的 enabled 状态（用户手动关闭，不需要下次自动恢复）
-        for app_type in ["claude", "codex", "gemini", "grokbuild"] {
-            if let Ok(config) = self.db.get_proxy_config_for_app(app_type).await {
-                if config.enabled {
-                    if let Err(e) = self.db.set_takeover_enabled(app_type, false) {
-                        log::warn!("清除 {app_type} enabled 状态失败: {e}");
-                    }
-                }
-            }
-        }
-
-        // 4. 删除备份
-        self.db
-            .delete_all_live_backups()
-            .await
-            .map_err(|e| format!("删除备份失败: {e}"))?;
+        // 2-4. 逐个应用（持有该应用切换锁）恢复 Live、删除备份并清除 enabled 状态
+        //      （用户手动关闭，不需要下次自动恢复）。失败的应用保留备份与 enabled。
+        let teardown = self.teardown_all_apps(TeardownMode::ClearEnabled).await;
 
         // 5. 重置健康状态（让健康徽章恢复为正常）
         self.db
             .clear_all_provider_health()
             .await
             .map_err(|e| format!("重置健康状态失败: {e}"))?;
+        teardown?;
 
         // 注意：不清除故障转移队列和开关状态，保留供下次开启代理时使用
         log::info!("代理已停止，Live 配置已恢复");
@@ -208,24 +193,18 @@ impl ProxyService {
             log::warn!("停止代理服务器失败（将继续恢复 Live 配置）: {e}");
         }
 
-        // 2. 恢复原始 Live 配置
-        self.restore_live_configs().await?;
-
-        // 3. 保留 proxy_config.enabled 状态，下次启动时自动恢复。
+        // 2-4. 逐个应用（持有该应用切换锁）恢复 Live 并删除备份；保留
+        //      proxy_config.enabled 状态，下次启动时自动恢复。
         //    （不再回写旧版 ProxyConfig：它只读 claude 行，回写会把 Claude 的
         //    重试/超时复制到所有应用行。）
-
-        // 4. 删除备份（Live 配置已恢复，备份不再需要）
-        self.db
-            .delete_all_live_backups()
-            .await
-            .map_err(|e| format!("删除备份失败: {e}"))?;
+        let teardown = self.teardown_all_apps(TeardownMode::KeepEnabled).await;
 
         // 5. 重置健康状态
         self.db
             .clear_all_provider_health()
             .await
             .map_err(|e| format!("重置健康状态失败: {e}"))?;
+        teardown?;
 
         log::info!("代理已停止，Live 配置已恢复（保留代理状态，下次启动将自动恢复）");
         Ok(())

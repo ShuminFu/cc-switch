@@ -1075,3 +1075,93 @@ async fn claude_hot_switch_backfills_in_app_edits_into_outgoing_provider() {
         .await
         .expect("stop with restore");
 }
+
+/// CCS-113: one app failing to restore must not leave the others flagged as taken
+/// over; only the failed app keeps its backup and enabled flag.
+#[tokio::test]
+#[serial]
+async fn stop_with_restore_continues_past_a_failed_app_and_names_it() {
+    let _home = TestHome::new();
+    crate::settings::reload_settings().expect("reload settings");
+    let db = Arc::new(Database::memory().expect("init db"));
+    let service = ProxyService::new(db.clone());
+
+    db.save_live_backup("claude", r#"{"env":{"ANTHROPIC_API_KEY":"real"}}"#)
+        .await
+        .expect("seed claude backup");
+    db.save_live_backup(
+        "codex",
+        r#"{"auth":{"OPENAI_API_KEY":"real"},"config":"model = \"gpt-5\"\n"}"#,
+    )
+    .await
+    .expect("seed codex backup");
+    // Corrupt Gemini backup: its restore fails.
+    db.save_live_backup("gemini", "not json")
+        .await
+        .expect("seed gemini backup");
+    for app in ["claude", "codex", "gemini"] {
+        db.set_takeover_enabled(app, true).expect("enable takeover");
+    }
+
+    let error = service
+        .stop_with_restore()
+        .await
+        .expect_err("gemini restore failure must be reported");
+    assert!(error.contains("gemini"), "{error}");
+    assert!(!error.contains("claude:"), "{error}");
+
+    for app in ["claude", "codex"] {
+        let config = db.get_proxy_config_for_app(app).await.unwrap();
+        assert!(!config.enabled, "{app} takeover flag cleared");
+        assert!(
+            db.get_live_backup(app).await.unwrap().is_none(),
+            "{app} backup deleted"
+        );
+    }
+    let gemini = db.get_proxy_config_for_app("gemini").await.unwrap();
+    assert!(gemini.enabled, "gemini keeps its takeover flag");
+    assert!(
+        db.get_live_backup("gemini").await.unwrap().is_some(),
+        "gemini keeps its backup"
+    );
+    assert_eq!(
+        service.read_claude_live().unwrap()["env"]["ANTHROPIC_API_KEY"],
+        "real"
+    );
+}
+
+/// CCS-113: teardown takes the app's switch lock, so a concurrent hot switch never
+/// observes "proxy live config without a backup".
+#[tokio::test]
+#[serial]
+async fn teardown_waits_for_the_app_switch_lock() {
+    let _home = TestHome::new();
+    crate::settings::reload_settings().expect("reload settings");
+    let db = Arc::new(Database::memory().expect("init db"));
+    use_ephemeral_proxy_port(&db).await;
+    let service = ProxyService::new(db.clone());
+    let provider_a = claude_provider("a", "a-key", "https://api.a.example", false);
+    seed_claude_takeover(&db, &service, &[&provider_a]).await;
+
+    // Simulate hot_switch_provider holding the Claude switch lock.
+    let held = service.switch_locks.lock_for_app("claude").await;
+    let teardown = {
+        let service = service.clone();
+        tokio::spawn(async move { service.stop_with_restore().await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(!teardown.is_finished(), "teardown must wait for the lock");
+    assert!(
+        db.get_live_backup("claude").await.unwrap().is_some(),
+        "backup kept while the switch holds the lock"
+    );
+    assert!(service.detect_takeover_in_live_config_for_app(&AppType::Claude));
+    drop(held);
+
+    teardown
+        .await
+        .expect("join")
+        .expect("stop with restore succeeds");
+    assert!(db.get_live_backup("claude").await.unwrap().is_none());
+    assert!(!service.detect_takeover_in_live_config_for_app(&AppType::Claude));
+}

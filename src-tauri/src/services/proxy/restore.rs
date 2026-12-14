@@ -48,31 +48,58 @@ impl ProxyService {
         Ok(())
     }
 
-    /// 恢复原始 Live 配置
-    pub(super) async fn restore_live_configs(&self) -> Result<(), String> {
-        let mut errors = Vec::new();
-
-        for app_type in [
-            AppType::Claude,
-            AppType::Codex,
-            AppType::Gemini,
-            AppType::GrokBuild,
-        ] {
-            if let Err(e) = self
-                .restore_live_config_for_app_with_fallback(&app_type)
+    /// Tear down one app's takeover under that app's switch lock: restore the live
+    /// config, delete the app's backup and (with [`TeardownMode::ClearEnabled`]) clear
+    /// its takeover flag. A hot switch or manual switch for the same app therefore sees
+    /// either "proxy live + backup" or "restored live, no backup", never a mix.
+    pub(super) async fn teardown_app(
+        &self,
+        app_type: &AppType,
+        mode: TeardownMode,
+    ) -> Result<(), String> {
+        let app_type_str = app_type.as_str();
+        let _guard = self.switch_locks.lock_for_app(app_type_str).await;
+        self.restore_live_config_for_app_with_fallback_inner(app_type)
+            .await?;
+        self.db
+            .delete_live_backup(app_type_str)
+            .await
+            .map_err(|e| format!("删除 {app_type_str} Live 备份失败: {e}"))?;
+        if mode == TeardownMode::ClearEnabled {
+            let enabled = self
+                .db
+                .get_proxy_config_for_app(app_type_str)
                 .await
-            {
-                errors.push(e);
+                .map(|config| config.enabled)
+                .unwrap_or(true);
+            if enabled {
+                self.db
+                    .set_takeover_enabled(app_type_str, false)
+                    .map_err(|e| format!("清除 {app_type_str} enabled 状态失败: {e}"))?;
             }
         }
+        Ok(())
+    }
 
+    /// [`Self::teardown_app`] for every takeover-capable app. Continues past failures
+    /// (an app that failed keeps its backup and flag) and returns an error naming the
+    /// apps that could not be torn down.
+    pub(super) async fn teardown_all_apps(&self, mode: TeardownMode) -> Result<(), String> {
+        let mut errors = Vec::new();
+        for app_type in TAKEOVER_APPS {
+            if let Err(e) = self.teardown_app(&app_type, mode).await {
+                log::error!("[{}] 恢复 Live 接管失败: {e}", app_type.as_str());
+                errors.push(format!("{}: {e}", app_type.as_str()));
+            }
+        }
         if errors.is_empty() {
             Ok(())
         } else {
-            Err(errors.join("；"))
+            Err(format!("以下应用恢复 Live 配置失败: {}", errors.join("；")))
         }
     }
 
+    #[cfg(test)]
     pub(super) async fn restore_live_config_for_app_with_fallback(
         &self,
         app_type: &AppType,
@@ -584,14 +611,8 @@ impl ProxyService {
     /// 检测到 Live 备份残留时调用此方法。
     /// 会恢复 Live 配置并删除备份。
     pub async fn recover_from_crash(&self) -> Result<(), String> {
-        // 1. 恢复 Live 配置
-        self.restore_live_configs().await?;
-
-        // 2. 删除备份
-        self.db
-            .delete_all_live_backups()
-            .await
-            .map_err(|e| format!("删除备份失败: {e}"))?;
+        // 逐个应用恢复 Live 配置并删除其备份；失败的应用保留备份，下次启动再试。
+        self.teardown_all_apps(TeardownMode::KeepEnabled).await?;
 
         log::info!("已从异常退出中恢复 Live 配置");
         Ok(())

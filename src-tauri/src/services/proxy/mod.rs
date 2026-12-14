@@ -154,6 +154,23 @@ pub struct ProxyService {
     switch_locks: SwitchLockManager,
 }
 
+/// Apps whose live config can be taken over by the proxy.
+const TAKEOVER_APPS: [AppType; 4] = [
+    AppType::Claude,
+    AppType::Codex,
+    AppType::Gemini,
+    AppType::GrokBuild,
+];
+
+/// Whether tearing down an app's takeover also clears its `enabled` flag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TeardownMode {
+    /// User turned the proxy off: do not take the app over again on next launch.
+    ClearEnabled,
+    /// App exit / crash recovery: keep the flag so the next launch restores takeover.
+    KeepEnabled,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HotSwitchOutcome {
     pub logical_target_changed: bool,

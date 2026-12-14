@@ -182,6 +182,8 @@ impl ProxyService {
     /// 代理或程序退出时会自然停止。
     pub fn disable_takeover_for_app_sync(&self, app_type: &AppType) -> Result<(), String> {
         let app_type_str = app_type.as_str();
+        // 与热切换/手动切换共用同一把应用切换锁，避免它们在恢复与删除备份之间穿插。
+        let _guard = futures::executor::block_on(self.switch_locks.lock_for_app(app_type_str));
 
         // 1) 恢复原始 Live 配置（备份 → SSOT → 清理占位符 三层兜底）
         futures::executor::block_on(self.restore_live_config_for_app_with_fallback_inner(app_type))

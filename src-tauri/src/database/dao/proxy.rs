@@ -884,17 +884,6 @@ impl Database {
         Ok(())
     }
 
-    /// 删除所有 Live 配置备份
-    pub async fn delete_all_live_backups(&self) -> Result<(), AppError> {
-        let conn = lock_conn!(self.conn);
-
-        conn.execute("DELETE FROM proxy_live_backup", [])
-            .map_err(|e| AppError::Database(e.to_string()))?;
-
-        log::info!("已删除所有 Live 配置备份");
-        Ok(())
-    }
-
     // ==================== Sync Methods for Tray Menu ====================
 
     /// 同步获取应用的 proxy 启用状态和自动故障转移状态
