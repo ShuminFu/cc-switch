@@ -6,6 +6,7 @@ pub mod body_filter;
 pub mod cache_injector;
 pub(crate) mod caller_auth;
 pub mod circuit_breaker;
+pub mod config_snapshot;
 pub(crate) mod content_encoding;
 pub mod copilot_optimizer;
 pub mod error;

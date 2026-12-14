@@ -1,0 +1,264 @@
+//! In-memory snapshot of the per-app proxy configuration read on every request.
+//!
+//! Without it every proxied request re-read the per-app proxy config, the
+//! rectifier/optimizer settings, every provider (plus its endpoints) and the
+//! failover queue from SQLite while holding the app-wide connection mutex.
+//!
+//! The snapshot is rebuilt lazily when the configuration generation changes.
+//! The generation is bumped by the SQLite update hook for the tables the
+//! snapshot is built from (see [`notify_table_changed`]); the current-provider
+//! id kept in the local settings file is compared on every lookup (an in-memory
+//! read), and a snapshot older than [`MAX_SNAPSHOT_AGE`] is rebuilt as a safety
+//! net for changes the update hook cannot see (e.g. a whole-database restore).
+
+use crate::app_config::AppType;
+use crate::database::Database;
+use crate::error::AppError;
+use crate::provider::Provider;
+use crate::proxy::types::{
+    AppProxyConfig, CopilotOptimizerConfig, OptimizerConfig, RectifierConfig,
+};
+use std::collections::HashMap;
+use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+
+static GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// Safety net for changes made without going through the update hook.
+const MAX_SNAPSHOT_AGE: Duration = Duration::from_secs(30);
+
+/// Tables whose rows feed the snapshot.
+const SNAPSHOT_TABLES: &[&str] = &[
+    "providers",
+    "provider_endpoints",
+    "proxy_config",
+    "failover_queue",
+    "settings",
+];
+
+/// Called from the SQLite update hook with the table of every changed row.
+pub(crate) fn notify_table_changed(table: &str) {
+    if SNAPSHOT_TABLES.contains(&table) {
+        invalidate();
+    }
+}
+
+/// Force the next lookup to rebuild every app's snapshot.
+pub(crate) fn invalidate() {
+    GENERATION.fetch_add(1, Ordering::SeqCst);
+}
+
+fn generation() -> u64 {
+    GENERATION.load(Ordering::SeqCst)
+}
+
+/// Everything a request needs to know about its app's proxy configuration.
+#[derive(Debug, Clone)]
+pub struct AppConfigSnapshot {
+    pub app_config: AppProxyConfig,
+    pub rectifier_config: RectifierConfig,
+    pub optimizer_config: OptimizerConfig,
+    pub copilot_optimizer_config: CopilotOptimizerConfig,
+    /// Failover queue providers in queue order.
+    pub failover_providers: Vec<Provider>,
+    /// The effective current provider (local settings first, then the DB flag).
+    pub current_provider: Option<Provider>,
+    /// Local-settings current provider id the snapshot was built with.
+    local_current_id: Option<String>,
+}
+
+struct CachedSnapshot {
+    generation: u64,
+    built_at: Instant,
+    snapshot: Arc<AppConfigSnapshot>,
+}
+
+/// Per-app snapshot cache (one per [`super::provider_router::ProviderRouter`]).
+pub struct ConfigSnapshotCache {
+    db: Arc<Database>,
+    entries: RwLock<HashMap<String, CachedSnapshot>>,
+    #[cfg(test)]
+    builds: std::sync::atomic::AtomicUsize,
+}
+
+impl ConfigSnapshotCache {
+    pub fn new(db: Arc<Database>) -> Self {
+        Self {
+            db,
+            entries: RwLock::new(HashMap::new()),
+            #[cfg(test)]
+            builds: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// The current snapshot for `app_type`, rebuilt from SQLite only when the
+    /// configuration changed since it was built.
+    pub async fn get(&self, app_type: &str) -> Result<Arc<AppConfigSnapshot>, AppError> {
+        let local_current_id = local_current_provider_id(app_type);
+        {
+            let entries = self.entries.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(cached) = entries.get(app_type) {
+                if cached.generation == generation()
+                    && cached.built_at.elapsed() < MAX_SNAPSHOT_AGE
+                    && cached.snapshot.local_current_id == local_current_id
+                {
+                    return Ok(cached.snapshot.clone());
+                }
+            }
+        }
+
+        // Read the generation before building: a change during the build makes
+        // the stored generation stale, so the next lookup rebuilds again.
+        let built_generation = generation();
+        let snapshot = Arc::new(self.build(app_type, local_current_id).await?);
+        let mut entries = self.entries.write().unwrap_or_else(|e| e.into_inner());
+        entries.insert(
+            app_type.to_string(),
+            CachedSnapshot {
+                generation: built_generation,
+                built_at: Instant::now(),
+                snapshot: snapshot.clone(),
+            },
+        );
+        Ok(snapshot)
+    }
+
+    async fn build(
+        &self,
+        app_type: &str,
+        local_current_id: Option<String>,
+    ) -> Result<AppConfigSnapshot, AppError> {
+        #[cfg(test)]
+        self.builds.fetch_add(1, Ordering::SeqCst);
+
+        let db = &self.db;
+        let app_config = db.get_proxy_config_for_app(app_type).await?;
+        let rectifier_config = db.get_rectifier_config().unwrap_or_default();
+        let optimizer_config = db.get_optimizer_config().unwrap_or_default();
+        let copilot_optimizer_config = db.get_copilot_optimizer_config().unwrap_or_default();
+        let all_providers = db.get_all_providers(app_type)?;
+
+        let failover_providers = if app_config.auto_failover_enabled {
+            db.get_failover_queue(app_type)?
+                .into_iter()
+                .filter_map(|item| all_providers.get(&item.provider_id).cloned())
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let current_id = match local_current_id
+            .as_ref()
+            .filter(|id| all_providers.contains_key(id.as_str()))
+        {
+            Some(id) => Some(id.clone()),
+            None => db.get_current_provider(app_type)?,
+        };
+        let current_provider = current_id.and_then(|id| all_providers.get(&id).cloned());
+
+        Ok(AppConfigSnapshot {
+            app_config,
+            rectifier_config,
+            optimizer_config,
+            copilot_optimizer_config,
+            failover_providers,
+            current_provider,
+            local_current_id,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn build_count(&self) -> usize {
+        self.builds.load(Ordering::SeqCst)
+    }
+}
+
+fn local_current_provider_id(app_type: &str) -> Option<String> {
+    AppType::from_str(app_type)
+        .ok()
+        .and_then(|app| crate::settings::get_current_provider(&app))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TestHome;
+    use serde_json::json;
+    use serial_test::serial;
+
+    fn provider(id: &str) -> Provider {
+        Provider::with_id(id.to_string(), id.to_uppercase(), json!({}), None)
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn steady_state_lookups_do_not_rebuild() {
+        let _home = TestHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        db.save_provider("claude", &provider("a")).unwrap();
+        db.set_current_provider("claude", "a").unwrap();
+        let cache = ConfigSnapshotCache::new(db.clone());
+
+        cache.get("claude").await.unwrap();
+        // A first build may itself seed default rows; settle on a stable snapshot.
+        cache.get("claude").await.unwrap();
+        let builds = cache.build_count();
+        for _ in 0..10 {
+            let snapshot = cache.get("claude").await.unwrap();
+            assert_eq!(
+                snapshot.current_provider.as_ref().map(|p| p.id.as_str()),
+                Some("a")
+            );
+        }
+        assert_eq!(
+            cache.build_count(),
+            builds,
+            "no SQLite reads in steady state"
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn dao_changes_take_effect_on_next_lookup() {
+        let _home = TestHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        db.save_provider("claude", &provider("a")).unwrap();
+        db.save_provider("claude", &provider("b")).unwrap();
+        db.set_current_provider("claude", "a").unwrap();
+        let cache = ConfigSnapshotCache::new(db.clone());
+        assert!(
+            !cache
+                .get("claude")
+                .await
+                .unwrap()
+                .app_config
+                .auto_failover_enabled
+        );
+
+        // Proxy config edits (flag and tuning).
+        db.set_auto_failover_flag("claude", true).unwrap();
+        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.max_retries = 7;
+        db.update_proxy_config_for_app(config.into()).await.unwrap();
+        // Failover queue edit.
+        db.add_to_failover_queue("claude", "b").unwrap();
+        let snapshot = cache.get("claude").await.unwrap();
+        assert!(snapshot.app_config.auto_failover_enabled);
+        assert_eq!(snapshot.app_config.max_retries, 7);
+        let queue: Vec<&str> = snapshot
+            .failover_providers
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect();
+        assert_eq!(queue, vec!["b"]);
+
+        // Provider edit.
+        let mut renamed = provider("b");
+        renamed.name = "Renamed".to_string();
+        db.save_provider("claude", &renamed).unwrap();
+        let snapshot = cache.get("claude").await.unwrap();
+        assert_eq!(snapshot.failover_providers[0].name, "Renamed");
+    }
+}

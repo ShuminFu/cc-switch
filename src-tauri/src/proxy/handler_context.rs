@@ -95,17 +95,16 @@ impl RequestContext {
     ) -> Result<Self, ProxyError> {
         let start_time = Instant::now();
 
-        // 从数据库读取应用级代理配置（per-app）
-        let app_config = state
-            .db
-            .get_proxy_config_for_app(app_type_str)
+        // 应用级代理配置与整流/优化配置来自内存快照（配置变更时才重读 SQLite）
+        let snapshot = state
+            .provider_router
+            .config_snapshot(app_type_str)
             .await
             .map_err(|e| ProxyError::DatabaseError(e.to_string()))?;
-
-        // 从数据库读取整流器配置
-        let rectifier_config = state.db.get_rectifier_config().unwrap_or_default();
-        let optimizer_config = state.db.get_optimizer_config().unwrap_or_default();
-        let copilot_optimizer_config = state.db.get_copilot_optimizer_config().unwrap_or_default();
+        let app_config = snapshot.app_config.clone();
+        let rectifier_config = snapshot.rectifier_config.clone();
+        let optimizer_config = snapshot.optimizer_config.clone();
+        let copilot_optimizer_config = snapshot.copilot_optimizer_config.clone();
 
         let current_provider_id =
             crate::settings::get_current_provider(&app_type).unwrap_or_default();

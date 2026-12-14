@@ -273,6 +273,12 @@ impl CircuitBreaker {
         })
     }
 
+    /// Consecutive failures that mark the provider unhealthy (same source as
+    /// the per-app proxy config; hot-updated with it).
+    pub fn failure_threshold(&self) -> u32 {
+        self.lock().config.failure_threshold
+    }
+
     /// 更新熔断器配置（热更新，不重置状态）
     pub async fn update_config(&self, new_config: CircuitBreakerConfig) {
         self.lock().config = new_config;

@@ -2,31 +2,115 @@
 //!
 //! 负责选择和管理代理目标供应商，实现智能故障转移
 
-use crate::app_config::AppType;
 use crate::database::Database;
 use crate::error::AppError;
 use crate::provider::Provider;
 use crate::proxy::circuit_breaker::{CircuitBreaker, CircuitBreakerConfig, ProbePermit};
-use std::collections::HashMap;
-use std::str::FromStr;
-use std::sync::Arc;
-use tokio::sync::RwLock;
+use crate::proxy::config_snapshot::{AppConfigSnapshot, ConfigSnapshotCache};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
+use tokio::sync::{mpsc, RwLock};
+
+/// One provider_health upsert, applied by the router's background writer.
+struct HealthWrite {
+    provider_id: String,
+    app_type: String,
+    success: bool,
+    error_msg: Option<String>,
+    failure_threshold: u32,
+}
+
+/// Writes provider health off the request task, in submission order, and skips
+/// success writes for providers whose stored row is already healthy.
+struct HealthRecorder {
+    db: Arc<Database>,
+    /// "app_type:provider_id" keys whose last stored outcome was a success.
+    healthy_recorded: Arc<Mutex<HashSet<String>>>,
+    sender: OnceLock<mpsc::UnboundedSender<HealthWrite>>,
+}
+
+impl HealthRecorder {
+    fn new(db: Arc<Database>) -> Self {
+        Self {
+            db,
+            healthy_recorded: Arc::new(Mutex::new(HashSet::new())),
+            sender: OnceLock::new(),
+        }
+    }
+
+    /// Whether this outcome needs a DB write (a repeated success does not).
+    fn needs_write(&self, key: &str, success: bool) -> bool {
+        let mut healthy = self
+            .healthy_recorded
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if success {
+            healthy.insert(key.to_string())
+        } else {
+            healthy.remove(key);
+            true
+        }
+    }
+
+    fn submit(&self, write: HealthWrite) {
+        let sender = self.sender.get_or_init(|| {
+            let (tx, mut rx) = mpsc::unbounded_channel::<HealthWrite>();
+            let db = self.db.clone();
+            tokio::spawn(async move {
+                while let Some(write) = rx.recv().await {
+                    if let Err(e) = db
+                        .update_provider_health_with_threshold(
+                            &write.provider_id,
+                            &write.app_type,
+                            write.success,
+                            write.error_msg,
+                            write.failure_threshold,
+                        )
+                        .await
+                    {
+                        log::warn!(
+                            "[{}] 更新供应商 {} 健康状态失败: {e}",
+                            write.app_type,
+                            write.provider_id
+                        );
+                    }
+                }
+            });
+            tx
+        });
+        let _ = sender.send(write);
+    }
+}
 
 /// 供应商路由器
 pub struct ProviderRouter {
     /// 数据库连接
+    #[cfg_attr(not(test), allow(dead_code))]
     db: Arc<Database>,
     /// 熔断器管理器 - key 格式: "app_type:provider_id"
     circuit_breakers: Arc<RwLock<HashMap<String, Arc<CircuitBreaker>>>>,
+    /// Per-request configuration, rebuilt from SQLite only when it changes.
+    snapshots: ConfigSnapshotCache,
+    health: Arc<HealthRecorder>,
 }
 
 impl ProviderRouter {
     /// 创建新的供应商路由器
     pub fn new(db: Arc<Database>) -> Self {
         Self {
+            snapshots: ConfigSnapshotCache::new(db.clone()),
+            health: Arc::new(HealthRecorder::new(db.clone())),
             db,
             circuit_breakers: Arc::new(RwLock::new(HashMap::new())),
         }
+    }
+
+    /// The in-memory configuration snapshot for `app_type`.
+    pub async fn config_snapshot(
+        &self,
+        app_type: &str,
+    ) -> Result<Arc<AppConfigSnapshot>, AppError> {
+        self.snapshots.get(app_type).await
     }
 
     /// 选择可用的供应商（支持故障转移）
@@ -39,34 +123,14 @@ impl ProviderRouter {
         let mut total_providers = 0usize;
         let mut circuit_open_count = 0usize;
 
-        // 检查该应用的自动故障转移开关是否开启（从 proxy_config 表读取）
-        let auto_failover_enabled = match self.db.get_proxy_config_for_app(app_type).await {
-            Ok(config) => config.auto_failover_enabled,
-            Err(e) => {
-                log::error!("[{app_type}] 读取 proxy_config 失败: {e}，默认禁用故障转移");
-                false
-            }
-        };
+        // 配置来自内存快照（proxy_config / 供应商 / 故障转移队列变更时才重读 SQLite）
+        let snapshot = self.snapshots.get(app_type).await?;
 
-        if auto_failover_enabled {
-            // 故障转移开启：仅按队列顺序依次尝试（P1 → P2 → ...）
-            let all_providers = self.db.get_all_providers(app_type)?;
+        if snapshot.app_config.auto_failover_enabled {
+            // 故障转移开启：仅按队列顺序依次尝试（P1 → P2 → ...），顺序与 DAO / 前端展示一致
+            total_providers = snapshot.failover_providers.len();
 
-            // 使用 DAO 返回的排序结果，确保和前端展示一致
-            let ordered_ids: Vec<String> = self
-                .db
-                .get_failover_queue(app_type)?
-                .into_iter()
-                .map(|item| item.provider_id)
-                .collect();
-
-            total_providers = ordered_ids.len();
-
-            for provider_id in ordered_ids {
-                let Some(provider) = all_providers.get(&provider_id).cloned() else {
-                    continue;
-                };
-
+            for provider in snapshot.failover_providers.iter().cloned() {
                 let circuit_key = format!("{app_type}:{}", provider.id);
                 let breaker = self.get_or_create_circuit_breaker(&circuit_key).await;
 
@@ -78,20 +142,9 @@ impl ProviderRouter {
             }
         } else {
             // 故障转移关闭：仅使用当前供应商，跳过熔断器检查
-            let current_id = AppType::from_str(app_type)
-                .ok()
-                .and_then(|app_enum| {
-                    crate::settings::get_effective_current_provider(&self.db, &app_enum)
-                        .ok()
-                        .flatten()
-                })
-                .or_else(|| self.db.get_current_provider(app_type).ok().flatten());
-
-            if let Some(current_id) = current_id {
-                if let Some(current) = self.db.get_provider_by_id(&current_id, app_type)? {
-                    total_providers = 1;
-                    result.push(current);
-                }
+            if let Some(current) = snapshot.current_provider.clone() {
+                total_providers = 1;
+                result.push(current);
             }
         }
 
@@ -128,7 +181,7 @@ impl ProviderRouter {
         Some(ProviderPermit {
             probe,
             breaker,
-            db: self.db.clone(),
+            health: self.health.clone(),
             provider_id: provider_id.to_string(),
             app_type: app_type.to_string(),
         })
@@ -142,7 +195,7 @@ impl ProviderRouter {
         ProviderPermit {
             probe: ProbePermit::untracked(),
             breaker,
-            db: self.db.clone(),
+            health: self.health.clone(),
             provider_id: provider_id.to_string(),
             app_type: app_type.to_string(),
         }
@@ -163,17 +216,21 @@ impl ProviderRouter {
         if used_half_open_permit {
             breaker.release_half_open_permit();
         }
-        record_outcome(
-            &self.db,
-            &breaker,
-            provider_id,
-            app_type,
-            None,
-            success,
-            error_msg,
-            || {},
-        )
-        .await
+        breaker.record_for_epoch(None, !success);
+        // Test helper: write synchronously so assertions can read the row.
+        let key = format!("{app_type}:{provider_id}");
+        if self.health.needs_write(&key, success) {
+            self.db
+                .update_provider_health_with_threshold(
+                    provider_id,
+                    app_type,
+                    success,
+                    error_msg,
+                    breaker.failure_threshold(),
+                )
+                .await?;
+        }
+        Ok(())
     }
 
     /// 重置熔断器（手动恢复）
@@ -248,8 +305,8 @@ impl ProviderRouter {
         let app_type = key.split(':').next().unwrap_or("claude");
 
         // 按应用独立读取熔断器配置
-        let config = match self.db.get_proxy_config_for_app(app_type).await {
-            Ok(app_config) => CircuitBreakerConfig::from(&app_config),
+        let config = match self.snapshots.get(app_type).await {
+            Ok(snapshot) => CircuitBreakerConfig::from(&snapshot.app_config),
             Err(_) => CircuitBreakerConfig::default(),
         };
 
@@ -266,8 +323,8 @@ impl ProviderRouter {
 /// 供 [`ProviderPermit`] 在此时归还 HalfOpen 探测名额：探测失败时熔断器已转为 Open，
 /// 归还名额后不会再放行第二个探测。
 #[allow(clippy::too_many_arguments)]
-async fn record_outcome(
-    db: &Database,
+fn record_outcome(
+    health: &HealthRecorder,
     breaker: &CircuitBreaker,
     provider_id: &str,
     app_type: &str,
@@ -276,26 +333,23 @@ async fn record_outcome(
     error_msg: Option<String>,
     after_breaker_update: impl FnOnce(),
 ) -> Result<(), AppError> {
-    // 1. 按应用独立获取熔断器配置
-    let failure_threshold = match db.get_proxy_config_for_app(app_type).await {
-        Ok(app_config) => app_config.circuit_failure_threshold,
-        Err(_) => 5, // 默认值
-    };
-
-    // 2. 更新熔断器状态
+    // 1. 更新熔断器状态
     // 结果按放行时的代次记录：熔断器此后已转换过状态时（迟到的请求）忽略。
     breaker.record_for_epoch(epoch, !success);
     after_breaker_update();
 
-    // 3. 更新数据库健康状态（使用配置的阈值）
-    db.update_provider_health_with_threshold(
-        provider_id,
-        app_type,
-        success,
-        error_msg,
-        failure_threshold,
-    )
-    .await?;
+    // 2. 数据库健康状态交给后台写入（不在请求任务上读写 SQLite）；阈值取自熔断器
+    //    配置（与 proxy_config 同源，配置变更时热更新），连续成功不重复写入。
+    let key = format!("{app_type}:{provider_id}");
+    if health.needs_write(&key, success) {
+        health.submit(HealthWrite {
+            provider_id: provider_id.to_string(),
+            app_type: app_type.to_string(),
+            success,
+            error_msg,
+            failure_threshold: breaker.failure_threshold(),
+        });
+    }
 
     Ok(())
 }
@@ -312,7 +366,7 @@ async fn record_outcome(
 pub struct ProviderPermit {
     probe: ProbePermit,
     breaker: Arc<CircuitBreaker>,
-    db: Arc<Database>,
+    health: Arc<HealthRecorder>,
     provider_id: String,
     app_type: String,
 }
@@ -342,7 +396,7 @@ impl ProviderPermit {
         let Self {
             probe,
             breaker,
-            db,
+            health,
             provider_id,
             app_type,
         } = self;
@@ -351,7 +405,7 @@ impl ProviderPermit {
         // 若在归还前被取消，守卫的 Drop 会中性归还名额。
         let epoch = probe.epoch();
         record_outcome(
-            &db,
+            &health,
             &breaker,
             &provider_id,
             &app_type,
@@ -362,7 +416,6 @@ impl ProviderPermit {
                 let _ = probe.settle();
             },
         )
-        .await
     }
 }
 
@@ -565,6 +618,80 @@ mod tests {
         third.release_neutral();
     }
 
+    async fn wait_for_health<F>(db: &Database, check: F) -> crate::proxy::types::ProviderHealth
+    where
+        F: Fn(&crate::proxy::types::ProviderHealth) -> bool,
+    {
+        for _ in 0..200 {
+            let health = db.get_provider_health("a", "claude").await.unwrap();
+            if check(&health) {
+                return health;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        panic!("health row never reached the expected state");
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn repeated_successes_write_health_once_off_the_request_task() {
+        let _home = TestHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        let provider_a =
+            Provider::with_id("a".to_string(), "Provider A".to_string(), json!({}), None);
+        db.save_provider("claude", &provider_a).unwrap();
+        let router = ProviderRouter::new(db.clone());
+
+        let permit = router.bypass_permit("a", "claude").await;
+        permit.record_failure("boom".to_string()).await.unwrap();
+        wait_for_health(&db, |h| h.consecutive_failures == 1).await;
+
+        let permit = router.bypass_permit("a", "claude").await;
+        permit.record_success().await.unwrap();
+        let first = wait_for_health(&db, |h| h.consecutive_failures == 0).await;
+
+        for _ in 0..5 {
+            let permit = router.bypass_permit("a", "claude").await;
+            permit.record_success().await.unwrap();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let after = db.get_provider_health("a", "claude").await.unwrap();
+        assert_eq!(
+            after.updated_at, first.updated_at,
+            "repeated successes must not rewrite provider_health"
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn select_providers_sees_dao_edits_on_next_request() {
+        let _home = TestHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        for id in ["a", "b"] {
+            db.save_provider(
+                "claude",
+                &Provider::with_id(id.to_string(), id.to_string(), json!({}), None),
+            )
+            .unwrap();
+        }
+        db.set_current_provider("claude", "a").unwrap();
+        let router = ProviderRouter::new(db.clone());
+        let ids =
+            |providers: Vec<Provider>| providers.into_iter().map(|p| p.id).collect::<Vec<_>>();
+        assert_eq!(ids(router.select_providers("claude").await.unwrap()), ["a"]);
+
+        db.set_current_provider("claude", "b").unwrap();
+        assert_eq!(ids(router.select_providers("claude").await.unwrap()), ["b"]);
+
+        db.add_to_failover_queue("claude", "a").unwrap();
+        db.add_to_failover_queue("claude", "b").unwrap();
+        db.set_auto_failover_flag("claude", true).unwrap();
+        assert_eq!(
+            ids(router.select_providers("claude").await.unwrap()),
+            ["a", "b"]
+        );
+    }
+
     #[tokio::test]
     #[serial]
     async fn test_dropped_permit_is_released_neutrally() {
@@ -671,7 +798,7 @@ mod tests {
         let observer = breaker.clone();
         let epoch = probe.epoch();
         record_outcome(
-            &db,
+            &router.health,
             &breaker,
             "a",
             "claude",
@@ -683,7 +810,6 @@ mod tests {
                 let _ = probe.settle();
             },
         )
-        .await
         .unwrap();
 
         assert_eq!(*state_at_release.lock().unwrap(), Some(CircuitState::Open));
