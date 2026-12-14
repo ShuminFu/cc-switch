@@ -273,10 +273,9 @@ impl CircuitBreaker {
         })
     }
 
-    /// Consecutive failures that mark the provider unhealthy (same source as
-    /// the per-app proxy config; hot-updated with it).
-    pub fn failure_threshold(&self) -> u32 {
-        self.lock().config.failure_threshold
+    /// Whether the breaker currently refuses traffic (Open).
+    pub fn is_open(&self) -> bool {
+        self.lock().state == CircuitState::Open
     }
 
     /// 更新熔断器配置（热更新，不重置状态）
@@ -409,12 +408,23 @@ impl CircuitBreaker {
     #[allow(dead_code)]
     pub async fn get_stats(&self) -> CircuitBreakerStats {
         let inner = self.lock();
+        let seconds_until_half_open = match (inner.state, inner.opened_at) {
+            (CircuitState::Open, Some(opened_at)) => Some(
+                inner
+                    .config
+                    .timeout_seconds
+                    .saturating_sub(opened_at.elapsed().as_secs()),
+            ),
+            _ => None,
+        };
         CircuitBreakerStats {
             state: inner.state,
             consecutive_failures: inner.consecutive_failures,
             consecutive_successes: inner.consecutive_successes,
             total_requests: inner.window.len() as u32,
             failed_requests: inner.window_failures,
+            half_open_in_flight: inner.half_open_in_flight,
+            seconds_until_half_open,
         }
     }
 
@@ -591,6 +601,10 @@ pub struct CircuitBreakerStats {
     pub consecutive_successes: u32,
     pub total_requests: u32,
     pub failed_requests: u32,
+    /// HalfOpen probes currently admitted and not yet settled.
+    pub half_open_in_flight: u32,
+    /// While Open: seconds until the next probe is admitted.
+    pub seconds_until_half_open: Option<u64>,
 }
 
 #[cfg(test)]

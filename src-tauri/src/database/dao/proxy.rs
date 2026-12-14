@@ -616,7 +616,7 @@ impl Database {
 
     /// 更新Provider健康状态
     ///
-    /// 使用默认阈值（5）判断是否健康，建议使用 `update_provider_health_with_threshold` 传入配置的阈值
+    /// 使用 `CircuitBreakerConfig::default()` 的阈值判断是否健康，建议使用 `update_provider_health_with_threshold` 传入配置的阈值
     pub async fn update_provider_health(
         &self,
         provider_id: &str,
@@ -624,9 +624,70 @@ impl Database {
         success: bool,
         error_msg: Option<String>,
     ) -> Result<(), AppError> {
-        // 默认阈值与 CircuitBreakerConfig::default() 保持一致
-        self.update_provider_health_with_threshold(provider_id, app_type, success, error_msg, 5)
-            .await
+        let threshold =
+            crate::proxy::circuit_breaker::CircuitBreakerConfig::default().failure_threshold;
+        self.update_provider_health_with_threshold(
+            provider_id,
+            app_type,
+            success,
+            error_msg,
+            threshold,
+        )
+        .await
+    }
+
+    /// Record one outcome with the health flag taken from the circuit breaker
+    /// (Open = unhealthy), so the stored flag always matches actual routing.
+    pub async fn update_provider_health_with_state(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+        success: bool,
+        error_msg: Option<String>,
+        healthy: bool,
+    ) -> Result<(), AppError> {
+        let conn = lock_conn!(self.conn);
+        let now = chrono::Utc::now().to_rfc3339();
+        let consecutive_failures: i64 = if success {
+            0
+        } else {
+            conn.query_row(
+                "SELECT consecutive_failures FROM provider_health
+                 WHERE provider_id = ?1 AND app_type = ?2",
+                rusqlite::params![provider_id, app_type],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+                + 1
+        };
+        let (last_success_at, last_failure_at) = if success {
+            (Some(now.clone()), None)
+        } else {
+            (None, Some(now.clone()))
+        };
+        conn.execute(
+            "INSERT OR REPLACE INTO provider_health
+             (provider_id, app_type, is_healthy, consecutive_failures,
+              last_success_at, last_failure_at, last_error, updated_at)
+             VALUES (?1, ?2, ?3, ?4,
+                     COALESCE(?5, (SELECT last_success_at FROM provider_health
+                                   WHERE provider_id = ?1 AND app_type = ?2)),
+                     COALESCE(?6, (SELECT last_failure_at FROM provider_health
+                                   WHERE provider_id = ?1 AND app_type = ?2)),
+                     ?7, ?8)",
+            rusqlite::params![
+                provider_id,
+                app_type,
+                i64::from(healthy),
+                consecutive_failures,
+                last_success_at,
+                last_failure_at,
+                error_msg,
+                &now,
+            ],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(())
     }
 
     /// 更新Provider健康状态（带阈值参数）

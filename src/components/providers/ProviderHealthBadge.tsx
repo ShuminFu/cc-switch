@@ -1,10 +1,14 @@
 import { cn } from "@/lib/utils";
-import { ProviderHealthStatus } from "@/types/proxy";
+import { ProviderHealthStatus, type CircuitState } from "@/types/proxy";
 import { useTranslation } from "react-i18next";
 
 interface ProviderHealthBadgeProps {
   consecutiveFailures: number;
   isHealthy?: boolean;
+  /** Live breaker state (from the running proxy); takes precedence when set. */
+  circuitState?: CircuitState;
+  /** While open: seconds until the next probe. */
+  secondsUntilHalfOpen?: number | null;
   className?: string;
 }
 
@@ -15,13 +19,25 @@ interface ProviderHealthBadgeProps {
 export function ProviderHealthBadge({
   consecutiveFailures,
   isHealthy,
+  circuitState,
+  secondsUntilHalfOpen,
   className,
 }: ProviderHealthBadgeProps) {
   const { t } = useTranslation();
 
-  // 根据失败次数计算状态
+  // 根据熔断器实时状态（优先）或失败次数计算状态
   const getStatus = () => {
-    if (consecutiveFailures === 0) {
+    if (circuitState === "half_open") {
+      return {
+        labelKey: "health.halfOpen",
+        labelFallback: "探测中",
+        status: ProviderHealthStatus.Degraded,
+        color: "bg-yellow-500",
+        bgColor: "bg-yellow-500/10",
+        textColor: "text-yellow-600 dark:text-yellow-400",
+      };
+    }
+    if (circuitState !== "open" && consecutiveFailures === 0) {
       return {
         labelKey: "health.operational",
         labelFallback: "正常",
@@ -31,7 +47,7 @@ export function ProviderHealthBadge({
         bgColor: "bg-green-500/10",
         textColor: "text-green-600 dark:text-green-400",
       };
-    } else if (isHealthy !== false) {
+    } else if (circuitState !== "open" && isHealthy !== false) {
       return {
         labelKey: "health.degraded",
         labelFallback: "降级",
@@ -53,9 +69,16 @@ export function ProviderHealthBadge({
   };
 
   const statusConfig = getStatus();
-  const label = t(statusConfig.labelKey, {
+  const baseLabel = t(statusConfig.labelKey, {
     defaultValue: statusConfig.labelFallback,
   });
+  const label =
+    circuitState === "open" && typeof secondsUntilHalfOpen === "number"
+      ? `${baseLabel} · ${t("health.nextProbeIn", {
+          seconds: secondsUntilHalfOpen,
+          defaultValue: `${secondsUntilHalfOpen}s 后探测`,
+        })}`
+      : baseLabel;
 
   return (
     <div

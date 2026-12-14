@@ -17,14 +17,15 @@ struct HealthWrite {
     app_type: String,
     success: bool,
     error_msg: Option<String>,
-    failure_threshold: u32,
+    /// Breaker state after this outcome: the DB flag mirrors it (Open = unhealthy).
+    healthy: bool,
 }
 
 /// Writes provider health off the request task, in submission order, and skips
 /// success writes for providers whose stored row is already healthy.
 struct HealthRecorder {
     db: Arc<Database>,
-    /// "app_type:provider_id" keys whose last stored outcome was a success.
+    /// "app_type:provider_id" keys whose last stored outcome was a healthy success.
     healthy_recorded: Arc<Mutex<HashSet<String>>>,
     sender: OnceLock<mpsc::UnboundedSender<HealthWrite>>,
 }
@@ -38,16 +39,16 @@ impl HealthRecorder {
         }
     }
 
-    /// Whether this outcome needs a DB write (a repeated success does not).
-    fn needs_write(&self, key: &str, success: bool) -> bool {
-        let mut healthy = self
+    /// Whether this outcome needs a DB write (a repeated healthy success does not).
+    fn needs_write(&self, key: &str, success: bool, healthy: bool) -> bool {
+        let mut recorded = self
             .healthy_recorded
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if success {
-            healthy.insert(key.to_string())
+        if success && healthy {
+            recorded.insert(key.to_string())
         } else {
-            healthy.remove(key);
+            recorded.remove(key);
             true
         }
     }
@@ -59,12 +60,12 @@ impl HealthRecorder {
             tokio::spawn(async move {
                 while let Some(write) = rx.recv().await {
                     if let Err(e) = db
-                        .update_provider_health_with_threshold(
+                        .update_provider_health_with_state(
                             &write.provider_id,
                             &write.app_type,
                             write.success,
                             write.error_msg,
-                            write.failure_threshold,
+                            write.healthy,
                         )
                         .await
                     {
@@ -219,14 +220,15 @@ impl ProviderRouter {
         breaker.record_for_epoch(None, !success);
         // Test helper: write synchronously so assertions can read the row.
         let key = format!("{app_type}:{provider_id}");
-        if self.health.needs_write(&key, success) {
+        let healthy = !breaker.is_open();
+        if self.health.needs_write(&key, success, healthy) {
             self.db
-                .update_provider_health_with_threshold(
+                .update_provider_health_with_state(
                     provider_id,
                     app_type,
                     success,
                     error_msg,
-                    breaker.failure_threshold(),
+                    healthy,
                 )
                 .await?;
         }
@@ -266,8 +268,7 @@ impl ProviderRouter {
         }
     }
 
-    /// 获取熔断器状态
-    #[allow(dead_code)]
+    /// 获取熔断器状态（未创建熔断器——该供应商尚未经过代理——时为 None）
     pub async fn get_circuit_breaker_stats(
         &self,
         provider_id: &str,
@@ -338,16 +339,17 @@ fn record_outcome(
     breaker.record_for_epoch(epoch, !success);
     after_breaker_update();
 
-    // 2. 数据库健康状态交给后台写入（不在请求任务上读写 SQLite）；阈值取自熔断器
-    //    配置（与 proxy_config 同源，配置变更时热更新），连续成功不重复写入。
+    // 2. 数据库健康状态交给后台写入（不在请求任务上读写 SQLite）。健康标志直接取
+    //    熔断器状态（Open = 不健康，含错误率触发的熔断），连续成功不重复写入。
     let key = format!("{app_type}:{provider_id}");
-    if health.needs_write(&key, success) {
+    let healthy = !breaker.is_open();
+    if health.needs_write(&key, success, healthy) {
         health.submit(HealthWrite {
             provider_id: provider_id.to_string(),
             app_type: app_type.to_string(),
             success,
             error_msg,
-            failure_threshold: breaker.failure_threshold(),
+            healthy,
         });
     }
 
@@ -660,6 +662,52 @@ mod tests {
             after.updated_at, first.updated_at,
             "repeated successes must not rewrite provider_health"
         );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn error_rate_trip_marks_provider_unhealthy_and_reports_stats() {
+        let _home = TestHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        let provider_a =
+            Provider::with_id("a".to_string(), "Provider A".to_string(), json!({}), None);
+        db.save_provider("claude", &provider_a).unwrap();
+        let router = ProviderRouter::new(db.clone());
+        assert!(router
+            .get_circuit_breaker_stats("a", "claude")
+            .await
+            .is_none());
+
+        let breaker = router.get_or_create_circuit_breaker("claude:a").await;
+        breaker
+            .update_config(CircuitBreakerConfig {
+                failure_threshold: 100,
+                error_rate_threshold: 0.5,
+                min_requests: 4,
+                timeout_seconds: 60,
+                ..Default::default()
+            })
+            .await;
+        for success in [true, false, true, false] {
+            router
+                .record_result("a", "claude", false, success, None)
+                .await
+                .unwrap();
+        }
+
+        let stats = router
+            .get_circuit_breaker_stats("a", "claude")
+            .await
+            .unwrap();
+        assert_eq!(stats.state, CircuitState::Open);
+        assert!(stats.seconds_until_half_open.is_some_and(|s| s <= 60));
+        assert_eq!(stats.half_open_in_flight, 0);
+        let health = db.get_provider_health("a", "claude").await.unwrap();
+        assert!(
+            !health.is_healthy,
+            "an error-rate trip must show as unhealthy even below the failure threshold"
+        );
+        assert_eq!(health.consecutive_failures, 1);
     }
 
     #[tokio::test]

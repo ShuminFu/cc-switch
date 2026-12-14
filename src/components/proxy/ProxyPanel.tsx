@@ -20,7 +20,7 @@ import { useProxyStatus } from "@/hooks/useProxyStatus";
 import { toast } from "sonner";
 import { useFailoverQueues } from "@/lib/query/failover";
 import { PROXY_APP_IDS, getAppLabel } from "@/config/appConfig";
-import { ProviderHealthBadge } from "@/components/providers/ProviderHealthBadge";
+import { ProviderCircuitBadge } from "@/components/providers/ProviderCircuitBadge";
 import { useProviderHealth } from "@/lib/query/failover";
 import {
   useProxyTakeoverStatus,
@@ -791,10 +791,11 @@ function ProviderQueueItem({
           </span>
         )}
       </div>
-      {/* 健康徽章 */}
-      <ProviderHealthBadge
-        consecutiveFailures={health?.consecutive_failures ?? 0}
-        isHealthy={health?.is_healthy}
+      {/* 健康徽章（熔断器实时状态优先） */}
+      <ProviderCircuitBadge
+        providerId={provider.id}
+        appType={appType}
+        health={health}
       />
     </div>
   );

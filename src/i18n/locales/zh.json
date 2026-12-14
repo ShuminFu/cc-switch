@@ -2572,7 +2572,9 @@
     "degraded": "降级",
     "failed": "失败",
     "circuitOpen": "熔断",
-    "consecutiveFailures": "连续失败 {{count}} 次"
+    "consecutiveFailures": "连续失败 {{count}} 次",
+    "halfOpen": "探测中",
+    "nextProbeIn": "{{seconds}} 秒后探测"
   },
   "failover": {
     "enabled": "{{app}} 故障转移已启用",

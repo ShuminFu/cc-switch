@@ -2572,7 +2572,9 @@
     "degraded": "低下",
     "failed": "失敗",
     "circuitOpen": "サーキットオープン",
-    "consecutiveFailures": "{{count}} 回連続失敗"
+    "consecutiveFailures": "{{count}} 回連続失敗",
+    "halfOpen": "プローブ中",
+    "nextProbeIn": "{{seconds}} 秒後にプローブ"
   },
   "failover": {
     "enabled": "{{app}} フェイルオーバーが有効になりました",

@@ -80,6 +80,9 @@ export interface CircuitBreakerStats {
   consecutiveSuccesses: number;
   totalRequests: number;
   failedRequests: number;
+  halfOpenInFlight: number;
+  /** While open: seconds until the next probe is admitted. */
+  secondsUntilHalfOpen: number | null;
 }
 
 // 供应商健康状态枚举

@@ -2572,7 +2572,9 @@
     "degraded": "Degraded",
     "failed": "Failed",
     "circuitOpen": "Circuit Open",
-    "consecutiveFailures": "{{count}} consecutive failures"
+    "consecutiveFailures": "{{count}} consecutive failures",
+    "halfOpen": "Probing",
+    "nextProbeIn": "next probe in {{seconds}}s"
   },
   "failover": {
     "enabled": "{{app}} failover enabled",

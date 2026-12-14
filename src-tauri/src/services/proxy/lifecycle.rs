@@ -275,6 +275,20 @@ impl ProxyService {
             .map(|server| server.failover_switch_manager())
     }
 
+    /// Live breaker state of a provider; None while the proxy is stopped or the
+    /// provider has not served traffic since it started.
+    pub async fn get_circuit_breaker_stats(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+    ) -> Option<crate::proxy::CircuitBreakerStats> {
+        let server = self.server.read().await;
+        server
+            .as_ref()?
+            .get_circuit_breaker_stats(provider_id, app_type)
+            .await
+    }
+
     pub async fn reset_provider_circuit_breaker(
         &self,
         provider_id: &str,

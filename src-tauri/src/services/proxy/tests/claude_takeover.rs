@@ -1186,3 +1186,69 @@ async fn rotating_caller_token_rewrites_live_and_rejects_old_token() {
         .await
         .expect("stop proxy and restore live config");
 }
+
+#[tokio::test]
+#[serial]
+async fn circuit_breaker_stats_are_live_while_running_and_none_when_stopped() {
+    use crate::proxy::test_harness::{MockUpstream, Reply};
+
+    let _home = TestHome::new();
+    crate::settings::reload_settings().expect("reload settings");
+    let upstream = MockUpstream::always(Reply::json(
+        200,
+        r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-x","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#,
+    ))
+    .await;
+    let db = Arc::new(Database::memory().expect("init db"));
+    use_ephemeral_proxy_port(&db).await;
+    let service = ProxyService::new(db.clone());
+    let provider = Provider::with_id(
+        "p1".to_string(),
+        "P1".to_string(),
+        json!({ "env": { "ANTHROPIC_API_KEY": "k", "ANTHROPIC_BASE_URL": upstream.url() } }),
+        None,
+    );
+    db.save_provider("claude", &provider)
+        .expect("save provider");
+    db.set_current_provider("claude", "p1")
+        .expect("set current provider");
+
+    assert!(service
+        .get_circuit_breaker_stats("p1", "claude")
+        .await
+        .is_none());
+    service.start().await.expect("start proxy");
+    let port = service.get_status().await.expect("status").port;
+    let token = service.caller_token().expect("token");
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!("http://127.0.0.1:{port}/v1/messages"))
+        .header("x-api-key", token)
+        .header("anthropic-version", "2023-06-01")
+        .json(&json!({
+            "model": "claude-x",
+            "max_tokens": 8,
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .send()
+        .await
+        .expect("proxied request");
+    assert_eq!(response.status().as_u16(), 200);
+
+    let stats = service
+        .get_circuit_breaker_stats("p1", "claude")
+        .await
+        .expect("stats for a provider that served traffic");
+    assert_eq!(
+        stats.state,
+        crate::proxy::circuit_breaker::CircuitState::Closed
+    );
+
+    service.stop().await.expect("stop proxy");
+    assert!(service
+        .get_circuit_breaker_stats("p1", "claude")
+        .await
+        .is_none());
+}
