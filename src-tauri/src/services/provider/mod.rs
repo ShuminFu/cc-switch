@@ -39,7 +39,7 @@ pub(crate) use live::{
 // Internal re-exports
 use live::{
     remove_hermes_provider_from_live, remove_openclaw_provider_from_live,
-    remove_opencode_provider_from_live, write_gemini_live,
+    remove_opencode_provider_from_live, write_gemini_live, LiveSnapshot,
 };
 use usage::validate_usage_script;
 
@@ -1150,6 +1150,98 @@ command = "legacy-cmd"
     fn set_current(db: &Database, app: AppType, id: &str) {
         db.set_current_provider(app.as_str(), id).unwrap();
         crate::settings::set_current_provider(&app, Some(id)).unwrap();
+    }
+
+    /// CCS-178: during takeover a failed live-backup update must not leave the
+    /// edited row in the DB (the stale backup would later overwrite the edit).
+    #[test]
+    #[serial]
+    fn takeover_edit_keeps_row_when_backup_update_fails() {
+        let _home = TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("init db"));
+        let state = AppState::new(db.clone());
+
+        db.save_provider("codex", &codex_provider("a")).unwrap();
+        set_current(&db, AppType::Codex, "a");
+        // A corrupt existing backup makes update_live_backup_from_provider fail.
+        futures::executor::block_on(db.save_live_backup("codex", "not json")).unwrap();
+        let row_before = db.get_provider_by_id("a", "codex").unwrap().unwrap();
+
+        let mut edited = codex_provider("a");
+        edited.name = "Edited".into();
+        edited.settings_config["auth"]["OPENAI_API_KEY"] = json!("key-edited");
+        let err = ProviderService::update(&state, AppType::Codex, None, edited)
+            .expect_err("backup update failure must fail the edit");
+        assert!(err.to_string().contains("备份"), "{err}");
+
+        let row_after = db.get_provider_by_id("a", "codex").unwrap().unwrap();
+        assert_eq!(row_after.name, row_before.name);
+        assert_eq!(row_after.settings_config, row_before.settings_config);
+        let backup = futures::executor::block_on(db.get_live_backup("codex"))
+            .unwrap()
+            .expect("backup kept");
+        assert_eq!(backup.original_config, "not json");
+    }
+
+    /// CCS-178: a DB failure after the backup/live were rewritten restores both.
+    #[test]
+    #[serial]
+    fn takeover_edit_restores_backup_and_live_when_db_save_fails() {
+        let _home = TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("init db"));
+        let state = AppState::new(db.clone());
+
+        let provider = |token: &str| {
+            Provider::with_id(
+                "a".into(),
+                "Claude a".into(),
+                json!({ "env": {
+                    "ANTHROPIC_AUTH_TOKEN": token,
+                    "ANTHROPIC_BASE_URL": "https://a.example"
+                }}),
+                None,
+            )
+        };
+        db.save_provider("claude", &provider("token-old")).unwrap();
+        set_current(&db, AppType::Claude, "a");
+        let live_path = get_claude_settings_path();
+        fs::create_dir_all(live_path.parent().unwrap()).unwrap();
+        fs::write(
+            &live_path,
+            "{\"env\":{\"ANTHROPIC_AUTH_TOKEN\":\"PROXY_MANAGED\"}}",
+        )
+        .unwrap();
+        let live_before = fs::read(&live_path).unwrap();
+        let backup_before = r#"{"env":{"ANTHROPIC_AUTH_TOKEN":"token-old"}}"#;
+        futures::executor::block_on(db.save_live_backup("claude", backup_before)).unwrap();
+
+        {
+            let conn = db.conn.lock().unwrap_or_else(|e| e.into_inner());
+            conn.execute_batch(
+                "CREATE TRIGGER fail_edit_ins BEFORE INSERT ON providers WHEN NEW.id = 'a'
+                 BEGIN SELECT RAISE(ABORT, 'forced save failure'); END;
+                 CREATE TRIGGER fail_edit_upd BEFORE UPDATE ON providers WHEN NEW.id = 'a'
+                 BEGIN SELECT RAISE(ABORT, 'forced save failure'); END;",
+            )
+            .unwrap();
+        }
+
+        let err = ProviderService::update(&state, AppType::Claude, None, provider("token-new"))
+            .expect_err("DB failure must fail the edit");
+        assert!(err.to_string().contains("forced save failure"), "{err}");
+
+        let backup = futures::executor::block_on(db.get_live_backup("claude"))
+            .unwrap()
+            .expect("backup kept");
+        assert_eq!(backup.original_config, backup_before, "backup restored");
+        assert_eq!(fs::read(&live_path).unwrap(), live_before, "live restored");
+        let row = db.get_provider_by_id("a", "claude").unwrap().unwrap();
+        assert_eq!(
+            row.settings_config["env"]["ANTHROPIC_AUTH_TOKEN"],
+            "token-old"
+        );
     }
 
     #[cfg(not(any(target_os = "macos", windows)))]
@@ -2633,40 +2725,85 @@ impl ProviderService {
             let should_sync_via_proxy = has_live_backup || live_taken_over;
 
             if should_sync_via_proxy {
-                state.db.save_provider(app_type.as_str(), &provider)?;
-                if matches!(app_type, AppType::ClaudeDesktop) {
-                    write_live_with_common_config(state.db.as_ref(), &app_type, &provider)?;
+                // Prepare first (live backup + takeover live), then save the row.
+                // If any step fails, restore the previous backup and live bytes so
+                // the DB, the backup and live never disagree (CCS-178).
+                let is_desktop = matches!(app_type, AppType::ClaudeDesktop);
+                let previous_backup = if is_desktop {
+                    None
                 } else {
-                    futures::executor::block_on(
-                        state
-                            .proxy_service
-                            .update_live_backup_from_provider(app_type.as_str(), &provider),
-                    )
-                    .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
-                }
+                    futures::executor::block_on(state.db.get_live_backup(app_type.as_str()))?
+                };
+                let snapshot = LiveSnapshot::capture(&app_type)?;
 
-                if futures::executor::block_on(state.proxy_service.is_running()) {
-                    if matches!(app_type, AppType::Claude) {
+                let prepare = || -> Result<(), AppError> {
+                    if is_desktop {
+                        write_live_with_common_config(state.db.as_ref(), &app_type, &provider)?;
+                    } else {
                         futures::executor::block_on(
                             state
                                 .proxy_service
-                                .sync_claude_live_from_provider_while_proxy_active(&provider),
+                                .update_live_backup_from_provider(app_type.as_str(), &provider),
                         )
-                        .map_err(|e| {
-                            AppError::Message(format!("同步 Claude Live 配置失败: {e}"))
-                        })?;
-                    } else if live_taken_over && matches!(app_type, AppType::Codex) {
-                        // Codex model mappings are projected into a generated
-                        // model_catalog_json file. Refresh takeover-owned Live
-                        // immediately so adding/removing mappings cannot leave
-                        // the previous catalog pointer and capabilities active.
-                        futures::executor::block_on(
-                            state
-                                .proxy_service
-                                .sync_codex_live_from_provider_while_proxy_active(&provider),
-                        )
-                        .map_err(|e| AppError::Message(format!("同步 Codex Live 配置失败: {e}")))?;
+                        .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
                     }
+
+                    if futures::executor::block_on(state.proxy_service.is_running()) {
+                        if matches!(app_type, AppType::Claude) {
+                            futures::executor::block_on(
+                                state
+                                    .proxy_service
+                                    .sync_claude_live_from_provider_while_proxy_active(&provider),
+                            )
+                            .map_err(|e| {
+                                AppError::Message(format!("同步 Claude Live 配置失败: {e}"))
+                            })?;
+                        } else if live_taken_over && matches!(app_type, AppType::Codex) {
+                            // Codex model mappings are projected into a generated
+                            // model_catalog_json file. Refresh takeover-owned Live
+                            // immediately so adding/removing mappings cannot leave
+                            // the previous catalog pointer and capabilities active.
+                            futures::executor::block_on(
+                                state
+                                    .proxy_service
+                                    .sync_codex_live_from_provider_while_proxy_active(&provider),
+                            )
+                            .map_err(|e| {
+                                AppError::Message(format!("同步 Codex Live 配置失败: {e}"))
+                            })?;
+                        }
+                    }
+                    Ok(())
+                };
+
+                if let Err(err) =
+                    prepare().and_then(|()| state.db.save_provider(app_type.as_str(), &provider))
+                {
+                    if !is_desktop {
+                        let restored = match &previous_backup {
+                            Some(backup) => futures::executor::block_on(
+                                state
+                                    .db
+                                    .save_live_backup(app_type.as_str(), &backup.original_config),
+                            ),
+                            None => futures::executor::block_on(
+                                state.db.delete_live_backup(app_type.as_str()),
+                            ),
+                        };
+                        if let Err(e) = restored {
+                            log::error!(
+                                "Failed to restore {} live backup after a failed edit: {e}",
+                                app_type.as_str()
+                            );
+                        }
+                    }
+                    if let Err(e) = snapshot.restore() {
+                        log::error!(
+                            "Failed to restore {} live files after a failed edit: {e}",
+                            app_type.as_str()
+                        );
+                    }
+                    return Err(err);
                 }
             } else {
                 // 先写 live 再保存行：live 写入失败时行保持不变，live 从快照恢复，
