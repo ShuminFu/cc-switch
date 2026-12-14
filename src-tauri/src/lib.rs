@@ -27,6 +27,7 @@ mod model_capabilities;
 mod openclaw_config;
 mod opencode_config;
 mod panic_hook;
+mod process_util;
 mod prompt;
 mod prompt_files;
 mod provider;

@@ -93,6 +93,108 @@ impl SubscriptionQuota {
     }
 }
 
+// ── macOS Keychain 读取 ──────────────────────────────────
+
+/// `security -w` 在钥匙串条目 ACL 不信任 /usr/bin/security 或钥匙串锁定时
+/// 会阻塞在 SecurityAgent 弹窗上；超过此时间即杀掉子进程。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const KEYCHAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// 钥匙串读取超时且没有凭据文件可回退时返回的确定性错误。
+pub(crate) const KEYCHAIN_TIMEOUT_MESSAGE: &str =
+    "Keychain access timed out - allow CC Switch in Keychain Access";
+
+/// 一次钥匙串读取的结果
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq)]
+enum KeychainRead {
+    /// 读到非空内容
+    Found(String),
+    /// 无此条目 / 命令失败 / 非 macOS
+    Missing,
+    /// 超时（子进程已被杀掉）
+    TimedOut,
+}
+
+/// 在阻塞线程上运行钥匙串程序，带超时杀进程。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+async fn read_keychain_secret(
+    program: String,
+    args: Vec<String>,
+    timeout: std::time::Duration,
+) -> KeychainRead {
+    tokio::task::spawn_blocking(move || {
+        let mut cmd = std::process::Command::new(&program);
+        cmd.args(&args);
+        match crate::process_util::output_with_deadline(cmd, timeout) {
+            Ok(Some(output)) if output.status.success() => String::from_utf8(output.stdout)
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(KeychainRead::Found)
+                .unwrap_or(KeychainRead::Missing),
+            Ok(Some(_)) | Err(_) => KeychainRead::Missing,
+            Ok(None) => KeychainRead::TimedOut,
+        }
+    })
+    .await
+    .unwrap_or(KeychainRead::Missing)
+}
+
+/// 按服务查询 macOS 钥匙串。超时过一次的服务在本次会话内不再重试，
+/// 避免每次后台轮询都弹出授权框、再占住一个线程。
+async fn keychain_lookup(service: &'static str, args: &[&str]) -> KeychainRead {
+    #[cfg(target_os = "macos")]
+    {
+        use std::sync::Mutex;
+        static TIMED_OUT: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+        if TIMED_OUT
+            .lock()
+            .map(|v| v.contains(&service))
+            .unwrap_or(false)
+        {
+            return KeychainRead::TimedOut;
+        }
+        let result = read_keychain_secret(
+            "security".to_string(),
+            args.iter().map(|s| s.to_string()).collect(),
+            KEYCHAIN_TIMEOUT,
+        )
+        .await;
+        if result == KeychainRead::TimedOut {
+            log::warn!("Keychain read for {service} timed out; skipping keychain for this session");
+            if let Ok(mut v) = TIMED_OUT.lock() {
+                v.push(service);
+            }
+        }
+        result
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (service, args);
+        KeychainRead::Missing
+    }
+}
+
+/// 钥匙串优先、文件回退的凭据读取。
+///
+/// 钥匙串超时时：有凭据文件则用文件，否则返回 `timed_out()` 给出的确定性错误。
+async fn read_with_keychain_fallback<T>(
+    keychain: impl std::future::Future<Output = KeychainRead>,
+    parse: impl FnOnce(&str) -> T,
+    file_exists: bool,
+    read_file: impl FnOnce() -> T,
+    timed_out: impl FnOnce() -> T,
+) -> T {
+    match keychain.await {
+        KeychainRead::Found(content) => parse(&content),
+        KeychainRead::Missing => read_file(),
+        KeychainRead::TimedOut if file_exists => read_file(),
+        KeychainRead::TimedOut => timed_out(),
+    }
+}
+
 // ── Claude 凭据读取 ──────────────────────────────────────
 
 /// Claude OAuth 凭据文件中的嵌套结构
@@ -113,49 +215,38 @@ struct ClaudeOAuthEntry {
 /// JSON 格式（两种 key 都兼容）：
 /// {"claudeAiOauth": {"accessToken": "...", "expiresAt": ...}}
 /// {"claude.ai_oauth": {"accessToken": "...", "expiresAt": ...}}
-fn read_claude_credentials() -> (Option<String>, CredentialStatus, Option<String>) {
-    // 来源 1: macOS Keychain
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(result) = read_claude_credentials_from_keychain() {
-            return result;
-        }
-    }
-
-    // 来源 2: 凭据文件
-    read_claude_credentials_from_file()
+async fn read_claude_credentials() -> (Option<String>, CredentialStatus, Option<String>) {
+    read_with_keychain_fallback(
+        keychain_lookup(
+            "claude",
+            &[
+                "find-generic-password",
+                "-s",
+                "Claude Code-credentials",
+                "-w",
+            ],
+        ),
+        parse_claude_credentials_json,
+        claude_credentials_file_path().exists(),
+        read_claude_credentials_from_file,
+        || {
+            (
+                None,
+                CredentialStatus::ParseError,
+                Some(KEYCHAIN_TIMEOUT_MESSAGE.to_string()),
+            )
+        },
+    )
+    .await
 }
 
-/// 从 macOS Keychain 读取 Claude 凭据
-#[cfg(target_os = "macos")]
-fn read_claude_credentials_from_keychain(
-) -> Option<(Option<String>, CredentialStatus, Option<String>)> {
-    let output = std::process::Command::new("security")
-        .args([
-            "find-generic-password",
-            "-s",
-            "Claude Code-credentials",
-            "-w",
-        ])
-        .output()
-        .ok()?;
-
-    if !output.status.success() {
-        return None; // Keychain 中无此条目，回退到文件
-    }
-
-    let json_str = String::from_utf8(output.stdout).ok()?;
-    let json_str = json_str.trim();
-    if json_str.is_empty() {
-        return None;
-    }
-
-    Some(parse_claude_credentials_json(json_str))
+fn claude_credentials_file_path() -> std::path::PathBuf {
+    config::get_claude_config_dir().join(".credentials.json")
 }
 
 /// 从文件读取 Claude 凭据
 fn read_claude_credentials_from_file() -> (Option<String>, CredentialStatus, Option<String>) {
-    let cred_path = config::get_claude_config_dir().join(".credentials.json");
+    let cred_path = claude_credentials_file_path();
 
     if !cred_path.exists() {
         return (None, CredentialStatus::NotFound, None);
@@ -493,36 +584,25 @@ type CodexCredentials = (
 /// 2. 凭据文件 ~/.codex/auth.json
 ///
 /// 仅 auth_mode == "chatgpt" (OAuth) 时有效，API key 模式不支持用量查询。
-fn read_codex_credentials() -> CodexCredentials {
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(result) = read_codex_credentials_from_keychain() {
-            return result;
-        }
-    }
-
-    read_codex_credentials_from_file()
-}
-
-/// 从 macOS Keychain 读取 Codex 凭据
-#[cfg(target_os = "macos")]
-fn read_codex_credentials_from_keychain() -> Option<CodexCredentials> {
-    let output = std::process::Command::new("security")
-        .args(["find-generic-password", "-s", "Codex Auth", "-w"])
-        .output()
-        .ok()?;
-
-    if !output.status.success() {
-        return None;
-    }
-
-    let json_str = String::from_utf8(output.stdout).ok()?;
-    let json_str = json_str.trim();
-    if json_str.is_empty() {
-        return None;
-    }
-
-    Some(parse_codex_credentials_json(json_str))
+async fn read_codex_credentials() -> CodexCredentials {
+    read_with_keychain_fallback(
+        keychain_lookup(
+            "codex",
+            &["find-generic-password", "-s", "Codex Auth", "-w"],
+        ),
+        parse_codex_credentials_json,
+        crate::codex_config::get_codex_auth_path().exists(),
+        read_codex_credentials_from_file,
+        || {
+            (
+                None,
+                None,
+                CredentialStatus::ParseError,
+                Some(KEYCHAIN_TIMEOUT_MESSAGE.to_string()),
+            )
+        },
+    )
+    .await
 }
 
 /// 从文件读取 Codex 凭据
@@ -822,43 +902,36 @@ type GeminiCredentials = (
 /// 2. 凭据文件 ~/.gemini/oauth_creds.json（遗留格式）
 ///
 /// 仅 OAuth 认证模式（`oauth-personal`）有效；API key 模式无法查询官方用量。
-fn read_gemini_credentials() -> GeminiCredentials {
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(result) = read_gemini_credentials_from_keychain() {
-            return result;
-        }
-    }
-
-    read_gemini_credentials_from_file()
+async fn read_gemini_credentials() -> GeminiCredentials {
+    read_with_keychain_fallback(
+        keychain_lookup(
+            "gemini",
+            &[
+                "find-generic-password",
+                "-s",
+                "gemini-cli-oauth",
+                "-a",
+                "main-account",
+                "-w",
+            ],
+        ),
+        parse_gemini_keychain_json,
+        gemini_credentials_file_path().exists(),
+        read_gemini_credentials_from_file,
+        || {
+            (
+                None,
+                None,
+                CredentialStatus::ParseError,
+                Some(KEYCHAIN_TIMEOUT_MESSAGE.to_string()),
+            )
+        },
+    )
+    .await
 }
 
-/// 从 macOS Keychain 读取 Gemini 凭据
-#[cfg(target_os = "macos")]
-fn read_gemini_credentials_from_keychain() -> Option<GeminiCredentials> {
-    let output = std::process::Command::new("security")
-        .args([
-            "find-generic-password",
-            "-s",
-            "gemini-cli-oauth",
-            "-a",
-            "main-account",
-            "-w",
-        ])
-        .output()
-        .ok()?;
-
-    if !output.status.success() {
-        return None;
-    }
-
-    let json_str = String::from_utf8(output.stdout).ok()?;
-    let json_str = json_str.trim();
-    if json_str.is_empty() {
-        return None;
-    }
-
-    Some(parse_gemini_keychain_json(json_str))
+fn gemini_credentials_file_path() -> std::path::PathBuf {
+    crate::gemini_config::get_gemini_dir().join("oauth_creds.json")
 }
 
 /// 解析 Keychain 格式的 Gemini 凭据
@@ -867,7 +940,6 @@ fn read_gemini_credentials_from_keychain() -> Option<GeminiCredentials> {
 /// ```json
 /// { "token": { "accessToken": "...", "refreshToken": "...", "expiresAt": 1234 }, "updatedAt": ... }
 /// ```
-#[cfg(any(target_os = "macos", test))]
 fn parse_gemini_keychain_json(content: &str) -> GeminiCredentials {
     let parsed: serde_json::Value = match serde_json::from_str(content) {
         Ok(v) => v,
@@ -925,7 +997,7 @@ fn parse_gemini_keychain_json(content: &str) -> GeminiCredentials {
 
 /// 从文件读取 Gemini 凭据
 fn read_gemini_credentials_from_file() -> GeminiCredentials {
-    let cred_path = crate::gemini_config::get_gemini_dir().join("oauth_creds.json");
+    let cred_path = gemini_credentials_file_path();
     if !cred_path.exists() {
         return (None, None, CredentialStatus::NotFound, None);
     }
@@ -1282,7 +1354,7 @@ fn aggregate_gemini_buckets(buckets: Vec<GeminiBucketInfo>) -> Vec<QuotaTier> {
 pub async fn get_subscription_quota(tool: &str) -> Result<SubscriptionQuota, String> {
     match tool {
         "claude" => {
-            let (token, status, message) = read_claude_credentials();
+            let (token, status, message) = read_claude_credentials().await;
 
             match status {
                 CredentialStatus::NotFound => Ok(SubscriptionQuota::not_found("claude")),
@@ -1312,7 +1384,7 @@ pub async fn get_subscription_quota(tool: &str) -> Result<SubscriptionQuota, Str
             }
         }
         "codex" => {
-            let (token, account_id, status, message) = read_codex_credentials();
+            let (token, account_id, status, message) = read_codex_credentials().await;
 
             match status {
                 CredentialStatus::NotFound => Ok(SubscriptionQuota::not_found("codex")),
@@ -1354,7 +1426,7 @@ pub async fn get_subscription_quota(tool: &str) -> Result<SubscriptionQuota, Str
             }
         }
         "gemini" => {
-            let (token, refresh_token, status, message) = read_gemini_credentials();
+            let (token, refresh_token, status, message) = read_gemini_credentials().await;
 
             match status {
                 CredentialStatus::NotFound => Ok(SubscriptionQuota::not_found("gemini")),
@@ -1881,5 +1953,115 @@ mod tests {
         handle.join().unwrap();
         assert!(!quota.success);
         assert!(quota.error.unwrap().contains("502"));
+    }
+
+    // ── CCS-129: keychain reads are off-runtime and time out ──
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn slow_keychain_program_times_out_quickly() {
+        let started = std::time::Instant::now();
+        let result = read_keychain_secret(
+            "sleep".to_string(),
+            vec!["10".to_string()],
+            std::time::Duration::from_millis(300),
+        )
+        .await;
+        assert_eq!(result, KeychainRead::TimedOut);
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn keychain_program_output_and_failure_are_mapped() {
+        let found = read_keychain_secret(
+            "sh".to_string(),
+            vec!["-c".to_string(), "printf '  {\"a\":1}\\n'".to_string()],
+            KEYCHAIN_TIMEOUT,
+        )
+        .await;
+        assert_eq!(found, KeychainRead::Found("{\"a\":1}".to_string()));
+
+        let missing = read_keychain_secret(
+            "sh".to_string(),
+            vec!["-c".to_string(), "exit 44".to_string()],
+            KEYCHAIN_TIMEOUT,
+        )
+        .await;
+        assert_eq!(missing, KeychainRead::Missing);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn keychain_timeout_without_file_returns_deterministic_error() {
+        let started = std::time::Instant::now();
+        let creds = read_with_keychain_fallback(
+            read_keychain_secret(
+                "sleep".to_string(),
+                vec!["10".to_string()],
+                std::time::Duration::from_millis(300),
+            ),
+            parse_codex_credentials_json,
+            false,
+            || panic!("file must not be read when it does not exist"),
+            || {
+                (
+                    None,
+                    None,
+                    CredentialStatus::ParseError,
+                    Some(KEYCHAIN_TIMEOUT_MESSAGE.to_string()),
+                )
+            },
+        )
+        .await;
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+        assert!(matches!(creds.2, CredentialStatus::ParseError));
+        assert_eq!(creds.3.as_deref(), Some(KEYCHAIN_TIMEOUT_MESSAGE));
+    }
+
+    #[tokio::test]
+    async fn keychain_timeout_falls_back_to_auth_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = dir.path().join("auth.json");
+        std::fs::write(
+            &auth,
+            r#"{"auth_mode":"chatgpt","tokens":{"access_token":"file-token","account_id":"acc"}}"#,
+        )
+        .unwrap();
+        let creds = read_with_keychain_fallback(
+            std::future::ready(KeychainRead::TimedOut),
+            parse_codex_credentials_json,
+            auth.exists(),
+            || parse_codex_credentials_json(&std::fs::read_to_string(&auth).unwrap()),
+            || panic!("must fall back to the file instead of erroring"),
+        )
+        .await;
+        assert_eq!(creds.0.as_deref(), Some("file-token"));
+        assert!(matches!(creds.2, CredentialStatus::Valid));
+    }
+
+    #[tokio::test]
+    async fn keychain_hit_wins_and_missing_reads_file() {
+        let hit = read_with_keychain_fallback(
+            std::future::ready(KeychainRead::Found(
+                r#"{"claudeAiOauth":{"accessToken":"kc"}}"#.to_string(),
+            )),
+            parse_claude_credentials_json,
+            true,
+            || panic!("file must not be read on keychain hit"),
+            || panic!("no timeout"),
+        )
+        .await;
+        assert_eq!(hit.0.as_deref(), Some("kc"));
+
+        let miss = read_with_keychain_fallback(
+            std::future::ready(KeychainRead::Missing),
+            parse_claude_credentials_json,
+            false,
+            || (None, CredentialStatus::NotFound, None),
+            || panic!("no timeout"),
+        )
+        .await;
+        assert!(matches!(miss.1, CredentialStatus::NotFound));
     }
 }
