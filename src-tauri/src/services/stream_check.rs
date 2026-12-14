@@ -160,7 +160,9 @@ impl StreamCheckService {
     ) -> RecoveryProbe {
         // Runtime-token providers have no static credential to send; probing
         // them without auth would make every probe look like a success or 401.
-        if provider.is_codex_oauth() || provider.is_github_copilot() {
+        // `uses_managed_account_auth` covers codex_oauth, xai_oauth,
+        // github_copilot and Claude cards pointed at the ChatGPT Codex backend.
+        if provider.uses_managed_account_auth() {
             return RecoveryProbe::Skipped {
                 reason: "OAuth-managed provider".to_string(),
             };
@@ -555,6 +557,39 @@ mod tests {
             StreamCheckService::probe_for_recovery(
                 &AppType::Claude,
                 &official,
+                std::time::Duration::from_secs(1)
+            )
+            .await,
+            RecoveryProbe::Skipped { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn recovery_probe_skips_managed_oauth_providers() {
+        let mut xai = make_provider(serde_json::json!({
+            "env": { "ANTHROPIC_BASE_URL": "https://api.x.ai" }
+        }));
+        xai.meta = Some(crate::provider::ProviderMeta {
+            provider_type: Some("xai_oauth".to_string()),
+            ..Default::default()
+        });
+        assert!(matches!(
+            StreamCheckService::probe_for_recovery(
+                &AppType::Claude,
+                &xai,
+                std::time::Duration::from_secs(1)
+            )
+            .await,
+            RecoveryProbe::Skipped { .. }
+        ));
+
+        let chatgpt = make_provider(serde_json::json!({
+            "env": { "ANTHROPIC_BASE_URL": "https://chatgpt.com/backend-api/codex" }
+        }));
+        assert!(matches!(
+            StreamCheckService::probe_for_recovery(
+                &AppType::Claude,
+                &chatgpt,
                 std::time::Duration::from_secs(1)
             )
             .await,

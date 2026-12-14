@@ -2,6 +2,7 @@
 //!
 //! Handles provider CRUD operations, switching, and configuration management.
 
+mod async_bridge;
 mod endpoints;
 mod gemini_auth;
 mod live;
@@ -49,6 +50,8 @@ use live::{
     remove_opencode_provider_from_live, write_gemini_live,
 };
 use usage::validate_usage_script;
+
+pub(crate) use async_bridge::block_on_async;
 
 /// Codex official providers are safe to select during takeover: Codex keeps
 /// ownership of the active ChatGPT login and the proxy only forwards the
@@ -4344,14 +4347,12 @@ impl ProviderService {
             }
         }
         let backup_restore = match previous_backup {
-            Some(backup) => futures::executor::block_on(
+            Some(backup) => block_on_async(
                 state
                     .db
                     .save_live_backup(AppType::Codex.as_str(), &backup.original_config),
             ),
-            None => {
-                futures::executor::block_on(state.db.delete_live_backup(AppType::Codex.as_str()))
-            }
+            None => block_on_async(state.db.delete_live_backup(AppType::Codex.as_str())),
         };
         if let Err(rollback_error) = backup_restore {
             rollback_failures.push(format!("恢复 Codex Live 备份失败: {rollback_error}"));
@@ -4588,7 +4589,7 @@ impl ProviderService {
         let is_managed_codex_add = matches!(app_type, AppType::Codex)
             && Self::managed_codex_oauth_account_id(&provider).is_some();
         let _managed_codex_add_guard = if is_managed_codex_add {
-            Some(futures::executor::block_on(
+            Some(block_on_async(
                 state.proxy_service.lock_switch_for_app(app_type.as_str()),
             ))
         } else {
@@ -4706,7 +4707,7 @@ impl ProviderService {
         // before entering the legacy path, whose proxy helpers take the lock
         // themselves.
         let codex_update_switch_guard = if matches!(app_type, AppType::Codex) {
-            Some(futures::executor::block_on(
+            Some(block_on_async(
                 state.proxy_service.lock_switch_for_app(app_type.as_str()),
             ))
         } else {
@@ -4892,8 +4893,7 @@ impl ProviderService {
             // The lock acquired before reading existing/current spans the
             // complete direct/takeover transaction. Backup update and takeover
             // Live sync therefore cannot expose a gap to concurrent hot-switch.
-            let previous_backup =
-                futures::executor::block_on(state.db.get_live_backup(app_type.as_str()))?;
+            let previous_backup = block_on_async(state.db.get_live_backup(app_type.as_str()))?;
             let has_live_backup = previous_backup.is_some();
             let live_taken_over = state
                 .proxy_service
@@ -4945,17 +4945,15 @@ impl ProviderService {
                     outgoing_managed_codex_account_id.as_deref(),
                     outgoing_live_refresh_token.as_deref(),
                 )?;
-                futures::executor::block_on(
-                    state.proxy_service.update_live_backup_from_provider_inner(
-                        app_type.as_str(),
-                        &provider,
-                        outgoing_managed_codex_account_id.as_deref(),
-                    ),
-                )
+                block_on_async(state.proxy_service.update_live_backup_from_provider_inner(
+                    app_type.as_str(),
+                    &provider,
+                    outgoing_managed_codex_account_id.as_deref(),
+                ))
                 .map_err(|error| AppError::Message(format!("更新 Live 备份失败: {error}")))?;
 
                 if live_taken_over {
-                    futures::executor::block_on(
+                    block_on_async(
                         state
                             .proxy_service
                             .sync_codex_live_from_provider_while_proxy_active_guarded(
@@ -5217,7 +5215,7 @@ impl ProviderService {
         // current state so a just-started takeover cannot be overwritten by a
         // normal live write.
         let _switch_guard = if app_type.supports_local_proxy() {
-            Some(futures::executor::block_on(
+            Some(block_on_async(
                 state.proxy_service.lock_switch_for_app(app_type.as_str()),
             ))
         } else {
@@ -5227,11 +5225,10 @@ impl ProviderService {
         // Backup or live placeholders mean the live file is owned by proxy
         // takeover, even if the proxy server is temporarily stopped or is in the
         // activation window before enabled=true is committed.
-        let is_app_taken_over =
-            futures::executor::block_on(state.db.get_live_backup(app_type.as_str()))
-                .ok()
-                .flatten()
-                .is_some();
+        let is_app_taken_over = block_on_async(state.db.get_live_backup(app_type.as_str()))
+            .ok()
+            .flatten()
+            .is_some();
         let live_taken_over = state
             .proxy_service
             .detect_takeover_in_live_config_for_app(&app_type);
@@ -5261,7 +5258,7 @@ impl ProviderService {
                 id
             );
 
-            futures::executor::block_on(
+            block_on_async(
                 state
                     .proxy_service
                     .hot_switch_provider_inner(app_type.as_str(), id),
