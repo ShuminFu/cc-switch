@@ -7,6 +7,11 @@
 //! [`check_hard_limit`] before sending a request to a provider and refuses (or
 //! fails over past) a provider whose limit has been reached.
 
+// The proxy call site (`check_hard_limit` / breach notification) lands with
+// PR #1 step 51 (proxy pipeline). Until then the check is only exercised by
+// the tests below.
+#![cfg_attr(not(test), allow(dead_code))]
+
 use crate::database::Database;
 use crate::error::AppError;
 use crate::services::usage_stats::ProviderLimitStatus;
