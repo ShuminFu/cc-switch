@@ -189,23 +189,25 @@ pub(crate) fn spawn_startup_tasks(app_handle: tauri::AppHandle) {
         // Bring the OS autostart entry in line with launch_on_startup (CCS-175).
         tauri::async_runtime::spawn_blocking(crate::auto_launch::reconcile_with_settings);
 
-        // Periodic backup check (on startup)
-        if let Err(e) = state.db.periodic_backup_if_needed() {
-            log::warn!("Periodic backup failed on startup: {e}");
-        }
-
-        // Periodic maintenance timer: run once per day while the app is running
+        // Periodic backup + maintenance: on startup, then once per day. Each run
+        // does file and DB work, so it goes to the blocking pool instead of
+        // tying up an async worker that also serves the proxy (CCS-185).
         let db_for_timer = state.db.clone();
         tauri::async_runtime::spawn(async move {
             const PERIODIC_MAINTENANCE_INTERVAL_SECS: u64 = 24 * 60 * 60;
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(
                 PERIODIC_MAINTENANCE_INTERVAL_SECS,
             ));
-            interval.tick().await; // skip immediate first tick (already checked above)
             loop {
-                interval.tick().await;
-                if let Err(e) = db_for_timer.periodic_backup_if_needed() {
-                    log::warn!("Periodic maintenance timer failed: {e}");
+                interval.tick().await; // first tick fires immediately (startup check)
+                let db = db_for_timer.clone();
+                let result =
+                    tauri::async_runtime::spawn_blocking(move || db.periodic_backup_if_needed())
+                        .await;
+                match result {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => log::warn!("Periodic maintenance failed: {e}"),
+                    Err(e) => log::warn!("Periodic maintenance task failed: {e}"),
                 }
             }
         });

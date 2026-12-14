@@ -28,6 +28,8 @@ mod settings;
 pub mod skill;
 mod stream_check;
 mod subscription;
+#[cfg(test)]
+mod sync_command_guard;
 mod sync_support;
 
 mod s3_sync;
