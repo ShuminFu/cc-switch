@@ -20,6 +20,7 @@ use crate::proxy::json_canonical::canonical_json_string;
 use crate::proxy::sse::{SseDecoder, SseEvent};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 
 pub(crate) const ANTHROPIC_THINKING_ENCRYPTED_PREFIX: &str = "ccswitch-anthropic-thinking-v1:";
@@ -551,7 +552,7 @@ fn convert_input_to_messages(
                     "assistant",
                     json!({
                         "type": "tool_use",
-                        "id": call_id,
+                        "id": anthropic_safe_tool_id(call_id),
                         "name": upstream_name,
                         "input": input
                     }),
@@ -573,7 +574,7 @@ fn convert_input_to_messages(
                     "assistant",
                     json!({
                         "type": "tool_use",
-                        "id": call_id,
+                        "id": anthropic_safe_tool_id(call_id),
                         "name": name,
                         "input": { "input": input }
                     }),
@@ -595,7 +596,7 @@ fn convert_input_to_messages(
                     "assistant",
                     json!({
                         "type": "tool_use",
-                        "id": call_id,
+                        "id": anthropic_safe_tool_id(call_id),
                         "name": TOOL_SEARCH_PROXY_NAME,
                         "input": input
                     }),
@@ -606,7 +607,7 @@ fn convert_input_to_messages(
                 let output = tool_result_content_from_responses_item(item);
                 let mut block = json!({
                     "type": "tool_result",
-                    "tool_use_id": call_id,
+                    "tool_use_id": anthropic_safe_tool_id(call_id),
                     "content": output.content
                 });
                 if output.is_error {
@@ -805,6 +806,27 @@ fn ensure_leading_user_message(messages: &mut Vec<Value>) {
 /// call in an assistant turn to be answered together in the immediately following
 /// user turn. Dropping the whole incomplete assistant turn also avoids modifying a
 /// subset of a signed thinking/tool-use response.
+/// Map a replayed Codex call id onto Anthropic's `tool_use.id` pattern
+/// (`^[a-zA-Z0-9_-]+$`). Valid ids are returned unchanged; others (e.g. ids from
+/// Chat providers such as `functions.shell:0`) get invalid characters replaced
+/// with `_` plus a stable hash suffix of the original, so distinct ids never
+/// collide. tool_use and tool_result ids go through the same mapping and stay paired.
+fn anthropic_safe_tool_id(id: &str) -> Cow<'_, str> {
+    let is_valid = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    if id.is_empty() || id.chars().all(is_valid) {
+        return Cow::Borrowed(id);
+    }
+    // FNV-1a (32-bit): deterministic across processes and releases.
+    let hash = id.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    });
+    let sanitized: String = id
+        .chars()
+        .map(|c| if is_valid(c) { c } else { '_' })
+        .collect();
+    Cow::Owned(format!("{sanitized}_{hash:08x}"))
+}
+
 fn drop_incomplete_tool_turns(messages: &mut Vec<Value>) {
     let original = std::mem::take(messages);
     let mut sanitized = Vec::with_capacity(original.len());
@@ -1460,6 +1482,67 @@ mod tests {
         assert_eq!(result["messages"][0]["role"], "user");
         assert_eq!(result["messages"][0]["content"][0]["type"], "text");
         assert_eq!(result["messages"][0]["content"][0]["text"], "Hello");
+    }
+
+    fn tool_ids(result: &Value) -> (Vec<String>, Vec<String>) {
+        let mut uses = Vec::new();
+        let mut results = Vec::new();
+        for message in result["messages"].as_array().unwrap() {
+            for block in message["content"].as_array().into_iter().flatten() {
+                match block["type"].as_str() {
+                    Some("tool_use") => uses.push(block["id"].as_str().unwrap().to_string()),
+                    Some("tool_result") => {
+                        results.push(block["tool_use_id"].as_str().unwrap().to_string())
+                    }
+                    _ => {}
+                }
+            }
+        }
+        (uses, results)
+    }
+
+    fn is_anthropic_tool_id(id: &str) -> bool {
+        !id.is_empty()
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    }
+
+    #[test]
+    fn test_request_normalizes_replayed_chat_tool_ids() {
+        let input = json!({
+            "model": "claude",
+            "input": [
+                { "role": "user", "content": "run it" },
+                { "type": "function_call", "call_id": "functions.shell:0", "name": "shell", "arguments": "{}" },
+                { "type": "function_call_output", "call_id": "functions.shell:0", "output": "ok" },
+                { "type": "custom_tool_call", "call_id": "functions.apply_patch:1", "name": "apply_patch", "input": "x" },
+                { "type": "custom_tool_call_output", "call_id": "functions.apply_patch:1", "output": "done" },
+                { "type": "function_call", "call_id": "functions_shell_0", "name": "shell", "arguments": "{}" },
+                { "type": "function_call_output", "call_id": "functions_shell_0", "output": "ok" },
+                { "role": "user", "content": "next" }
+            ]
+        });
+        let result = responses_request_to_anthropic(input, 4096).unwrap();
+        let (uses, results) = tool_ids(&result);
+        assert_eq!(uses.len(), 3);
+        assert_eq!(uses, results, "tool_use and tool_result ids stay paired");
+        assert!(uses.iter().all(|id| is_anthropic_tool_id(id)), "{uses:?}");
+        // Already-valid ids are byte-identical, and differ from the sanitized form.
+        assert_eq!(uses[2], "functions_shell_0");
+        assert_ne!(uses[0], uses[2]);
+    }
+
+    #[test]
+    fn test_anthropic_safe_tool_id_is_stable_and_collision_free() {
+        for valid in ["call_abc123", "toolu_01ABC-xyz", ""] {
+            assert!(matches!(anthropic_safe_tool_id(valid), Cow::Borrowed(id) if id == valid));
+        }
+        let a = anthropic_safe_tool_id("functions.shell:0").into_owned();
+        let b = anthropic_safe_tool_id("functions:shell.0").into_owned();
+        assert!(is_anthropic_tool_id(&a) && is_anthropic_tool_id(&b));
+        assert_ne!(a, b);
+        assert_eq!(a, anthropic_safe_tool_id("functions.shell:0"));
     }
 
     #[test]
