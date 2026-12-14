@@ -2222,6 +2222,28 @@ mod tests {
     }
 
     #[test]
+    fn responses_request_for_grok_keeps_max_tokens_and_sampling() {
+        // Grok Build models support reasoning_effort but are not OpenAI
+        // reasoning models: max_tokens/temperature/top_p pass through.
+        for model in ["grok-4.6", "x-ai/grok-4.6"] {
+            let input = json!({
+                "model": model,
+                "input": [{"role": "user", "content": [{"type": "input_text", "text": "hi"}]}],
+                "max_output_tokens": 100,
+                "temperature": 0.3,
+                "top_p": 0.5
+            });
+
+            let result = responses_to_chat_completions(input).unwrap();
+
+            assert_eq!(result["max_tokens"], 100, "{model}");
+            assert!(result.get("max_completion_tokens").is_none(), "{model}");
+            assert_eq!(result["temperature"], 0.3, "{model}");
+            assert_eq!(result["top_p"], 0.5, "{model}");
+        }
+    }
+
+    #[test]
     fn responses_request_with_stream_injects_include_usage() {
         let input = json!({
             "model": "kimi-k2.6",
