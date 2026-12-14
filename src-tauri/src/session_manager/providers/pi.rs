@@ -350,11 +350,39 @@ fn parse_session(path: &Path) -> Result<SessionMeta, String> {
         created_at: header.timestamp,
         last_active_at: summary.last_active_at.or(header.timestamp),
         source_path: Some(source_path.clone()),
-        resume_command: Some(format!(
-            "pi --session {}",
-            crate::session_manager::terminal::shell_escape(&source_path)
-        )),
+        resume_command: Some(crate::session_manager::resume::pi_resume_command(&source)),
     })
+}
+
+/// Locate the session file in Pi's active session root whose header id is
+/// `session_id`. Used to rebuild `pi --session <file>` in the backend so the
+/// webview never supplies a path or command for terminal resume.
+pub(crate) fn find_session_file(session_id: &str) -> Option<PathBuf> {
+    if !is_valid_tree_id(session_id) {
+        return None;
+    }
+    find_session_file_in(session_files().ok()?, session_id)
+}
+
+fn find_session_file_in(files: Vec<PathBuf>, session_id: &str) -> Option<PathBuf> {
+    files
+        .into_iter()
+        .find(|path| read_header_id(path).as_deref() == Some(session_id))
+}
+
+fn read_header_id(path: &Path) -> Option<String> {
+    let reader = BufReader::new(File::open(path).ok()?);
+    for line in reader.lines().take(16) {
+        let line = line.ok()?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        return parse_header(&value).ok().map(|header| header.id);
+    }
+    None
 }
 
 fn read_tree(path: &Path) -> Result<SessionTree, String> {
@@ -779,6 +807,19 @@ mod tests {
             format!("{{\"type\":\"session\",\"version\":3,\"id\":\"{id}\",\"cwd\":\"/work\"}}\n"),
         )
         .expect("write session");
+    }
+
+    #[test]
+    fn find_session_file_matches_header_id_not_file_name() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let a = temp.path().join("2026_a.jsonl");
+        let b = temp.path().join("2026_b.jsonl");
+        write_session_header(&a, "session-a");
+        write_session_header(&b, "session-b");
+        let files = vec![a.clone(), b.clone()];
+        assert_eq!(find_session_file_in(files.clone(), "session-b"), Some(b));
+        assert_eq!(find_session_file_in(files, "missing"), None);
+        assert_eq!(find_session_file("x; rm -rf /"), None);
     }
 
     #[test]

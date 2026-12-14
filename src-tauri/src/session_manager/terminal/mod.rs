@@ -1,11 +1,49 @@
 use std::process::Command;
 
-pub fn launch_terminal(
+use super::providers::pi;
+use super::resume::{pi_resume_spec, quote_posix, resume_spec, validate_cwd, ShellKind};
+
+/// Launch a terminal that resumes `session_id` of `provider_id`.
+///
+/// The command line is built here from validated structured parts; callers
+/// (including the webview) never supply a free-form command string.
+pub fn launch_session_terminal(
     target: &str,
-    command: &str,
+    provider_id: &str,
+    session_id: &str,
     cwd: Option<&str>,
-    custom_config: Option<&str>,
 ) -> Result<(), String> {
+    let (command, cwd) = prepare_resume(provider_id, session_id, cwd)?;
+    launch_terminal(target, &command, cwd.as_deref())
+}
+
+/// Validate inputs and build the POSIX resume command plus canonical cwd.
+fn prepare_resume(
+    provider_id: &str,
+    session_id: &str,
+    cwd: Option<&str>,
+) -> Result<(String, Option<String>), String> {
+    // Pi resumes by session file; look it up by id inside Pi's own root.
+    let spec = if provider_id == "pi" {
+        pi::find_session_file(session_id).map(|file| pi_resume_spec(&file))
+    } else {
+        resume_spec(provider_id, session_id)
+    };
+    let spec = spec.ok_or_else(|| {
+        format!(
+            "Session cannot be resumed (unsupported provider or invalid session id): {provider_id}"
+        )
+    })?;
+    let cwd = match cwd {
+        Some(dir) if !dir.trim().is_empty() => {
+            Some(validate_cwd(dir)?.to_string_lossy().into_owned())
+        }
+        _ => None,
+    };
+    Ok((spec.render(ShellKind::Posix), cwd))
+}
+
+fn launch_terminal(target: &str, command: &str, cwd: Option<&str>) -> Result<(), String> {
     if command.trim().is_empty() {
         return Err("Resume command is empty".to_string());
     }
@@ -26,7 +64,6 @@ pub fn launch_terminal(
         "alacritty" => launch_alacritty(command, cwd),
         #[cfg(unix)]
         "warp" => launch_warp(command, cwd),
-        "custom" => launch_custom(command, cwd, custom_config),
         _ => Err(format!("Unsupported terminal target: {target}")),
     }
 }
@@ -313,7 +350,7 @@ fn launch_warp(command: &str, cwd: Option<&str>) -> Result<(), String> {
 
     let mut script_file = tempfile::Builder::new()
         .disable_cleanup(true)
-        .permissions(std::fs::Permissions::from_mode(0o755))
+        .permissions(std::fs::Permissions::from_mode(0o700))
         .tempfile_in(cwd)
         .map_err(|e| format!("Failed to create temporary script file for launching Warp: {e}"))?;
 
@@ -375,67 +412,13 @@ fn launch_alacritty(command: &str, cwd: Option<&str>) -> Result<(), String> {
     }
 }
 
-fn launch_custom(
-    command: &str,
-    cwd: Option<&str>,
-    custom_config: Option<&str>,
-) -> Result<(), String> {
-    let template = custom_config.ok_or("No custom terminal config provided")?;
-
-    if template.trim().is_empty() {
-        return Err("Custom terminal command template is empty".to_string());
-    }
-
-    let cmd_str = command;
-    // `{cwd}` 是磁盘上扫来的路径，先做转义；`{command}` 保持原样——模板作者写下
-    // 这个占位符的本意就是让它当命令展开。
-    //
-    // ⚠️ 这里的转义**不是完备防护**，只在占位符处于未加引号的 shell 词位置时成立。
-    // 模板若写成 `echo "{cwd}"`，插入的单引号会落进双引号里变成普通字符，`cwd`
-    // 里的 `$(...)` 照样求值。安全性取决于模板怎么写，而模板不由这里控制。
-    //
-    // 目前本分支无 UI 入口（终端选项列表没有 `custom`，前端也从不传
-    // `customConfig`），所以不可达。**接线前必须换掉这个方案**——正确做法是让
-    // 模板声明参数位、由此处按 argv 传递，而不是让用户拼 shell 字符串。
-    let dir_str = shell_escape(cwd.unwrap_or("."));
-
-    let final_cmd_line = template
-        .replace("{command}", cmd_str)
-        .replace("{cwd}", &dir_str);
-
-    // Execute via sh -c
-    let status = Command::new("sh")
-        .arg("-c")
-        .arg(&final_cmd_line)
-        .status()
-        .map_err(|e| format!("Failed to execute custom terminal launcher: {e}"))?;
-
-    if status.success() {
-        Ok(())
-    } else {
-        Err("Custom terminal execution returned error code".to_string())
-    }
-}
-
 fn build_shell_command(command: &str, cwd: Option<&str>) -> String {
     match cwd {
         Some(dir) if !dir.trim().is_empty() => {
-            format!("cd {} && {}", shell_escape(dir), command)
+            format!("cd {} && {}", quote_posix(dir), command)
         }
         _ => command.to_string(),
     }
-}
-
-/// POSIX 单引号转义。
-///
-/// **必须是单引号**：双引号内 `$(...)`、反引号、`$VAR` 照常展开，而这里包的是
-/// `projectDir`——会话历史里记录的真实项目路径，macOS 允许目录名含 `$` `(` `)`，
-/// 所以一个名为 `$(...)` 的目录就足以让命令替换在用户终端里执行。
-///
-/// 单引号内不做任何展开，唯一的特例是 `'` 自身无法被表示：用「闭合-转义-重开」
-/// 的 `'\''` 序列绕过。
-pub(crate) fn shell_escape(value: &str) -> String {
-    format!("'{}'", value.replace('\'', r"'\''"))
 }
 
 fn escape_osascript(value: &str) -> String {
@@ -538,32 +521,35 @@ mod tests {
             "claude --resume abc-123"
         );
 
-        // Verify shell_escape works correctly for paths with spaces
-        assert_eq!(shell_escape(cwd), "'/tmp/project dir'");
+        // Paths with spaces are single-quoted for shells that need a `cd` prefix
+        assert_eq!(
+            build_shell_command(command, Some(cwd)),
+            "cd '/tmp/project dir' && claude --resume abc-123"
+        );
     }
 
     #[test]
-    fn shell_escape_neutralizes_command_substitution_in_directory_names() {
+    fn quote_posix_neutralizes_command_substitution_in_directory_names() {
         // 这些字符在 macOS 目录名里全部合法，而 `cwd` 就是会话历史里的
         // `projectDir`——一个名为 `$(...)` 的目录必须原样落到 `cd` 后面，
         // 不能被 shell 求值。旧的双引号实现对这三种全部失守。
-        assert_eq!(shell_escape("/tmp/$(id -un)"), "'/tmp/$(id -un)'");
-        assert_eq!(shell_escape("/tmp/`id -un`"), "'/tmp/`id -un`'");
-        assert_eq!(shell_escape("/tmp/$HOME"), "'/tmp/$HOME'");
+        assert_eq!(quote_posix("/tmp/$(id -un)"), "'/tmp/$(id -un)'");
+        assert_eq!(quote_posix("/tmp/`id -un`"), "'/tmp/`id -un`'");
+        assert_eq!(quote_posix("/tmp/$HOME"), "'/tmp/$HOME'");
     }
 
     #[test]
-    fn shell_escape_handles_embedded_single_quote() {
+    fn quote_posix_handles_embedded_single_quote() {
         // 单引号是单引号包裹法唯一表示不了的字符，靠「闭合-转义-重开」绕过。
-        assert_eq!(shell_escape("/tmp/it's"), r"'/tmp/it'\''s'");
+        assert_eq!(quote_posix("/tmp/it's"), r"'/tmp/it'\''s'");
     }
 
     #[test]
-    fn shell_escape_survives_the_osascript_layer() {
-        // Terminal / iTerm 的链路是两层：shell_escape 的结果先被塞进 AppleScript
+    fn quote_posix_survives_the_osascript_layer() {
+        // Terminal / iTerm 的链路是两层：quote_posix 的结果先被塞进 AppleScript
         // 字符串字面量，由 escape_osascript 再转义一次，AppleScript 求值后才交给
         // shell。反斜杠会在中间那层被加倍，必须确认最终落到 shell 的字节没变形。
-        let escaped = shell_escape("/tmp/it's");
+        let escaped = quote_posix("/tmp/it's");
         assert_eq!(escaped, r"'/tmp/it'\''s'");
 
         let for_applescript = escape_osascript(&escaped);
@@ -581,5 +567,59 @@ mod tests {
             build_shell_command("claude --resume x", Some("/tmp/$(id -un)")),
             "cd '/tmp/$(id -un)' && claude --resume x"
         );
+    }
+
+    #[test]
+    fn prepare_resume_rejects_injected_session_id() {
+        let err = prepare_resume("claude", "x; touch /tmp/pwned", None)
+            .expect_err("injected session id must be rejected");
+        assert!(err.contains("invalid session id"));
+        assert!(prepare_resume("hermes", "abc", None).is_err());
+    }
+
+    #[test]
+    fn prepare_resume_rejects_missing_cwd() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("$(touch pwned)");
+        assert!(prepare_resume("claude", "abc-123", Some(&missing.to_string_lossy())).is_err());
+    }
+
+    #[test]
+    fn prepare_resume_builds_command_from_parts() {
+        let (cmd, cwd) = prepare_resume("codex", "abc-123", None).expect("valid");
+        assert_eq!(cmd, "codex resume abc-123");
+        assert_eq!(cwd, None);
+    }
+
+    /// A directory literally named with a command substitution must not be
+    /// evaluated by the shell when the resume command is run.
+    #[cfg(unix)]
+    #[test]
+    fn shell_command_with_malicious_cwd_does_not_execute_payload() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let marker = root.path().join("pwned");
+        let evil = root.path().join(format!(
+            "a$(touch {m})`touch {m}`'b",
+            m = marker.file_name().unwrap().to_string_lossy()
+        ));
+        std::fs::create_dir_all(&evil).expect("create evil dir");
+
+        let (_cmd, cwd) =
+            prepare_resume("claude", "abc-123", Some(&evil.to_string_lossy())).expect("valid");
+        let script = build_shell_command("pwd", cwd.as_deref());
+        let out = Command::new("sh")
+            .arg("-c")
+            .arg(&script)
+            .current_dir(root.path())
+            .output()
+            .expect("run sh");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!marker.exists(), "payload in cwd must not execute");
+        let printed = String::from_utf8_lossy(&out.stdout);
+        assert!(printed.trim_end().ends_with("`touch pwned`'b"));
     }
 }

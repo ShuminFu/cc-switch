@@ -107,6 +107,11 @@ jobs:
   verify:
     name: CI on release commit
     needs: preflight
+    # Reusable-workflow jobs can only narrow the caller's grant: ci.yml's
+    # `changes` job asks for pull-requests: read, so the caller must allow it.
+    permissions:
+      contents: read
+      pull-requests: read
     uses: ./.github/workflows/ci.yml
 
   release:
