@@ -325,7 +325,6 @@ fn truncate(text: &str, max_chars: usize) -> String {
 // ===== Public helpers for other modules =====
 
 /// Budget window for [`notify_budget_exceeded`].
-#[allow(dead_code)] // constructed by the budget enforcement code (PRODUCT-05)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BudgetPeriod {
     Daily,
@@ -368,7 +367,6 @@ pub fn notify_circuit_opened<R: Runtime>(
 
 /// A provider exceeded its daily/monthly USD limit. Intended for the budget
 /// enforcement code (PRODUCT-05) to call when it detects a breach.
-#[allow(dead_code)] // called by the budget enforcement code (PRODUCT-05)
 pub fn notify_budget_exceeded<R: Runtime>(
     app: &AppHandle<R>,
     app_type: &str,

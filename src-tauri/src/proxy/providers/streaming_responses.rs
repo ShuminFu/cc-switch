@@ -3975,6 +3975,58 @@ fn create_anthropic_sse_stream_from_responses_raw<E: std::error::Error + Send + 
                                     buffered_citation_text.record_done_event(&data);
                                     continue;
                                 }
+                                // PROV-39: some gateways deliver the text only in
+                                // `output_text.done` (no deltas, no output_item.done,
+                                // empty `response.completed.output`). Emit what was
+                                // not streamed yet and record it, so a later terminal
+                                // event does not replay it.
+                                if let Some(full_text) = data
+                                    .get("text")
+                                    .and_then(Value::as_str)
+                                    .filter(|text| !text.is_empty())
+                                {
+                                    let missing = streamed_text.missing_suffix(
+                                        full_text,
+                                        data.get("output_index").and_then(Value::as_u64),
+                                        data.get("item_id").and_then(Value::as_str),
+                                        data.get("content_index").and_then(Value::as_u64).unwrap_or(0),
+                                    );
+                                    if !missing.is_empty() {
+                                        streamed_text.record_delta(&data, &missing);
+                                        has_substantive_output = true;
+                                        let index = if let Some(index) = current_text_index {
+                                            index
+                                        } else {
+                                            let index = resolve_content_index(
+                                                &data,
+                                                &mut next_content_index,
+                                                &mut index_by_key,
+                                                &mut fallback_open_index,
+                                            );
+                                            current_text_index = Some(index);
+                                            index
+                                        };
+                                        if !open_indices.contains(&index) {
+                                            yield Ok(anthropic_sse(
+                                                "content_block_start",
+                                                &json!({
+                                                    "type": "content_block_start",
+                                                    "index": index,
+                                                    "content_block": {"type": "text", "text": ""}
+                                                }),
+                                            ));
+                                            open_indices.insert(index);
+                                        }
+                                        yield Ok(anthropic_sse(
+                                            "content_block_delta",
+                                            &json!({
+                                                "type": "content_block_delta",
+                                                "index": index,
+                                                "delta": {"type": "text_delta", "text": missing}
+                                            }),
+                                        ));
+                                    }
+                                }
                                 streamed_text.finish_part(&data);
                                 if let Some(index) = current_text_index.take() {
                                     if open_indices.remove(&index) {
