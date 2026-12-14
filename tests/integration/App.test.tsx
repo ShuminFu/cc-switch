@@ -27,6 +27,8 @@ vi.mock("@/components/providers/ProviderList", () => ({
     currentProviderId,
     onSwitch,
     onEdit,
+    onDelete,
+    onRemoveFromConfig,
     onDuplicate,
     onConfigureUsage,
     onOpenWebsite,
@@ -49,6 +51,14 @@ vi.mock("@/components/providers/ProviderList", () => ({
         open-website
       </button>
       <button onClick={() => onCreate?.()}>create</button>
+      <button onClick={() => onDelete?.(providers[currentProviderId])}>
+        delete
+      </button>
+      <button
+        onClick={() => onRemoveFromConfig?.(providers[currentProviderId])}
+      >
+        remove-from-config
+      </button>
     </div>
   ),
 }));
@@ -108,10 +118,12 @@ vi.mock("@/components/UsageScriptModal", () => ({
 }));
 
 vi.mock("@/components/ConfirmDialog", () => ({
-  ConfirmDialog: ({ isOpen, onConfirm, onCancel }: any) =>
+  ConfirmDialog: ({ isOpen, onConfirm, onCancel, pending }: any) =>
     isOpen ? (
       <div data-testid="confirm-dialog">
-        <button onClick={() => onConfirm()}>confirm-delete</button>
+        <button disabled={pending} onClick={() => onConfirm()}>
+          confirm-delete
+        </button>
         <button onClick={() => onCancel()}>cancel-delete</button>
       </div>
     ) : null,
@@ -351,5 +363,108 @@ describe("App integration with MSW", () => {
     );
 
     liveIdsSpy.mockRestore();
+  });
+
+  describe("provider confirm dialog failures (CCS-169)", () => {
+    const seedOpenClaw = () => {
+      setProviders("openclaw", {
+        deepseek: {
+          id: "deepseek",
+          name: "DeepSeek",
+          settingsConfig: {
+            baseUrl: "https://api.deepseek.com",
+            apiKey: "test-key",
+            api: "openai-completions",
+            models: [],
+          },
+          category: "custom",
+          sortIndex: 0,
+          createdAt: Date.now(),
+        },
+      });
+      setCurrentProviderId("openclaw", "deepseek");
+    };
+
+    const openOpenClaw = async () => {
+      const { default: App } = await import("@/App");
+      renderApp(App);
+      fireEvent.click(screen.getByText("switch-openclaw"));
+      await waitFor(() =>
+        expect(screen.getByTestId("provider-list").textContent).toContain(
+          "deepseek",
+        ),
+      );
+    };
+
+    it("toasts the error and closes the dialog when remove-from-config rejects", async () => {
+      seedOpenClaw();
+      const removeSpy = vi
+        .spyOn(providersApi, "removeFromLiveConfig")
+        .mockRejectedValueOnce("malformed openclaw.json");
+
+      await openOpenClaw();
+      fireEvent.click(screen.getByText("remove-from-config"));
+      fireEvent.click(screen.getByText("confirm-delete"));
+
+      await waitFor(() =>
+        expect(toastErrorMock).toHaveBeenCalledWith(
+          expect.stringContaining("malformed openclaw.json"),
+        ),
+      );
+      await waitFor(() =>
+        expect(screen.queryByTestId("confirm-dialog")).not.toBeInTheDocument(),
+      );
+      expect(toastSuccessMock).not.toHaveBeenCalled();
+      removeSpy.mockRestore();
+    });
+
+    it("closes the dialog when delete rejects", async () => {
+      seedOpenClaw();
+      const deleteSpy = vi
+        .spyOn(providersApi, "delete")
+        .mockRejectedValueOnce("current provider mismatch");
+
+      await openOpenClaw();
+      fireEvent.click(screen.getByText("delete"));
+      fireEvent.click(screen.getByText("confirm-delete"));
+
+      await waitFor(() =>
+        expect(screen.queryByTestId("confirm-dialog")).not.toBeInTheDocument(),
+      );
+      expect(toastErrorMock).toHaveBeenCalled();
+      expect(screen.getByTestId("provider-list").textContent).toContain(
+        "deepseek",
+      );
+      deleteSpy.mockRestore();
+    });
+
+    it("disables confirm while the action is pending", async () => {
+      seedOpenClaw();
+      let resolveRemove: (value: boolean) => void = () => {};
+      const removeSpy = vi
+        .spyOn(providersApi, "removeFromLiveConfig")
+        .mockImplementation(
+          () =>
+            new Promise<boolean>((resolve) => {
+              resolveRemove = resolve;
+            }),
+        );
+
+      await openOpenClaw();
+      fireEvent.click(screen.getByText("remove-from-config"));
+      fireEvent.click(screen.getByText("confirm-delete"));
+
+      await waitFor(() =>
+        expect(screen.getByText("confirm-delete")).toBeDisabled(),
+      );
+      fireEvent.click(screen.getByText("confirm-delete"));
+      expect(removeSpy).toHaveBeenCalledTimes(1);
+
+      resolveRemove(true);
+      await waitFor(() =>
+        expect(screen.queryByTestId("confirm-dialog")).not.toBeInTheDocument(),
+      );
+      removeSpy.mockRestore();
+    });
   });
 });

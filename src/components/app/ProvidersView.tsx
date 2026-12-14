@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
@@ -88,6 +88,8 @@ export function ProvidersView({
     provider: Provider;
     action: "remove" | "delete";
   } | null>(null);
+  const [confirmPending, setConfirmPending] = useState(false);
+  const confirmPendingRef = useRef(false);
 
   const effectiveEditingProvider = useLastValidValue(editingProvider);
   const effectiveUsageProvider = useLastValidValue(usageProvider);
@@ -150,25 +152,46 @@ export function ProvidersView({
   };
 
   const handleConfirmAction = async () => {
-    if (!confirmAction) return;
+    if (!confirmAction || confirmPendingRef.current) return;
     const { provider, action } = confirmAction;
 
-    if (action === "remove") {
-      // Remove from live config only (additive-mode apps).
-      // Does NOT delete from database - provider remains in the list
-      await providersApi.removeFromLiveConfig(provider.id, activeApp);
-      // Invalidate queries to refresh the isInConfig state
-      await invalidateAfterProviderChange(queryClient, activeApp);
-      toast.success(
-        t("notifications.removeFromConfigSuccess", {
-          defaultValue: "已从配置移除",
-        }),
-        { closeButton: true },
-      );
-    } else {
-      await deleteProvider(provider.id);
+    confirmPendingRef.current = true;
+    setConfirmPending(true);
+    try {
+      if (action === "remove") {
+        // Remove from live config only (additive-mode apps).
+        // Does NOT delete from database - provider remains in the list
+        try {
+          await providersApi.removeFromLiveConfig(provider.id, activeApp);
+        } catch (error) {
+          toast.error(
+            t("notifications.removeFromConfigFailed", {
+              defaultValue: "从配置移除失败: {{error}}",
+              error: extractErrorMessage(error),
+            }),
+          );
+          return;
+        }
+        // Invalidate queries to refresh the isInConfig state
+        await invalidateAfterProviderChange(queryClient, activeApp);
+        toast.success(
+          t("notifications.removeFromConfigSuccess", {
+            defaultValue: "已从配置移除",
+          }),
+          { closeButton: true },
+        );
+      } else {
+        try {
+          await deleteProvider(provider.id);
+        } catch {
+          // The delete mutation's onError already shows the error toast.
+        }
+      }
+    } finally {
+      confirmPendingRef.current = false;
+      setConfirmPending(false);
+      setConfirmAction(null);
     }
-    setConfirmAction(null);
   };
 
   const handleDuplicateProvider = async (provider: Provider) => {
@@ -390,6 +413,7 @@ export function ProvidersView({
                 })
             : ""
         }
+        pending={confirmPending}
         onConfirm={() => void handleConfirmAction()}
         onCancel={() => setConfirmAction(null)}
       />
