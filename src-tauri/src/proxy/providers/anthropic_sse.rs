@@ -201,6 +201,86 @@ impl AnthropicSseWriter {
     }
 }
 
+/// Re-emit a complete (non-streaming) Anthropic Messages response as an Anthropic
+/// SSE event sequence, for stream:true clients whose upstream answered with JSON.
+pub(crate) fn anthropic_message_to_sse_events(message: &Value) -> Vec<Bytes> {
+    let mut writer = AnthropicSseWriter::new();
+    let mut message_id = message
+        .get("id")
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+    let model = message.get("model").and_then(Value::as_str).unwrap_or("");
+    let usage = message.get("usage").filter(|usage| usage.is_object());
+    // Anthropic reports input-side usage on message_start and the cumulative
+    // totals on message_delta.
+    let start_usage = usage
+        .cloned()
+        .map(|mut usage| {
+            usage["output_tokens"] = json!(0);
+            usage
+        })
+        .unwrap_or_else(default_usage);
+
+    let mut events = vec![writer.start(&mut message_id, model, start_usage)];
+    for block in message
+        .get("content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        match block.get("type").and_then(Value::as_str) {
+            Some("text") => {
+                let (index, start) = writer.open_text();
+                events.push(start);
+                let text = block.get("text").and_then(Value::as_str).unwrap_or("");
+                if !text.is_empty() {
+                    events.push(writer.text_delta(index, text));
+                }
+                events.extend(writer.close(index));
+            }
+            Some("thinking") => {
+                let (index, start) = writer.open_thinking();
+                events.push(start);
+                let thinking = block.get("thinking").and_then(Value::as_str).unwrap_or("");
+                if !thinking.is_empty() {
+                    events.push(writer.thinking_delta(index, thinking));
+                }
+                if let Some(signature) = block.get("signature").and_then(Value::as_str) {
+                    events.push(AnthropicSseWriter::delta(
+                        index,
+                        json!({"type": "signature_delta", "signature": signature}),
+                    ));
+                }
+                events.extend(writer.close(index));
+            }
+            Some("tool_use") => {
+                let index = writer.allocate_index();
+                let id = block.get("id").and_then(Value::as_str).unwrap_or("");
+                let name = block.get("name").and_then(Value::as_str).unwrap_or("");
+                events.push(writer.start_tool(index, id, name));
+                let input = block.get("input").cloned().unwrap_or_else(|| json!({}));
+                events.push(writer.input_json_delta(
+                    index,
+                    &serde_json::to_string(&input).unwrap_or_else(|_| "{}".to_string()),
+                ));
+                events.extend(writer.close(index));
+            }
+            _ => {
+                // Other blocks (redacted_thinking, server tool results, ...) are sent
+                // whole in content_block_start.
+                let index = writer.allocate_index();
+                events.push(writer.start_block(index, block.clone()));
+                events.extend(writer.close(index));
+            }
+        }
+    }
+    events.extend(writer.finish(
+        message.get("stop_reason").and_then(Value::as_str),
+        usage.cloned(),
+    ));
+    events
+}
+
 /// The Anthropic `error` event frame.
 pub(crate) fn error_event(error_type: &str, message: &str) -> Bytes {
     encode_event(
@@ -363,6 +443,37 @@ mod tests {
         let mut checker = AnthropicSseInvariants::new();
         checker.push(sse.as_bytes())?;
         checker.finish()
+    }
+
+    #[test]
+    fn message_reemitted_as_sse_satisfies_invariants_and_round_trips() {
+        let message = json!({
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "model": "gpt-test",
+            "content": [
+                {"type": "thinking", "thinking": "hmm", "signature": "sig"},
+                {"type": "text", "text": "hello"},
+                {"type": "tool_use", "id": "toolu_1", "name": "shell", "input": {"cmd": "ls"}}
+            ],
+            "stop_reason": "tool_use",
+            "usage": {"input_tokens": 7, "output_tokens": 3}
+        });
+        let sse = text(&anthropic_message_to_sse_events(&message));
+        check(&sse).unwrap();
+
+        let aggregated =
+            crate::proxy::providers::transform_codex_anthropic::anthropic_sse_to_message_value(
+                &sse,
+            )
+            .unwrap();
+        assert_eq!(aggregated["id"], "msg_1");
+        assert_eq!(aggregated["content"][0]["thinking"], "hmm");
+        assert_eq!(aggregated["content"][1]["text"], "hello");
+        assert_eq!(aggregated["content"][2]["input"], json!({"cmd": "ls"}));
+        assert_eq!(aggregated["stop_reason"], "tool_use");
+        assert_eq!(aggregated["usage"]["output_tokens"], 3);
     }
 
     #[test]

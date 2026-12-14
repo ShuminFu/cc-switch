@@ -386,7 +386,11 @@ async fn handle_claude_transform(
     // 场景（任意上游 is_sse、非 Codex OAuth 等）仍沿用原有流式兜底。
     let aggregate_codex_oauth_responses_sse =
         !is_stream && is_codex_oauth && api_format == "openai_responses";
-    let use_streaming = if aggregate_codex_oauth_responses_sse {
+    // stream:true answered with an explicit JSON document (gateways that ignore
+    // stream:true): convert it with the non-stream converter, then re-emit the
+    // Anthropic message as SSE instead of relying on stream-converter fallbacks.
+    let reemit_json_as_sse = is_stream && response.is_json() && !response.is_sse();
+    let use_streaming = if aggregate_codex_oauth_responses_sse || reemit_json_as_sse {
         false
     } else {
         should_use_claude_transform_streaming(
@@ -600,7 +604,34 @@ async fn handle_claude_transform(
     // 记录使用量
     // 全 0 usage 不落账（对齐 Codex 流式收集器的 skip）：SSE 聚合兜底救回的流
     // 在上游缺 stream_options.include_usage 时没有 usage，写入只会产生无意义空行
-    spawn_claude_usage_log(state, ctx, &anthropic_response, status.as_u16(), false);
+    spawn_claude_usage_log(
+        state,
+        ctx,
+        &anthropic_response,
+        status.as_u16(),
+        reemit_json_as_sse,
+    );
+
+    if reemit_json_as_sse {
+        let events =
+            super::providers::anthropic_sse::anthropic_message_to_sse_events(&anthropic_response);
+        let body = axum::body::Body::from(events.concat());
+        return axum::response::Response::builder()
+            .status(status)
+            .header(
+                axum::http::header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static("text/event-stream"),
+            )
+            .header(
+                axum::http::header::CACHE_CONTROL,
+                axum::http::HeaderValue::from_static("no-cache"),
+            )
+            .body(body)
+            .map_err(|e| {
+                log::error!("[Claude] 构建响应失败: {e}");
+                ProxyError::Internal(format!("Failed to build response: {e}"))
+            });
+    }
 
     // 构建响应
     let mut builder = axum::response::Response::builder().status(status);
@@ -3311,6 +3342,91 @@ mod route_error_tests {
         assert_eq!(headers.get("content-type").unwrap(), "text/event-stream");
         assert!(body.contains("event: response.failed"), "{body}");
         assert!(body.contains("quota exhausted"), "{body}");
+    }
+
+    async fn claude_openai_chat_stream_request(
+        raw_upstream: String,
+    ) -> (axum::http::HeaderMap, String) {
+        let upstream = spawn_canned_upstream(raw_upstream).await;
+        let mut provider = Provider::with_id(
+            "p1".to_string(),
+            "P1".to_string(),
+            json!({"env": {"ANTHROPIC_BASE_URL": upstream.url(), "ANTHROPIC_AUTH_TOKEN": "sk-test"}}),
+            None,
+        );
+        provider.meta = Some(crate::provider::ProviderMeta {
+            api_format: Some("openai_chat".to_string()),
+            ..Default::default()
+        });
+        let state = build_state("claude", provider).await;
+        let body = json!({
+            "model": "claude-test",
+            "max_tokens": 8,
+            "stream": true,
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let response =
+            handle_messages(State(state), json_request("/v1/messages", body.to_string()))
+                .await
+                .expect("claude transform should succeed");
+        let (parts, body) = response.into_parts();
+        let bytes = body.collect().await.unwrap().to_bytes();
+        (parts.headers, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// CCS-111: stream:true answered with application/json goes through the
+    /// non-stream converter and is re-emitted as a valid Anthropic SSE stream.
+    #[tokio::test]
+    #[serial]
+    async fn claude_chat_stream_true_json_body_is_reemitted_as_sse() {
+        let _home = temp_home();
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let upstream = json!({
+            "id": "chatcmpl-1",
+            "object": "chat.completion",
+            "model": "gpt-test",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello there"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
+        })
+        .to_string();
+
+        let (headers, body) = claude_openai_chat_stream_request(json_200_response(&upstream)).await;
+
+        assert_eq!(headers.get("content-type").unwrap(), "text/event-stream");
+        let mut checker = crate::proxy::providers::anthropic_sse::AnthropicSseInvariants::new();
+        checker.push(body.as_bytes()).unwrap();
+        checker.finish().unwrap();
+        let message =
+            crate::proxy::providers::transform_codex_anthropic::anthropic_sse_to_message_value(
+                &body,
+            )
+            .unwrap();
+        assert_eq!(message["content"][0]["text"], "hello there");
+        assert_eq!(message["stop_reason"], "end_turn");
+        assert_eq!(message["usage"]["input_tokens"], 3);
+        assert_eq!(message["usage"]["output_tokens"], 2);
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn claude_chat_stream_true_sse_body_still_streams() {
+        let _home = temp_home();
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let sse = concat!(
+            "data: {\"id\":\"chatcmpl-1\",\"model\":\"gpt-test\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"streamed\"}}]}\n\n",
+            "data: {\"id\":\"chatcmpl-1\",\"model\":\"gpt-test\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let raw = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{sse}"
+        );
+
+        let (headers, body) = claude_openai_chat_stream_request(raw).await;
+
+        assert_eq!(headers.get("content-type").unwrap(), "text/event-stream");
+        assert!(body.contains("event: message_start"), "{body}");
+        assert!(body.contains("streamed"), "{body}");
+        assert!(body.contains("event: message_stop"), "{body}");
     }
 
     #[tokio::test]
