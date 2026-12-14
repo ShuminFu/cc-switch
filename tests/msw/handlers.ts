@@ -46,7 +46,6 @@ export const handlers = [
   http.post(`${TAURI_ENDPOINT}/get_skills_migration_result`, () =>
     success(null),
   ),
-  http.post(`${TAURI_ENDPOINT}/list_profiles`, () => success([])),
   http.post(`${TAURI_ENDPOINT}/get_providers`, async ({ request }) => {
     const { app } = await withJson<{ app: AppId }>(request);
     return success(getProviders(app));
@@ -309,7 +308,7 @@ export const handlers = [
       enabled: false,
       hasPassphrase: false,
       storage: "none",
-      minPassphraseLength: 12,
+      minPassphraseLength: 8,
     }),
   ),
 
@@ -414,15 +413,6 @@ export const handlers = [
   // render their error branches (TEST-04/TEST-40).
   http.post(`${TAURI_ENDPOINT}/get_installed_skills`, () => success([])),
   // Defaults for commands added in wave 2 (tests can override per test).
-  http.post(`${TAURI_ENDPOINT}/sync_encryption_get_status`, () =>
-    success({
-      enabled: false,
-      hasPassphrase: false,
-      storage: "none",
-      minPassphraseLength: 8,
-    }),
-  ),
-  http.post(`${TAURI_ENDPOINT}/get_usage_data_sources`, () => success([])),
   http.post(`${TAURI_ENDPOINT}/get_tool_versions`, () => success([])),
   http.post(`${TAURI_ENDPOINT}/get_budget_enforcement`, () => success(false)),
   http.post(`${TAURI_ENDPOINT}/set_budget_enforcement`, () => success(null)),
