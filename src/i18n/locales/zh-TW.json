@@ -1406,6 +1406,8 @@
     "configReplaceFailed": "設定替換失敗：{{error}}"
   },
   "opencode": {
+    "duplicateKey": "「{{key}}」已存在",
+    "reservedOptionKey": "「{{key}}」已由上方的專用欄位設定",
     "npmPackage": "API 格式",
     "selectPackage": "選擇 API 格式",
     "npmPackageHint": "選擇 AI 服務的 API 格式",

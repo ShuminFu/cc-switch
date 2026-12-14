@@ -1406,6 +1406,8 @@
     "configReplaceFailed": "設定の置換に失敗しました: {{error}}"
   },
   "opencode": {
+    "duplicateKey": "「{{key}}」は既に存在します",
+    "reservedOptionKey": "「{{key}}」は上の専用フィールドで設定されます",
     "npmPackage": "API フォーマット",
     "selectPackage": "API フォーマットを選択",
     "npmPackageHint": "AI サービスの API フォーマットを選択",

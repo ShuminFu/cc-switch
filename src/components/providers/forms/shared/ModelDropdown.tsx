@@ -13,10 +13,14 @@ import type { FetchedModel } from "@/lib/api/model-fetch";
 export function ModelDropdown({
   models,
   onSelect,
+  disabledIds,
 }: {
   models: FetchedModel[];
   onSelect: (id: string) => void;
+  /** IDs already in use; shown but not selectable. */
+  disabledIds?: readonly string[];
 }) {
+  const disabled = new Set(disabledIds ?? []);
   const grouped: Record<string, FetchedModel[]> = {};
   for (const model of models) {
     const vendor = model.ownedBy || "Other";
@@ -41,7 +45,11 @@ export function ModelDropdown({
             {vi > 0 && <DropdownMenuSeparator />}
             <DropdownMenuLabel>{vendor}</DropdownMenuLabel>
             {grouped[vendor].map((m) => (
-              <DropdownMenuItem key={m.id} onSelect={() => onSelect(m.id)}>
+              <DropdownMenuItem
+                key={m.id}
+                disabled={disabled.has(m.id)}
+                onSelect={() => onSelect(m.id)}
+              >
                 {m.id}
               </DropdownMenuItem>
             ))}

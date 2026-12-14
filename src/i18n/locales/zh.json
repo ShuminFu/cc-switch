@@ -1406,6 +1406,8 @@
     "configReplaceFailed": "配置替换失败: {{error}}"
   },
   "opencode": {
+    "duplicateKey": "“{{key}}”已存在",
+    "reservedOptionKey": "“{{key}}”已由上方的专用字段设置",
     "npmPackage": "接口格式",
     "selectPackage": "选择接口格式",
     "npmPackageHint": "选择 AI 服务的 API 接口格式",

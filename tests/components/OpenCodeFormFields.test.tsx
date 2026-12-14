@@ -1,9 +1,60 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ComponentProps, PropsWithChildren } from "react";
 import { useForm } from "react-hook-form";
 import { describe, expect, it, vi } from "vitest";
 import { OpenCodeFormFields } from "@/components/providers/forms/OpenCodeFormFields";
 import { Form } from "@/components/ui/form";
+
+const fetchModelsForConfigMock = vi.hoisted(() => vi.fn());
+const toastErrorMock = vi.hoisted(() => vi.fn());
+
+vi.mock("sonner", () => ({
+  toast: {
+    error: (...args: unknown[]) => toastErrorMock(...args),
+    success: vi.fn(),
+    info: vi.fn(),
+  },
+}));
+
+vi.mock("@/lib/api/model-fetch", () => ({
+  fetchModelsForConfig: (...args: unknown[]) =>
+    fetchModelsForConfigMock(...args),
+  showFetchModelsError: vi.fn(),
+}));
+
+// Render the fetched-model dropdown as plain buttons (Radix menus need a
+// pointer environment); disabled ids are exposed as disabled buttons.
+vi.mock("@/components/providers/forms/shared", async () => {
+  const actual = await vi.importActual<
+    typeof import("@/components/providers/forms/shared")
+  >("@/components/providers/forms/shared");
+  return {
+    ...actual,
+    ModelDropdown: ({
+      models,
+      onSelect,
+      disabledIds,
+    }: {
+      models: { id: string }[];
+      onSelect: (id: string) => void;
+      disabledIds?: readonly string[];
+    }) => (
+      <div>
+        {models.map((m) => (
+          <button
+            key={m.id}
+            type="button"
+            data-testid={`fetched-${m.id}`}
+            data-disabled={disabledIds?.includes(m.id) ? "true" : "false"}
+            onClick={() => onSelect(m.id)}
+          >
+            {m.id}
+          </button>
+        ))}
+      </div>
+    ),
+  };
+});
 
 type OpenCodeFormFieldsProps = ComponentProps<typeof OpenCodeFormFields>;
 
@@ -198,6 +249,109 @@ describe("OpenCodeFormFields", () => {
       "kimi-k2": {
         name: "Kimi K2",
       },
+    });
+  });
+
+  describe("duplicate keys (CCS-172)", () => {
+    const twoModels = {
+      a: { name: "Model A", options: { x: 1 } },
+      b: { name: "Model B" },
+    };
+
+    it("rejects renaming a model to an existing ID and keeps both models", () => {
+      const onModelsChange = vi.fn();
+      renderOpenCodeForm({ models: twoModels, onModelsChange });
+
+      const idInput = screen.getByDisplayValue("a");
+      fireEvent.change(idInput, { target: { value: "b" } });
+      fireEvent.blur(idInput);
+
+      expect(onModelsChange).not.toHaveBeenCalled();
+      expect(idInput).toHaveValue("a");
+      expect(toastErrorMock).toHaveBeenCalledWith(
+        expect.stringContaining("already exists"),
+      );
+    });
+
+    it("does not drop a model when an existing ID is picked from fetched models", async () => {
+      fetchModelsForConfigMock.mockResolvedValue([
+        { id: "a", ownedBy: "x" },
+        { id: "b", ownedBy: "x" },
+        { id: "c", ownedBy: "x" },
+      ]);
+      const onModelsChange = vi.fn();
+      renderOpenCodeForm({ models: twoModels, onModelsChange });
+
+      fireEvent.click(
+        screen.getByRole("button", { name: /providerForm\.fetchModels/ }),
+      );
+      await waitFor(() =>
+        expect(screen.getAllByTestId("fetched-b").length).toBeGreaterThan(0),
+      );
+
+      // Existing ids are marked as unavailable in the dropdown...
+      expect(screen.getAllByTestId("fetched-b")[0]).toHaveAttribute(
+        "data-disabled",
+        "true",
+      );
+      expect(screen.getAllByTestId("fetched-c")[0]).toHaveAttribute(
+        "data-disabled",
+        "false",
+      );
+      // ...and selecting one anyway (row "a" -> "b") is rejected.
+      fireEvent.click(screen.getAllByTestId("fetched-b")[0]);
+      expect(onModelsChange).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getAllByTestId("fetched-c")[0]);
+      const next = onModelsChange.mock.calls[0][0];
+      expect(Object.keys(next)).toEqual(["c", "b"]);
+    });
+
+    it("rejects the reserved extra option key apiKey", () => {
+      const onExtraOptionsChange = vi.fn();
+      renderOpenCodeForm({
+        extraOptions: { timeout: "30" },
+        onExtraOptionsChange,
+      });
+
+      const keyInput = screen.getByDisplayValue("timeout");
+      fireEvent.change(keyInput, { target: { value: "apiKey" } });
+      fireEvent.blur(keyInput);
+
+      expect(onExtraOptionsChange).not.toHaveBeenCalled();
+      expect(keyInput).toHaveValue("timeout");
+      expect(toastErrorMock).toHaveBeenCalled();
+    });
+
+    it("rejects renaming an extra option to an existing key", () => {
+      const onExtraOptionsChange = vi.fn();
+      renderOpenCodeForm({
+        extraOptions: { timeout: "30", retries: "2" },
+        onExtraOptionsChange,
+      });
+
+      const keyInput = screen.getByDisplayValue("retries");
+      fireEvent.change(keyInput, { target: { value: "timeout" } });
+      fireEvent.blur(keyInput);
+
+      expect(onExtraOptionsChange).not.toHaveBeenCalled();
+      expect(keyInput).toHaveValue("retries");
+    });
+
+    it("rejects renaming a per-model option key to an existing key", () => {
+      const onModelsChange = vi.fn();
+      renderOpenCodeForm({
+        models: { a: { name: "Model A", options: { x: 1, y: 2 } } },
+        onModelsChange,
+      });
+
+      expandFirstModel();
+      const keyInput = screen.getByDisplayValue("y");
+      fireEvent.change(keyInput, { target: { value: "x" } });
+      fireEvent.blur(keyInput);
+
+      expect(onModelsChange).not.toHaveBeenCalled();
+      expect(keyInput).toHaveValue("y");
     });
   });
 });

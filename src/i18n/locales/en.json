@@ -1406,6 +1406,8 @@
     "configReplaceFailed": "Config replace failed: {{error}}"
   },
   "opencode": {
+    "duplicateKey": "\"{{key}}\" already exists",
+    "reservedOptionKey": "\"{{key}}\" is set by its own field above",
     "npmPackage": "API Format",
     "selectPackage": "Select API format",
     "npmPackageHint": "Select the API format for the AI service",

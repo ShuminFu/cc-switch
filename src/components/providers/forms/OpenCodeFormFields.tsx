@@ -28,6 +28,7 @@ import { cn } from "@/lib/utils";
 import {
   getModelExtraFields,
   isKnownModelKey,
+  isKnownOpencodeOptionKey,
   OPENCODE_EXTRA_OPTION_DRAFT_PREFIX,
   OPENCODE_HEADER_DRAFT_PREFIX,
 } from "./helpers/opencodeFormUtils";
@@ -45,7 +46,7 @@ function ModelIdInput({
   placeholder,
 }: {
   modelId: string;
-  onChange: (newId: string) => void;
+  onChange: (newId: string) => boolean | void;
   placeholder?: string;
 }) {
   const [localValue, setLocalValue] = useState(modelId);
@@ -61,7 +62,7 @@ function ModelIdInput({
       onChange={(e) => setLocalValue(e.target.value)}
       onBlur={() => {
         if (localValue !== modelId && localValue.trim()) {
-          onChange(localValue);
+          if (onChange(localValue) === false) setLocalValue(modelId);
         }
       }}
       placeholder={placeholder}
@@ -126,7 +127,7 @@ function ModelOptionKeyInput({
   placeholder,
 }: {
   optionKey: string;
-  onChange: (newKey: string) => void;
+  onChange: (newKey: string) => boolean | void;
   placeholder?: string;
 }) {
   const displayValue = optionKey.startsWith("option-") ? "" : optionKey;
@@ -283,8 +284,21 @@ export function OpenCodeFormFields({
   };
 
   // Update model ID (key)
-  const handleModelIdChange = (oldKey: string, newKey: string) => {
-    if (oldKey === newKey || !newKey.trim()) return;
+  const rejectDuplicateKey = (key: string) => {
+    toast.error(
+      t("opencode.duplicateKey", {
+        defaultValue: '"{{key}}" already exists',
+        key,
+      }),
+    );
+    return false;
+  };
+
+  const handleModelIdChange = (oldKey: string, newKey: string): boolean => {
+    if (oldKey === newKey || !newKey.trim()) return false;
+    if (Object.prototype.hasOwnProperty.call(models, newKey)) {
+      return rejectDuplicateKey(newKey);
+    }
     const newModels: Record<string, OpenCodeModel> = {};
     for (const [k, v] of Object.entries(models)) {
       if (k === oldKey) {
@@ -303,6 +317,7 @@ export function OpenCodeFormFields({
         return next;
       });
     }
+    return true;
   };
 
   // Update model name
@@ -414,9 +429,12 @@ export function OpenCodeFormFields({
     modelKey: string,
     oldKey: string,
     newKey: string,
-  ) => {
-    if (!newKey.trim() || oldKey === newKey) return;
+  ): boolean => {
+    if (!newKey.trim() || oldKey === newKey) return false;
     const model = models[modelKey];
+    if (Object.prototype.hasOwnProperty.call(model.options ?? {}, newKey)) {
+      return rejectDuplicateKey(newKey);
+    }
     const newOptions: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(model.options || {})) {
       if (k === oldKey) newOptions[newKey] = v;
@@ -426,6 +444,7 @@ export function OpenCodeFormFields({
       ...models,
       [modelKey]: { ...model, options: newOptions },
     });
+    return true;
   };
 
   const handleModelOptionValueChange = (
@@ -523,17 +542,36 @@ export function OpenCodeFormFields({
     onExtraOptionsChange(newOptions);
   };
 
-  const handleExtraOptionKeyChange = (oldKey: string, newKey: string) => {
-    if (oldKey === newKey) return;
+  const handleExtraOptionKeyChange = (
+    oldKey: string,
+    newKey: string,
+  ): boolean => {
+    const trimmedKey = newKey.trim();
+    if (!trimmedKey || oldKey === trimmedKey) return false;
+    // baseURL / apiKey / headers are edited through their own fields; an extra
+    // option with the same name would silently overwrite them on save.
+    if (isKnownOpencodeOptionKey(trimmedKey)) {
+      toast.error(
+        t("opencode.reservedOptionKey", {
+          defaultValue: '"{{key}}" is set by its own field above',
+          key: trimmedKey,
+        }),
+      );
+      return false;
+    }
+    if (Object.prototype.hasOwnProperty.call(extraOptions, trimmedKey)) {
+      return rejectDuplicateKey(trimmedKey);
+    }
     const newOptions: Record<string, string> = {};
     for (const [k, v] of Object.entries(extraOptions)) {
       if (k === oldKey) {
-        newOptions[newKey.trim() || oldKey] = v;
+        newOptions[trimmedKey] = v;
       } else {
         newOptions[k] = v;
       }
     }
     onExtraOptionsChange(newOptions);
+    return true;
   };
 
   const handleExtraOptionValueChange = (key: string, value: string) => {
@@ -878,6 +916,7 @@ export function OpenCodeFormFields({
                     {fetchedModels.length > 0 && (
                       <ModelDropdown
                         models={fetchedModels}
+                        disabledIds={Object.keys(models)}
                         onSelect={(id) => handleModelIdChange(key, id)}
                       />
                     )}
