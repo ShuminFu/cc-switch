@@ -2,10 +2,7 @@
 
 use super::codex_responses_sse as sse;
 use super::{
-    codex_chat_common::{
-        error_event_message, extract_reasoning_field_text, split_leading_think_block,
-        strip_leading_think_open_tag,
-    },
+    codex_chat_common::{error_event_message, extract_reasoning_field_text},
     transform_codex_chat::{
         chat_error_to_response_error, chat_usage_to_responses_usage,
         custom_tool_input_from_chat_arguments, response_id_from_chat_id,
@@ -49,7 +46,27 @@ enum InlineThinkMode {
 #[derive(Debug, Default)]
 struct InlineThinkState {
     mode: InlineThinkMode,
+    /// Detecting: the raw prefix seen so far. Reasoning: think-body text not
+    /// yet emitted (a possible `</think>` prefix and trailing whitespace).
     buffer: String,
+    /// Reasoning: whether any non-whitespace reasoning was emitted yet (the
+    /// leading whitespace of the think body is dropped).
+    emitted_any: bool,
+}
+
+const THINK_OPEN: &str = "<think>";
+const THINK_CLOSE: &str = "</think>";
+
+/// Length of the longest suffix of `text` that is a proper prefix of `</think>`.
+fn partial_close_tag_suffix_len(text: &str) -> usize {
+    (1..THINK_CLOSE.len())
+        .rev()
+        .find(|&len| {
+            text.len() >= len
+                && text.is_char_boundary(text.len() - len)
+                && THINK_CLOSE.starts_with(&text[text.len() - len..])
+        })
+        .unwrap_or(0)
 }
 
 #[derive(Debug, Default)]
@@ -245,8 +262,15 @@ impl ChatToResponsesState {
                 match leading_think_prefix_decision(&self.inline_think.buffer) {
                     ThinkPrefixDecision::NeedMore => Vec::new(),
                     ThinkPrefixDecision::Reasoning => {
+                        let buffered = std::mem::take(&mut self.inline_think.buffer);
+                        let body = buffered
+                            .trim_start()
+                            .strip_prefix(THINK_OPEN)
+                            .unwrap_or_default()
+                            .to_string();
                         self.inline_think.mode = InlineThinkMode::Reasoning;
-                        self.drain_complete_inline_think()
+                        self.inline_think.emitted_any = false;
+                        self.push_inline_reasoning(&body)
                     }
                     ThinkPrefixDecision::Text => {
                         self.inline_think.mode = InlineThinkMode::Text;
@@ -257,31 +281,66 @@ impl ChatToResponsesState {
                     }
                 }
             }
-            InlineThinkMode::Reasoning => {
-                self.inline_think.buffer.push_str(delta);
-                self.drain_complete_inline_think()
-            }
+            InlineThinkMode::Reasoning => self.push_inline_reasoning(delta),
         }
     }
 
-    fn drain_complete_inline_think(&mut self) -> Vec<Bytes> {
-        let Some((reasoning, answer)) = split_leading_think_block(&self.inline_think.buffer) else {
-            return Vec::new();
+    /// Stream inline `<think>` content incrementally. Only a tail that could be
+    /// the start of `</think>` (plus trailing whitespace) is held back, and the
+    /// close tag is searched only from the previous scan position, so the cost
+    /// is linear in the length of the thinking.
+    fn push_inline_reasoning(&mut self, delta: &str) -> Vec<Bytes> {
+        let scan_from = {
+            let buffer = &self.inline_think.buffer;
+            let mut from = buffer.len().saturating_sub(THINK_CLOSE.len() - 1);
+            while !buffer.is_char_boundary(from) {
+                from -= 1;
+            }
+            from
         };
+        self.inline_think.buffer.push_str(delta);
 
-        self.inline_think.mode = InlineThinkMode::Text;
-        self.inline_think.buffer.clear();
-
-        let mut events = Vec::new();
-        if !reasoning.is_empty() {
-            events.extend(self.push_reasoning_delta(&reasoning));
-            events.extend(self.finalize_reasoning());
+        if let Some(relative) = self.inline_think.buffer[scan_from..].find(THINK_CLOSE) {
+            let close_start = scan_from + relative;
+            let buffered = std::mem::take(&mut self.inline_think.buffer);
+            let reasoning = buffered[..close_start].trim_end();
+            let answer = buffered[close_start + THINK_CLOSE.len()..]
+                .trim_start_matches(['\r', '\n', '\t', ' '])
+                .to_string();
+            let mut events = self.emit_inline_reasoning(reasoning);
+            self.inline_think.mode = InlineThinkMode::Text;
+            if self.inline_think.emitted_any {
+                events.extend(self.finalize_reasoning());
+            }
+            if !answer.is_empty() {
+                events.extend(self.push_text_delta(&answer));
+            }
+            return events;
         }
-        if !answer.is_empty() {
-            events.extend(self.push_text_delta(&answer));
-        }
 
-        events
+        let buffer = &self.inline_think.buffer;
+        let tag_tail = partial_close_tag_suffix_len(buffer);
+        let without_tag = &buffer[..buffer.len() - tag_tail];
+        let emit_len = without_tag.trim_end().len();
+        if emit_len == 0 {
+            return Vec::new();
+        }
+        let emit = buffer[..emit_len].to_string();
+        self.inline_think.buffer.drain(..emit_len);
+        self.emit_inline_reasoning(&emit)
+    }
+
+    fn emit_inline_reasoning(&mut self, text: &str) -> Vec<Bytes> {
+        let text = if self.inline_think.emitted_any {
+            text
+        } else {
+            text.trim_start()
+        };
+        if text.is_empty() {
+            return Vec::new();
+        }
+        self.inline_think.emitted_any = true;
+        self.push_reasoning_delta(text)
     }
 
     fn flush_inline_think_at_boundary(&mut self) -> Vec<Bytes> {
@@ -299,28 +358,14 @@ impl ChatToResponsesState {
                 }
             }
             InlineThinkMode::Reasoning => {
+                // No </think> before the boundary: the rest is reasoning.
                 let buffered = std::mem::take(&mut self.inline_think.buffer);
+                let mut events = self.emit_inline_reasoning(buffered.trim_end());
                 self.inline_think.mode = InlineThinkMode::Text;
-                if let Some((reasoning, answer)) = split_leading_think_block(&buffered) {
-                    let mut events = Vec::new();
-                    if !reasoning.is_empty() {
-                        events.extend(self.push_reasoning_delta(&reasoning));
-                        events.extend(self.finalize_reasoning());
-                    }
-                    if !answer.is_empty() {
-                        events.extend(self.push_text_delta(&answer));
-                    }
-                    return events;
-                }
-
-                let reasoning = strip_leading_think_open_tag(&buffered).unwrap_or(buffered);
-                if reasoning.is_empty() {
-                    Vec::new()
-                } else {
-                    let mut events = self.push_reasoning_delta(&reasoning);
+                if self.inline_think.emitted_any {
                     events.extend(self.finalize_reasoning());
-                    events
                 }
+                events
             }
         }
     }
@@ -964,6 +1009,8 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
     }
 }
 
+const KEEP_ALIVE_FRAME: &[u8] = b": keep-alive\n\n";
+
 const NO_CHOICES_MESSAGE: &str = "No chat completion choices in upstream SSE";
 
 /// 处理一个 SSE 块，返回要下发的事件及是否已以失败结束。
@@ -978,12 +1025,16 @@ fn process_chat_sse_block(state: &mut ChatToResponsesState, block: &str) -> (Vec
     } = SseEvent::parse(block);
 
     if data_parts.is_empty() {
+        let is_comment = block.lines().any(|line| line.trim_start().starts_with(':'));
+        if is_comment {
+            // Forward upstream keep-alives so downstream first-byte/idle timers
+            // (and the client) see that the stream is alive.
+            return (vec![Bytes::from_static(KEEP_ALIVE_FRAME)], false);
+        }
         // 既非 SSE 字段也非注释的裸文本（例如纯文本错误体）留作失败诊断
         let is_sse_metadata = block.lines().any(|line| {
             let line = line.trim_start();
-            line.starts_with(':')
-                || strip_sse_field(line, "id").is_some()
-                || strip_sse_field(line, "retry").is_some()
+            strip_sse_field(line, "id").is_some() || strip_sse_field(line, "retry").is_some()
         });
         if event_name.is_none() && !is_sse_metadata {
             state.remember_non_json_data(block);
@@ -1181,6 +1232,104 @@ mod tests {
         assert_ne!(response_seen[0], response_seen[1]);
         assert_ne!(response_seen[0], "resp_ccswitch");
         assert_ne!(calls_seen[0], calls_seen[1]);
+    }
+
+    fn reasoning_deltas(events: &[Value]) -> Vec<String> {
+        events
+            .iter()
+            .filter(|e| e["type"] == "response.reasoning_summary_text.delta")
+            .filter_map(|e| e["delta"].as_str())
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn text_of(events: &[Value]) -> String {
+        events
+            .iter()
+            .filter(|e| e["type"] == "response.output_text.delta")
+            .filter_map(|e| e["delta"].as_str())
+            .collect()
+    }
+
+    fn content_chunk(text: &str) -> String {
+        format!(
+            "data: {}\n\n",
+            json!({"id": "c1", "model": "m", "choices": [{"delta": {"content": text}}]})
+        )
+    }
+
+    #[tokio::test]
+    async fn long_inline_think_streams_reasoning_progressively() {
+        let mut chunks = vec![content_chunk("<think>")];
+        let mut body = String::new();
+        for i in 0..10_000 {
+            let piece = format!("w{i} ");
+            body.push_str(&piece);
+            chunks.push(content_chunk(&piece));
+        }
+        chunks.push(content_chunk("</think>answer"));
+        chunks.push(
+            "data: {\"id\":\"c1\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+                .to_string(),
+        );
+        chunks.push("data: [DONE]\n\n".to_string());
+
+        let mut state = ChatToResponsesState::default();
+        let mut emitted_after_first_thousand = 0;
+        let mut all = Vec::new();
+        for (i, chunk) in chunks.iter().enumerate() {
+            let (events, _) = process_chat_sse_block(&mut state, chunk.trim_end());
+            let parsed: Vec<Value> = events
+                .iter()
+                .flat_map(|b| parse_sse_events(&String::from_utf8_lossy(b)))
+                .collect();
+            if i <= 1000 {
+                emitted_after_first_thousand += reasoning_deltas(&parsed).len();
+            }
+            all.extend(parsed);
+        }
+        assert!(
+            emitted_after_first_thousand > 900,
+            "reasoning must stream before </think> arrives"
+        );
+        assert_eq!(reasoning_deltas(&all).concat(), body.trim_end());
+        assert_eq!(text_of(&all), "answer");
+    }
+
+    #[tokio::test]
+    async fn close_tag_split_across_deltas_does_not_leak() {
+        let output = collect(vec![
+            &content_chunk("<think>plan"),
+            &content_chunk(" more</thi"),
+            &content_chunk("nk>\n\nfinal"),
+            "data: {\"id\":\"c1\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ])
+        .await;
+        let events = parse_sse_events(&output);
+        let reasoning = reasoning_deltas(&events).concat();
+        assert_eq!(reasoning, "plan more");
+        assert_eq!(text_of(&events), "final");
+        assert!(!output.contains("</thi"));
+        assert!(!output.contains("nk>"));
+    }
+
+    #[test]
+    fn partial_close_tag_suffix_detection() {
+        assert_eq!(partial_close_tag_suffix_len("abc</thi"), 5);
+        assert_eq!(partial_close_tag_suffix_len("abc<"), 1);
+        assert_eq!(partial_close_tag_suffix_len("abc"), 0);
+        assert_eq!(partial_close_tag_suffix_len("é</"), 2);
+    }
+
+    #[tokio::test]
+    async fn keep_alive_comment_is_forwarded_immediately() {
+        let mut state = ChatToResponsesState::default();
+        let (events, failed) = process_chat_sse_block(&mut state, ": keep-alive");
+        assert!(!failed);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].as_ref(), b": keep-alive\n\n");
+        assert!(!state.response_started);
     }
 
     #[tokio::test]
