@@ -313,13 +313,6 @@ impl Database {
             return self.save_provider(app_type, provider);
         }
 
-        // DB-02: the new id owns its own keychain entries; the old id's are
-        // dropped after the commit.
-        let stored_config =
-            provider_vault::for_storage(app_type, &provider.id, &provider.settings_config);
-        let stored_config_json = serde_json::to_string(&stored_config)
-            .map_err(|e| AppError::Database(format!("Failed to serialize settings_config: {e}")))?;
-
         let mut conn = lock_conn!(self.conn);
         let tx = conn
             .transaction()
@@ -356,6 +349,54 @@ impl Database {
             )));
         }
 
+        // DB-02: the new id owns its own keychain entries; the old id's are
+        // dropped after the commit. The entries are written only once the
+        // target id is known to be free, so a conflicting rename can never
+        // overwrite another provider's secret (review S16). If anything fails
+        // before the commit, the entries just written under the new id are
+        // removed again.
+        let stored_config =
+            provider_vault::for_storage(app_type, &provider.id, &provider.settings_config);
+        let result = Self::insert_renamed_provider(
+            &tx,
+            app_type,
+            original_id,
+            provider,
+            &stored_config,
+            is_current,
+            in_failover_queue,
+        )
+        .and_then(|()| tx.commit().map_err(|e| AppError::Database(e.to_string())));
+        drop(conn);
+        if let Err(e) = result {
+            provider_vault::forget_stale(
+                app_type,
+                &provider.id,
+                &stored_config,
+                Some(&provider.settings_config),
+            );
+            return Err(e);
+        }
+        if let Some(previous) = previous_config {
+            provider_vault::forget_stale(app_type, original_id, &previous, None);
+        }
+        Ok(())
+    }
+
+    /// The writes of [`Self::replace_provider_id`] after the conflict checks:
+    /// insert the row under the new id, move endpoint and health references,
+    /// and delete the old row.
+    fn insert_renamed_provider(
+        tx: &rusqlite::Transaction<'_>,
+        app_type: &str,
+        original_id: &str,
+        provider: &Provider,
+        stored_config: &serde_json::Value,
+        is_current: bool,
+        in_failover_queue: bool,
+    ) -> Result<(), AppError> {
+        let stored_config_json = serde_json::to_string(stored_config)
+            .map_err(|e| AppError::Database(format!("Failed to serialize settings_config: {e}")))?;
         let mut meta = provider.meta.clone().unwrap_or_default();
         meta.custom_endpoints.clear();
         tx.execute(
@@ -400,12 +441,6 @@ impl Database {
             params![original_id, app_type],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
-
-        tx.commit().map_err(|e| AppError::Database(e.to_string()))?;
-        drop(conn);
-        if let Some(previous) = previous_config {
-            provider_vault::forget_stale(app_type, original_id, &previous, None);
-        }
         Ok(())
     }
 

@@ -343,6 +343,63 @@ mod tests {
         provider_vault::set_enabled_for_test(None);
     }
 
+    /// Renaming onto an id that already exists must fail without touching the
+    /// existing provider's keychain entry (review S16).
+    #[test]
+    fn renaming_onto_an_existing_id_keeps_the_target_key() {
+        let db = Database::memory().unwrap();
+        provider_vault::set_enabled_for_test(Some(true));
+        db.save_provider("claude", &provider("vault-conflict-a", "sk-conflict-a"))
+            .unwrap();
+        db.save_provider("claude", &provider("vault-conflict-b", "sk-conflict-b"))
+            .unwrap();
+
+        let mut renamed = db
+            .get_provider_by_id("vault-conflict-a", "claude")
+            .unwrap()
+            .unwrap();
+        renamed.id = "vault-conflict-b".to_string();
+        let err = db
+            .replace_provider_id("claude", "vault-conflict-a", &renamed)
+            .unwrap_err();
+        assert!(err.to_string().contains("already exists"), "{err}");
+
+        let b = db
+            .get_provider_by_id("vault-conflict-b", "claude")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            b.settings_config["env"]["ANTHROPIC_AUTH_TOKEN"],
+            json!("sk-conflict-b")
+        );
+        let a = db
+            .get_provider_by_id("vault-conflict-a", "claude")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            a.settings_config["env"]["ANTHROPIC_AUTH_TOKEN"],
+            json!("sk-conflict-a")
+        );
+        provider_vault::set_enabled_for_test(None);
+    }
+
+    /// A rename that fails after the keychain write (missing original row)
+    /// leaves no entries behind under the new id.
+    #[test]
+    fn failed_rename_leaves_no_entries_under_the_new_id() {
+        let db = Database::memory().unwrap();
+        provider_vault::set_enabled_for_test(Some(true));
+        let ghost = provider("vault-ghost-new", "sk-ghost");
+        assert!(db
+            .replace_provider_id("claude", "vault-ghost-missing", &ghost)
+            .is_err());
+        assert!(!provider_vault::ref_exists(
+            provider_vault::vault_backend(),
+            "claude/vault-ghost-new/env/ANTHROPIC_AUTH_TOKEN"
+        ));
+        provider_vault::set_enabled_for_test(None);
+    }
+
     #[test]
     fn universal_provider_keys_are_vaulted() {
         let db = Database::memory().unwrap();

@@ -155,6 +155,7 @@ const PROXY_CONFIG_TAKEOVER_FLAGS: &[&str] = &["enabled", "proxy_enabled", "live
 /// Device-local `settings` keys (exact match).
 const DEVICE_SETTINGS_KEYS: &[&str] = &[
     "global_proxy_url",
+    "project_bindings",
     "skills_ssot_migration_pending",
     "skills_ssot_migration_snapshot",
     PROXY_ACCESS_TOKEN_SETTING_KEY,
@@ -170,7 +171,7 @@ const DEVICE_SETTINGS_KEYS: &[&str] = &[
 const DEVICE_SECRET_SETTINGS_KEYS: &[&str] = &[PROXY_ACCESS_TOKEN_SETTING_KEY];
 
 /// Device-local `settings` key prefixes.
-const DEVICE_SETTINGS_KEY_PREFIXES: &[&str] = &["current_profile_id_"];
+const DEVICE_SETTINGS_KEY_PREFIXES: &[&str] = &["current_profile_id_", "profile_baseline_"];
 
 /// Origin of a database backup file. The kind is encoded in the file name so
 /// that rotation can treat each kind separately.

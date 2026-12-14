@@ -2353,7 +2353,12 @@
     "switcherTooltip": {
       "claude": "專案：一鍵切換 Claude Code 的供應商 / MCP / Skills / 記憶檔案",
       "claude-desktop": "專案：一鍵切換 Claude Desktop 的供應商",
-      "codex": "專案：一鍵切換 Codex 的供應商 / MCP / Skills / 記憶檔案"
+      "codex": "專案：一鍵切換 Codex 的供應商 / MCP / Skills / 記憶檔案",
+      "gemini": "專案：一鍵切換 Gemini 的供應商 / MCP / Skills / 記憶檔案",
+      "grokbuild": "專案：一鍵切換 Grok Build 的供應商 / MCP / Skills / 記憶檔案",
+      "opencode": "專案：一鍵切換 OpenCode 的 MCP / Skills / 記憶檔案",
+      "openclaw": "專案：一鍵切換 OpenClaw 的記憶檔案",
+      "hermes": "專案：一鍵切換 Hermes 的 MCP / Skills / 記憶檔案"
     },
     "none": "不使用專案",
     "searchPlaceholder": "搜尋專案",
@@ -2362,7 +2367,12 @@
     "createDescription": {
       "claude": "把 Claude Code 目前的供應商、MCP、Skills、記憶檔案儲存為一個專案，之後可一鍵切換。",
       "claude-desktop": "把 Claude Desktop 目前的供應商儲存為一個專案，之後可一鍵切換。",
-      "codex": "把 Codex 目前的供應商、MCP、Skills 和記憶檔案設定儲存為一個專案，之後可一鍵切換。"
+      "codex": "把 Codex 目前的供應商、MCP、Skills 和記憶檔案設定儲存為一個專案，之後可一鍵切換。",
+      "gemini": "把 Gemini 目前的供應商、MCP、Skills、記憶檔案儲存為一個專案，之後可一鍵切換。",
+      "grokbuild": "把 Grok Build 目前的供應商、MCP、Skills、記憶檔案儲存為一個專案，之後可一鍵切換。",
+      "opencode": "把 OpenCode 目前的 MCP、Skills、記憶檔案儲存為一個專案，之後可一鍵切換。",
+      "openclaw": "把 OpenClaw 目前的記憶檔案儲存為一個專案，之後可一鍵切換。",
+      "hermes": "把 Hermes 目前的 MCP、Skills、記憶檔案儲存為一個專案，之後可一鍵切換。"
     },
     "manage": "管理專案…",
     "manageTitle": "管理專案",
@@ -2383,6 +2393,23 @@
     "applyFailed": "套用專案失敗: {{detail}}",
     "applyWarnings": "專案已套用，{{warningCount}} 條警告：\n{{details}}",
     "clearSuccess": "已切換為不使用專案"
+  },
+  "projects": {
+    "missingProfile": "（已刪除的專案）",
+    "actionFailed": "目錄綁定失敗：{{detail}}",
+    "bindSuccess": "已綁定 {{path}}",
+    "applyWarnings": "已套用，{{count}} 條警告：\n{{details}}",
+    "applySuccessFiles": "已套用。已更新的檔案：\n{{details}}",
+    "applySuccess": "目錄綁定已套用",
+    "bindingsTitle": "目錄綁定",
+    "bindingsDescription": "將資料夾（其 git 儲存庫根目錄）綁定到專案，然後一鍵套用。開啟專案檔案後，{{apps}} 僅在該資料夾內的檔案中使用該專案的供應商，其他資料夾保留各自的供應商。",
+    "noBindings": "尚未綁定資料夾",
+    "projectFilesBadge": "專案檔案",
+    "apply": "立即套用",
+    "unbind": "解除綁定",
+    "selectProfile": "要綁定的專案",
+    "projectLevel": "寫入專案檔案",
+    "bindFolder": "綁定資料夾…"
   },
   "workspace": {
     "title": "Workspace 檔案管理",

@@ -2353,7 +2353,12 @@
     "switcherTooltip": {
       "claude": "Projects: switch the Claude Code provider / MCP / Skills / memory files in one click",
       "claude-desktop": "Projects: switch the Claude Desktop provider in one click",
-      "codex": "Projects: switch the Codex provider / MCP / Skills / memory files in one click"
+      "codex": "Projects: switch the Codex provider / MCP / Skills / memory files in one click",
+      "gemini": "Projects: switch the Gemini provider / MCP / Skills / memory files in one click",
+      "grokbuild": "Projects: switch the Grok Build provider / MCP / Skills / memory files in one click",
+      "opencode": "Projects: switch the OpenCode MCP / Skills / memory files in one click",
+      "openclaw": "Projects: switch the OpenClaw memory file in one click",
+      "hermes": "Projects: switch the Hermes MCP / Skills / memory files in one click"
     },
     "none": "No project",
     "searchPlaceholder": "Search projects",
@@ -2362,7 +2367,12 @@
     "createDescription": {
       "claude": "Save the current Claude Code provider, MCP, Skills and memory file as a project you can switch to later.",
       "claude-desktop": "Save the current Claude Desktop provider as a project you can switch to later.",
-      "codex": "Save the current Codex provider, MCP, Skills and memory file configuration as a project you can switch to later."
+      "codex": "Save the current Codex provider, MCP, Skills and memory file configuration as a project you can switch to later.",
+      "gemini": "Save the current Gemini provider, MCP, Skills and memory file as a project you can switch to later.",
+      "grokbuild": "Save the current Grok Build provider, MCP, Skills and memory file as a project you can switch to later.",
+      "opencode": "Save the current OpenCode MCP, Skills and memory file as a project you can switch to later.",
+      "openclaw": "Save the current OpenClaw memory file as a project you can switch to later.",
+      "hermes": "Save the current Hermes MCP, Skills and memory file as a project you can switch to later."
     },
     "manage": "Manage projects…",
     "manageTitle": "Manage Projects",
@@ -2383,6 +2393,23 @@
     "applyFailed": "Failed to apply project: {{detail}}",
     "applyWarnings": "Project applied with {{warningCount}} warning(s):\n{{details}}",
     "clearSuccess": "Switched to no project"
+  },
+  "projects": {
+    "missingProfile": "(deleted project)",
+    "actionFailed": "Directory binding failed: {{detail}}",
+    "bindSuccess": "Bound {{path}}",
+    "applyWarnings": "Applied with {{count}} warning(s):\n{{details}}",
+    "applySuccessFiles": "Applied. Updated files:\n{{details}}",
+    "applySuccess": "Directory binding applied",
+    "bindingsTitle": "Directory bindings",
+    "bindingsDescription": "Bind a folder (its git repository root) to a project, then apply it with one click. With project files on, {{apps}} get the project's provider in files inside that folder only, so other folders keep their own provider.",
+    "noBindings": "No folders bound yet",
+    "projectFilesBadge": "project files",
+    "apply": "Apply now",
+    "unbind": "Remove binding",
+    "selectProfile": "Project to bind",
+    "projectLevel": "Write project files",
+    "bindFolder": "Bind folder…"
   },
   "workspace": {
     "title": "Workspace Files",
