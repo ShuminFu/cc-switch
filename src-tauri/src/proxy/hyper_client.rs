@@ -487,8 +487,6 @@ async fn send_raw_request(
     proxy_url: Option<&str>,
     connect_timeout: std::time::Duration,
 ) -> Result<ProxyResponse, ProxyError> {
-    use tokio::io::AsyncWriteExt;
-
     let scheme = uri.scheme_str().unwrap_or("https");
     let host = uri
         .host()
@@ -499,9 +497,40 @@ async fn send_raw_request(
     let path_and_query = uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/");
 
     // Build raw HTTP request bytes
-    let raw = build_raw_request(method, path_and_query, headers, original_cases, body);
+    let raw = Bytes::from(build_raw_request(
+        method,
+        path_and_query,
+        headers,
+        original_cases,
+        body,
+    ));
+    let key = RawPoolKey {
+        scheme: scheme.to_string(),
+        host: host.to_string(),
+        port,
+        proxy: proxy_url.map(str::to_string),
+    };
 
-    // Establish TCP connection — either direct or through HTTP CONNECT proxy
+    // Reuse an idle keep-alive connection when one is available. A request that
+    // hyper reports as never sent (the idle connection was closed under us) is
+    // retried once on a fresh connection; any other error is returned as is.
+    if let Some(mut conn) = raw_pool_checkout(&key) {
+        match conn.send(raw.clone(), method.clone()).await {
+            Ok(resp) => {
+                raw_pool_checkin(key, conn);
+                return Ok(ProxyResponse::Hyper(resp));
+            }
+            Err(e) if e.is_canceled() => {
+                log::debug!("[HyperClient] pooled connection was closed, reconnecting: {e}");
+            }
+            Err(e) => {
+                return Err(ProxyError::ForwardFailed(format!(
+                    "Response parse failed: {e}"
+                )));
+            }
+        }
+    }
+
     // Establish TCP connection — either direct or through HTTP CONNECT proxy.
     // The whole setup (dial, CONNECT, TLS) is bounded by the connect timeout.
     let stream = if let Some(proxy) = proxy_url {
@@ -522,42 +551,135 @@ async fn send_raw_request(
         )
     };
 
-    if scheme == "https" {
+    let mut conn = if scheme == "https" {
         let tls_connector = global_tls_connector();
         let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
             .map_err(|e| ProxyError::ForwardFailed(format!("Invalid server name: {e}")))?;
-        let mut tls_stream = with_connect_timeout(connect_timeout, "TLS handshake", async {
+        let tls_stream = with_connect_timeout(connect_timeout, "TLS handshake", async {
             tls_connector
                 .connect(server_name, stream)
                 .await
                 .map_err(|e| ProxyError::ForwardFailed(format!("TLS handshake failed: {e}")))
         })
         .await?;
-
-        tls_stream
-            .write_all(&raw)
-            .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("Write failed: {e}")))?;
-        tls_stream
-            .flush()
-            .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("Flush failed: {e}")))?;
-
-        let filtered = WriteFilter::new(tls_stream);
-        do_hyper_response(filtered, method.clone()).await
+        RawConn::handshake(tls_stream).await?
     } else {
-        let mut stream = stream;
-        stream
-            .write_all(&raw)
-            .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("Write failed: {e}")))?;
-        stream
-            .flush()
-            .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("Flush failed: {e}")))?;
+        RawConn::handshake(stream).await?
+    };
 
-        let filtered = WriteFilter::new(stream);
-        do_hyper_response(filtered, method.clone()).await
+    let resp = conn
+        .send(raw, method.clone())
+        .await
+        .map_err(|e| ProxyError::ForwardFailed(format!("Response parse failed: {e}")))?;
+    raw_pool_checkin(key, conn);
+    Ok(ProxyResponse::Hyper(resp))
+}
+
+/// Idle keep-alive connections are dropped after this long.
+const RAW_POOL_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// Connections kept per (scheme, host, port, proxy).
+const RAW_POOL_MAX_PER_KEY: usize = 8;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct RawPoolKey {
+    scheme: String,
+    host: String,
+    port: u16,
+    proxy: Option<String>,
+}
+
+type RawPool = std::sync::Mutex<std::collections::HashMap<RawPoolKey, Vec<RawConn>>>;
+
+fn raw_pool() -> &'static RawPool {
+    static POOL: OnceLock<RawPool> = OnceLock::new();
+    POOL.get_or_init(Default::default)
+}
+
+/// Take an idle connection for `key`. Only connections hyper reports as ready
+/// qualify: one whose previous response body is still being read, that was
+/// closed (`Connection: close`, an early-dropped body, an error) or that sat
+/// idle too long is never handed out.
+fn raw_pool_checkout(key: &RawPoolKey) -> Option<RawConn> {
+    let mut pool = raw_pool().lock().unwrap_or_else(|e| e.into_inner());
+    let conns = pool.get_mut(key)?;
+    conns.retain(|conn| {
+        !conn.sender.is_closed() && conn.last_used.elapsed() < RAW_POOL_IDLE_TIMEOUT
+    });
+    let index = conns.iter().position(|conn| conn.sender.is_ready())?;
+    Some(conns.swap_remove(index))
+}
+
+/// Park a connection after its response head arrived. It becomes eligible for
+/// reuse only once hyper finished the response body on a keep-alive connection.
+fn raw_pool_checkin(key: RawPoolKey, mut conn: RawConn) {
+    if conn.sender.is_closed() {
+        return;
+    }
+    conn.last_used = std::time::Instant::now();
+    let mut pool = raw_pool().lock().unwrap_or_else(|e| e.into_inner());
+    let conns = pool.entry(key).or_default();
+    conns.push(conn);
+    if conns.len() > RAW_POOL_MAX_PER_KEY {
+        conns.remove(0);
+    }
+}
+
+/// A hyper HTTP/1 client connection whose request bytes are written raw.
+///
+/// hyper parses responses and handles keep-alive; the bytes it would encode for
+/// a request are swapped for the pre-built raw request (see [`RawRequestWriter`]),
+/// so the wire keeps the client's exact header case and order on every request.
+struct RawConn {
+    sender: hyper::client::conn::http1::SendRequest<http_body_util::Full<Bytes>>,
+    pending: std::sync::Arc<std::sync::Mutex<Option<Bytes>>>,
+    last_used: std::time::Instant,
+}
+
+impl RawConn {
+    async fn handshake<S>(stream: S) -> Result<Self, ProxyError>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
+        let pending = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let io = hyper_util::rt::TokioIo::new(RawRequestWriter {
+            inner: stream,
+            pending: pending.clone(),
+        });
+        let (sender, conn) = hyper::client::conn::http1::Builder::new()
+            .preserve_header_case(true)
+            .handshake::<_, http_body_util::Full<Bytes>>(io)
+            .await
+            .map_err(|e| ProxyError::ForwardFailed(format!("Handshake failed: {e}")))?;
+
+        // Spawn the connection driver (writes the raw request, reads responses)
+        tokio::spawn(async move {
+            if let Err(e) = conn.await {
+                log::debug!("[HyperClient] raw conn driver error: {e}");
+            }
+        });
+
+        Ok(Self {
+            sender,
+            pending,
+            last_used: std::time::Instant::now(),
+        })
+    }
+
+    /// Send `raw` and wait for the response head. hyper encodes a placeholder
+    /// request with the same method (so it parses the response correctly); the
+    /// writer replaces those bytes with `raw`.
+    async fn send(
+        &mut self,
+        raw: Bytes,
+        method: http::Method,
+    ) -> Result<hyper::Response<hyper::body::Incoming>, hyper::Error> {
+        *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(raw);
+        let placeholder = http::Request::builder()
+            .method(method)
+            .uri("/")
+            .body(http_body_util::Full::new(Bytes::new()))
+            .expect("placeholder request is valid");
+        self.sender.send_request(placeholder).await
     }
 }
 
@@ -780,97 +902,80 @@ fn build_raw_request(
     raw
 }
 
-/// Use hyper's low-level client to parse the response on a stream where we've
-/// already written the request.
+/// Stream wrapper that writes the pending raw request instead of hyper's own
+/// request encoding, and passes reads through.
 ///
-/// `WriteFilter` discards any writes from hyper (it would try to send its own
-/// request encoding), while passing reads through transparently.
-async fn do_hyper_response<S>(
-    stream: WriteFilter<S>,
-    method: http::Method,
-) -> Result<ProxyResponse, ProxyError>
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
-{
-    let io = hyper_util::rt::TokioIo::new(stream);
-
-    let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
-        .preserve_header_case(true)
-        .handshake::<_, http_body_util::Full<Bytes>>(io)
-        .await
-        .map_err(|e| ProxyError::ForwardFailed(format!("Handshake failed: {e}")))?;
-
-    // Spawn the connection driver (reads responses from the stream)
-    tokio::spawn(async move {
-        if let Err(e) = conn.await {
-            log::debug!("[HyperClient] raw conn driver error: {e}");
-        }
-    });
-
-    // Send a dummy request through hyper — hyper will encode this and try to write it,
-    // but WriteFilter discards all writes. Hyper will then read the response from the stream.
-    let dummy_req = http::Request::builder()
-        .method(method)
-        .uri("/")
-        .body(http_body_util::Full::new(Bytes::new()))
-        .map_err(|e| ProxyError::ForwardFailed(format!("Build dummy request: {e}")))?;
-
-    let resp = sender
-        .send_request(dummy_req)
-        .await
-        .map_err(|e| ProxyError::ForwardFailed(format!("Response parse failed: {e}")))?;
-
-    Ok(ProxyResponse::Hyper(resp))
-}
-
-/// A stream wrapper that discards all writes but passes reads through.
-///
-/// This lets hyper's connection driver think it sent a request (its encoded bytes
-/// go to /dev/null), while correctly parsing the response that the upstream server
-/// sends in reply to our raw-written request.
-struct WriteFilter<S> {
+/// When hyper writes its placeholder request, the queued raw bytes are written
+/// to the socket first and hyper's bytes are discarded, so hyper's connection
+/// state machine (response parsing, keep-alive) stays in sync with the wire.
+struct RawRequestWriter<S> {
     inner: S,
+    pending: std::sync::Arc<std::sync::Mutex<Option<Bytes>>>,
 }
 
-impl<S> WriteFilter<S> {
-    fn new(inner: S) -> Self {
-        Self { inner }
+impl<S: tokio::io::AsyncWrite + Unpin> RawRequestWriter<S> {
+    /// Write out whatever is left of the pending raw request.
+    fn poll_drain_pending(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        use bytes::Buf;
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        while let Some(bytes) = pending.as_mut().filter(|bytes| !bytes.is_empty()) {
+            match std::pin::Pin::new(&mut self.inner).poll_write(cx, bytes) {
+                std::task::Poll::Ready(Ok(0)) => {
+                    return std::task::Poll::Ready(Err(std::io::ErrorKind::WriteZero.into()));
+                }
+                std::task::Poll::Ready(Ok(n)) => bytes.advance(n),
+                std::task::Poll::Ready(Err(e)) => return std::task::Poll::Ready(Err(e)),
+                std::task::Poll::Pending => return std::task::Poll::Pending,
+            }
+        }
+        *pending = None;
+        std::task::Poll::Ready(Ok(()))
     }
 }
 
-impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for WriteFilter<S> {
+impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for RawRequestWriter<S> {
     fn poll_read(
         self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
-        // Pass reads through to the underlying stream
-        let inner = std::pin::Pin::new(&mut self.get_mut().inner);
-        inner.poll_read(cx, buf)
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
     }
 }
 
-impl<S: Unpin> tokio::io::AsyncWrite for WriteFilter<S> {
+impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for RawRequestWriter<S> {
     fn poll_write(
         self: std::pin::Pin<&mut Self>,
-        _cx: &mut std::task::Context<'_>,
+        cx: &mut std::task::Context<'_>,
         buf: &[u8],
     ) -> std::task::Poll<std::io::Result<usize>> {
-        // Discard all writes — pretend they succeeded
-        std::task::Poll::Ready(Ok(buf.len()))
+        // Send the raw request first, then pretend hyper's bytes were written.
+        match self.get_mut().poll_drain_pending(cx) {
+            std::task::Poll::Ready(Ok(())) => std::task::Poll::Ready(Ok(buf.len())),
+            std::task::Poll::Ready(Err(e)) => std::task::Poll::Ready(Err(e)),
+            std::task::Poll::Pending => std::task::Poll::Pending,
+        }
     }
 
     fn poll_flush(
         self: std::pin::Pin<&mut Self>,
-        _cx: &mut std::task::Context<'_>,
+        cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
-        std::task::Poll::Ready(Ok(()))
+        let this = self.get_mut();
+        match this.poll_drain_pending(cx) {
+            std::task::Poll::Ready(Ok(())) => std::pin::Pin::new(&mut this.inner).poll_flush(cx),
+            other => other,
+        }
     }
 
     fn poll_shutdown(
         self: std::pin::Pin<&mut Self>,
         _cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
+        // The socket is closed when the connection is dropped.
         std::task::Poll::Ready(Ok(()))
     }
 }
@@ -1141,5 +1246,214 @@ mod tests {
             Err(other) => panic!("expected ForwardFailed, got {other}"),
             Ok(_) => panic!("a 403 must not establish a tunnel"),
         }
+    }
+
+    // ==================== raw-transport connection reuse (CCS-127) ====================
+
+    #[derive(Clone, Copy)]
+    enum KeepAliveReply {
+        Ok,
+        Close,
+        Large,
+    }
+
+    /// HTTP/1.1 server that serves many requests per connection, counts accepted
+    /// connections and records every raw request it reads.
+    struct KeepAliveServer {
+        addr: std::net::SocketAddr,
+        accepts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        requests: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl KeepAliveServer {
+        async fn start(reply: KeepAliveReply) -> Self {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let accepts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let (accepts_c, requests_c) = (accepts.clone(), requests.clone());
+            let task = tokio::spawn(async move {
+                while let Ok((mut socket, _)) = listener.accept().await {
+                    accepts_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let requests = requests_c.clone();
+                    tokio::spawn(async move {
+                        let mut buf = Vec::new();
+                        loop {
+                            // Read one request: head plus Content-Length body.
+                            let head_end = loop {
+                                if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                    break i + 4;
+                                }
+                                let mut chunk = [0u8; 4096];
+                                match socket.read(&mut chunk).await {
+                                    Ok(0) | Err(_) => return,
+                                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                                }
+                            };
+                            let head =
+                                String::from_utf8_lossy(&buf[..head_end]).to_ascii_lowercase();
+                            let body_len = head
+                                .lines()
+                                .find_map(|l| l.strip_prefix("content-length:"))
+                                .map(|v| v.trim().parse::<usize>().unwrap())
+                                .unwrap_or(0);
+                            while buf.len() < head_end + body_len {
+                                let mut chunk = [0u8; 4096];
+                                match socket.read(&mut chunk).await {
+                                    Ok(0) | Err(_) => return,
+                                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                                }
+                            }
+                            let request: Vec<u8> = buf.drain(..head_end + body_len).collect();
+                            requests.lock().unwrap().push(request);
+
+                            let response = match reply {
+                                KeepAliveReply::Ok => {
+                                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec()
+                                }
+                                KeepAliveReply::Close => {
+                                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                                        .to_vec()
+                                }
+                                KeepAliveReply::Large => {
+                                    let body = vec![b'x'; 4 * 1024 * 1024];
+                                    let mut out = format!(
+                                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                                        body.len()
+                                    )
+                                    .into_bytes();
+                                    out.extend_from_slice(&body);
+                                    out
+                                }
+                            };
+                            if socket.write_all(&response).await.is_err() {
+                                return;
+                            }
+                            if matches!(reply, KeepAliveReply::Close) {
+                                return;
+                            }
+                        }
+                    });
+                }
+            });
+            Self {
+                addr,
+                accepts,
+                requests,
+                task,
+            }
+        }
+
+        fn accepts(&self) -> usize {
+            self.accepts.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn requests(&self) -> Vec<Vec<u8>> {
+            self.requests.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for KeepAliveServer {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    async fn send_raw(addr: std::net::SocketAddr) -> hyper::Response<hyper::body::Incoming> {
+        let mut headers = http::HeaderMap::new();
+        headers.insert("x-api-key", "secret".parse().unwrap());
+        headers.insert("anthropic-version", "2023-06-01".parse().unwrap());
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            "application/json".parse().unwrap(),
+        );
+        let mut extensions = http::Extensions::new();
+        extensions.insert(cases(&["X-Api-Key", "Anthropic-Version", "Content-Type"]));
+        let response = send_request(
+            format!("http://{addr}/v1/messages").parse().unwrap(),
+            http::Method::POST,
+            headers,
+            extensions,
+            br#"{"a":1}"#.to_vec(),
+            std::time::Duration::from_secs(10),
+            None,
+        )
+        .await
+        .expect("request succeeds");
+        match response {
+            ProxyResponse::Hyper(response) => response,
+            _ => panic!("expected the raw transport"),
+        }
+    }
+
+    async fn read_body(response: hyper::Response<hyper::body::Incoming>) -> Bytes {
+        use http_body_util::BodyExt;
+        response.into_body().collect().await.unwrap().to_bytes()
+    }
+
+    /// Let the connection driver mark a finished connection idle again.
+    async fn settle() {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    #[tokio::test]
+    async fn raw_transport_reuses_keep_alive_connection_with_identical_wire_bytes() {
+        let server = KeepAliveServer::start(KeepAliveReply::Ok).await;
+
+        assert_eq!(read_body(send_raw(server.addr).await).await, "ok");
+        settle().await;
+        assert_eq!(read_body(send_raw(server.addr).await).await, "ok");
+
+        assert_eq!(
+            server.accepts(),
+            1,
+            "second request must reuse the connection"
+        );
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[0], requests[1],
+            "reused connection sends the same bytes"
+        );
+        let wire = String::from_utf8_lossy(&requests[0]);
+        let api_key = wire.find("X-Api-Key: secret").expect("original case kept");
+        let version = wire.find("Anthropic-Version: 2023-06-01").unwrap();
+        let content_type = wire.find("Content-Type: application/json").unwrap();
+        assert!(api_key < version && version < content_type, "{wire}");
+    }
+
+    #[tokio::test]
+    async fn raw_transport_opens_new_connection_after_connection_close() {
+        let server = KeepAliveServer::start(KeepAliveReply::Close).await;
+
+        assert_eq!(read_body(send_raw(server.addr).await).await, "ok");
+        settle().await;
+        assert_eq!(read_body(send_raw(server.addr).await).await, "ok");
+
+        assert_eq!(server.accepts(), 2);
+    }
+
+    #[tokio::test]
+    async fn raw_transport_does_not_reuse_connection_with_unread_body() {
+        use http_body_util::BodyExt;
+
+        let server = KeepAliveServer::start(KeepAliveReply::Large).await;
+
+        let mut body = send_raw(server.addr).await.into_body();
+        let first = body.frame().await.unwrap().unwrap();
+        assert!(first.data_ref().is_some_and(|data| !data.is_empty()));
+        drop(body);
+        settle().await;
+
+        let response = send_raw(server.addr).await;
+        assert_eq!(read_body(response).await.len(), 4 * 1024 * 1024);
+        assert_eq!(
+            server.accepts(),
+            2,
+            "a half-read connection must not be reused"
+        );
     }
 }
