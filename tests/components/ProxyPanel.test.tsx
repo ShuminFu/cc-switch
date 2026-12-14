@@ -37,6 +37,8 @@ vi.mock("@/lib/query/proxy", () => ({
 
 vi.mock("@/lib/query/failover", () => ({
   useFailoverQueue: () => ({ data: [] }),
+  useFailoverQueues: (appTypes: readonly string[]) =>
+    appTypes.map(() => ({ data: [] })),
   useProviderHealth: () => ({ data: undefined }),
 }));
 

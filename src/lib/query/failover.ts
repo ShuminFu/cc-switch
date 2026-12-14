@@ -1,9 +1,15 @@
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  useQueries,
+  useQuery,
+  useMutation,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { failoverApi } from "@/lib/api/failover";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { failoverKeys, providerKeys, proxyKeys } from "@/lib/query/keys";
+import { getAppLabel, isAppId } from "@/config/appConfig";
 
 // ========== 熔断器 Hooks ==========
 
@@ -105,6 +111,19 @@ export function useFailoverQueue(appType: string) {
     queryKey: failoverKeys.queue(appType),
     queryFn: () => failoverApi.getFailoverQueue(appType),
     enabled: !!appType,
+  });
+}
+
+/**
+ * Failover queues of several apps at once (same cache entries as
+ * useFailoverQueue), in the order of `appTypes`.
+ */
+export function useFailoverQueues(appTypes: readonly string[]) {
+  return useQueries({
+    queries: appTypes.map((appType) => ({
+      queryKey: failoverKeys.queue(appType),
+      queryFn: () => failoverApi.getFailoverQueue(appType),
+    })),
   });
 }
 
@@ -232,14 +251,9 @@ export function useSetAutoFailoverEnabled() {
     },
 
     onSuccess: (_data, variables) => {
-      const appLabel =
-        variables.appType === "claude"
-          ? "Claude"
-          : variables.appType === "codex"
-            ? "Codex"
-            : variables.appType === "grokbuild"
-              ? "Grok Build"
-              : "Gemini";
+      const appLabel = isAppId(variables.appType)
+        ? getAppLabel(variables.appType)
+        : variables.appType;
 
       toast.success(
         variables.enabled

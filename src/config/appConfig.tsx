@@ -114,6 +114,20 @@ export const APP_CAPABILITIES: Record<AppId, AppCapabilities> = {
   },
 };
 
+/**
+ * Apps that can be taken over by the local proxy (and so have failover queues,
+ * auto-failover config and pricing defaults). Every proxy/failover UI list is
+ * derived from this; keep it in sync with `APP_CAPABILITIES[*].failover`.
+ */
+export const PROXY_APP_IDS = [
+  "claude",
+  "codex",
+  "gemini",
+  "grokbuild",
+] as const satisfies readonly AppId[];
+
+export type ProxyAppId = (typeof PROXY_APP_IDS)[number];
+
 /** App IDs shown in Skills panels (excludes OpenClaw — it doesn't support Skills) */
 export const SKILLS_APP_IDS: AppId[] = [
   "claude",
@@ -214,3 +228,6 @@ export const APP_ICON_MAP: Record<AppId, AppConfig> = {
       "bg-violet-500/10 text-violet-700 dark:text-violet-300 hover:bg-violet-500/20 border-0 gap-1.5",
   },
 };
+
+/** Display name of an app (brand name, not translated). */
+export const getAppLabel = (id: AppId): string => APP_ICON_MAP[id].label;

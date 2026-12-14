@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Switch } from "@/components/ui/switch";
 import { useProxyStatus } from "@/hooks/useProxyStatus";
 import { cn } from "@/lib/utils";
+import { PROXY_APP_IDS } from "@/config/appConfig";
 
 interface ClaudeDesktopRouteToggleProps {
   className?: string;
@@ -24,11 +25,8 @@ export function ClaudeDesktopRouteToggle({
   } = useProxyStatus();
 
   const isBusy = isStarting || isStoppingServer;
-  const otherTakeoverActive = Boolean(
-    takeoverStatus?.claude ||
-      takeoverStatus?.codex ||
-      takeoverStatus?.gemini ||
-      takeoverStatus?.grokbuild,
+  const otherTakeoverActive = PROXY_APP_IDS.some(
+    (appId) => takeoverStatus?.[appId] ?? false,
   );
   const routeAddress = status?.address ?? "127.0.0.1";
   const routePort = status?.port ?? 15721;

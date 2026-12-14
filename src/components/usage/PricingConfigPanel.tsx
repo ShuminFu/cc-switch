@@ -32,9 +32,10 @@ import { isNonNegativeDecimalString, type ModelPricing } from "@/types/usage";
 import { Plus, Pencil, Trash2, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { proxyApi } from "@/lib/api/proxy";
+import { PROXY_APP_IDS, type ProxyAppId } from "@/config/appConfig";
 
-const PRICING_APPS = ["claude", "codex", "gemini", "grokbuild"] as const;
-type PricingApp = (typeof PRICING_APPS)[number];
+const PRICING_APPS = PROXY_APP_IDS;
+type PricingApp = ProxyAppId;
 type PricingModelSource = "request" | "response";
 
 interface AppConfig {
@@ -43,6 +44,11 @@ interface AppConfig {
 }
 
 type AppConfigState = Record<PricingApp, AppConfig>;
+
+const defaultAppConfigs = (): AppConfigState =>
+  Object.fromEntries(
+    PRICING_APPS.map((app) => [app, { multiplier: "1", source: "response" }]),
+  ) as AppConfigState;
 
 export function PricingConfigPanel() {
   const { t } = useTranslation();
@@ -53,12 +59,8 @@ export function PricingConfigPanel() {
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
 
   // 三个应用的配置状态
-  const [appConfigs, setAppConfigs] = useState<AppConfigState>({
-    claude: { multiplier: "1", source: "response" },
-    codex: { multiplier: "1", source: "response" },
-    gemini: { multiplier: "1", source: "response" },
-    grokbuild: { multiplier: "1", source: "response" },
-  });
+  const [appConfigs, setAppConfigs] =
+    useState<AppConfigState>(defaultAppConfigs);
   const [originalConfigs, setOriginalConfigs] = useState<AppConfigState | null>(
     null,
   );
@@ -99,12 +101,7 @@ export function PricingConfigPanel() {
 
         if (!isMounted) return;
 
-        const newState: AppConfigState = {
-          claude: { multiplier: "1", source: "response" },
-          codex: { multiplier: "1", source: "response" },
-          gemini: { multiplier: "1", source: "response" },
-          grokbuild: { multiplier: "1", source: "response" },
-        };
+        const newState = defaultAppConfigs();
         for (const result of results) {
           newState[result.app] = {
             multiplier: result.multiplier,
