@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import UnifiedMcpPanel from "@/components/mcp/UnifiedMcpPanel";
@@ -243,6 +244,25 @@ describe("UnifiedMcpPanel", () => {
         enabled: true,
       });
     });
+  });
+
+  it("reveals the row actions when they receive keyboard focus", async () => {
+    mocks.serversMap = {
+      server: makeServer("server", { name: "Managed Server" }),
+    };
+    renderPanel();
+
+    const user = userEvent.setup();
+    const edit = screen.getByTitle("common.edit");
+    for (let i = 0; i < 50 && document.activeElement !== edit; i++) {
+      await user.tab();
+    }
+    expect(edit).toHaveFocus();
+    // Hover-only reveal left focused actions invisible (opacity-0); the
+    // wrapper must also reveal on focus inside the row (FE-UI-11).
+    const wrapper = edit.parentElement as HTMLElement;
+    expect(wrapper).toHaveClass("opacity-0", "group-focus-within:opacity-100");
+    expect(wrapper.closest(".group")).not.toBeNull();
   });
 
   it("blocks edit and delete while a toggle write is pending", async () => {
