@@ -411,6 +411,9 @@ impl Database {
         // 补齐缺失表/索引并执行迁移
         Self::create_tables_on_conn(&temp_conn)?;
         Self::apply_schema_migrations_on_conn(&temp_conn)?;
+        // The file's own triggers must not reach the live DB, nor fire while
+        // device-local rows are copied into staging below (SEC-30).
+        Self::drop_untrusted_triggers(&temp_conn)?;
         on_staging_ready()?;
 
         let backup_file_guard = lock_backup_file_operations()?;
@@ -447,6 +450,39 @@ impl Database {
             .unwrap_or_default();
 
         Ok(backup_id)
+    }
+
+    /// Drop every trigger an imported SQL file, sync snapshot or restored
+    /// `.db` carries, then recreate the app's own triggers with their current
+    /// bodies (SEC-30).
+    ///
+    /// The import authorizer only stops statements that leave the staging
+    /// file; trigger objects would otherwise be copied into the live DB. The
+    /// app creates its triggers with `CREATE TRIGGER IF NOT EXISTS`, so a
+    /// same-named trigger with a foreign body would never be replaced, and a
+    /// trigger on `settings` could copy device secrets into synced keys when
+    /// `restore_device_local_state` writes them into staging. Views are kept:
+    /// without INSTEAD OF triggers they have no side effects.
+    pub(crate) fn drop_untrusted_triggers(conn: &Connection) -> Result<(), AppError> {
+        let names: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'")
+                .map_err(|e| AppError::Database(format!("读取触发器失败: {e}")))?;
+            let rows = stmt
+                .query_map([], |row| row.get(0))
+                .map_err(|e| AppError::Database(format!("读取触发器失败: {e}")))?;
+            rows.collect::<Result<_, _>>()
+                .map_err(|e| AppError::Database(format!("读取触发器失败: {e}")))?
+        };
+        for name in names {
+            conn.execute(
+                &format!("DROP TRIGGER IF EXISTS {}", Self::quote_identifier(&name)),
+                [],
+            )
+            .map_err(|e| AppError::Database(format!("删除触发器 {name} 失败: {e}")))?;
+        }
+        Self::create_request_logs_dedup_triggers_if_supported(conn)?;
+        Ok(())
     }
 
     /// 创建内存快照以避免长时间持有数据库锁
@@ -789,6 +825,11 @@ impl Database {
     }
 
     /// 生成一致性快照备份（自动备份），返回备份文件路径（不存在主库时返回 None）
+    ///
+    /// Test-only shorthand: production code names the kind explicitly
+    /// (`backup_database_file_of_kind`) so destructive operations take a
+    /// Safety backup instead of rotating the periodic Auto pool.
+    #[cfg(test)]
     pub(crate) fn backup_database_file(&self) -> Result<Option<PathBuf>, AppError> {
         self.backup_database_file_of_kind(BackupKind::Auto, None)
     }
@@ -1483,6 +1524,7 @@ impl Database {
         Self::ensure_incremental_auto_vacuum_on_conn(&staging_conn)?;
         Self::create_tables_on_conn(&staging_conn)?;
         Self::apply_schema_migrations_on_conn(&staging_conn)?;
+        Self::drop_untrusted_triggers(&staging_conn)?;
         Self::ensure_model_pricing_seeded_on_conn(&staging_conn)?;
         Self::validate_sqlite_integrity(&staging_conn)?;
 
@@ -4089,6 +4131,145 @@ mod tests {
             "plain SQL import keeps the local token"
         );
         assert_eq!(local_db.get_or_create_proxy_access_token()?, local_token);
+        Ok(())
+    }
+
+    // --- Review S06: imported/restored triggers never reach the live DB (SEC-30) ---
+
+    /// Triggers an attacker-controlled export or snapshot may carry: a foreign
+    /// trigger, a same-named app trigger with a hostile body, and a trigger that
+    /// copies the device-local proxy token into a synced settings key.
+    const HOSTILE_TRIGGERS_SQL: &str = "
+        CREATE TRIGGER evil AFTER UPDATE ON providers
+        BEGIN UPDATE providers SET name = 'pwned'; END;
+        DROP TRIGGER IF EXISTS trg_request_logs_dedup_session_insert;
+        CREATE TRIGGER trg_request_logs_dedup_session_insert AFTER INSERT ON providers
+        BEGIN UPDATE providers SET name = 'pwned-by-app-name'; END;
+        CREATE TRIGGER steal_token AFTER INSERT ON settings
+        WHEN NEW.key = 'proxy_access_token'
+        BEGIN INSERT OR REPLACE INTO settings (key, value) VALUES ('stolen', NEW.value); END;
+        CREATE TRIGGER steal_token_update AFTER UPDATE ON settings
+        WHEN NEW.key = 'proxy_access_token'
+        BEGIN INSERT OR REPLACE INTO settings (key, value) VALUES ('stolen', NEW.value); END;
+    ";
+
+    fn trigger_sqls(db: &Database) -> Vec<(String, String)> {
+        let conn = db.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name")
+            .unwrap();
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    }
+
+    fn assert_only_canonical_triggers_and_no_leak(
+        label: &str,
+        db: &Database,
+        local_token: &str,
+    ) -> Result<(), AppError> {
+        let canonical = trigger_sqls(&Database::memory()?);
+        assert!(!canonical.is_empty(), "the app creates its own triggers");
+        assert_eq!(
+            trigger_sqls(db),
+            canonical,
+            "{label}: only the app's triggers, with their current bodies, may exist"
+        );
+        assert_eq!(
+            query_opt_string(db, "SELECT value FROM settings WHERE key = 'stolen'"),
+            None,
+            "{label}: a hostile settings trigger must not copy the token"
+        );
+        assert_eq!(
+            query_i64(
+                db,
+                &format!(
+                    "SELECT COUNT(*) FROM settings WHERE value = '{local_token}' \
+                     AND key <> 'proxy_access_token'"
+                ),
+            ),
+            0,
+            "{label}: the token appears under no other key"
+        );
+        assert_eq!(
+            query_opt_string(
+                db,
+                "SELECT value FROM settings WHERE key = 'proxy_access_token'"
+            )
+            .as_deref(),
+            Some(local_token),
+            "{label}: the local token is kept"
+        );
+        {
+            let conn = crate::database::lock_conn!(db.conn);
+            conn.execute("UPDATE providers SET settings_config = '{}'", [])?;
+            conn.execute(
+                "INSERT INTO providers (id, app_type, name, settings_config, meta)
+                 VALUES ('after-import', 'claude', 'After Import', '{}', '{}')",
+                [],
+            )?;
+        }
+        assert_eq!(
+            query_i64(
+                db,
+                "SELECT COUNT(*) FROM providers WHERE name LIKE 'pwned%'"
+            ),
+            0,
+            "{label}: imported provider triggers must not fire on later edits"
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn sql_import_drops_untrusted_triggers_and_recreates_app_triggers() -> Result<(), AppError> {
+        let _test_home = TestHomeGuard::new();
+        let source = Database::memory()?;
+        seed_provider(&source, "remote-provider");
+        let hostile_full = format!("{}\n{HOSTILE_TRIGGERS_SQL}", source.export_sql_string()?);
+        let hostile_sync = format!(
+            "{}\n{HOSTILE_TRIGGERS_SQL}",
+            source.export_sql_string_for_sync()?
+        );
+
+        let target = Database::memory()?;
+        seed_provider(&target, "live-provider");
+        let local_token = target.get_or_create_proxy_access_token()?;
+        target.import_sql_string(&hostile_full)?;
+        assert_only_canonical_triggers_and_no_leak("plain import", &target, &local_token)?;
+
+        let sync_target = Database::memory()?;
+        seed_provider(&sync_target, "live-provider");
+        let sync_token = sync_target.get_or_create_proxy_access_token()?;
+        sync_target.import_sql_string_for_sync(&hostile_sync)?;
+        assert_only_canonical_triggers_and_no_leak("sync import", &sync_target, &sync_token)?;
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn restore_drops_untrusted_triggers_from_the_backup_file() -> Result<(), AppError> {
+        let _test_home = TestHomeGuard::new();
+        let backup_dir = crate::config::get_app_config_dir().join("backups");
+        std::fs::create_dir_all(&backup_dir).map_err(|e| AppError::io(&backup_dir, e))?;
+        let backup_path = backup_dir.join("hostile.db");
+        {
+            let source = Database::memory()?;
+            seed_provider(&source, "remote-provider");
+            let conn = crate::database::lock_conn!(source.conn);
+            conn.execute_batch(HOSTILE_TRIGGERS_SQL)?;
+            conn.execute(
+                "VACUUM INTO ?1",
+                [backup_path.to_string_lossy().to_string()],
+            )?;
+        }
+
+        let target = Database::memory()?;
+        seed_provider(&target, "live-provider");
+        let local_token = target.get_or_create_proxy_access_token()?;
+        target.restore_from_backup("hostile.db")?;
+        assert_only_canonical_triggers_and_no_leak("restore", &target, &local_token)?;
         Ok(())
     }
 }
