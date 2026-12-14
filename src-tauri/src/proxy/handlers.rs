@@ -415,7 +415,9 @@ async fn handle_claude_transform(
                 stream,
                 Some(state.gemini_shadow.clone()),
                 Some(ctx.provider.id.clone()),
-                Some(ctx.session_id.clone()),
+                // Only client-provided sessions are ever read back (see forwarder);
+                // recording synthetic ones would just evict real sessions.
+                ctx.session_client_provided.then(|| ctx.session_id.clone()),
                 tool_schema_hints.clone(),
             )))
         } else {
@@ -578,7 +580,8 @@ async fn handle_claude_transform(
             upstream_response,
             Some(state.gemini_shadow.as_ref()),
             Some(&ctx.provider.id),
-            Some(&ctx.session_id),
+            ctx.session_client_provided
+                .then_some(ctx.session_id.as_str()),
             tool_schema_hints.as_ref(),
         )
     } else {
@@ -3427,6 +3430,54 @@ mod route_error_tests {
         assert!(body.contains("event: message_start"), "{body}");
         assert!(body.contains("streamed"), "{body}");
         assert!(body.contains("event: message_stop"), "{body}");
+    }
+
+    async fn gemini_shadow_sessions_after_request(client_session: bool) -> usize {
+        let body = json!({
+            "candidates": [{"content": {"role": "model", "parts": [{"text": "hi"}]}, "finishReason": "STOP"}],
+            "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 1, "totalTokenCount": 4}
+        })
+        .to_string();
+        let upstream = spawn_canned_upstream(json_200_response(&body)).await;
+        let mut provider = Provider::with_id(
+            "g1".to_string(),
+            "G1".to_string(),
+            json!({"env": {"ANTHROPIC_BASE_URL": upstream.url(), "ANTHROPIC_AUTH_TOKEN": "sk-test"}}),
+            None,
+        );
+        provider.meta = Some(crate::provider::ProviderMeta {
+            api_format: Some("gemini_native".to_string()),
+            ..Default::default()
+        });
+        let state = build_state("claude", provider).await;
+        let shadow = state.gemini_shadow.clone();
+        let mut request = json!({
+            "model": "gemini-2.5-pro",
+            "max_tokens": 8,
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        if client_session {
+            request["metadata"] = json!({"user_id": "user_abc_session_s-123"});
+        }
+        let response = handle_messages(
+            State(state),
+            json_request("/v1/messages", request.to_string()),
+        )
+        .await
+        .expect("gemini transform should succeed");
+        let _ = response.into_body().collect().await.unwrap();
+        shadow.session_count()
+    }
+
+    /// CCS-118: shadow turns are only recorded for client-provided sessions; the
+    /// forwarder never reads synthetic ones and they would evict real sessions.
+    #[tokio::test]
+    #[serial]
+    async fn gemini_shadow_records_only_client_provided_sessions() {
+        let _home = temp_home();
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        assert_eq!(gemini_shadow_sessions_after_request(false).await, 0);
+        assert_eq!(gemini_shadow_sessions_after_request(true).await, 1);
     }
 
     #[tokio::test]

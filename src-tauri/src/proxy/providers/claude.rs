@@ -428,12 +428,22 @@ pub fn transform_claude_request_for_api_format(
             super::transform::inject_openai_stream_include_usage(&mut result);
             Ok(result)
         }
-        "gemini_native" => super::transform_gemini::anthropic_to_gemini_with_shadow(
-            body,
-            shadow_store,
-            Some(&provider.id),
-            session_id,
-        ),
+        "gemini_native" => {
+            // Optional per-provider override of the Gemini 3 thought-signature
+            // fallback; an empty string disables it.
+            let fallback = provider
+                .settings_config
+                .get("thoughtSignatureFallback")
+                .and_then(|value| value.as_str())
+                .unwrap_or(super::transform_gemini::DEFAULT_THOUGHT_SIGNATURE_FALLBACK);
+            super::transform_gemini::anthropic_to_gemini_with_shadow_and_fallback(
+                body,
+                shadow_store,
+                Some(&provider.id),
+                session_id,
+                Some(fallback),
+            )
+        }
         _ => Ok(body),
     }
 }

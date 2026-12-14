@@ -48,11 +48,34 @@ pub fn anthropic_to_gemini(body: Value) -> Result<Value, ProxyError> {
     anthropic_to_gemini_with_shadow(body, None, None, None)
 }
 
+/// Google's documented placeholder that bypasses thought-signature validation for
+/// functionCalls whose real signature is unknown (history from another provider,
+/// app restart, evicted shadow session).
+pub(crate) const DEFAULT_THOUGHT_SIGNATURE_FALLBACK: &str = "skip_thought_signature_validator";
+
 pub fn anthropic_to_gemini_with_shadow(
     body: Value,
     shadow_store: Option<&GeminiShadowStore>,
     provider_id: Option<&str>,
     session_id: Option<&str>,
+) -> Result<Value, ProxyError> {
+    anthropic_to_gemini_with_shadow_and_fallback(
+        body,
+        shadow_store,
+        provider_id,
+        session_id,
+        Some(DEFAULT_THOUGHT_SIGNATURE_FALLBACK),
+    )
+}
+
+/// Like [`anthropic_to_gemini_with_shadow`], with the thought-signature fallback
+/// placed on Gemini 3 requests made configurable (`None` disables it).
+pub fn anthropic_to_gemini_with_shadow_and_fallback(
+    body: Value,
+    shadow_store: Option<&GeminiShadowStore>,
+    provider_id: Option<&str>,
+    session_id: Option<&str>,
+    thought_signature_fallback: Option<&str>,
 ) -> Result<Value, ProxyError> {
     let mut result = json!({});
     let shadow_turns = shadow_store
@@ -73,7 +96,14 @@ pub fn anthropic_to_gemini_with_shadow(
     }
 
     if let Some(messages) = messages {
-        result["contents"] = json!(convert_messages_to_contents(messages, &shadow_turns)?);
+        let mut contents = convert_messages_to_contents(messages, &shadow_turns)?;
+        let model = extract_gemini_model(&body).unwrap_or("");
+        if let Some(fallback) = thought_signature_fallback.filter(|value| !value.is_empty()) {
+            if requires_thought_signatures(model) {
+                apply_thought_signature_fallback(&mut contents, fallback);
+            }
+        }
+        result["contents"] = json!(contents);
     }
 
     if let Some(generation_config) = build_generation_config(&body) {
@@ -489,6 +519,62 @@ fn convert_messages_to_contents(
     Ok(contents)
 }
 
+/// Gemini 3 models reject a current-turn functionCall step without a thought signature.
+fn requires_thought_signatures(model: &str) -> bool {
+    let model = model.trim().to_ascii_lowercase();
+    let model = model.strip_prefix("models/").unwrap_or(&model);
+    model.starts_with("gemini-3")
+}
+
+/// For every model step of the current turn (the contents after the last genuine
+/// user message), give the first functionCall part the fallback signature when it
+/// carries none. Earlier turns are left untouched.
+fn apply_thought_signature_fallback(contents: &mut [Value], fallback: &str) {
+    let is_function_response_only = |content: &Value| {
+        content
+            .get("parts")
+            .and_then(Value::as_array)
+            .is_some_and(|parts| {
+                !parts.is_empty()
+                    && parts
+                        .iter()
+                        .all(|part| part.get("functionResponse").is_some())
+            })
+    };
+    let turn_start = contents
+        .iter()
+        .rposition(|content| {
+            content.get("role").and_then(Value::as_str) == Some("user")
+                && !is_function_response_only(content)
+        })
+        .map_or(0, |index| index + 1);
+
+    for content in &mut contents[turn_start..] {
+        if content.get("role").and_then(Value::as_str) != Some("model") {
+            continue;
+        }
+        let Some(first_call) = content
+            .get_mut("parts")
+            .and_then(Value::as_array_mut)
+            .and_then(|parts| {
+                parts
+                    .iter_mut()
+                    .find(|part| part.get("functionCall").is_some())
+            })
+        else {
+            continue;
+        };
+        let has_signature = first_call
+            .get("thoughtSignature")
+            .or_else(|| first_call.get("thought_signature"))
+            .and_then(Value::as_str)
+            .is_some_and(|signature| !signature.is_empty());
+        if !has_signature {
+            first_call["thoughtSignature"] = json!(fallback);
+        }
+    }
+}
+
 /// A tool call as it appears in an assistant turn, used to decide whether a
 /// client assistant message and a recorded shadow turn are the same turn.
 struct ToolCallKey {
@@ -775,12 +861,14 @@ fn convert_message_content_to_parts(
                 // strips it from the tool_use block, but Gemini requires it
                 // on every functionCall in a multi-turn tool-use exchange.
                 // Without replaying the stored signature the upstream may
-                // reject with "missing a `thought_signature`".
+                // reject with "missing a `thought_signature`". The signature
+                // is a Part field (sibling of functionCall), not a
+                // FunctionCall field.
+                let mut part = json!({ "functionCall": function_call });
                 if let Some(sig) = thought_signature_by_id.get(id) {
-                    function_call["thoughtSignature"] = json!(sig);
+                    part["thoughtSignature"] = json!(sig);
                 }
-
-                parts.push(json!({ "functionCall": function_call }));
+                parts.push(part);
             }
             "tool_result" => {
                 let tool_use_id = block
@@ -1923,6 +2011,113 @@ mod tests {
             result["contents"][2]["parts"][0]["thoughtSignature"],
             "sig-a"
         );
+    }
+
+    /// CCS-118: a known signature that is not replayed from a shadow turn goes on
+    /// the Part, next to functionCall — FunctionCall has no thoughtSignature field.
+    #[test]
+    fn known_signature_without_replay_is_placed_on_the_part() {
+        let store = GeminiShadowStore::with_limits(8, 4);
+        store.record_assistant_turn(
+            "prov",
+            "sess",
+            json!({
+                "parts": [{
+                    "functionCall": { "id": "call_a", "name": "read", "args": {} },
+                    "thoughtSignature": "sig-a"
+                }]
+            }),
+            vec![GeminiToolCallMeta::new(
+                Some("call_a"),
+                "read",
+                json!({}),
+                Some("sig-a"),
+            )],
+        );
+        // The client turn carries an extra call, so it is not the recorded turn
+        // and is converted from client content.
+        let input = json!({
+            "model": "gemini-2.5-pro",
+            "messages": [
+                { "role": "user", "content": "go" },
+                { "role": "assistant", "content": [
+                    { "type": "tool_use", "id": "call_a", "name": "read", "input": {} },
+                    { "type": "tool_use", "id": "call_x", "name": "write", "input": {} }
+                ]}
+            ]
+        });
+
+        let result =
+            anthropic_to_gemini_with_shadow(input, Some(&store), Some("prov"), Some("sess"))
+                .unwrap();
+        let part = &result["contents"][1]["parts"][0];
+        assert_eq!(part["thoughtSignature"], "sig-a");
+        assert!(part["functionCall"].get("thoughtSignature").is_none());
+        assert!(result["contents"][1]["parts"][1]
+            .get("thoughtSignature")
+            .is_none());
+    }
+
+    /// CCS-118: Gemini 3 rejects current-turn functionCalls without a signature;
+    /// with no shadow, the first call of each current-turn step gets the fallback.
+    #[test]
+    fn gemini3_trailing_tool_turn_gets_fallback_signature() {
+        let input = json!({
+            "model": "gemini-3-pro-preview",
+            "messages": [
+                { "role": "user", "content": "first" },
+                { "role": "assistant", "content": [
+                    { "type": "tool_use", "id": "old_1", "name": "read", "input": {} }
+                ]},
+                { "role": "user", "content": [
+                    { "type": "tool_result", "tool_use_id": "old_1", "content": "ok" }
+                ]},
+                { "role": "assistant", "content": [{ "type": "text", "text": "done" }] },
+                { "role": "user", "content": "second" },
+                { "role": "assistant", "content": [
+                    { "type": "text", "text": "calling" },
+                    { "type": "tool_use", "id": "new_1", "name": "read", "input": {} },
+                    { "type": "tool_use", "id": "new_2", "name": "read", "input": {"p": 1} }
+                ]},
+                { "role": "user", "content": [
+                    { "type": "tool_result", "tool_use_id": "new_1", "content": "ok" },
+                    { "type": "tool_result", "tool_use_id": "new_2", "content": "ok" }
+                ]}
+            ]
+        });
+
+        let store = GeminiShadowStore::with_limits(8, 4);
+        let result = anthropic_to_gemini_with_shadow(
+            input.clone(),
+            Some(&store),
+            Some("prov"),
+            Some("sess"),
+        )
+        .unwrap();
+        let contents = result["contents"].as_array().unwrap();
+        // Earlier turn unchanged.
+        assert!(contents[1]["parts"][0].get("thoughtSignature").is_none());
+        // Trailing tool turn: first functionCall part only.
+        let trailing = &contents[5]["parts"];
+        assert!(trailing[0].get("thoughtSignature").is_none(), "text part");
+        assert_eq!(
+            trailing[1]["thoughtSignature"],
+            DEFAULT_THOUGHT_SIGNATURE_FALLBACK
+        );
+        assert!(trailing[2].get("thoughtSignature").is_none());
+
+        // Not applied to pre-Gemini-3 models or when disabled.
+        let mut older = input.clone();
+        older["model"] = json!("gemini-2.5-pro");
+        let result = anthropic_to_gemini(older).unwrap();
+        assert!(result["contents"][5]["parts"][1]
+            .get("thoughtSignature")
+            .is_none());
+        let result =
+            anthropic_to_gemini_with_shadow_and_fallback(input, None, None, None, None).unwrap();
+        assert!(result["contents"][5]["parts"][1]
+            .get("thoughtSignature")
+            .is_none());
     }
 
     /// When the incoming tool_use carries no id (or only empty-string ids),
