@@ -1165,10 +1165,14 @@ impl RequestForwarder {
             super::providers::apply_codex_chat_upstream_model(provider, &mut mapped_body);
             let reasoning_config =
                 super::providers::resolve_codex_chat_reasoning_config(provider, &mapped_body);
-            let mut chat_body = super::providers::transform_codex_chat::responses_to_chat_completions_with_reasoning(
-                mapped_body,
-                reasoning_config.as_ref(),
-            )?;
+            let structured_output =
+                super::providers::resolve_codex_chat_structured_output(provider, &mapped_body);
+            let mut chat_body =
+                super::providers::transform_codex_chat::responses_to_chat_completions_with_options(
+                    mapped_body,
+                    reasoning_config.as_ref(),
+                    structured_output,
+                )?;
             super::providers::inject_codex_chat_prompt_cache_key(
                 provider,
                 &mut chat_body,

@@ -5,6 +5,7 @@
 //! ## 客户端检测
 //! 支持检测官方 Codex 客户端 (codex_vscode, codex_cli_rs)
 
+use super::transform_codex_chat::ChatStructuredOutputSupport;
 use super::{AuthInfo, AuthStrategy, ProviderAdapter};
 use crate::provider::{CodexChatReasoningConfig, Provider};
 use crate::proxy::error::ProxyError;
@@ -322,6 +323,48 @@ pub fn resolve_codex_chat_reasoning_config(
     }
 
     infer_codex_chat_reasoning_config(provider, body)
+}
+
+/// Structured-output support of a Codex Chat upstream, inferred like the
+/// reasoning config. Vendors known to accept only `json_object` get the schema
+/// in the system message; everything else gets the native `json_schema` form.
+pub fn resolve_codex_chat_structured_output(
+    provider: &Provider,
+    body: &JsonValue,
+) -> ChatStructuredOutputSupport {
+    let model = body
+        .get("model")
+        .and_then(|value| value.as_str())
+        .map(ToString::to_string)
+        .or_else(|| codex_provider_upstream_model(provider))
+        .unwrap_or_default();
+    let base_url = provider
+        .settings_config
+        .get("base_url")
+        .or_else(|| provider.settings_config.get("baseURL"))
+        .and_then(|v| v.as_str())
+        .map(ToString::to_string)
+        .or_else(|| {
+            provider
+                .settings_config
+                .get("config")
+                .and_then(|v| v.as_str())
+                .and_then(extract_codex_base_url_from_toml)
+        })
+        .unwrap_or_default();
+    let haystack = format!("{} {base_url} {model}", provider.name).to_ascii_lowercase();
+    // Aggregators accept json_schema and translate it for the underlying model.
+    if haystack.contains("openrouter") {
+        return ChatStructuredOutputSupport::JsonSchema;
+    }
+    const JSON_OBJECT_ONLY: &[&str] = &["deepseek", "kimi", "moonshot", "glm", "zhipu", "z.ai"];
+    if JSON_OBJECT_ONLY
+        .iter()
+        .any(|vendor| haystack.contains(vendor))
+    {
+        return ChatStructuredOutputSupport::JsonObject;
+    }
+    ChatStructuredOutputSupport::JsonSchema
 }
 
 fn normalize_codex_chat_reasoning_config(
@@ -1390,6 +1433,28 @@ wire_api = "responses"
 
         assert_eq!(upstream_model.as_deref(), Some("kimi-k2"));
         assert_eq!(body.get("model").and_then(|v| v.as_str()), Some("kimi-k2"));
+    }
+
+    #[test]
+    fn structured_output_capability_is_inferred_per_vendor() {
+        let deepseek = create_provider(json!({ "base_url": "https://api.deepseek.com/v1" }));
+        assert_eq!(
+            resolve_codex_chat_structured_output(&deepseek, &json!({ "model": "deepseek-chat" })),
+            ChatStructuredOutputSupport::JsonObject
+        );
+        let generic = create_provider(json!({ "base_url": "https://llm.example.com/v1" }));
+        assert_eq!(
+            resolve_codex_chat_structured_output(&generic, &json!({ "model": "gpt-4.1" })),
+            ChatStructuredOutputSupport::JsonSchema
+        );
+        let openrouter = create_provider(json!({ "base_url": "https://openrouter.ai/api/v1" }));
+        assert_eq!(
+            resolve_codex_chat_structured_output(
+                &openrouter,
+                &json!({ "model": "moonshotai/kimi-k2" })
+            ),
+            ChatStructuredOutputSupport::JsonSchema
+        );
     }
 
     #[test]

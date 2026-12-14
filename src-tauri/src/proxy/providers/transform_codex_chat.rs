@@ -37,6 +37,18 @@ const EXTRA_CHAT_PASSTHROUGH_FIELDS: &[&str] = &[
     "user",
 ];
 
+/// How far a Chat upstream supports structured output, used to translate the
+/// Responses `text.format` (e.g. `codex exec --output-schema`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatStructuredOutputSupport {
+    /// `response_format: {type: json_schema, json_schema: {...}}`.
+    JsonSchema,
+    /// Only `response_format: {type: json_object}`; the schema goes in the system message.
+    JsonObject,
+    /// No `response_format` at all; the schema goes in the system message only.
+    PromptOnly,
+}
+
 const TOOL_SEARCH_PROXY_NAME: &str = "tool_search";
 const CUSTOM_TOOL_INPUT_FIELD: &str = "input";
 const CHAT_TOOL_NAME_MAX_LEN: usize = 64;
@@ -261,6 +273,20 @@ pub fn responses_to_chat_completions_with_reasoning(
     body: Value,
     reasoning_config: Option<&CodexChatReasoningConfig>,
 ) -> Result<Value, ProxyError> {
+    responses_to_chat_completions_with_options(
+        body,
+        reasoning_config,
+        ChatStructuredOutputSupport::JsonSchema,
+    )
+}
+
+/// Like [`responses_to_chat_completions_with_reasoning`], also translating
+/// `text.format` according to the upstream's structured-output support.
+pub fn responses_to_chat_completions_with_options(
+    body: Value,
+    reasoning_config: Option<&CodexChatReasoningConfig>,
+    structured_output: ChatStructuredOutputSupport,
+) -> Result<Value, ProxyError> {
     let mut result = json!({});
     let tool_context = build_codex_tool_context_from_request(&body);
 
@@ -323,6 +349,11 @@ pub fn responses_to_chat_completions_with_reasoning(
         }
     }
 
+    // An explicit Chat-style response_format wins over the Responses text.format.
+    if result.get("response_format").is_none() {
+        apply_text_format(&mut result, &body, structured_output);
+    }
+
     // Strict OpenAI-compatible upstreams (vLLM, enterprise gateways) reject
     // requests that carry tool_choice or parallel_tool_calls without a non-empty
     // tools array. Drop both fields when tools ended up absent or empty after
@@ -344,6 +375,83 @@ pub fn responses_to_chat_completions_with_reasoning(
     super::transform::inject_openai_stream_include_usage(&mut result);
 
     Ok(result)
+}
+
+/// Translate Responses `text.format` into Chat `response_format`, downgrading to
+/// `json_object` + schema-in-prompt (or prompt only) for weaker upstreams.
+fn apply_text_format(result: &mut Value, body: &Value, support: ChatStructuredOutputSupport) {
+    let Some(format) = body.pointer("/text/format").filter(|f| f.is_object()) else {
+        return;
+    };
+    match format.get("type").and_then(Value::as_str) {
+        Some("json_schema") => {
+            let name = format
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("output");
+            let schema = format.get("schema").cloned().unwrap_or_else(|| json!({}));
+            if support == ChatStructuredOutputSupport::JsonSchema {
+                let mut json_schema = json!({ "name": name, "schema": schema });
+                if let Some(strict) = format.get("strict").filter(|v| v.is_boolean()) {
+                    json_schema["strict"] = strict.clone();
+                }
+                if let Some(description) = format.get("description").filter(|v| v.is_string()) {
+                    json_schema["description"] = description.clone();
+                }
+                result["response_format"] = json!({
+                    "type": "json_schema",
+                    "json_schema": json_schema
+                });
+                return;
+            }
+            log::info!(
+                "[Codex] upstream lacks json_schema response_format ({support:?}); \
+                 moving output schema '{name}' into the system message"
+            );
+            if support == ChatStructuredOutputSupport::JsonObject {
+                result["response_format"] = json!({ "type": "json_object" });
+            }
+            let schema_text = serde_json::to_string_pretty(&schema).unwrap_or_default();
+            append_system_text(
+                result,
+                &format!(
+                    "Respond only with a single JSON object that conforms to the JSON Schema \
+                     named \"{name}\" below. Do not wrap it in Markdown.\n{schema_text}"
+                ),
+            );
+        }
+        Some("json_object") => {
+            if support == ChatStructuredOutputSupport::PromptOnly {
+                log::info!("[Codex] upstream lacks response_format; asking for JSON in the prompt");
+                append_system_text(result, "Respond only with a single valid JSON object.");
+            } else {
+                result["response_format"] = json!({ "type": "json_object" });
+            }
+        }
+        // "text" (or anything unknown) is the default: send nothing.
+        _ => {}
+    }
+}
+
+/// Append text to the leading system message, creating one if needed.
+fn append_system_text(result: &mut Value, text: &str) {
+    let Some(messages) = result.get_mut("messages").and_then(Value::as_array_mut) else {
+        return;
+    };
+    match messages.first_mut() {
+        Some(first) if first.get("role").and_then(Value::as_str) == Some("system") => {
+            let existing = first
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            first["content"] = json!(if existing.is_empty() {
+                text.to_string()
+            } else {
+                format!("{existing}\n\n{text}")
+            });
+        }
+        _ => messages.insert(0, json!({ "role": "system", "content": text })),
+    }
 }
 
 fn apply_reasoning_options(
@@ -1945,6 +2053,81 @@ pub fn chat_error_to_response_error(body: Option<&Value>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn schema_request() -> Value {
+        json!({
+            "model": "m",
+            "instructions": "Be terse.",
+            "input": "List files",
+            "text": { "format": {
+                "type": "json_schema",
+                "name": "files",
+                "schema": { "type": "object", "properties": { "files": { "type": "array" } } },
+                "strict": true
+            } }
+        })
+    }
+
+    #[test]
+    fn text_format_json_schema_maps_to_response_format() {
+        let result = responses_to_chat_completions(schema_request()).unwrap();
+        assert_eq!(
+            result["response_format"],
+            json!({
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "files",
+                    "schema": { "type": "object", "properties": { "files": { "type": "array" } } },
+                    "strict": true
+                }
+            })
+        );
+        assert_eq!(result["messages"][0]["content"], "Be terse.");
+    }
+
+    #[test]
+    fn text_format_json_schema_downgrades_for_json_object_upstreams() {
+        let result = responses_to_chat_completions_with_options(
+            schema_request(),
+            None,
+            ChatStructuredOutputSupport::JsonObject,
+        )
+        .unwrap();
+        assert_eq!(result["response_format"], json!({ "type": "json_object" }));
+        let system = result["messages"][0]["content"].as_str().unwrap();
+        assert!(system.starts_with("Be terse."));
+        assert!(system.contains("\"files\""));
+        assert!(system.contains("JSON Schema"));
+
+        let prompt_only = responses_to_chat_completions_with_options(
+            schema_request(),
+            None,
+            ChatStructuredOutputSupport::PromptOnly,
+        )
+        .unwrap();
+        assert!(prompt_only.get("response_format").is_none());
+        assert!(prompt_only["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("JSON Schema"));
+    }
+
+    #[test]
+    fn text_format_json_object_and_text() {
+        let mut body = schema_request();
+        body["text"] = json!({ "format": { "type": "json_object" } });
+        let result = responses_to_chat_completions(body.clone()).unwrap();
+        assert_eq!(result["response_format"], json!({ "type": "json_object" }));
+
+        body["text"] = json!({ "format": { "type": "text" }, "verbosity": "low" });
+        let result = responses_to_chat_completions(body.clone()).unwrap();
+        assert!(result.get("response_format").is_none());
+
+        body.as_object_mut().unwrap().remove("text");
+        let without = responses_to_chat_completions(body).unwrap();
+        assert!(without.get("response_format").is_none());
+        assert_eq!(without["messages"][0]["content"], "Be terse.");
+    }
 
     #[test]
     fn responses_request_with_stream_injects_include_usage() {
