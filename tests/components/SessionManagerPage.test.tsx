@@ -680,4 +680,54 @@ describe("SessionManagerPage", () => {
     expect(toastErrorMock).not.toHaveBeenCalled();
     expect(toastSuccessMock).toHaveBeenCalled();
   });
+
+  it("offers a Hermes provider filter that shows only Hermes sessions", async () => {
+    setSessionFixtures(
+      [
+        {
+          providerId: "codex",
+          sessionId: "codex-session-1",
+          title: "Alpha Session",
+          projectDir: "/mock/codex",
+          createdAt: 2,
+          lastActiveAt: 20,
+          sourcePath: "/mock/codex/session-1.jsonl",
+        },
+        {
+          providerId: "hermes",
+          sessionId: "hermes-session-1",
+          title: "Hermes Session",
+          projectDir: "/mock/hermes",
+          createdAt: 3,
+          lastActiveAt: 30,
+          sourcePath: "/mock/hermes/session-1.jsonl",
+        },
+      ],
+      {
+        "codex:/mock/codex/session-1.jsonl": [
+          { role: "user", content: "alpha", ts: 20 },
+        ],
+        "hermes:/mock/hermes/session-1.jsonl": [
+          { role: "user", content: "hermes", ts: 30 },
+        ],
+      },
+    );
+    renderPage("codex");
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "Alpha Session" }),
+      ).toBeInTheDocument(),
+    );
+    expect(screen.queryByText("Hermes Session")).not.toBeInTheDocument();
+
+    await switchProviderFilter(/Hermes/);
+
+    await waitFor(() =>
+      expect(screen.queryByText("Alpha Session")).not.toBeInTheDocument(),
+    );
+    expect(
+      screen.getByRole("heading", { name: "Hermes Session" }),
+    ).toBeInTheDocument();
+  });
 });

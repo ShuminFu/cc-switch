@@ -118,15 +118,29 @@ export const getProviderLabel = (
   return translated === key ? providerId : translated;
 };
 
+/**
+ * Session providers scanned by the backend (session_manager::scan_sessions).
+ * The provider filter in SessionManagerPage is rendered from this list, so a
+ * new session source only needs an entry here.
+ */
+export const SESSION_PROVIDERS = [
+  { id: "codex", label: "Codex", icon: "openai" },
+  { id: "grokbuild", label: "Grok Build", icon: "grok" },
+  { id: "claude", label: "Claude Code", icon: "claude" },
+  { id: "opencode", label: "OpenCode", icon: "opencode" },
+  { id: "openclaw", label: "OpenClaw", icon: "openclaw" },
+  { id: "gemini", label: "Gemini CLI", icon: "gemini" },
+  { id: "hermes", label: "Hermes", icon: "hermes" },
+] as const;
+
+export type SessionProviderId = (typeof SESSION_PROVIDERS)[number]["id"];
+
+export const findSessionProvider = (providerId: string) =>
+  SESSION_PROVIDERS.find((provider) => provider.id === providerId);
+
 // 根据 providerId 获取对应的图标名称
-export const getProviderIconName = (providerId: string) => {
-  if (providerId === "codex") return "openai";
-  if (providerId === "grokbuild") return "grok";
-  if (providerId === "claude") return "claude";
-  if (providerId === "opencode") return "opencode";
-  if (providerId === "openclaw") return "openclaw";
-  return providerId;
-};
+export const getProviderIconName = (providerId: string) =>
+  findSessionProvider(providerId)?.icon ?? providerId;
 
 export const getRoleTone = (role: string) => {
   const normalized = role.toLowerCase();

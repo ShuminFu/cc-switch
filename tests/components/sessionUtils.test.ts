@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   extractCodexPromptPreview,
   formatSessionMessagePreview,
+  getProviderIconName,
   groupSessionsByProviderAndDirectory,
+  SESSION_PROVIDERS,
   shouldHideCodexMessageFromToc,
 } from "@/components/sessions/utils";
 import type { SessionMeta } from "@/types";
@@ -220,5 +222,24 @@ describe("session utils", () => {
     expect(
       groups[0].directories[0].sessions.map((session) => session.sessionId),
     ).toEqual(["newest", "oldest"]);
+  });
+
+  it("lists exactly the session providers the backend scans", () => {
+    // Mirrors session_manager::scan_sessions in src-tauri/src/session_manager/mod.rs
+    expect(SESSION_PROVIDERS.map((provider) => provider.id).sort()).toEqual(
+      [
+        "claude",
+        "codex",
+        "gemini",
+        "grokbuild",
+        "hermes",
+        "openclaw",
+        "opencode",
+      ].sort(),
+    );
+    for (const provider of SESSION_PROVIDERS) {
+      expect(provider.label).not.toBe(provider.id);
+      expect(getProviderIconName(provider.id)).toBe(provider.icon);
+    }
   });
 });

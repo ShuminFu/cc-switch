@@ -66,6 +66,9 @@ import {
   formatTimestamp,
   getBaseName,
   getProviderIconName,
+  findSessionProvider,
+  SESSION_PROVIDERS,
+  type SessionProviderId,
   getProviderLabel,
   getSessionDirectoryGroupKey,
   getSessionKey,
@@ -81,15 +84,7 @@ const SESSION_LIST_VIEW_MODE_STORAGE_KEY =
 const SESSION_GROUP_EXPANSION_STORAGE_KEY =
   "cc-switch.sessionManager.groupExpansionState";
 
-type ProviderFilter =
-  | "all"
-  | "codex"
-  | "grokbuild"
-  | "claude"
-  | "opencode"
-  | "openclaw"
-  | "gemini"
-  | "hermes";
+type ProviderFilter = "all" | SessionProviderId;
 
 type SessionListViewMode = "flat" | "grouped";
 
@@ -1056,7 +1051,8 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                             <TooltipContent>
                               {providerFilter === "all"
                                 ? t("sessionManager.providerFilterAll")
-                                : providerFilter}
+                                : (findSessionProvider(providerFilter)?.label ??
+                                  providerFilter)}
                             </TooltipContent>
                           </Tooltip>
                           <SelectContent>
@@ -1072,66 +1068,18 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                                 </span>
                               </div>
                             </SelectItem>
-                            <SelectItem value="codex">
-                              <div className="flex items-center gap-2">
-                                <ProviderIcon
-                                  icon="openai"
-                                  name="codex"
-                                  size={14}
-                                />
-                                <span>Codex</span>
-                              </div>
-                            </SelectItem>
-                            <SelectItem value="grokbuild">
-                              <div className="flex items-center gap-2">
-                                <ProviderIcon
-                                  icon="grok"
-                                  name="grokbuild"
-                                  size={14}
-                                />
-                                <span>Grok Build</span>
-                              </div>
-                            </SelectItem>
-                            <SelectItem value="claude">
-                              <div className="flex items-center gap-2">
-                                <ProviderIcon
-                                  icon="claude"
-                                  name="claude"
-                                  size={14}
-                                />
-                                <span>Claude Code</span>
-                              </div>
-                            </SelectItem>
-                            <SelectItem value="opencode">
-                              <div className="flex items-center gap-2">
-                                <ProviderIcon
-                                  icon="opencode"
-                                  name="opencode"
-                                  size={14}
-                                />
-                                <span>OpenCode</span>
-                              </div>
-                            </SelectItem>
-                            <SelectItem value="openclaw">
-                              <div className="flex items-center gap-2">
-                                <ProviderIcon
-                                  icon="openclaw"
-                                  name="openclaw"
-                                  size={14}
-                                />
-                                <span>OpenClaw</span>
-                              </div>
-                            </SelectItem>
-                            <SelectItem value="gemini">
-                              <div className="flex items-center gap-2">
-                                <ProviderIcon
-                                  icon="gemini"
-                                  name="gemini"
-                                  size={14}
-                                />
-                                <span>Gemini CLI</span>
-                              </div>
-                            </SelectItem>
+                            {SESSION_PROVIDERS.map((provider) => (
+                              <SelectItem key={provider.id} value={provider.id}>
+                                <div className="flex items-center gap-2">
+                                  <ProviderIcon
+                                    icon={provider.icon}
+                                    name={provider.id}
+                                    size={14}
+                                  />
+                                  <span>{provider.label}</span>
+                                </div>
+                              </SelectItem>
+                            ))}
                           </SelectContent>
                         </Select>
 
