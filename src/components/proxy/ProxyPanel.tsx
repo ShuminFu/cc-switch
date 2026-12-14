@@ -34,6 +34,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { isLoopbackListenAddress } from "./listenAddress";
+import { CallerTokenRow } from "./CallerTokenRow";
 
 interface ProxyPanelProps {
   enableLocalProxy: boolean;
@@ -478,6 +479,7 @@ export function ProxyPanel({
                     disabled={updateGlobalConfig.isPending}
                   />
                 </div>
+                <CallerTokenRow />
               </div>
 
               {/* [6] Provider queues */}

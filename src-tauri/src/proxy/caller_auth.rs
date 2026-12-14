@@ -76,6 +76,18 @@ pub(crate) fn get_or_create_token(db: &Database) -> Result<String, AppError> {
     Ok(token)
 }
 
+/// Replace the per-install caller token with a fresh one. The old token stops
+/// working immediately (the guard reads the token per request); callers must
+/// re-run takeover so live configs carry the new value.
+pub(crate) fn rotate_token(db: &Database) -> Result<String, AppError> {
+    let token = format!(
+        "{PROXY_TOKEN_PLACEHOLDER}_{}",
+        uuid::Uuid::new_v4().simple()
+    );
+    db.set_setting(TOKEN_SETTING_KEY, &token)?;
+    Ok(token)
+}
+
 /// Compatibility switch: accept requests without the caller token. Default off.
 pub(crate) fn allow_unauthenticated(db: &Database) -> bool {
     matches!(
@@ -319,6 +331,16 @@ mod tests {
         assert!(!is_proxy_token("PROXY_MANAGED_"));
         assert!(!is_proxy_token("PROXY_MANAGEDX"));
         assert!(!is_proxy_token("sk-real"));
+    }
+
+    #[test]
+    fn rotate_replaces_the_token() {
+        let db = Database::memory().unwrap();
+        let first = get_or_create_token(&db).unwrap();
+        let rotated = rotate_token(&db).unwrap();
+        assert!(is_proxy_token(&rotated));
+        assert_ne!(rotated, first);
+        assert_eq!(get_or_create_token(&db).unwrap(), rotated);
     }
 
     #[test]

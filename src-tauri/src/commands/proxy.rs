@@ -61,6 +61,20 @@ pub async fn set_proxy_takeover_for_app(
         .await
 }
 
+/// The per-install caller token for hand-configured clients (LAN, Docker, scripts).
+#[tauri::command]
+pub async fn get_proxy_caller_token(state: tauri::State<'_, AppState>) -> Result<String, String> {
+    state.proxy_service.caller_token()
+}
+
+/// Rotate the caller token and rewrite every taken-over live config.
+#[tauri::command]
+pub async fn rotate_proxy_caller_token(
+    state: tauri::State<'_, AppState>,
+) -> Result<String, String> {
+    state.proxy_service.rotate_caller_token().await
+}
+
 /// 获取代理服务器状态
 #[tauri::command]
 pub async fn get_proxy_status(state: tauri::State<'_, AppState>) -> Result<ProxyStatus, String> {

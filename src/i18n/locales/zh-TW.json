@@ -2653,6 +2653,19 @@
           "label": "允許未認證的本機呼叫方",
           "description": "相容模式：接受不攜帶 CC Switch 每安裝權杖的請求。僅在手動設定的工具需要時開啟；開啟後任何本機程式（路由監聽區域網路時還包括區域網路裝置）都能使用你的供應商。"
         },
+        "callerToken": {
+          "label": "呼叫方權杖",
+          "description": "手動設定的用戶端（區域網路、Docker、指令碼）會將它作為 API Key 傳送。輪替後舊權杖立即失效，並自動改寫已接管應用的設定。",
+          "copy": "複製",
+          "copied": "呼叫方權杖已複製",
+          "copyFailed": "複製呼叫方權杖失敗",
+          "rotate": "輪替",
+          "rotated": "呼叫方權杖已輪替",
+          "rotateFailed": "輪替呼叫方權杖失敗",
+          "loadFailed": "讀取呼叫方權杖失敗",
+          "rotateConfirmTitle": "輪替呼叫方權杖？",
+          "rotateConfirmMessage": "目前的權杖將立即失效。已接管的應用會自動更新；手動設定的用戶端需要改用新權杖。"
+        },
         "streamingFirstByteTimeout": {
           "label": "串流首位元組逾時（秒）",
           "description": "等待首個資料區塊的最大時間"

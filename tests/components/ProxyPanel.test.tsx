@@ -35,6 +35,20 @@ vi.mock("@/lib/query/proxy", () => ({
   useUpdateGlobalProxyConfig: () => ({ mutateAsync, isPending: false }),
 }));
 
+const getProxyCallerToken = vi.fn();
+const rotateProxyCallerToken = vi.fn();
+vi.mock("@/lib/api/proxy", () => ({
+  proxyApi: {
+    getProxyCallerToken: () => getProxyCallerToken(),
+    rotateProxyCallerToken: () => rotateProxyCallerToken(),
+  },
+}));
+
+const copyTextMock = vi.fn();
+vi.mock("@/lib/clipboard", () => ({
+  copyText: (text: string) => copyTextMock(text),
+}));
+
 vi.mock("@/lib/query/failover", () => ({
   useFailoverQueue: () => ({ data: [] }),
   useFailoverQueues: (appTypes: readonly string[]) =>
@@ -94,8 +108,74 @@ describe("isLoopbackListenAddress", () => {
   });
 });
 
+describe("ProxyPanel caller token", () => {
+  const oldToken = "PROXY_MANAGED_0123456789abcdef0123456789abcdef";
+  const newToken = "PROXY_MANAGED_fedcba9876543210fedcba9876543210";
+
+  beforeEach(() => {
+    toastSuccess.mockReset();
+    toastError.mockReset();
+    copyTextMock.mockReset();
+    copyTextMock.mockResolvedValue(undefined);
+    getProxyCallerToken.mockReset();
+    getProxyCallerToken.mockResolvedValue(oldToken);
+    rotateProxyCallerToken.mockReset();
+    rotateProxyCallerToken.mockResolvedValue(newToken);
+    globalConfig = {
+      proxyEnabled: true,
+      listenAddress: "127.0.0.1",
+      listenPort: 15721,
+      enableLogging: true,
+    };
+    status = baseStatus({ running: true });
+  });
+
+  it("shows a masked token and copies the full value", async () => {
+    renderPanel();
+    const masked = await screen.findByText("PROXY_MANAGED_0123••••cdef");
+    expect(masked).toBeInTheDocument();
+    expect(screen.queryByText(oldToken)).not.toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "proxy.settings.fields.callerToken.copy",
+      }),
+    );
+    await waitFor(() => expect(copyTextMock).toHaveBeenCalledWith(oldToken));
+    expect(toastSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it("rotates the token only after confirming", async () => {
+    renderPanel();
+    await screen.findByText("PROXY_MANAGED_0123••••cdef");
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "proxy.settings.fields.callerToken.rotate",
+      }),
+    );
+    expect(
+      await screen.findByText(
+        "proxy.settings.fields.callerToken.rotateConfirmTitle",
+      ),
+    ).toBeInTheDocument();
+    expect(rotateProxyCallerToken).not.toHaveBeenCalled();
+
+    const confirmButtons = screen.getAllByRole("button", {
+      name: "proxy.settings.fields.callerToken.rotate",
+    });
+    fireEvent.click(confirmButtons[confirmButtons.length - 1]);
+    expect(
+      await screen.findByText("PROXY_MANAGED_fedc••••3210"),
+    ).toBeInTheDocument();
+    expect(rotateProxyCallerToken).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("ProxyPanel listen address", () => {
   beforeEach(() => {
+    getProxyCallerToken.mockReset();
+    getProxyCallerToken.mockResolvedValue("PROXY_MANAGED_0123456789abcdef");
     mutateAsync.mockReset();
     mutateAsync.mockResolvedValue(undefined);
     toastSuccess.mockReset();
@@ -164,6 +244,8 @@ describe("ProxyPanel listen address", () => {
 
 describe("ProxyPanel while running", () => {
   beforeEach(() => {
+    getProxyCallerToken.mockReset();
+    getProxyCallerToken.mockResolvedValue("PROXY_MANAGED_0123456789abcdef");
     mutateAsync.mockReset();
     mutateAsync.mockResolvedValue(undefined);
     toastSuccess.mockReset();

@@ -26,6 +26,16 @@ export const proxyApi = {
     return invoke("get_proxy_status");
   },
 
+  // Per-install caller token for hand-configured clients
+  async getProxyCallerToken(): Promise<string> {
+    return invoke("get_proxy_caller_token");
+  },
+
+  // Rotate the caller token (rewrites taken-over live configs)
+  async rotateProxyCallerToken(): Promise<string> {
+    return invoke("rotate_proxy_caller_token");
+  },
+
   // ========== 接管状态 API ==========
 
   // 获取各应用接管状态

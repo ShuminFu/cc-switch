@@ -2653,6 +2653,19 @@
           "label": "允许未认证的本地调用方",
           "description": "兼容模式：接受不携带 CC Switch 每安装令牌的请求。仅在手动配置的工具需要时开启；开启后任何本地程序（路由监听局域网时还包括局域网设备）都能使用你的供应商。"
         },
+        "callerToken": {
+          "label": "调用方令牌",
+          "description": "手动配置的客户端（局域网、Docker、脚本）将它作为 API Key 发送。轮换后旧令牌立即失效，并自动重写已接管应用的配置。",
+          "copy": "复制",
+          "copied": "调用方令牌已复制",
+          "copyFailed": "复制调用方令牌失败",
+          "rotate": "轮换",
+          "rotated": "调用方令牌已轮换",
+          "rotateFailed": "轮换调用方令牌失败",
+          "loadFailed": "读取调用方令牌失败",
+          "rotateConfirmTitle": "轮换调用方令牌？",
+          "rotateConfirmMessage": "当前令牌将立即失效。已接管的应用会自动更新；手动配置的客户端需要改用新令牌。"
+        },
         "streamingFirstByteTimeout": {
           "label": "流式首字超时（秒）",
           "description": "等待首个数据块的最大时间"

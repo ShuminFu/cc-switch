@@ -171,6 +171,45 @@ impl ProxyService {
         Ok(())
     }
 
+    /// The per-install caller token that taken-over CLIs send to the proxy.
+    pub fn caller_token(&self) -> Result<String, String> {
+        crate::proxy::caller_auth::get_or_create_token(&self.db)
+            .map_err(|e| format!("读取代理调用方 token 失败: {e}"))
+    }
+
+    /// Generate a new caller token (the old one is rejected from now on) and
+    /// re-run takeover for every taken-over app so its live config carries the
+    /// new token. Returns the new token.
+    pub async fn rotate_caller_token(&self) -> Result<String, String> {
+        let token = crate::proxy::caller_auth::rotate_token(&self.db)
+            .map_err(|e| format!("轮换代理调用方 token 失败: {e}"))?;
+        let mut errors = Vec::new();
+        for app in TAKEOVER_APPS {
+            let enabled = self
+                .db
+                .get_proxy_config_for_app(app.as_str())
+                .await
+                .map(|config| config.enabled)
+                .unwrap_or(false);
+            if !enabled {
+                continue;
+            }
+            // The live file still has the old token, so this rebuilds the takeover.
+            if let Err(e) = self.set_takeover_for_app(app.as_str(), true).await {
+                log::error!("[{}] 轮换 token 后重写接管配置失败: {e}", app.as_str());
+                errors.push(format!("{}: {e}", app.as_str()));
+            }
+        }
+        if errors.is_empty() {
+            Ok(token)
+        } else {
+            Err(format!(
+                "调用方 token 已轮换，但以下应用的接管配置未更新: {}",
+                errors.join("；")
+            ))
+        }
+    }
+
     /// 同步关闭指定应用的 Live 接管（恢复配置并清标志，不停止代理服务）。
     ///
     /// 用于 `ProfileService::apply` 等 sync 路径：调用者所在线程可能没有 Tokio

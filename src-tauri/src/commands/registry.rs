@@ -175,6 +175,8 @@ pub(crate) fn invoke_handler(
         crate::commands::get_proxy_takeover_status,
         crate::commands::set_proxy_takeover_for_app,
         crate::commands::get_proxy_status,
+        crate::commands::get_proxy_caller_token,
+        crate::commands::rotate_proxy_caller_token,
         // Global & Per-App Config
         crate::commands::get_global_proxy_config,
         crate::commands::update_global_proxy_config,

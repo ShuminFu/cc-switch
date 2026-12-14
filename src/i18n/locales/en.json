@@ -2653,6 +2653,19 @@
           "label": "Allow unauthenticated local callers",
           "description": "Compatibility mode: accept requests that do not carry CC Switch's per-install token. Only enable this for tools you configured by hand; any local program (or LAN device, if the router listens on the network) can then use your providers."
         },
+        "callerToken": {
+          "label": "Caller token",
+          "description": "Clients you configure by hand (LAN, Docker, scripts) send this as their API key. Rotating it invalidates the old token and rewrites the taken-over app configs.",
+          "copy": "Copy",
+          "copied": "Caller token copied",
+          "copyFailed": "Failed to copy the caller token",
+          "rotate": "Rotate",
+          "rotated": "Caller token rotated",
+          "rotateFailed": "Failed to rotate the caller token",
+          "loadFailed": "Failed to load the caller token",
+          "rotateConfirmTitle": "Rotate caller token?",
+          "rotateConfirmMessage": "The current token stops working immediately. Taken-over apps are updated automatically; clients you configured by hand need the new token."
+        },
         "streamingFirstByteTimeout": {
           "label": "Streaming First Byte Timeout (sec)",
           "description": "Maximum time to wait for the first data chunk"

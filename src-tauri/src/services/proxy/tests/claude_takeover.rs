@@ -1088,3 +1088,101 @@ async fn quit_cleanup_and_ephemeral_port_keep_per_app_tuning() {
         "quit cleanup must not copy Claude's retries/timeouts onto other apps"
     );
 }
+
+fn live_caller_token(live: &Value) -> Option<String> {
+    let env = live.get("env")?.as_object()?;
+    env.values()
+        .filter_map(Value::as_str)
+        .find(|value| value.starts_with("PROXY_MANAGED_"))
+        .map(str::to_string)
+}
+
+#[tokio::test]
+#[serial]
+async fn rotating_caller_token_rewrites_live_and_rejects_old_token() {
+    use crate::proxy::test_harness::{MockUpstream, Reply};
+
+    let _home = TestHome::new();
+    crate::settings::reload_settings().expect("reload settings");
+    let upstream = MockUpstream::always(Reply::json(
+        200,
+        r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-x","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#,
+    ))
+    .await;
+
+    let db = Arc::new(Database::memory().expect("init db"));
+    use_ephemeral_proxy_port(&db).await;
+    let service = ProxyService::new(db.clone());
+    let provider = Provider::with_id(
+        "p1".to_string(),
+        "P1".to_string(),
+        json!({
+            "env": {
+                "ANTHROPIC_API_KEY": "provider-key",
+                "ANTHROPIC_BASE_URL": upstream.url()
+            }
+        }),
+        None,
+    );
+    db.save_provider("claude", &provider)
+        .expect("save provider");
+    db.set_current_provider("claude", "p1")
+        .expect("set db current provider");
+    crate::settings::set_current_provider(&AppType::Claude, Some("p1"))
+        .expect("set local current provider");
+    service
+        .write_claude_live(&json!({
+            "env": {
+                "ANTHROPIC_API_KEY": "live-key",
+                "ANTHROPIC_BASE_URL": "https://api.anthropic.com"
+            }
+        }))
+        .expect("seed claude live config");
+    service
+        .set_takeover_for_app("claude", true)
+        .await
+        .expect("enable claude takeover");
+    let port = service.get_status().await.expect("proxy status").port;
+
+    let old_token = service.caller_token().expect("caller token");
+    let live = service.read_claude_live().expect("read live");
+    assert_eq!(
+        live_caller_token(&live).as_deref(),
+        Some(old_token.as_str())
+    );
+
+    let new_token = service.rotate_caller_token().await.expect("rotate token");
+    assert_ne!(new_token, old_token);
+    let live = service.read_claude_live().expect("read rewritten live");
+    assert_eq!(
+        live_caller_token(&live).as_deref(),
+        Some(new_token.as_str()),
+        "the taken-over live file must carry the rotated token"
+    );
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("client");
+    let send = |token: String| {
+        client
+            .post(format!("http://127.0.0.1:{port}/v1/messages"))
+            .header("x-api-key", token)
+            .header("anthropic-version", "2023-06-01")
+            .json(&json!({
+                "model": "claude-x",
+                "max_tokens": 8,
+                "messages": [{"role": "user", "content": "hi"}]
+            }))
+            .send()
+    };
+    let old = send(old_token).await.expect("request with old token");
+    assert_eq!(old.status().as_u16(), 401);
+    let new = send(new_token).await.expect("request with new token");
+    assert_eq!(new.status().as_u16(), 200);
+
+    service
+        .stop_with_restore()
+        .await
+        .expect("stop proxy and restore live config");
+}
