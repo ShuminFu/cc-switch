@@ -1545,7 +1545,6 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                 }
                 height={480}
                 language="javascript"
-                showMinimap={false}
                 darkMode={isDarkMode}
               />
             </div>
