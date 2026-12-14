@@ -1,13 +1,20 @@
 //! Content-addressed snapshot upload/download shared by WebDAV and S3 (CCS-151).
 //!
 //! Upload order for a v3 snapshot:
-//! 1. (auto upload) re-write the manifest that was read under `If-Match`, so a
-//!    concurrent writer fails before anything else is touched;
+//! 1. (auto upload) re-write the manifest that was read under `If-Match`, so
+//!    an upload whose view is already stale stops before writing anything.
+//!    This does not lock out a writer that read the same manifest: on S3 the
+//!    ETag is the content MD5, so re-writing identical bytes keeps the ETag.
+//!    The conditional manifest PUT in step 3 is what serializes writers;
 //! 2. PUT each artifact to `artifacts/<sha256>.<ext>`, skipped when a HEAD
 //!    shows the object already exists with the expected size;
 //! 3. PUT `manifest.json` — the single commit point (conditional for auto upload);
-//! 4. best-effort garbage collection of artifacts no longer referenced by the
-//!    new manifest or its retained history.
+//! 4. re-HEAD the committed manifest's artifacts and re-upload any that are
+//!    missing (e.g. collected by a concurrent writer's GC);
+//! 5. garbage collection of artifacts no longer referenced by the new manifest
+//!    or its retained history — only after a commit under a strong `If-Match`,
+//!    since an unconditional commit may race another writer that still
+//!    references them — and a one-time removal of the legacy v2 objects.
 //!
 //! Because artifacts are never overwritten in place, a failure before step 3
 //! leaves the previously committed snapshot intact, and whichever manifest
@@ -79,10 +86,15 @@ pub(crate) async fn commit_snapshot<S: SnapshotStore>(
             .await?
             .map(|(bytes, _)| bytes),
     };
-    let previous = previous_bytes
+    let parsed_previous = previous_bytes
         .as_deref()
         .and_then(|bytes| serde_json::from_slice::<SyncManifest>(bytes).ok())
-        .filter(|m| m.format == PROTOCOL_FORMAT && m.version >= CONTENT_ADDRESSED_PROTOCOL_VERSION);
+        .filter(|m| m.format == PROTOCOL_FORMAT);
+    // A v2 remote keeps a full DB export (with keys) under fixed names.
+    let legacy_previous = parsed_previous
+        .clone()
+        .filter(|m| m.version < CONTENT_ADDRESSED_PROTOCOL_VERSION);
+    let previous = parsed_previous.filter(|m| m.version >= CONTENT_ADDRESSED_PROTOCOL_VERSION);
 
     let mut manifest = snapshot.manifest;
     manifest.history = previous
@@ -134,6 +146,7 @@ pub(crate) async fn commit_snapshot<S: SnapshotStore>(
         (REMOTE_DB_SQL, snapshot.db_sql, "application/sql"),
         (REMOTE_SKILLS_ZIP, snapshot.skills_zip, "application/zip"),
     ];
+    let mut uploads = Vec::with_capacity(artifacts.len());
     for (logical, bytes, content_type) in artifacts {
         let meta = manifest.artifacts.get(logical).ok_or_else(|| {
             localized(
@@ -143,16 +156,16 @@ pub(crate) async fn commit_snapshot<S: SnapshotStore>(
             )
         })?;
         let name = artifact_object_name(manifest.version, logical, meta)?;
-        let present = match store.head(&name).await? {
-            Some(head) => head.size.is_none_or(|size| size == meta.size),
-            None => false,
-        };
-        if present {
+        if artifact_present(store, &name, meta.size).await? {
             log::debug!("[Sync] Artifact {name} already on remote, skipping upload");
-            continue;
+        } else {
+            store.put(&name, bytes.clone(), content_type).await?;
         }
-        store.put(&name, bytes, content_type).await?;
+        uploads.push((name, meta.size, bytes, content_type));
     }
+    // Only a commit under a strong If-Match proves no other writer committed
+    // in between; anything else must not delete what others may reference.
+    let gc_allowed = matches!(precondition, Some(PutPrecondition::IfMatch(_)));
 
     // 3. Commit.
     let response_etag = match store
@@ -178,8 +191,21 @@ pub(crate) async fn commit_snapshot<S: SnapshotStore>(
         },
     };
 
-    // 4. Garbage-collect artifacts that dropped out of the retained window.
-    if let Some(prev) = &previous {
+    // 4. Repair: a concurrent writer's GC may have removed an artifact we
+    //    found (and skipped) in step 2.
+    for (name, size, bytes, content_type) in uploads {
+        match artifact_present(store, &name, size).await {
+            Ok(true) => {}
+            Ok(false) => {
+                log::warn!("[Sync] Committed artifact {name} is missing, re-uploading");
+                store.put(&name, bytes, content_type).await?;
+            }
+            Err(e) => log::warn!("[Sync] Failed to verify artifact {name}: {e}"),
+        }
+    }
+
+    // 5. Garbage-collect artifacts that dropped out of the retained window.
+    if let Some(prev) = previous.as_ref().filter(|_| gc_allowed) {
         let referenced = referenced_objects(&manifest);
         let stale: BTreeSet<String> = referenced_objects(prev)
             .difference(&referenced)
@@ -192,10 +218,38 @@ pub(crate) async fn commit_snapshot<S: SnapshotStore>(
         }
     }
 
+    // Once a v3 manifest is committed over a v2 one, remove the v2 objects
+    // it referenced (a stale full DB export); no directory listing.
+    if let Some(legacy) = &legacy_previous {
+        for (logical, meta) in &legacy.artifacts {
+            match artifact_object_name(legacy.version, logical, meta) {
+                Ok(name) if name != REMOTE_MANIFEST => {
+                    if let Err(e) = store.delete(&name).await {
+                        log::warn!("[Sync] Failed to delete legacy object {name}: {e}");
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     Ok(CommitOutcome::Committed {
         manifest_hash,
         etag,
     })
+}
+
+/// Whether `name` exists with exactly `size` bytes. A HEAD without a size
+/// counts as absent: a truncated leftover must be replaced, not trusted.
+async fn artifact_present<S: SnapshotStore>(
+    store: &S,
+    name: &str,
+    size: u64,
+) -> Result<bool, AppError> {
+    Ok(store
+        .head(name)
+        .await?
+        .is_some_and(|head| head.size == Some(size)))
 }
 
 /// Content-addressed object names a manifest keeps alive (current + history).
@@ -257,6 +311,11 @@ mod tests {
     #[derive(Default)]
     struct FakeStore {
         objects: RefCell<BTreeMap<String, (Vec<u8>, u64)>>,
+        /// HEAD omits Content-Length (some WebDAV servers).
+        head_without_size: std::cell::Cell<bool>,
+        /// Objects removed right after the next manifest commit (a concurrent
+        /// writer's GC).
+        delete_after_commit: RefCell<Vec<String>>,
         next_version: std::cell::Cell<u64>,
         puts: RefCell<Vec<String>>,
         /// Fail the PUT of any object whose name starts with this prefix.
@@ -308,7 +367,7 @@ mod tests {
         async fn head(&self, name: &str) -> Result<Option<ObjectHead>, AppError> {
             Ok(self.objects.borrow().get(name).map(|(b, v)| ObjectHead {
                 etag: Some(Self::etag(*v)),
-                size: Some(b.len() as u64),
+                size: (!self.head_without_size.get()).then_some(b.len() as u64),
             }))
         }
         async fn put(&self, name: &str, bytes: Vec<u8>, _ct: &str) -> Result<(), AppError> {
@@ -341,6 +400,11 @@ mod tests {
                 return Ok(ConditionalPut::PreconditionFailed);
             }
             let v = self.write(name, bytes);
+            if name == REMOTE_MANIFEST {
+                for gone in self.delete_after_commit.borrow_mut().drain(..) {
+                    self.objects.borrow_mut().remove(&gone);
+                }
+            }
             Ok(ConditionalPut::Written(Some(Self::etag(v))))
         }
         async fn delete(&self, name: &str) -> Result<(), AppError> {
@@ -523,8 +587,9 @@ mod tests {
     async fn old_artifacts_are_collected_after_the_retained_window() {
         let store = FakeStore::default();
         for i in 0..=RETAINED_PREVIOUS_SNAPSHOTS + 1 {
+            let read = store.manifest();
             committed(
-                commit_snapshot(&store, snapshot(&format!("db-{i}"), "skills"), None)
+                commit_snapshot(&store, snapshot(&format!("db-{i}"), "skills"), Some(read))
                     .await
                     .unwrap(),
             );
@@ -571,6 +636,66 @@ mod tests {
         assert_eq!(
             download(&store).await.unwrap(),
             ("db-v3".to_string(), "skills-v2".to_string())
+        );
+        // The v2 fixed-name objects (a stale full DB export) are gone.
+        assert!(!store.has(REMOTE_DB_SQL));
+        assert!(!store.has(REMOTE_SKILLS_ZIP));
+    }
+
+    /// An unconditional (manual) commit may race another writer, so it never
+    /// deletes objects.
+    #[tokio::test]
+    async fn unconditional_commits_do_not_collect_garbage() {
+        let store = FakeStore::default();
+        for i in 0..=RETAINED_PREVIOUS_SNAPSHOTS + 1 {
+            committed(
+                commit_snapshot(&store, snapshot(&format!("db-{i}"), "skills"), None)
+                    .await
+                    .unwrap(),
+            );
+        }
+        assert!(store.has(&format!("artifacts/{}.sql", sha256_hex(b"db-0"))));
+    }
+
+    /// An artifact found in step 2 but removed by a concurrent GC before the
+    /// commit is uploaded again after the commit.
+    #[tokio::test]
+    async fn artifact_collected_during_commit_is_reuploaded() {
+        let store = FakeStore::default();
+        committed(
+            commit_snapshot(&store, snapshot("db-1", "skills"), None)
+                .await
+                .unwrap(),
+        );
+        let zip = format!("artifacts/{}.zip", sha256_hex(b"skills"));
+        store.delete_after_commit.borrow_mut().push(zip.clone());
+        committed(
+            commit_snapshot(&store, snapshot("db-2", "skills"), None)
+                .await
+                .unwrap(),
+        );
+        assert!(store.has(&zip));
+        assert_eq!(
+            download(&store).await.unwrap(),
+            ("db-2".to_string(), "skills".to_string())
+        );
+    }
+
+    /// A HEAD without Content-Length must not count as "already uploaded".
+    #[tokio::test]
+    async fn head_without_size_reuploads_the_artifact() {
+        let store = FakeStore::default();
+        let name = format!("artifacts/{}.sql", sha256_hex(b"db-1"));
+        store.write(&name, b"db".to_vec()); // truncated leftover
+        store.head_without_size.set(true);
+        committed(
+            commit_snapshot(&store, snapshot("db-1", "s"), None)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(
+            download(&store).await.unwrap(),
+            ("db-1".to_string(), "s".to_string())
         );
     }
 
