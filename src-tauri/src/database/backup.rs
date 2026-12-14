@@ -2,6 +2,7 @@
 //!
 //! 提供 SQL 导出/导入和二进制快照备份功能。
 
+use super::dao::proxy::PROXY_ACCESS_TOKEN_SETTING_KEY;
 use super::{lock_conn, Database, SCHEMA_VERSION};
 use crate::config::get_app_config_dir;
 use crate::error::AppError;
@@ -155,7 +156,17 @@ const DEVICE_SETTINGS_KEYS: &[&str] = &[
     "global_proxy_url",
     "skills_ssot_migration_pending",
     "skills_ssot_migration_snapshot",
+    PROXY_ACCESS_TOKEN_SETTING_KEY,
 ];
+
+/// Device-local secrets: never written to ANY SQL export (sync snapshot or
+/// user backup file) and kept from the live database on every path that
+/// replaces it (SQL import, sync download, `.db` restore).
+///
+/// The proxy listener access token is a LAN credential. The running
+/// `AccessGuard` captured it at proxy start, so taking another device's (or an
+/// older backup's) value would make the UI show a token the guard rejects.
+const DEVICE_SECRET_SETTINGS_KEYS: &[&str] = &[PROXY_ACCESS_TOKEN_SETTING_KEY];
 
 /// Device-local `settings` key prefixes.
 const DEVICE_SETTINGS_KEY_PREFIXES: &[&str] = &["current_profile_id_"];
@@ -226,6 +237,16 @@ fn is_backup_timestamp_suffix(rest: &str) -> bool {
     }
 }
 
+/// SQL predicate (on column `key`) selecting device-local secret keys.
+fn device_secret_settings_predicate() -> String {
+    let keys = DEVICE_SECRET_SETTINGS_KEYS
+        .iter()
+        .map(|k| format!("'{k}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("key IN ({keys})")
+}
+
 /// SQL predicate (on column `key`) selecting device-local settings keys.
 fn device_settings_predicate() -> String {
     let keys = DEVICE_SETTINGS_KEYS
@@ -272,22 +293,25 @@ impl Database {
     /// 导出为 SQLite 兼容的 SQL 文本（内存字符串，完整导出）
     pub fn export_sql_string(&self) -> Result<String, AppError> {
         let snapshot = self.snapshot_to_memory()?;
+        Self::delete_settings_matching(&snapshot, &device_secret_settings_predicate())?;
         Self::dump_sql(&snapshot, &[])
+    }
+
+    /// Delete `settings` rows matching `predicate` (no-op without the table).
+    fn delete_settings_matching(conn: &Connection, predicate: &str) -> Result<(), AppError> {
+        if Self::table_exists(conn, "settings")? {
+            conn.execute(&format!("DELETE FROM settings WHERE {predicate}"), [])
+                .map_err(|e| AppError::Database(format!("清理设备本地设置失败: {e}")))?;
+        }
+        Ok(())
     }
 
     /// Export SQL for sync (WebDAV), skipping local-only tables' data
     pub fn export_sql_string_for_sync(&self) -> Result<String, AppError> {
         let snapshot = self.snapshot_to_memory()?;
         // Device-local settings (outbound proxy URL, profile pointers, one-shot
-        // migration state) never leave this device.
-        if Self::table_exists(&snapshot, "settings")? {
-            snapshot
-                .execute(
-                    &format!("DELETE FROM settings WHERE {}", device_settings_predicate()),
-                    [],
-                )
-                .map_err(|e| AppError::Database(format!("清理设备本地设置失败: {e}")))?;
-        }
+        // migration state, proxy access token) never leave this device.
+        Self::delete_settings_matching(&snapshot, &device_settings_predicate())?;
         Self::dump_sql(&snapshot, SYNC_SKIP_TABLES)
     }
 
@@ -404,6 +428,13 @@ impl Database {
             if !preserve_tables.is_empty() {
                 Self::restore_tables(&main_conn, &temp_conn, preserve_tables)?;
                 Self::restore_device_local_state(&main_conn, &temp_conn)?;
+            } else {
+                // A plain SQL import still never takes device secrets from the file.
+                Self::restore_settings_matching(
+                    &main_conn,
+                    &temp_conn,
+                    &device_secret_settings_predicate(),
+                )?;
             }
             let backup = Backup::new(&temp_conn, &mut main_conn)
                 .map_err(|e| AppError::Database(e.to_string()))?;
@@ -647,8 +678,17 @@ impl Database {
             }
         }
 
+        Self::restore_settings_matching(local, target, &device_settings_predicate())
+    }
+
+    /// Replace the `settings` rows matching `predicate` in `target` with the
+    /// ones in `local` (rows absent locally are removed from `target`).
+    fn restore_settings_matching(
+        local: &Connection,
+        target: &Connection,
+        predicate: &str,
+    ) -> Result<(), AppError> {
         if Self::table_exists(local, "settings")? && Self::table_exists(target, "settings")? {
-            let predicate = device_settings_predicate();
             target
                 .execute(&format!("DELETE FROM settings WHERE {predicate}"), [])
                 .map_err(|e| AppError::Database(format!("清理设备本地设置失败: {e}")))?;
@@ -3994,6 +4034,61 @@ mod tests {
             query_i64(&local_db, "SELECT COUNT(*) FROM session_log_sync"),
             0
         );
+        Ok(())
+    }
+
+    // --- Review S04: the proxy access token is device-local ---
+
+    #[test]
+    #[serial]
+    fn proxy_access_token_never_leaves_the_device_and_survives_imports() -> Result<(), AppError> {
+        let _test_home = TestHomeGuard::new();
+        let token_sql = "SELECT value FROM settings WHERE key = 'proxy_access_token'";
+
+        // Device A: its own token, which neither a sync snapshot nor a full SQL
+        // backup may carry.
+        let remote_db = Database::memory()?;
+        seed_provider(&remote_db, "remote-provider");
+        let remote_token = remote_db.get_or_create_proxy_access_token()?;
+        let sync_sql = remote_db.export_sql_string_for_sync()?;
+        let full_sql = remote_db.export_sql_string()?;
+        for (label, sql) in [("sync", &sync_sql), ("full", &full_sql)] {
+            assert!(
+                !sql.contains(&remote_token) && !sql.contains("proxy_access_token"),
+                "{label} export must not contain the proxy access token"
+            );
+        }
+
+        // Older exports (or a hand-edited file) may still carry a token row:
+        // the importing device keeps its own value on every import path.
+        let snapshot = remote_db.snapshot_to_memory()?;
+        let legacy_sql = Database::dump_sql(&snapshot, &[])?;
+        assert!(legacy_sql.contains(&remote_token));
+
+        let local_db = Database::memory()?;
+        seed_provider(&local_db, "local-provider");
+        let local_token = local_db.get_or_create_proxy_access_token()?;
+        assert_ne!(local_token, remote_token);
+
+        local_db.import_sql_string_for_sync(&sync_sql)?;
+        assert_eq!(
+            query_opt_string(&local_db, token_sql).as_deref(),
+            Some(local_token.as_str()),
+            "sync import keeps the local token"
+        );
+        local_db.import_sql_string_for_sync(&legacy_sql)?;
+        assert_eq!(
+            query_opt_string(&local_db, token_sql).as_deref(),
+            Some(local_token.as_str()),
+            "sync import of an old snapshot keeps the local token"
+        );
+        local_db.import_sql_string(&legacy_sql)?;
+        assert_eq!(
+            query_opt_string(&local_db, token_sql).as_deref(),
+            Some(local_token.as_str()),
+            "plain SQL import keeps the local token"
+        );
+        assert_eq!(local_db.get_or_create_proxy_access_token()?, local_token);
         Ok(())
     }
 }

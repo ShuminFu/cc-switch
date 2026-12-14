@@ -1478,7 +1478,10 @@ mod backup_restore {
             )
             .unwrap();
         }
+        db.set_setting("proxy_access_token", "token-in-backup")
+            .unwrap();
         let backup = home.backup(BackupKind::Manual);
+        db.set_setting("proxy_access_token", "live-token").unwrap();
 
         // Live state on this device after the backup was taken.
         {
@@ -1518,6 +1521,12 @@ mod backup_restore {
             )
             .unwrap();
         assert_eq!(live_backup, "live-original");
+        drop(conn);
+        assert_eq!(
+            db.get_setting("proxy_access_token").unwrap().as_deref(),
+            Some("live-token"),
+            "the proxy access token is device-local and survives a restore"
+        );
     }
 
     #[test]
