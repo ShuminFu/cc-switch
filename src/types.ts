@@ -105,10 +105,26 @@ export interface UsageData {
 }
 
 // 用量查询结果（支持多套餐）
+/**
+ * Structured class of a failed usage/quota query (backend `UsageErrorKind`).
+ * Only `transient` and `rate_limited` keep showing the last good value.
+ */
+export type UsageErrorKind =
+  | "transient"
+  | "rate_limited"
+  | "auth"
+  | "not_configured"
+  | "upstream"
+  | "parse"
+  | "script";
+
 export interface UsageResult {
   success: boolean;
   data?: UsageData[]; // 改为数组，支持返回多个套餐
   error?: string;
+  /** Absent on results cached before CCS-149. */
+  errorKind?: UsageErrorKind;
+  httpStatus?: number;
 }
 
 export type AuthBindingSource = "provider_config" | "managed_account";

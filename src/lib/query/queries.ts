@@ -15,6 +15,7 @@ import type {
   Provider,
   Settings,
   UsageResult,
+  UsageErrorKind,
   SessionMeta,
   SessionMessage,
 } from "@/types";
@@ -116,6 +117,9 @@ export interface UseUsageQueryOptions {
 export interface UsageLikeResult {
   success: boolean;
   error?: string | null;
+  /** Structured class from the backend (CCS-149); absent on legacy caches. */
+  errorKind?: UsageErrorKind | null;
+  httpStatus?: number | null;
 }
 
 /** 最近一次成功的结果快照（keep-last-good 用）。 */
@@ -152,6 +156,15 @@ export const KEEP_LAST_GOOD_MS = 10 * 60 * 1000; // 10 分钟
  */
 export function isTransientUsageError(result: UsageLikeResult): boolean {
   if (result.success) return false;
+  // Structured contract (CCS-149): the backend classifies every failure, so a
+  // reworded or translated message cannot flip the decision.
+  if (result.errorKind) {
+    return (
+      result.errorKind === "transient" || result.errorKind === "rate_limited"
+    );
+  }
+
+  // Legacy fallback for results cached before errorKind existed.
   const e = result.error?.toLowerCase() ?? "";
   if (!e) return false;
 

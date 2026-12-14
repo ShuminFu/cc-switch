@@ -440,13 +440,29 @@ async fn send_http_request(config: &RequestConfig, timeout_secs: u64) -> Result<
             text.clone()
         };
         return Err(AppError::localized(
-            "usage_script.http_error",
+            HTTP_ERROR_KEY,
             format!("HTTP {status} : {preview}"),
             format!("HTTP {status} : {preview}"),
         ));
     }
 
     Ok(text)
+}
+
+const HTTP_ERROR_KEY: &str = "usage_script.http_error";
+
+/// Upstream HTTP status of a non-2xx script request error (built just above
+/// with `HTTP {status} : …`), for the structured `httpStatus` field.
+pub(crate) fn http_error_status(err: &AppError) -> Option<u16> {
+    match err {
+        AppError::Localized { key, en, .. } if *key == HTTP_ERROR_KEY => en
+            .strip_prefix("HTTP ")?
+            .split_whitespace()
+            .next()?
+            .parse()
+            .ok(),
+        _ => None,
+    }
 }
 
 fn response_too_large_error(limit: usize) -> AppError {

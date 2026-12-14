@@ -6,6 +6,7 @@
 use super::subscription::{
     CredentialStatus, QuotaTier, SubscriptionQuota, TIER_FIVE_HOUR, TIER_MONTHLY, TIER_WEEKLY_LIMIT,
 };
+use crate::provider::UsageErrorKind;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 // ── 供应商检测 ──────────────────────────────────────────────
@@ -150,7 +151,7 @@ fn parse_f64(value: &serde_json::Value) -> Option<f64> {
         .or_else(|| value.as_str().and_then(|s| s.parse().ok()))
 }
 
-fn make_error(msg: String) -> SubscriptionQuota {
+fn make_error(kind: UsageErrorKind, msg: String) -> SubscriptionQuota {
     SubscriptionQuota {
         tool: "coding_plan".to_string(),
         credential_status: CredentialStatus::Valid,
@@ -160,6 +161,53 @@ fn make_error(msg: String) -> SubscriptionQuota {
         extra_usage: None,
         error: Some(msg),
         queried_at: Some(now_millis()),
+        error_kind: Some(kind),
+        http_status: None,
+    }
+}
+
+/// Non-2xx (other than 401/403) from a vendor quota endpoint.
+fn http_error(status: reqwest::StatusCode, msg: String) -> SubscriptionQuota {
+    let code = status.as_u16();
+    let mut quota = make_error(UsageErrorKind::from_http_status(code), msg);
+    quota.http_status = Some(code);
+    quota
+}
+
+/// MiniMax `base_resp.status_code` → error kind.
+/// 1002/1039/1041: rate/token/connection limit; 1000/1001/1013: unknown,
+/// timeout, internal error; 1004/2049: authentication / invalid API key.
+fn minimax_error_kind(status_code: i64) -> UsageErrorKind {
+    match status_code {
+        1002 | 1039 | 1041 => UsageErrorKind::RateLimited,
+        1000 | 1001 | 1013 => UsageErrorKind::Transient,
+        1004 | 2049 => UsageErrorKind::Auth,
+        _ => UsageErrorKind::Upstream,
+    }
+}
+
+/// Zhipu `success:false` envelope `code` → error kind.
+/// 1000-1004: authentication / token errors; 1302/1303/1305: concurrency,
+/// frequency or traffic limits; 500: internal error.
+fn zhipu_error_kind(code: Option<i64>) -> UsageErrorKind {
+    match code {
+        Some(1000..=1004) => UsageErrorKind::Auth,
+        Some(1302 | 1303 | 1305) => UsageErrorKind::RateLimited,
+        Some(500) => UsageErrorKind::Transient,
+        _ => UsageErrorKind::Upstream,
+    }
+}
+
+/// Volcengine `ResponseMetadata.Error.Code` → error kind (auth codes are
+/// handled separately by [`volcengine_is_auth_error_code`]).
+fn volcengine_error_kind(code: &str) -> UsageErrorKind {
+    let c = code.to_lowercase();
+    if c.contains("limit") || c.contains("throttl") || c.contains("flowcontrol") {
+        UsageErrorKind::RateLimited
+    } else if c.contains("internal") || c.contains("unavailable") || c.contains("timeout") {
+        UsageErrorKind::Transient
+    } else {
+        UsageErrorKind::Upstream
     }
 }
 
@@ -192,12 +240,17 @@ async fn query_kimi(url: &str, api_key: &str) -> Result<SubscriptionQuota, Strin
             extra_usage: None,
             error: Some(format!("Authentication failed (HTTP {status})")),
             queried_at: Some(now_millis()),
+            error_kind: Some(UsageErrorKind::Auth),
+            http_status: Some(status.as_u16()),
         });
     }
 
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
-        return Ok(make_error(format!("API error (HTTP {status}): {body}")));
+        return Ok(http_error(
+            status,
+            format!("API error (HTTP {status}): {body}"),
+        ));
     }
 
     // 先 bytes() 再解析：读体失败（超时/连接中断）是瞬时 → Err；拿到完整响应体
@@ -208,12 +261,18 @@ async fn query_kimi(url: &str, api_key: &str) -> Result<SubscriptionQuota, Strin
     };
     let body: serde_json::Value = match serde_json::from_slice(&raw) {
         Ok(v) => v,
-        Err(e) => return Ok(make_error(format!("Failed to parse response: {e}"))),
+        Err(e) => {
+            return Ok(make_error(
+                UsageErrorKind::Parse,
+                format!("Failed to parse response: {e}"),
+            ))
+        }
     };
 
     let tiers = parse_kimi_tiers(&body);
     if tiers.is_empty() {
         return Ok(make_error(
+            UsageErrorKind::Parse,
             "Response missing quota fields (limit/remaining)".to_string(),
         ));
     }
@@ -227,6 +286,8 @@ async fn query_kimi(url: &str, api_key: &str) -> Result<SubscriptionQuota, Strin
         extra_usage: None,
         error: None,
         queried_at: Some(now_millis()),
+        error_kind: None,
+        http_status: None,
     })
 }
 
@@ -389,12 +450,17 @@ async fn query_zhipu(quota_base: &str, api_key: &str) -> Result<SubscriptionQuot
             extra_usage: None,
             error: Some(format!("Authentication failed (HTTP {status})")),
             queried_at: Some(now_millis()),
+            error_kind: Some(UsageErrorKind::Auth),
+            http_status: Some(status.as_u16()),
         });
     }
 
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
-        return Ok(make_error(format!("API error (HTTP {status}): {body}")));
+        return Ok(http_error(
+            status,
+            format!("API error (HTTP {status}): {body}"),
+        ));
     }
 
     // 先 bytes() 再解析：读体失败（超时/连接中断）是瞬时 → Err；拿到完整响应体
@@ -405,7 +471,12 @@ async fn query_zhipu(quota_base: &str, api_key: &str) -> Result<SubscriptionQuot
     };
     let body: serde_json::Value = match serde_json::from_slice(&raw) {
         Ok(v) => v,
-        Err(e) => return Ok(make_error(format!("Failed to parse response: {e}"))),
+        Err(e) => {
+            return Ok(make_error(
+                UsageErrorKind::Parse,
+                format!("Failed to parse response: {e}"),
+            ))
+        }
     };
 
     Ok(zhipu_quota_from_body(&body))
@@ -421,12 +492,18 @@ fn zhipu_quota_from_body(body: &serde_json::Value) -> SubscriptionQuota {
             .get("msg")
             .and_then(|v| v.as_str())
             .unwrap_or("Unknown error");
-        return make_error(format!("API error: {msg}"));
+        let code = body.get("code").and_then(|v| v.as_i64());
+        return make_error(zhipu_error_kind(code), format!("API error: {msg}"));
     }
 
     let data = match body.get("data") {
         Some(d) => d,
-        None => return make_error("Missing 'data' field in response".to_string()),
+        None => {
+            return make_error(
+                UsageErrorKind::Parse,
+                "Missing 'data' field in response".to_string(),
+            )
+        }
     };
 
     let tiers = parse_zhipu_token_tiers(data);
@@ -446,6 +523,8 @@ fn zhipu_quota_from_body(body: &serde_json::Value) -> SubscriptionQuota {
         extra_usage: None,
         error: None,
         queried_at: Some(now_millis()),
+        error_kind: None,
+        http_status: None,
     }
 }
 
@@ -480,12 +559,17 @@ async fn query_minimax(api_base: &str, api_key: &str) -> Result<SubscriptionQuot
             extra_usage: None,
             error: Some(format!("Authentication failed (HTTP {status})")),
             queried_at: Some(now_millis()),
+            error_kind: Some(UsageErrorKind::Auth),
+            http_status: Some(status.as_u16()),
         });
     }
 
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
-        return Ok(make_error(format!("API error (HTTP {status}): {body}")));
+        return Ok(http_error(
+            status,
+            format!("API error (HTTP {status}): {body}"),
+        ));
     }
 
     // 先 bytes() 再解析：读体失败（超时/连接中断）是瞬时 → Err；拿到完整响应体
@@ -496,7 +580,12 @@ async fn query_minimax(api_base: &str, api_key: &str) -> Result<SubscriptionQuot
     };
     let body: serde_json::Value = match serde_json::from_slice(&raw) {
         Ok(v) => v,
-        Err(e) => return Ok(make_error(format!("Failed to parse response: {e}"))),
+        Err(e) => {
+            return Ok(make_error(
+                UsageErrorKind::Parse,
+                format!("Failed to parse response: {e}"),
+            ))
+        }
     };
 
     // 检查业务级别错误
@@ -510,7 +599,10 @@ async fn query_minimax(api_base: &str, api_key: &str) -> Result<SubscriptionQuot
                 .get("status_msg")
                 .and_then(|v| v.as_str())
                 .unwrap_or("Unknown error");
-            return Ok(make_error(format!("API error (code {status_code}): {msg}")));
+            return Ok(make_error(
+                minimax_error_kind(status_code),
+                format!("API error (code {status_code}): {msg}"),
+            ));
         }
     }
 
@@ -526,6 +618,8 @@ async fn query_minimax(api_base: &str, api_key: &str) -> Result<SubscriptionQuot
         extra_usage: None,
         error: None,
         queried_at: Some(now_millis()),
+        error_kind: None,
+        http_status: None,
     })
 }
 
@@ -583,12 +677,17 @@ async fn query_zenmux(base_url: &str, api_key: &str) -> Result<SubscriptionQuota
             extra_usage: None,
             error: Some(format!("Authentication failed (HTTP {status})")),
             queried_at: Some(now_millis()),
+            error_kind: Some(UsageErrorKind::Auth),
+            http_status: Some(status.as_u16()),
         });
     }
 
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
-        return Ok(make_error(format!("API error (HTTP {status}): {body}")));
+        return Ok(http_error(
+            status,
+            format!("API error (HTTP {status}): {body}"),
+        ));
     }
 
     // 先 bytes() 再解析：读体失败（超时/连接中断）是瞬时 → Err；拿到完整响应体
@@ -599,7 +698,12 @@ async fn query_zenmux(base_url: &str, api_key: &str) -> Result<SubscriptionQuota
     };
     let body: serde_json::Value = match serde_json::from_slice(&raw) {
         Ok(v) => v,
-        Err(e) => return Ok(make_error(format!("Failed to parse response: {e}"))),
+        Err(e) => {
+            return Ok(make_error(
+                UsageErrorKind::Parse,
+                format!("Failed to parse response: {e}"),
+            ))
+        }
     };
 
     // 检查业务级别错误
@@ -608,17 +712,26 @@ async fn query_zenmux(base_url: &str, api_key: &str) -> Result<SubscriptionQuota
             .get("message")
             .and_then(|v| v.as_str())
             .unwrap_or("Unknown error");
-        return Ok(make_error(format!("API error: {msg}")));
+        return Ok(make_error(
+            UsageErrorKind::Upstream,
+            format!("API error: {msg}"),
+        ));
     }
 
     let data = match body.get("data") {
         Some(d) => d,
-        None => return Ok(make_error("Missing 'data' field in response".to_string())),
+        None => {
+            return Ok(make_error(
+                UsageErrorKind::Parse,
+                "Missing 'data' field in response".to_string(),
+            ))
+        }
     };
 
     let tiers = parse_zenmux_tiers(data);
     if tiers.is_empty() {
         return Ok(make_error(
+            UsageErrorKind::Parse,
             "Response missing quota fields (usage_percentage)".to_string(),
         ));
     }
@@ -652,6 +765,8 @@ async fn query_zenmux(base_url: &str, api_key: &str) -> Result<SubscriptionQuota
         extra_usage: None,
         error: None,
         queried_at: Some(now_millis()),
+        error_kind: None,
+        http_status: None,
     })
 }
 
@@ -749,7 +864,8 @@ enum VolcCall {
     /// 共用凭据，命中即停。
     Auth(String),
     /// 非鉴权 HTTP 错误 / 响应体非法 JSON——记录后可继续尝试另一个 plan。
-    Soft(String),
+    /// 附带结构化错误类别与 HTTP 状态（若有）。
+    Soft(String, UsageErrorKind, Option<u16>),
     /// 瞬时传输失败（网络/超时/读体中断）——同 host 的另一个 plan 大概率同样
     /// 失败，调用方应立即以 `Err` 传播（前端 reject → retry + 保留上次成功值）。
     Transient(String),
@@ -971,10 +1087,22 @@ async fn volcengine_openapi_call(
                         "Authentication failed (HTTP {status}, {code}): {msg}. {VOLCENGINE_AKSK_HINT}"
                     ));
                 }
-                return VolcCall::Soft(format!("API error (HTTP {status}, {code}): {msg}"));
+                let kind = match volcengine_error_kind(&code) {
+                    UsageErrorKind::Upstream => UsageErrorKind::from_http_status(status.as_u16()),
+                    kind => kind,
+                };
+                return VolcCall::Soft(
+                    format!("API error (HTTP {status}, {code}): {msg}"),
+                    kind,
+                    Some(status.as_u16()),
+                );
             }
         }
-        return VolcCall::Soft(format!("API error (HTTP {status}): {raw}"));
+        return VolcCall::Soft(
+            format!("API error (HTTP {status}): {raw}"),
+            UsageErrorKind::from_http_status(status.as_u16()),
+            Some(status.as_u16()),
+        );
     }
 
     // 同 Bearer 路径：先 bytes() 再解析——读体失败是瞬时（Transient），解析失败
@@ -985,7 +1113,13 @@ async fn volcengine_openapi_call(
     };
     let body: serde_json::Value = match serde_json::from_slice(&raw) {
         Ok(v) => v,
-        Err(e) => return VolcCall::Soft(format!("Failed to parse response: {e}")),
+        Err(e) => {
+            return VolcCall::Soft(
+                format!("Failed to parse response: {e}"),
+                UsageErrorKind::Parse,
+                None,
+            )
+        }
     };
 
     // 火山 OpenAPI 业务错误常以 200 + ResponseMetadata.Error 返回。
@@ -995,7 +1129,11 @@ async fn volcengine_openapi_call(
                 "Authentication failed ({code}): {msg}. {VOLCENGINE_AKSK_HINT}"
             ));
         }
-        return VolcCall::Soft(format!("API error ({code}): {msg}"));
+        return VolcCall::Soft(
+            format!("API error ({code}): {msg}"),
+            volcengine_error_kind(&code),
+            None,
+        );
     }
 
     VolcCall::Body(body)
@@ -1105,6 +1243,8 @@ fn volcengine_success(tiers: Vec<QuotaTier>, plan: Option<String>) -> Subscripti
         extra_usage: None,
         error: None,
         queried_at: Some(now_millis()),
+        error_kind: None,
+        http_status: None,
     }
 }
 
@@ -1118,6 +1258,8 @@ fn volcengine_auth_error(detail: String) -> SubscriptionQuota {
         extra_usage: None,
         error: Some(detail),
         queried_at: Some(now_millis()),
+        error_kind: Some(UsageErrorKind::Auth),
+        http_status: None,
     }
 }
 
@@ -1127,7 +1269,7 @@ async fn query_volcengine(
     secret_access_key: &str,
 ) -> Result<SubscriptionQuota, String> {
     let region = volcengine_region(base_url);
-    let mut soft_errors: Vec<String> = Vec::new();
+    let mut soft_errors: Vec<(String, UsageErrorKind, Option<u16>)> = Vec::new();
     // 2xx + 无 Error 信封但解析不出额度时，截断原始响应用于诊断（区分"真没订阅"
     // 与"字段名/包裹层猜错"）。签名若不通会走 Auth/Soft 分支，到不了这里。
     let mut empty_responses: Vec<String> = Vec::new();
@@ -1140,7 +1282,9 @@ async fn query_volcengine(
     match volcengine_openapi_call(&region, access_key_id, secret_access_key, "GetAFPUsage").await {
         VolcCall::Auth(detail) => return Ok(volcengine_auth_error(detail)),
         VolcCall::Transient(detail) => return Err(format!("GetAFPUsage: {detail}")),
-        VolcCall::Soft(detail) => soft_errors.push(format!("GetAFPUsage: {detail}")),
+        VolcCall::Soft(detail, kind, status) => {
+            soft_errors.push((format!("GetAFPUsage: {detail}"), kind, status))
+        }
         VolcCall::Body(body) => {
             let result = body.get("Result").unwrap_or(&body);
             let tiers = parse_afp_tiers(result);
@@ -1168,7 +1312,9 @@ async fn query_volcengine(
     {
         VolcCall::Auth(detail) => return Ok(volcengine_auth_error(detail)),
         VolcCall::Transient(detail) => return Err(format!("GetCodingPlanUsage: {detail}")),
-        VolcCall::Soft(detail) => soft_errors.push(format!("GetCodingPlanUsage: {detail}")),
+        VolcCall::Soft(detail, kind, status) => {
+            soft_errors.push((format!("GetCodingPlanUsage: {detail}"), kind, status))
+        }
         VolcCall::Body(body) => {
             let result = body.get("Result").unwrap_or(&body);
             let tiers = parse_coding_plan_tiers(result);
@@ -1180,16 +1326,39 @@ async fn query_volcengine(
     }
 
     if !soft_errors.is_empty() {
-        Ok(make_error(soft_errors.join("; ")))
+        // Both plans failed: report the first deterministic failure if any, so a
+        // throttled call does not hide e.g. a permanent 4xx on the other plan.
+        let (_, kind, status) = soft_errors
+            .iter()
+            .find(|(_, kind, _)| {
+                !matches!(
+                    kind,
+                    UsageErrorKind::Transient | UsageErrorKind::RateLimited
+                )
+            })
+            .unwrap_or(&soft_errors[0])
+            .clone();
+        let detail = soft_errors
+            .iter()
+            .map(|(d, _, _)| d.as_str())
+            .collect::<Vec<_>>()
+            .join("; ");
+        let mut quota = make_error(kind, detail);
+        quota.http_status = status;
+        Ok(quota)
     } else if !empty_responses.is_empty() {
         // 签名已通过、请求到达业务层，但响应里没有可解析的额度。带上原始响应，
         // 便于核对真实字段名/包裹层，或确认确实未订阅。
-        Ok(make_error(format!(
-            "No active subscription found (signature OK). Raw: {}",
-            empty_responses.join(" || ")
-        )))
+        Ok(make_error(
+            UsageErrorKind::Upstream,
+            format!(
+                "No active subscription found (signature OK). Raw: {}",
+                empty_responses.join(" || ")
+            ),
+        ))
     } else {
         Ok(make_error(
+            UsageErrorKind::Upstream,
             "No active Agent Plan or Coding Plan subscription found for this credential"
                 .to_string(),
         ))
@@ -1209,6 +1378,8 @@ fn coding_plan_not_found(error: &str) -> SubscriptionQuota {
         extra_usage: None,
         error: Some(error.to_string()),
         queried_at: None,
+        error_kind: Some(UsageErrorKind::NotConfigured),
+        http_status: None,
     }
 }
 
@@ -1267,12 +1438,17 @@ async fn query_zhipu_team_at(
             extra_usage: None,
             error: Some(format!("Authentication failed (HTTP {status})")),
             queried_at: Some(now_millis()),
+            error_kind: Some(UsageErrorKind::Auth),
+            http_status: Some(status.as_u16()),
         });
     }
 
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
-        return Ok(make_error(format!("API error (HTTP {status}): {body}")));
+        return Ok(http_error(
+            status,
+            format!("API error (HTTP {status}): {body}"),
+        ));
     }
 
     // 先 bytes() 再解析：读体失败（超时/连接中断）是瞬时 → Err；拿到完整响应体
@@ -1283,7 +1459,12 @@ async fn query_zhipu_team_at(
     };
     let body: serde_json::Value = match serde_json::from_slice(&raw) {
         Ok(v) => v,
-        Err(e) => return Ok(make_error(format!("Failed to parse response: {e}"))),
+        Err(e) => {
+            return Ok(make_error(
+                UsageErrorKind::Parse,
+                format!("Failed to parse response: {e}"),
+            ))
+        }
     };
 
     Ok(zhipu_quota_from_body(&body))
@@ -2089,6 +2270,11 @@ mod tests {
             .expect("鉴权失败是确定性失败，必须保持 Ok(success:false) 展示文案");
         assert!(!quota.success);
         assert!(matches!(quota.credential_status, CredentialStatus::Expired));
+        assert_eq!(
+            quota.error_kind,
+            Some(crate::provider::UsageErrorKind::Auth)
+        );
+        assert_eq!(quota.http_status, Some(401));
         let err = quota.error.expect("应有错误文案");
         assert!(err.contains("Authentication failed (HTTP 401"), "err={err}");
         handle.join().expect("server thread");
@@ -2105,8 +2291,12 @@ mod tests {
             .await
             .expect("非 2xx 保持 Ok(success:false)，状态码留在文案里交前端分类");
         assert!(!quota.success);
-        // 前端 isTransientUsageError 靠 /http\s+(\d{3})/ 提取状态码把 429 归瞬时，
-        // 文案格式是跨层契约，勿改。
+        // 结构化字段是跨层契约（CCS-149）；文案仅供展示与旧缓存兜底。
+        assert_eq!(
+            quota.error_kind,
+            Some(crate::provider::UsageErrorKind::RateLimited)
+        );
+        assert_eq!(quota.http_status, Some(429));
         let err = quota.error.expect("应有错误文案");
         assert!(err.contains("HTTP 429"), "err={err}");
         handle.join().expect("server thread");
@@ -2123,6 +2313,10 @@ mod tests {
             .await
             .expect("完整但非法的响应体是确定性失败，必须保持 Ok(success:false)");
         assert!(!quota.success);
+        assert_eq!(
+            quota.error_kind,
+            Some(crate::provider::UsageErrorKind::Parse)
+        );
         let err = quota.error.expect("应有错误文案");
         assert!(err.contains("Failed to parse response"), "err={err}");
         handle.join().expect("server thread");
@@ -2475,5 +2669,56 @@ mod routing_tests {
         handle.join().expect("server thread");
         assert!(quota.success, "err={:?}", quota.error);
         assert!(!quota.tiers.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod error_kind_tests {
+    use super::{
+        coding_plan_not_found, minimax_error_kind, volcengine_auth_error, volcengine_error_kind,
+        zhipu_error_kind, zhipu_quota_from_body,
+    };
+    use crate::provider::UsageErrorKind::*;
+    use serde_json::json;
+
+    #[test]
+    fn minimax_base_resp_code_table() {
+        assert_eq!(minimax_error_kind(1002), RateLimited);
+        assert_eq!(minimax_error_kind(1039), RateLimited);
+        assert_eq!(minimax_error_kind(1013), Transient);
+        assert_eq!(minimax_error_kind(1004), Auth);
+        assert_eq!(minimax_error_kind(2049), Auth);
+        assert_eq!(minimax_error_kind(1008), Upstream);
+    }
+
+    #[test]
+    fn zhipu_envelope_code_table() {
+        assert_eq!(zhipu_error_kind(Some(1001)), Auth);
+        assert_eq!(zhipu_error_kind(Some(1302)), RateLimited);
+        assert_eq!(zhipu_error_kind(Some(1305)), RateLimited);
+        assert_eq!(zhipu_error_kind(Some(500)), Transient);
+        assert_eq!(zhipu_error_kind(Some(1113)), Upstream);
+        assert_eq!(zhipu_error_kind(None), Upstream);
+
+        let quota = zhipu_quota_from_body(&json!({
+            "success": false, "code": 1302, "msg": "concurrency too high"
+        }));
+        assert!(!quota.success);
+        assert_eq!(quota.error_kind, Some(RateLimited));
+        let quota = zhipu_quota_from_body(&json!({ "success": true }));
+        assert_eq!(
+            quota.error_kind,
+            Some(Parse),
+            "missing data is a parse error"
+        );
+    }
+
+    #[test]
+    fn volcengine_codes_and_helpers() {
+        assert_eq!(volcengine_error_kind("RequestLimitExceeded"), RateLimited);
+        assert_eq!(volcengine_error_kind("InternalServiceError"), Transient);
+        assert_eq!(volcengine_error_kind("InvalidParameter"), Upstream);
+        assert_eq!(volcengine_auth_error("x".into()).error_kind, Some(Auth));
+        assert_eq!(coding_plan_not_found("x").error_kind, Some(NotConfigured));
     }
 }

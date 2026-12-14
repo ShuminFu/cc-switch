@@ -1311,6 +1311,8 @@ mod tests {
             extra_usage: None,
             error: None,
             queried_at: Some(0),
+            error_kind: None,
+            http_status: None,
         }
     }
 
@@ -1468,6 +1470,8 @@ mod tests {
             success,
             data: if data.is_empty() { None } else { Some(data) },
             error: None,
+            error_kind: None,
+            http_status: None,
         }
     }
 

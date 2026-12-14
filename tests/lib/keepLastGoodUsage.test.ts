@@ -81,6 +81,70 @@ describe("isTransientUsageError", () => {
   });
 });
 
+describe("isTransientUsageError: structured errorKind (CCS-149)", () => {
+  const kinded = (
+    errorKind: UsageResult["errorKind"],
+    error = "API error (HTTP 500): boom",
+    httpStatus?: number,
+  ): UsageResult => ({ success: false, error, errorKind, httpStatus });
+
+  it("only transient and rate_limited keep the last good value", () => {
+    expect(isTransientUsageError(kinded("transient"))).toBe(true);
+    expect(isTransientUsageError(kinded("rate_limited"))).toBe(true);
+    for (const kind of [
+      "auth",
+      "not_configured",
+      "upstream",
+      "parse",
+      "script",
+    ] as const) {
+      expect(isTransientUsageError(kinded(kind))).toBe(false);
+    }
+  });
+
+  it("errorKind wins over the message text, so rewording cannot flip it", () => {
+    // Text says HTTP 500 (legacy heuristic: transient) but the backend says script error.
+    expect(
+      isTransientUsageError(kinded("script", "extractor threw: HTTP 500 seen")),
+    ).toBe(false);
+    // Text has no recognizable marker (legacy: deterministic) but kind is rate_limited.
+    expect(
+      isTransientUsageError(
+        kinded("rate_limited", "请求过于频繁，请稍后再试", 429),
+      ),
+    ).toBe(true);
+    // Same kind, two wordings → same decision.
+    expect(
+      isTransientUsageError(kinded("transient", "API error (HTTP 503)", 503)),
+    ).toBe(isTransientUsageError(kinded("transient", "上游服务暂不可用", 503)));
+  });
+
+  it("legacy cached results without errorKind still use the text fallback", () => {
+    expect(isTransientUsageError(fail("API error (HTTP 503): down"))).toBe(
+      true,
+    );
+    expect(
+      isTransientUsageError(fail("Authentication failed (HTTP 401)")),
+    ).toBe(false);
+  });
+
+  it("drives keep-last-good: rate_limited keeps, auth clears", () => {
+    const prev: LastGoodUsage = { data: ok(5), at: T0 };
+    const now = T0 + 1000;
+    const limited = resolveDisplayUsage(
+      kinded("rate_limited", "busy", 200),
+      now,
+      prev,
+      now,
+    );
+    expect(limited.data).toBe(prev.data);
+    const auth = kinded("auth", "API error (HTTP 503)");
+    const cleared = resolveDisplayUsage(auth, now, prev, now);
+    expect(cleared.data).toBe(auth);
+    expect(cleared.lastGood).toBeNull();
+  });
+});
+
 describe("resolveDisplayUsage (keep-last-good)", () => {
   it("成功结果：原样展示并记录为 lastGood，lastQueriedAt=获取时刻", () => {
     const success = ok(42);

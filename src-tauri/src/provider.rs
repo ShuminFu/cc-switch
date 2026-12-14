@@ -306,6 +306,41 @@ pub struct UsageData {
     pub unit: Option<String>,
 }
 
+/// Structured class of a failed usage/quota query (`errorKind` on the wire).
+///
+/// The frontend's keep-last-good logic reads this instead of parsing `error`
+/// text: only `transient` and `rate_limited` keep showing the last good value.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageErrorKind {
+    /// Temporary upstream failure (HTTP 5xx, vendor "busy" codes).
+    Transient,
+    /// Throttled (HTTP 429, vendor rate-limit codes).
+    RateLimited,
+    /// Credentials rejected (HTTP 401/403, vendor auth codes).
+    Auth,
+    /// Missing credentials, unknown vendor or other local configuration gap.
+    NotConfigured,
+    /// Upstream rejected the request for another reason (other 4xx, business error).
+    Upstream,
+    /// The response could not be parsed or lacked required fields.
+    Parse,
+    /// The user's usage script failed (syntax, runtime, extractor).
+    Script,
+}
+
+impl UsageErrorKind {
+    /// Kind for an unsuccessful HTTP status.
+    pub fn from_http_status(status: u16) -> Self {
+        match status {
+            401 | 403 => Self::Auth,
+            429 => Self::RateLimited,
+            500..=599 => Self::Transient,
+            _ => Self::Upstream,
+        }
+    }
+}
+
 /// 用量查询结果（支持多套餐）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UsageResult {
@@ -314,6 +349,27 @@ pub struct UsageResult {
     pub data: Option<Vec<UsageData>>, // 支持返回多个套餐
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(rename = "errorKind", default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<UsageErrorKind>,
+    #[serde(
+        rename = "httpStatus",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub http_status: Option<u16>,
+}
+
+impl UsageResult {
+    /// A failed result with a structured kind (and HTTP status when known).
+    pub fn failure(kind: UsageErrorKind, http_status: Option<u16>, error: String) -> Self {
+        Self {
+            success: false,
+            data: None,
+            error: Some(error),
+            error_kind: Some(kind),
+            http_status,
+        }
+    }
 }
 
 /// 认证绑定来源
@@ -1569,5 +1625,56 @@ mod tests {
             p.resolve_usage_credentials(&AppType::Claude),
             (String::new(), String::new())
         );
+    }
+}
+
+#[cfg(test)]
+mod usage_error_kind_tests {
+    use super::{UsageErrorKind, UsageResult};
+
+    #[test]
+    fn http_status_table() {
+        assert_eq!(UsageErrorKind::from_http_status(401), UsageErrorKind::Auth);
+        assert_eq!(UsageErrorKind::from_http_status(403), UsageErrorKind::Auth);
+        assert_eq!(
+            UsageErrorKind::from_http_status(429),
+            UsageErrorKind::RateLimited
+        );
+        assert_eq!(
+            UsageErrorKind::from_http_status(502),
+            UsageErrorKind::Transient
+        );
+        assert_eq!(
+            UsageErrorKind::from_http_status(404),
+            UsageErrorKind::Upstream
+        );
+    }
+
+    /// The wire contract is the structured fields, not the message: a reworded
+    /// (or translated) message serializes the same `errorKind` / `httpStatus`.
+    #[test]
+    fn rewording_the_message_does_not_change_the_wire_classification() {
+        let a = UsageResult::failure(
+            UsageErrorKind::from_http_status(503),
+            Some(503),
+            "API error (HTTP 503 Service Unavailable)".into(),
+        );
+        let b = UsageResult::failure(
+            UsageErrorKind::from_http_status(503),
+            Some(503),
+            "上游暂不可用，请稍后再试".into(),
+        );
+        let (a, b) = (
+            serde_json::to_value(&a).unwrap(),
+            serde_json::to_value(&b).unwrap(),
+        );
+        assert_eq!(a["errorKind"], "transient");
+        assert_eq!(a["errorKind"], b["errorKind"]);
+        assert_eq!(a["httpStatus"], b["httpStatus"]);
+
+        let legacy: UsageResult =
+            serde_json::from_value(serde_json::json!({"success": false, "error": "x"})).unwrap();
+        assert_eq!(legacy.error_kind, None);
+        assert_eq!(legacy.http_status, None);
     }
 }

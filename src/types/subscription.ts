@@ -1,3 +1,4 @@
+import type { UsageErrorKind } from "@/types";
 export type CredentialStatus =
   | "valid"
   | "expired"
@@ -30,4 +31,7 @@ export interface SubscriptionQuota {
   extraUsage: ExtraUsage | null;
   error: string | null;
   queriedAt: number | null;
+  /** Absent on results cached before CCS-149. */
+  errorKind?: UsageErrorKind;
+  httpStatus?: number;
 }

@@ -3,6 +3,7 @@
 //! 读取 CLI 工具的已有 OAuth 凭据，查询官方订阅额度。
 //! 第一层：仅读取凭据，不实现登录/刷新。
 
+use crate::provider::UsageErrorKind;
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -63,9 +64,21 @@ pub struct SubscriptionQuota {
     pub extra_usage: Option<ExtraUsage>,
     pub error: Option<String>,
     pub queried_at: Option<i64>,
+    /// Structured failure class; see [`UsageErrorKind`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<UsageErrorKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<u16>,
 }
 
 impl SubscriptionQuota {
+    /// Set the structured failure class (builder style).
+    pub(crate) fn with_kind(mut self, kind: UsageErrorKind, http_status: Option<u16>) -> Self {
+        self.error_kind = Some(kind);
+        self.http_status = http_status;
+        self
+    }
+
     pub(crate) fn not_found(tool: &str) -> Self {
         Self {
             tool: tool.to_string(),
@@ -76,10 +89,21 @@ impl SubscriptionQuota {
             extra_usage: None,
             error: None,
             queried_at: None,
+            error_kind: Some(UsageErrorKind::NotConfigured),
+            http_status: None,
         }
     }
 
+    /// A failed quota. The kind defaults from the credential status (expired →
+    /// auth, not found → not_configured, parse error → parse, otherwise
+    /// upstream); refine it with [`Self::with_kind`].
     pub(crate) fn error(tool: &str, status: CredentialStatus, message: String) -> Self {
+        let kind = match status {
+            CredentialStatus::Expired => UsageErrorKind::Auth,
+            CredentialStatus::NotFound => UsageErrorKind::NotConfigured,
+            CredentialStatus::ParseError => UsageErrorKind::Parse,
+            CredentialStatus::Valid => UsageErrorKind::Upstream,
+        };
         Self {
             tool: tool.to_string(),
             credential_status: status,
@@ -89,6 +113,8 @@ impl SubscriptionQuota {
             extra_usage: None,
             error: Some(message),
             queried_at: Some(now_millis()),
+            error_kind: Some(kind),
+            http_status: None,
         }
     }
 }
@@ -457,7 +483,8 @@ async fn query_claude_quota_at(url: &str, access_token: &str) -> Result<Subscrip
             "claude",
             CredentialStatus::Expired,
             format!("Authentication failed (HTTP {status}). Please re-login with Claude CLI."),
-        ));
+        )
+        .with_kind(UsageErrorKind::Auth, Some(status.as_u16())));
     }
 
     if !status.is_success() {
@@ -466,6 +493,10 @@ async fn query_claude_quota_at(url: &str, access_token: &str) -> Result<Subscrip
             "claude",
             CredentialStatus::Valid,
             format!("API error (HTTP {status}): {body}"),
+        )
+        .with_kind(
+            UsageErrorKind::from_http_status(status.as_u16()),
+            Some(status.as_u16()),
         ));
     }
 
@@ -482,7 +513,8 @@ async fn query_claude_quota_at(url: &str, access_token: &str) -> Result<Subscrip
                 "claude",
                 CredentialStatus::Valid,
                 format!("Failed to parse API response: {e}"),
-            ));
+            )
+            .with_kind(UsageErrorKind::Parse, None));
         }
     };
 
@@ -551,6 +583,8 @@ fn parse_claude_usage(body: &serde_json::Value) -> SubscriptionQuota {
         extra_usage,
         error: None,
         queried_at: Some(now_millis()),
+        error_kind: None,
+        http_status: None,
     }
 }
 
@@ -811,7 +845,8 @@ async fn query_codex_quota_at(
             tool_label,
             CredentialStatus::Expired,
             format!("{expired_message} (HTTP {status})"),
-        ));
+        )
+        .with_kind(UsageErrorKind::Auth, Some(status.as_u16())));
     }
 
     if !status.is_success() {
@@ -820,6 +855,10 @@ async fn query_codex_quota_at(
             tool_label,
             CredentialStatus::Valid,
             format!("API error (HTTP {status}): {body}"),
+        )
+        .with_kind(
+            UsageErrorKind::from_http_status(status.as_u16()),
+            Some(status.as_u16()),
         ));
     }
 
@@ -834,7 +873,8 @@ async fn query_codex_quota_at(
                 tool_label,
                 CredentialStatus::Valid,
                 format!("Failed to parse API response: {e}"),
-            ));
+            )
+            .with_kind(UsageErrorKind::Parse, None));
         }
     };
 
@@ -874,6 +914,8 @@ fn parse_codex_usage(body: CodexUsageResponse, tool_label: &str) -> Subscription
         extra_usage: None,
         error: None,
         queried_at: Some(now_millis()),
+        error_kind: None,
+        http_status: None,
     }
 }
 
@@ -1201,7 +1243,8 @@ async fn query_gemini_quota_at(
             "gemini",
             CredentialStatus::Expired,
             format!("Authentication failed (HTTP {load_status}). Please re-login with Gemini CLI."),
-        ));
+        )
+        .with_kind(UsageErrorKind::Auth, Some(load_status.as_u16())));
     }
     if !load_status.is_success() {
         let body = load_resp.text().await.unwrap_or_default();
@@ -1209,6 +1252,10 @@ async fn query_gemini_quota_at(
             "gemini",
             CredentialStatus::Valid,
             format!("loadCodeAssist failed (HTTP {load_status}): {body}"),
+        )
+        .with_kind(
+            UsageErrorKind::from_http_status(load_status.as_u16()),
+            Some(load_status.as_u16()),
         ));
     }
 
@@ -1223,7 +1270,8 @@ async fn query_gemini_quota_at(
                 "gemini",
                 CredentialStatus::Valid,
                 format!("Failed to parse loadCodeAssist response: {e}"),
-            ));
+            )
+            .with_kind(UsageErrorKind::Parse, None));
         }
     };
 
@@ -1260,7 +1308,8 @@ async fn query_gemini_quota_at(
             "gemini",
             CredentialStatus::Expired,
             format!("Authentication failed (HTTP {quota_status})."),
-        ));
+        )
+        .with_kind(UsageErrorKind::Auth, Some(quota_status.as_u16())));
     }
     if !quota_status.is_success() {
         let body = quota_resp.text().await.unwrap_or_default();
@@ -1268,6 +1317,10 @@ async fn query_gemini_quota_at(
             "gemini",
             CredentialStatus::Valid,
             format!("retrieveUserQuota failed (HTTP {quota_status}): {body}"),
+        )
+        .with_kind(
+            UsageErrorKind::from_http_status(quota_status.as_u16()),
+            Some(quota_status.as_u16()),
         ));
     }
 
@@ -1282,7 +1335,8 @@ async fn query_gemini_quota_at(
                 "gemini",
                 CredentialStatus::Valid,
                 format!("Failed to parse quota response: {e}"),
-            ));
+            )
+            .with_kind(UsageErrorKind::Parse, None));
         }
     };
 
@@ -1295,6 +1349,8 @@ async fn query_gemini_quota_at(
         extra_usage: None,
         error: None,
         queried_at: Some(now_millis()),
+        error_kind: None,
+        http_status: None,
     })
 }
 
@@ -2063,5 +2119,54 @@ mod tests {
         )
         .await;
         assert!(matches!(miss.1, CredentialStatus::NotFound));
+    }
+}
+
+#[cfg(test)]
+mod error_kind_tests {
+    use super::{CredentialStatus, SubscriptionQuota, UsageErrorKind};
+
+    #[test]
+    fn error_kind_defaults_follow_credential_status() {
+        let kind = |status| SubscriptionQuota::error("claude", status, "m".into()).error_kind;
+        assert_eq!(kind(CredentialStatus::Expired), Some(UsageErrorKind::Auth));
+        assert_eq!(
+            kind(CredentialStatus::NotFound),
+            Some(UsageErrorKind::NotConfigured)
+        );
+        assert_eq!(
+            kind(CredentialStatus::ParseError),
+            Some(UsageErrorKind::Parse)
+        );
+        assert_eq!(
+            kind(CredentialStatus::Valid),
+            Some(UsageErrorKind::Upstream)
+        );
+        assert_eq!(
+            SubscriptionQuota::not_found("codex").error_kind,
+            Some(UsageErrorKind::NotConfigured)
+        );
+        let refined = SubscriptionQuota::error("claude", CredentialStatus::Valid, "m".into())
+            .with_kind(UsageErrorKind::from_http_status(503), Some(503));
+        assert_eq!(refined.error_kind, Some(UsageErrorKind::Transient));
+        assert_eq!(refined.http_status, Some(503));
+    }
+
+    #[test]
+    fn camel_case_wire_fields_and_legacy_cache_compat() {
+        let quota = SubscriptionQuota::error("claude", CredentialStatus::Valid, "m".into())
+            .with_kind(UsageErrorKind::RateLimited, Some(429));
+        let v = serde_json::to_value(&quota).unwrap();
+        assert_eq!(v["errorKind"], "rate_limited");
+        assert_eq!(v["httpStatus"], 429);
+
+        // Cached data written before CCS-149 has neither field.
+        let legacy = serde_json::json!({
+            "tool": "claude", "credentialStatus": "valid", "credentialMessage": null,
+            "success": false, "tiers": [], "extraUsage": null,
+            "error": "API error (HTTP 500)", "queriedAt": 1
+        });
+        let parsed: SubscriptionQuota = serde_json::from_value(legacy).unwrap();
+        assert_eq!(parsed.error_kind, None);
     }
 }

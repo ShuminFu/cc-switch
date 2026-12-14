@@ -9,7 +9,7 @@
 //! - `Ok(success:false)` = 确定性失败（空 key/未知供应商/鉴权/非 2xx/响应体非法 JSON），
 //!   立即透出错误文案。判定按 reqwest 错误种类在折叠点完成，不依赖错误文案匹配。
 
-use crate::provider::{UsageData, UsageResult};
+use crate::provider::{UsageData, UsageErrorKind, UsageResult};
 use std::time::Duration;
 
 // ── 供应商检测 ──────────────────────────────────────────────
@@ -42,12 +42,8 @@ fn detect_provider(base_url: &str) -> Option<BalanceProvider> {
     }
 }
 
-fn make_error(msg: String) -> UsageResult {
-    UsageResult {
-        success: false,
-        data: None,
-        error: Some(msg),
-    }
+fn make_error(kind: UsageErrorKind, msg: String) -> UsageResult {
+    UsageResult::failure(kind, None, msg)
 }
 
 fn make_auth_error(status: reqwest::StatusCode) -> UsageResult {
@@ -64,6 +60,8 @@ fn make_auth_error(status: reqwest::StatusCode) -> UsageResult {
             extra: None,
         }]),
         error: Some(format!("Authentication failed (HTTP {status})")),
+        error_kind: Some(UsageErrorKind::Auth),
+        http_status: Some(status.as_u16()),
     }
 }
 
@@ -127,9 +125,11 @@ async fn fetch_balance_json(
     }
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
-        return Ok(Err(make_error(format!(
-            "API error (HTTP {status}): {body}"
-        ))));
+        return Ok(Err(UsageResult::failure(
+            UsageErrorKind::from_http_status(status.as_u16()),
+            Some(status.as_u16()),
+            format!("API error (HTTP {status}): {body}"),
+        )));
     }
 
     // 先 bytes() 再解析：读体失败（超时/连接中断）是瞬时 → Err；拿到完整响应体
@@ -140,7 +140,10 @@ async fn fetch_balance_json(
     };
     match serde_json::from_slice(&raw) {
         Ok(v) => Ok(Ok(v)),
-        Err(e) => Ok(Err(make_error(format!("Failed to parse response: {e}")))),
+        Err(e) => Ok(Err(make_error(
+            UsageErrorKind::Parse,
+            format!("Failed to parse response: {e}"),
+        ))),
     }
 }
 
@@ -194,6 +197,8 @@ fn parse_deepseek(body: &serde_json::Value) -> UsageResult {
         success: true,
         data: if data.is_empty() { None } else { Some(data) },
         error: None,
+        error_kind: None,
+        http_status: None,
     }
 }
 
@@ -217,6 +222,8 @@ fn parse_stepfun(body: &serde_json::Value) -> UsageResult {
             extra: None,
         }]),
         error: None,
+        error_kind: None,
+        http_status: None,
     }
 }
 
@@ -225,7 +232,12 @@ fn parse_stepfun(body: &serde_json::Value) -> UsageResult {
 fn parse_siliconflow(body: &serde_json::Value, is_cn: bool) -> UsageResult {
     let data = match body.get("data") {
         Some(d) => d,
-        None => return make_error("Missing 'data' field in response".to_string()),
+        None => {
+            return make_error(
+                UsageErrorKind::Parse,
+                "Missing 'data' field in response".to_string(),
+            )
+        }
     };
 
     let Some(total_balance) = parse_f64_field(data, "totalBalance") else {
@@ -252,6 +264,8 @@ fn parse_siliconflow(body: &serde_json::Value, is_cn: bool) -> UsageResult {
             extra: None,
         }]),
         error: None,
+        error_kind: None,
+        http_status: None,
     }
 }
 
@@ -284,6 +298,8 @@ fn parse_openrouter(body: &serde_json::Value) -> UsageResult {
             extra: None,
         }]),
         error: None,
+        error_kind: None,
+        http_status: None,
     }
 }
 
@@ -314,6 +330,8 @@ fn parse_novita(body: &serde_json::Value) -> UsageResult {
             extra: None,
         }]),
         error: None,
+        error_kind: None,
+        http_status: None,
     }
 }
 
@@ -321,7 +339,10 @@ fn parse_novita(body: &serde_json::Value) -> UsageResult {
 
 /// 响应缺少必需的余额字段：报告解析错误，而不是编造 0 余额或“已用尽”。
 fn missing_field(field: &str) -> UsageResult {
-    make_error(format!("Response missing '{field}' field"))
+    make_error(
+        UsageErrorKind::Parse,
+        format!("Response missing '{field}' field"),
+    )
 }
 
 /// 解析 JSON 字段为 f64，兼容数字和字符串格式
@@ -342,6 +363,8 @@ pub async fn get_balance(base_url: &str, api_key: &str) -> Result<UsageResult, S
             success: false,
             data: None,
             error: Some("API key is empty".to_string()),
+            error_kind: Some(UsageErrorKind::NotConfigured),
+            http_status: None,
         });
     }
 
@@ -352,6 +375,8 @@ pub async fn get_balance(base_url: &str, api_key: &str) -> Result<UsageResult, S
                 success: false,
                 data: None,
                 error: Some("Unknown balance provider".to_string()),
+                error_kind: Some(UsageErrorKind::NotConfigured),
+                http_status: None,
             })
         }
     };
@@ -372,6 +397,7 @@ mod tests {
     fn assert_missing(result: &UsageResult, field: &str) {
         assert!(!result.success);
         assert!(result.data.is_none(), "no fabricated entry");
+        assert_eq!(result.error_kind, Some(UsageErrorKind::Parse));
         assert_eq!(
             result.error.as_deref(),
             Some(format!("Response missing '{field}' field").as_str())
@@ -562,8 +588,10 @@ mod tests {
     async fn empty_key_and_unknown_vendor_fail_without_network() {
         let result = get_balance("https://api.deepseek.com", "  ").await.unwrap();
         assert_eq!(result.error.as_deref(), Some("API key is empty"));
+        assert_eq!(result.error_kind, Some(UsageErrorKind::NotConfigured));
         let result = get_balance("https://example.com", "k").await.unwrap();
         assert_eq!(result.error.as_deref(), Some("Unknown balance provider"));
+        assert_eq!(result.error_kind, Some(UsageErrorKind::NotConfigured));
     }
 
     #[tokio::test]
@@ -583,6 +611,8 @@ mod tests {
         handle.join().unwrap();
         assert!(!result.success);
         assert_eq!(only_entry(&result).is_valid, Some(false));
+        assert_eq!(result.error_kind, Some(UsageErrorKind::Auth));
+        assert_eq!(result.http_status, Some(401));
         assert!(result.error.unwrap().contains("401"));
 
         let (url, handle) =
@@ -592,6 +622,8 @@ mod tests {
             .expect("5xx is Ok");
         handle.join().unwrap();
         assert!(!result.success);
+        assert_eq!(result.error_kind, Some(UsageErrorKind::Transient));
+        assert_eq!(result.http_status, Some(500));
         let error = result.error.unwrap();
         assert!(error.contains("500") && error.contains("boom"), "{error}");
 
@@ -601,6 +633,23 @@ mod tests {
             .expect("bad JSON is Ok");
         handle.join().unwrap();
         assert!(!result.success);
+        assert_eq!(result.error_kind, Some(UsageErrorKind::Parse));
+
+        let (url, handle) = spawn_once_server(Some(http_response("429 Too Many Requests", "")));
+        let result = query_balance_at(&provider, &url, "k")
+            .await
+            .expect("429 is Ok");
+        handle.join().unwrap();
+        assert_eq!(result.error_kind, Some(UsageErrorKind::RateLimited));
+        assert_eq!(result.http_status, Some(429));
+
+        let (url, handle) = spawn_once_server(Some(http_response("404 Not Found", "")));
+        let result = query_balance_at(&provider, &url, "k")
+            .await
+            .expect("404 is Ok");
+        handle.join().unwrap();
+        assert_eq!(result.error_kind, Some(UsageErrorKind::Upstream));
+        assert_eq!(result.http_status, Some(404));
 
         let (url, handle) = spawn_once_server(Some(http_response(
             "200 OK",

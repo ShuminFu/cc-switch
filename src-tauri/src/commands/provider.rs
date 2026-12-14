@@ -39,6 +39,11 @@ fn map_copilot_usage_error(
                     extra: None,
                 }]),
                 error: Some(message),
+                error_kind: Some(match err {
+                    E::GitHubTokenInvalid => crate::provider::UsageErrorKind::Auth,
+                    _ => crate::provider::UsageErrorKind::NotConfigured,
+                }),
+                http_status: None,
             })
         }
         E::NetworkError(_)
@@ -556,6 +561,8 @@ async fn query_provider_usage_inner(
                 extra: Some(format!("Reset: {}", usage.quota_reset_date)),
             }]),
             error: None,
+            error_kind: None,
+            http_status: None,
         });
     }
 
@@ -592,6 +599,8 @@ async fn query_provider_usage_inner(
                 success: false,
                 data: None,
                 error: quota.error,
+                error_kind: quota.error_kind,
+                http_status: quota.http_status,
             });
         }
 
@@ -652,6 +661,8 @@ async fn query_provider_usage_inner(
             success: true,
             data: if data.is_empty() { None } else { Some(data) },
             error: None,
+            error_kind: None,
+            http_status: None,
         });
     }
 
@@ -672,6 +683,8 @@ async fn query_provider_usage_inner(
                 success: false,
                 data: None,
                 error: Some("Usage query is disabled".to_string()),
+                error_kind: Some(crate::provider::UsageErrorKind::NotConfigured),
+                http_status: None,
             });
         }
 
@@ -684,6 +697,8 @@ async fn query_provider_usage_inner(
                 success: false,
                 data: None,
                 error: quota.error.or(quota.credential_message),
+                error_kind: quota.error_kind,
+                http_status: quota.http_status,
             });
         }
 
@@ -706,6 +721,8 @@ async fn query_provider_usage_inner(
             success: true,
             data: if data.is_empty() { None } else { Some(data) },
             error: None,
+            error_kind: None,
+            http_status: None,
         });
     }
 

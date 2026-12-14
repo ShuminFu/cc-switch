@@ -4,7 +4,7 @@
 
 use crate::app_config::AppType;
 use crate::error::AppError;
-use crate::provider::{UsageData, UsageResult, UsageScript};
+use crate::provider::{UsageData, UsageErrorKind, UsageResult, UsageScript};
 use crate::settings;
 use crate::store::AppState;
 use crate::usage_script;
@@ -54,6 +54,8 @@ pub(crate) async fn execute_and_format_usage_result(
                 success: true,
                 data: Some(usage_list),
                 error: None,
+                error_kind: None,
+                http_status: None,
             })
         }
         Err(err) => {
@@ -69,6 +71,7 @@ pub(crate) async fn execute_and_format_usage_result(
                 }
             }
 
+            let (kind, http_status) = script_error_kind(&err);
             let msg = match err {
                 AppError::Localized { zh, en, .. } => {
                     settings::localized_text(&settings::resolve_locale(), &zh, &en).to_string()
@@ -76,13 +79,41 @@ pub(crate) async fn execute_and_format_usage_result(
                 other => other.to_string(),
             };
 
-            Ok(UsageResult {
-                success: false,
-                data: None,
-                error: Some(msg),
-            })
+            Ok(UsageResult::failure(kind, http_status, msg))
         }
     }
+}
+
+/// Structured class of a usage-script failure, by error key (never by text).
+fn script_error_kind(err: &AppError) -> (UsageErrorKind, Option<u16>) {
+    if let Some(status) = usage_script::http_error_status(err) {
+        return (UsageErrorKind::from_http_status(status), Some(status));
+    }
+    let key = match err {
+        AppError::Localized { key, .. } => *key,
+        _ => return (UsageErrorKind::Script, None),
+    };
+    let kind = if key.starts_with("usage_script.base_url_")
+        || key.starts_with("usage_script.request_host_")
+        || key.starts_with("usage_script.request_port_")
+        || matches!(
+            key,
+            "usage_script.request_https_required"
+                | "usage_script.request_url_invalid"
+                | "usage_script.interval_too_large"
+        ) {
+        UsageErrorKind::NotConfigured
+    } else if matches!(
+        key,
+        "usage_script.response_parse_failed" | "usage_script.json_parse_failed"
+    ) {
+        UsageErrorKind::Parse
+    } else if key == "usage_script.response_too_large" {
+        UsageErrorKind::Upstream
+    } else {
+        UsageErrorKind::Script
+    };
+    (kind, None)
 }
 
 /// Resolve `(api_key, base_url)` for the JS-script path: explicit non-empty
@@ -307,5 +338,45 @@ base_url = "https://other.example.com/v1"
             resolve_script_credentials(&AppType::Codex, &provider, None, None);
         assert_eq!(api_key, "openai-key");
         assert_eq!(base_url, "https://azure.example.com/v1");
+    }
+}
+
+#[cfg(test)]
+mod error_kind_tests {
+    use super::script_error_kind;
+    use crate::error::AppError;
+    use crate::provider::UsageErrorKind;
+
+    #[test]
+    fn script_errors_are_classified_by_key() {
+        let err = |key: &'static str, en: &str| AppError::localized(key, en, en);
+        assert_eq!(
+            script_error_kind(&err(
+                "usage_script.http_error",
+                "HTTP 503 Service Unavailable : x"
+            )),
+            (UsageErrorKind::Transient, Some(503))
+        );
+        assert_eq!(
+            script_error_kind(&err("usage_script.http_error", "HTTP 401 Unauthorized : x")),
+            (UsageErrorKind::Auth, Some(401))
+        );
+        assert_eq!(
+            script_error_kind(&err("usage_script.base_url_https_required", "x")),
+            (UsageErrorKind::NotConfigured, None)
+        );
+        assert_eq!(
+            script_error_kind(&err("usage_script.json_parse_failed", "x")),
+            (UsageErrorKind::Parse, None)
+        );
+        // An extractor exception that mentions "HTTP 500" is still a script error.
+        assert_eq!(
+            script_error_kind(&err("usage_script.extractor_exec_failed", "HTTP 500 boom")),
+            (UsageErrorKind::Script, None)
+        );
+        assert_eq!(
+            script_error_kind(&AppError::Message("whatever".into())),
+            (UsageErrorKind::Script, None)
+        );
     }
 }
