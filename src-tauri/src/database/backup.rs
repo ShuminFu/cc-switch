@@ -155,14 +155,15 @@ impl Database {
         Self::apply_schema_migrations_on_conn(&temp_conn)?;
         Self::validate_basic_state(&temp_conn)?;
         Self::ensure_only_tables_and_indexes(&temp_conn)?;
-        if kind == TransferKind::Sync {
-            Self::restore_tables(
-                &local_snapshot,
-                &temp_conn,
-                &sync_policy::sync_preserve_tables(),
-            )?;
-            Self::restore_proxy_config_local_columns(&local_snapshot, &temp_conn)?;
-        }
+        // Device runtime state (pre-takeover live snapshots, takeover flags)
+        // always stays this device's: an export taken during takeover must not
+        // bring back stale proxy_live_backup rows or proxy_config.enabled.
+        let preserved_tables = match kind {
+            TransferKind::Sync => sync_policy::sync_preserve_tables(),
+            TransferKind::Backup => sync_policy::BACKUP_RESTORE_PRESERVE_TABLES.to_vec(),
+        };
+        Self::restore_tables(&local_snapshot, &temp_conn, &preserved_tables)?;
+        Self::restore_proxy_config_local_columns(&local_snapshot, &temp_conn)?;
         Self::restore_device_local_settings(&local_snapshot, &temp_conn, kind)?;
         if import_lacks_seed_tombstones {
             Self::keep_local_seed_tombstones(&local_snapshot, &temp_conn)?;

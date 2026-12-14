@@ -1297,6 +1297,36 @@ fn restore_db_backup_keeps_this_devices_takeover_state() {
     assert!(config.enabled, "takeover flag of this device is kept");
 }
 
+/// CCS-103 follow-up: importing a .sql export taken during takeover keeps
+/// this device's proxy_live_backup rows and takeover flag too.
+#[test]
+fn sql_import_keeps_this_devices_proxy_runtime_state() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+    fs::create_dir_all(home.join(".claude")).expect("create claude dir");
+    let state = create_test_state().expect("create test state");
+
+    let _ = backup_taken_during_takeover(&state);
+    let sql = state
+        .db
+        .export_sql_string()
+        .expect("export during takeover");
+
+    // Proxy stopped afterwards: no snapshot, no takeover on this device.
+    block_on(state.db.delete_live_backup("claude")).expect("clear live backups");
+    state
+        .db
+        .set_takeover_enabled("claude", false)
+        .expect("disable takeover");
+
+    state.db.import_sql_string(&sql).expect("import");
+
+    assert!(!block_on(state.db.has_any_live_backup()).expect("query live backups"));
+    let config = block_on(state.db.get_proxy_config_for_app("claude")).expect("proxy config");
+    assert!(!config.enabled, "takeover flag stays off on this device");
+}
+
 fn opencode_provider(id: &str) -> Provider {
     Provider::with_id(
         id.to_string(),
