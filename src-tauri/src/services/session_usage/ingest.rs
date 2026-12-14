@@ -154,17 +154,22 @@ macro_rules! session_update_set {
 }
 
 const INSERT_ONLY_SQL: &str = session_insert_sql!("DO NOTHING");
+// Updates only touch rows this session source owns: a proxy row (or another
+// source's row) that shares the request_id always wins, as upstream's
+// skip-existing-id rule did.
 const KEEP_MAX_OUTPUT_SQL: &str = session_insert_sql!(
     session_update_set!(),
-    "WHERE excluded.output_tokens > proxy_request_logs.output_tokens"
+    "WHERE proxy_request_logs.data_source = excluded.data_source
+        AND excluded.output_tokens > proxy_request_logs.output_tokens"
 );
 const REPLACE_CHANGED_SQL: &str = session_insert_sql!(
     session_update_set!(),
-    "WHERE excluded.input_tokens != proxy_request_logs.input_tokens
+    "WHERE proxy_request_logs.data_source = excluded.data_source
+        AND (excluded.input_tokens != proxy_request_logs.input_tokens
         OR excluded.output_tokens != proxy_request_logs.output_tokens
         OR excluded.cache_read_tokens != proxy_request_logs.cache_read_tokens
         OR excluded.cache_creation_tokens != proxy_request_logs.cache_creation_tokens
-        OR excluded.model != proxy_request_logs.model"
+        OR excluded.model != proxy_request_logs.model)"
 );
 
 fn write_sql(policy: WritePolicy) -> &'static str {

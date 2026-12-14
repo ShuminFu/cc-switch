@@ -187,10 +187,12 @@ fn existing_skill_repo_selection_is_not_supplemented() {
 fn schema_migration_sets_user_version_when_missing() {
     let conn = Connection::open_in_memory().expect("open memory db");
 
+    // A brand-new database is created directly at the current version (it used to be
+    // left at user_version=0 until apply_schema_migrations ran the whole chain).
     Database::create_tables_on_conn(&conn).expect("create tables");
     assert_eq!(
         Database::get_user_version(&conn).expect("read version before"),
-        0
+        SCHEMA_VERSION
     );
 
     Database::apply_schema_migrations_on_conn(&conn).expect("apply migration");
@@ -459,7 +461,7 @@ fn migration_v10_to_v11_rebuilds_rollups_with_request_model_dimension() {
 }
 
 #[test]
-fn schema_create_tables_repairs_dev_global_profile_marker() {
+fn schema_migration_repairs_dev_global_profile_marker() {
     let conn = Connection::open_in_memory().expect("open memory db");
 
     // 模拟跑过未发布开发版的库：user_version 已是 12（迁移不会再跑），
@@ -482,7 +484,9 @@ fn schema_create_tables_repairs_dev_global_profile_marker() {
     .expect("seed dev v12 shape");
     Database::set_user_version(&conn, 12).expect("set user_version=12");
 
-    Database::create_tables_on_conn(&conn).expect("create tables should repair marker");
+    // Formerly repaired by create_tables on every start; now by the v19 -> v20 migration.
+    Database::create_tables_on_conn(&conn).expect("create tables");
+    Database::apply_schema_migrations_on_conn(&conn).expect("migration should repair marker");
 
     // 全局 current 标记改名为 claude 组标记，旧 key 删除
     let claude_marker: String = conn
@@ -503,7 +507,8 @@ fn schema_create_tables_repairs_dev_global_profile_marker() {
     assert_eq!(old_marker, 0);
 
     // 修复必须幂等：再跑一遍不应破坏已迁移的标记
-    Database::create_tables_on_conn(&conn).expect("repair is idempotent");
+    Database::create_tables_on_conn(&conn).expect("create tables again");
+    Database::apply_schema_migrations_on_conn(&conn).expect("repair is idempotent");
     let claude_marker: String = conn
         .query_row(
             "SELECT value FROM settings WHERE key = 'current_profile_id_claude'",
@@ -515,7 +520,7 @@ fn schema_create_tables_repairs_dev_global_profile_marker() {
 }
 
 #[test]
-fn schema_create_tables_repairs_legacy_proxy_config_singleton_to_per_app() {
+fn schema_migration_repairs_legacy_proxy_config_singleton_to_per_app() {
     let conn = Connection::open_in_memory().expect("open memory db");
 
     // 模拟测试版 v2：user_version=2，但 proxy_config 仍是单例结构（无 app_type）
@@ -539,7 +544,10 @@ fn schema_create_tables_repairs_legacy_proxy_config_singleton_to_per_app() {
     )
     .expect("seed legacy proxy_config");
 
-    Database::create_tables_on_conn(&conn).expect("create tables should repair proxy_config");
+    // Formerly repaired by create_tables on every start; now by the one-time pre-v18
+    // preflight that runs before the migration chain.
+    Database::create_tables_on_conn(&conn).expect("create tables");
+    Database::apply_schema_migrations_on_conn(&conn).expect("migration should repair proxy_config");
 
     assert!(
         Database::has_column(&conn, "proxy_config", "app_type").expect("check app_type"),
@@ -559,6 +567,17 @@ fn schema_create_tables_repairs_legacy_proxy_config_singleton_to_per_app() {
             |r| r.get(0),
         )
         .expect("query by app_type");
+
+    // The legacy columns are added before the conversion reads the singleton row, so the
+    // old listen port (5000) survives instead of falling back to defaults.
+    let port: i64 = conn
+        .query_row(
+            "SELECT listen_port FROM proxy_config WHERE app_type = 'codex'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("listen port");
+    assert_eq!(port, 5000);
 }
 
 #[test]
@@ -1626,4 +1645,932 @@ mod backup_restore {
         );
         assert_eq!(BackupKind::from_filename("before-big-change.db"), None);
     }
+}
+
+// ─── Fresh schema vs. migrated historical schemas (DB-07 / DB-08) ───────────
+
+use std::collections::BTreeMap;
+
+fn normalize_sql(sql: &str) -> String {
+    let collapsed = sql.split_whitespace().collect::<Vec<_>>().join(" ");
+    collapsed
+        .replace("( ", "(")
+        .replace(" )", ")")
+        .replace(" ,", ",")
+}
+
+fn query_strings(conn: &Connection, sql: &str) -> Vec<Vec<String>> {
+    let mut stmt = conn.prepare(sql).expect("prepare schema query");
+    let width = stmt.column_count();
+    stmt.query_map([], |row| {
+        (0..width)
+            .map(|i| {
+                let value: rusqlite::types::Value = row.get(i)?;
+                Ok(match value {
+                    rusqlite::types::Value::Null => "NULL".to_string(),
+                    rusqlite::types::Value::Integer(v) => v.to_string(),
+                    rusqlite::types::Value::Real(v) => v.to_string(),
+                    rusqlite::types::Value::Text(v) => v,
+                    rusqlite::types::Value::Blob(_) => "<blob>".to_string(),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()
+    })
+    .expect("run schema query")
+    .collect::<Result<Vec<_>, _>>()
+    .expect("read schema rows")
+}
+
+/// Structural snapshot of a database schema: every table's columns (name, declared type,
+/// NOT NULL, default, primary-key position) and foreign keys, every index (explicit ones
+/// by normalized SQL, automatic ones by table/columns/uniqueness) and every trigger.
+/// Column order is ignored: `ALTER TABLE ADD COLUMN` always appends, so a migrated table
+/// legitimately lists its columns in a different order than a freshly created one.
+fn schema_snapshot(conn: &Connection) -> BTreeMap<String, String> {
+    let mut snapshot = BTreeMap::new();
+    let objects = query_strings(
+        conn,
+        "SELECT type, name, tbl_name, COALESCE(sql, '') FROM sqlite_master
+         WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY type, name",
+    );
+    for object in objects {
+        let (kind, name, table, sql) = (&object[0], &object[1], &object[2], &object[3]);
+        match kind.as_str() {
+            "table" => {
+                let mut columns = query_strings(
+                    conn,
+                    &format!(
+                        "SELECT name, upper(type), \"notnull\", dflt_value, pk
+                         FROM pragma_table_info('{name}')"
+                    ),
+                )
+                .into_iter()
+                .map(|c| c.join("|"))
+                .collect::<Vec<_>>();
+                columns.sort();
+                let mut fks = query_strings(
+                    conn,
+                    &format!(
+                        "SELECT \"table\", \"from\", \"to\", on_update, on_delete
+                         FROM pragma_foreign_key_list('{name}')"
+                    ),
+                )
+                .into_iter()
+                .map(|c| c.join("|"))
+                .collect::<Vec<_>>();
+                fks.sort();
+                snapshot.insert(
+                    format!("table {name}"),
+                    format!("columns: {columns:?}; foreign keys: {fks:?}"),
+                );
+                for index in query_strings(
+                    conn,
+                    &format!(
+                        "SELECT name, \"unique\", origin FROM pragma_index_list('{name}')
+                         WHERE origin != 'c'"
+                    ),
+                ) {
+                    let cols = query_strings(
+                        conn,
+                        &format!("SELECT name FROM pragma_index_info('{}')", index[0]),
+                    )
+                    .into_iter()
+                    .map(|c| c.join(""))
+                    .collect::<Vec<_>>();
+                    snapshot.insert(
+                        format!("auto-index {name}({})", cols.join(",")),
+                        format!("unique={} origin={}", index[1], index[2]),
+                    );
+                }
+            }
+            "index" if !sql.is_empty() => {
+                snapshot.insert(format!("index {name} on {table}"), normalize_sql(sql));
+            }
+            "index" => {}
+            other => {
+                snapshot.insert(format!("{other} {name} on {table}"), normalize_sql(sql));
+            }
+        }
+    }
+    snapshot
+}
+
+fn assert_same_schema(
+    expected: &BTreeMap<String, String>,
+    actual: &BTreeMap<String, String>,
+    label: &str,
+) {
+    let mut diffs = Vec::new();
+    for (key, value) in expected {
+        match actual.get(key) {
+            None => diffs.push(format!("missing {key}: {value}")),
+            Some(other) if other != value => diffs.push(format!(
+                "differs {key}:\n  fresh:    {value}\n  migrated: {other}"
+            )),
+            _ => {}
+        }
+    }
+    for (key, value) in actual {
+        if !expected.contains_key(key) {
+            diffs.push(format!("unexpected {key}: {value}"));
+        }
+    }
+    assert!(
+        diffs.is_empty(),
+        "{label}: migrated schema differs from fresh schema:\n{}",
+        diffs.join("\n")
+    );
+}
+
+fn fresh_schema() -> BTreeMap<String, String> {
+    let conn = Connection::open_in_memory().expect("open memory db");
+    Database::create_tables_on_conn(&conn).expect("create fresh schema");
+    schema_snapshot(&conn)
+}
+
+/// Startup order: create_tables (a no-op for existing databases apart from the app's
+/// triggers), then the migration chain.
+fn upgrade_like_startup(conn: &Connection) {
+    Database::create_tables_on_conn(conn).expect("create tables");
+    Database::apply_schema_migrations_on_conn(conn).expect("apply migrations");
+    assert_eq!(
+        Database::get_user_version(conn).expect("user_version"),
+        SCHEMA_VERSION
+    );
+}
+
+fn ledger_sources(conn: &Connection) -> Vec<(i64, String)> {
+    query_strings(
+        conn,
+        "SELECT version, source FROM schema_migrations ORDER BY version",
+    )
+    .into_iter()
+    .map(|r| (r[0].parse().expect("version"), r[1].clone()))
+    .collect()
+}
+
+fn assert_ledger(conn: &Connection, migrated_from: i64) {
+    let expected: Vec<(i64, String)> = (1..=SCHEMA_VERSION as i64)
+        .map(|v| {
+            let source = if v <= migrated_from {
+                "backfilled"
+            } else {
+                "migrated"
+            };
+            (v, source.to_string())
+        })
+        .collect();
+    assert_eq!(ledger_sources(conn), expected);
+    for (version, name, checksum) in Database::read_migration_ledger(conn).expect("ledger") {
+        let registered = schema::MIGRATIONS
+            .iter()
+            .find(|m| m.version == version)
+            .expect("registered");
+        assert_eq!(
+            (name.as_str(), checksum.as_str()),
+            (registered.name, registered.checksum)
+        );
+    }
+}
+
+fn drop_columns(conn: &Connection, table: &str, columns: &[&str]) {
+    for column in columns {
+        conn.execute(&format!("ALTER TABLE {table} DROP COLUMN {column}"), [])
+            .unwrap_or_else(|e| panic!("drop {table}.{column}: {e}"));
+    }
+}
+
+/// Undo the schema effect of migration `version` on a database that is at `version`,
+/// reproducing the shape a database had when it was last opened by an app at
+/// `version - 1` (tables that were only ever created by the old every-start
+/// `create_tables` stay in place, as they did in real installations).
+fn undo_migration(conn: &Connection, version: i32) {
+    match version {
+        20 => conn
+            .execute_batch("DROP TABLE schema_migrations;")
+            .expect("undo v20"),
+        19 => {
+            conn.execute_batch(
+                "DROP TRIGGER trg_request_logs_dedup_session_insert;
+                 DROP TRIGGER trg_request_logs_dedup_proxy_insert;
+                 DROP INDEX idx_request_logs_provider_created_at;
+                 DROP INDEX idx_request_logs_zero_cost;",
+            )
+            .expect("undo v19 objects");
+            drop_columns(conn, "proxy_request_logs", &["dedup_hidden"]);
+            conn.execute_batch(
+                "CREATE INDEX idx_request_logs_provider ON proxy_request_logs(provider_id, app_type);
+                 CREATE INDEX idx_request_logs_model ON proxy_request_logs(model);",
+            )
+            .expect("undo v19 indexes");
+        }
+        18 => drop_columns(
+            conn,
+            "session_log_sync",
+            &["last_byte_offset", "last_tail_fingerprint"],
+        ),
+        17 => conn
+            .execute_batch("DROP TABLE session_usage_dedup;")
+            .expect("undo v17"),
+        // v16 resets Codex session usage: data only, no schema effect.
+        16 => {}
+        15 => {
+            drop_columns(conn, "mcp_servers", &["enabled_grokbuild"]);
+            drop_columns(conn, "skills", &["enabled_grokbuild"]);
+        }
+        14 => {
+            let sql: String = conn
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE name = 'proxy_config'",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("proxy_config sql");
+            let old = sql
+                .replacen("proxy_config", "proxy_config_v13", 1)
+                .replace(",'grokbuild'", "");
+            assert_ne!(old, sql);
+            conn.execute_batch(&format!(
+                "{old};
+                 INSERT INTO proxy_config_v13 SELECT * FROM proxy_config WHERE app_type != 'grokbuild';
+                 DROP TABLE proxy_config;
+                 ALTER TABLE proxy_config_v13 RENAME TO proxy_config;"
+            ))
+            .expect("undo v14");
+        }
+        13 => {
+            drop_columns(conn, "proxy_request_logs", &["input_token_semantics"]);
+            drop_columns(conn, "usage_daily_rollups", &["input_token_semantics"]);
+        }
+        12 => conn
+            .execute_batch("DROP TABLE profiles;")
+            .expect("undo v12"),
+        11 => {
+            drop_columns(conn, "proxy_request_logs", &["pricing_model"]);
+            conn.execute_batch(
+                "CREATE TABLE usage_daily_rollups_v10 (
+                    date TEXT NOT NULL,
+                    app_type TEXT NOT NULL,
+                    provider_id TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    request_count INTEGER NOT NULL DEFAULT 0,
+                    success_count INTEGER NOT NULL DEFAULT 0,
+                    input_tokens INTEGER NOT NULL DEFAULT 0,
+                    output_tokens INTEGER NOT NULL DEFAULT 0,
+                    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                    cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+                    total_cost_usd TEXT NOT NULL DEFAULT '0',
+                    avg_latency_ms INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (date, app_type, provider_id, model)
+                );
+                INSERT INTO usage_daily_rollups_v10
+                    SELECT date, app_type, provider_id, model, request_count, success_count,
+                           input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                           total_cost_usd, avg_latency_ms
+                    FROM usage_daily_rollups;
+                DROP TABLE usage_daily_rollups;
+                ALTER TABLE usage_daily_rollups_v10 RENAME TO usage_daily_rollups;",
+            )
+            .expect("undo v11");
+        }
+        10 => {
+            drop_columns(conn, "mcp_servers", &["enabled_hermes"]);
+            drop_columns(conn, "skills", &["enabled_hermes"]);
+        }
+        9 => {}
+        8 => {
+            conn.execute_batch(
+                "DROP INDEX idx_request_logs_dedup_lookup_expr;
+                 DROP INDEX idx_request_logs_app_created_at;
+                 DROP TABLE session_log_sync;",
+            )
+            .expect("undo v8");
+            drop_columns(conn, "proxy_request_logs", &["data_source"]);
+        }
+        7 => drop_columns(conn, "skills", &["content_hash", "updated_at"]),
+        6 => conn
+            .execute_batch("DROP TABLE usage_daily_rollups;")
+            .expect("undo v6"),
+        5 => {
+            drop_columns(
+                conn,
+                "proxy_config",
+                &["default_cost_multiplier", "pricing_model_source"],
+            );
+            drop_columns(conn, "proxy_request_logs", &["request_model"]);
+        }
+        4 => {
+            drop_columns(conn, "mcp_servers", &["enabled_opencode"]);
+            drop_columns(conn, "skills", &["enabled_opencode"]);
+        }
+        3 => conn
+            .execute_batch(
+                "DROP TABLE skills;
+                 CREATE TABLE skills (
+                     directory TEXT NOT NULL,
+                     app_type TEXT NOT NULL,
+                     installed BOOLEAN NOT NULL DEFAULT 0,
+                     installed_at INTEGER NOT NULL DEFAULT 0,
+                     PRIMARY KEY (directory, app_type)
+                 );
+                 INSERT INTO skills (directory, app_type, installed, installed_at)
+                 VALUES ('demo-skill', 'claude', 1, 1700000000);",
+            )
+            .expect("undo v3"),
+        other => panic!("no synthetic shape for undoing v{other}"),
+    }
+}
+
+/// A database shaped like one last opened by an app at schema `version` (2..=19), with
+/// a little data in it.
+fn database_at_version(version: i32) -> Connection {
+    let conn = Connection::open_in_memory().expect("open memory db");
+    Database::create_tables_on_conn(&conn).expect("create fresh schema");
+    conn.execute_batch(
+        "INSERT INTO providers (id, app_type, name, settings_config, meta, is_current)
+             VALUES ('p1', 'claude', 'Provider', '{}', '{}', 1);
+         INSERT INTO mcp_servers (id, name, server_config, enabled_claude)
+             VALUES ('m1', 'MCP', '{}', 1);
+         INSERT INTO proxy_request_logs
+             (request_id, provider_id, app_type, model, input_tokens, output_tokens,
+              latency_ms, status_code, created_at)
+             VALUES ('r1', 'p1', 'claude', 'claude-sonnet-4', 10, 20, 100, 200, 1700000000);
+         UPDATE proxy_config SET max_retries = 9 WHERE app_type = 'codex';",
+    )
+    .expect("seed data");
+    for undo in ((version + 1)..=SCHEMA_VERSION).rev() {
+        undo_migration(&conn, undo);
+    }
+    Database::set_user_version(&conn, version).expect("set user_version");
+    conn
+}
+
+#[test]
+fn fresh_database_is_created_at_current_version_with_baseline_ledger() {
+    let conn = Connection::open_in_memory().expect("open memory db");
+    Database::create_tables_on_conn(&conn).expect("create fresh schema");
+    assert_eq!(
+        Database::get_user_version(&conn).expect("user_version"),
+        SCHEMA_VERSION
+    );
+    let ledger = ledger_sources(&conn);
+    assert_eq!(ledger.len(), SCHEMA_VERSION as usize);
+    // Up to the frozen baseline (upstream v18) the schema is created directly; the fork
+    // migrations after it run on the fresh database too.
+    for (version, source) in &ledger {
+        let expected = if *version <= schema::BASELINE_SCHEMA_VERSION as i64 {
+            "baseline"
+        } else {
+            "migrated"
+        };
+        assert_eq!(source, expected, "v{version}");
+    }
+    let proxy_rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM proxy_config", [], |row| row.get(0))
+        .expect("count proxy_config");
+    assert_eq!(proxy_rows, 4);
+
+    // Re-running both entry points on the now-existing database changes nothing.
+    let before = schema_snapshot(&conn);
+    upgrade_like_startup(&conn);
+    assert_eq!(schema_snapshot(&conn), before);
+    assert_eq!(ledger_sources(&conn), ledger);
+}
+
+#[test]
+fn memory_database_is_fully_migrated() {
+    let db = Database::memory().expect("memory db");
+    let conn = db.conn.lock().expect("lock");
+    assert_eq!(
+        Database::get_user_version(&conn).expect("user_version"),
+        SCHEMA_VERSION
+    );
+    assert_same_schema(
+        &fresh_schema(),
+        &schema_snapshot(&conn),
+        "Database::memory()",
+    );
+}
+
+#[test]
+fn empty_database_migrated_through_full_chain_matches_fresh_schema() {
+    let conn = Connection::open_in_memory().expect("open memory db");
+    // Bypass the fresh path: run the legacy preflight and v1..vN on an empty database.
+    Database::apply_schema_migrations_on_conn(&conn).expect("apply migrations");
+    assert_same_schema(&fresh_schema(), &schema_snapshot(&conn), "empty v0");
+    assert_ledger(&conn, 0);
+}
+
+#[test]
+fn v3_8_database_upgrade_matches_fresh_schema() {
+    let conn = Connection::open_in_memory().expect("open memory db");
+    conn.execute_batch(V3_8_SCHEMA_V1_SQL)
+        .expect("seed v3.8 schema");
+    conn.execute(
+        "INSERT INTO skills (key, installed, installed_at) VALUES ('claude:demo', 1, 1)",
+        [],
+    )
+    .expect("seed legacy skill");
+    Database::set_user_version(&conn, 1).expect("set user_version");
+    upgrade_like_startup(&conn);
+    assert_same_schema(&fresh_schema(), &schema_snapshot(&conn), "v3.8 (v1)");
+    assert_ledger(&conn, 1);
+}
+
+#[test]
+fn every_historical_version_upgrades_to_the_fresh_schema() {
+    let fresh = fresh_schema();
+    for version in 2..SCHEMA_VERSION {
+        let conn = database_at_version(version);
+        upgrade_like_startup(&conn);
+        assert_same_schema(&fresh, &schema_snapshot(&conn), &format!("v{version}"));
+        assert_ledger(&conn, version as i64);
+
+        // Data survives the upgrade.
+        let providers: i64 = conn
+            .query_row("SELECT COUNT(*) FROM providers", [], |row| row.get(0))
+            .expect("count providers");
+        assert_eq!(providers, 1, "v{version}: provider kept");
+        let logs: i64 = conn
+            .query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |row| {
+                row.get(0)
+            })
+            .expect("count logs");
+        assert_eq!(logs, 1, "v{version}: request log kept");
+        let codex_retries: i64 = conn
+            .query_row(
+                "SELECT max_retries FROM proxy_config WHERE app_type = 'codex'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("codex proxy config");
+        assert_eq!(codex_retries, 9, "v{version}: proxy_config values kept");
+        let proxy_rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM proxy_config", [], |row| row.get(0))
+            .expect("count proxy_config");
+        assert_eq!(proxy_rows, 4, "v{version}: one proxy_config row per app");
+
+        // A second start is a no-op.
+        upgrade_like_startup(&conn);
+        assert_same_schema(
+            &fresh,
+            &schema_snapshot(&conn),
+            &format!("v{version} (rerun)"),
+        );
+    }
+}
+
+#[test]
+fn beta_v2_singleton_proxy_config_upgrade_matches_fresh_schema() {
+    let conn = Connection::open_in_memory().expect("open memory db");
+    conn.execute_batch(
+        r#"
+        CREATE TABLE proxy_config (
+            id INTEGER PRIMARY KEY,
+            enabled INTEGER NOT NULL DEFAULT 0,
+            listen_address TEXT NOT NULL DEFAULT '127.0.0.1',
+            listen_port INTEGER NOT NULL DEFAULT 5000,
+            max_retries INTEGER NOT NULL DEFAULT 3,
+            request_timeout INTEGER NOT NULL DEFAULT 300,
+            enable_logging INTEGER NOT NULL DEFAULT 1,
+            target_app TEXT NOT NULL DEFAULT 'claude',
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        INSERT INTO proxy_config (id, enabled) VALUES (1, 1);
+        "#,
+    )
+    .expect("seed legacy proxy_config");
+    Database::set_user_version(&conn, 2).expect("set user_version");
+    upgrade_like_startup(&conn);
+    assert_same_schema(
+        &fresh_schema(),
+        &schema_snapshot(&conn),
+        "beta v2 singleton",
+    );
+}
+
+#[test]
+fn imported_dump_without_ledger_is_backfilled() {
+    // SQL exports never contain the ledger; importing a current dump must rebuild it.
+    let conn = Connection::open_in_memory().expect("open memory db");
+    Database::create_tables_on_conn(&conn).expect("create fresh schema");
+    conn.execute_batch(
+        "DROP TABLE schema_migrations;
+         DROP TRIGGER trg_request_logs_dedup_session_insert;
+         DROP TRIGGER trg_request_logs_dedup_proxy_insert;",
+    )
+    .expect("simulate imported dump");
+    upgrade_like_startup(&conn);
+    assert_same_schema(&fresh_schema(), &schema_snapshot(&conn), "imported dump");
+    assert_ledger(&conn, SCHEMA_VERSION as i64);
+}
+
+#[test]
+fn failed_migration_rolls_back_schema_and_ledger() {
+    let conn = database_at_version(15);
+    // v19 -> v20 drops the legacy failover_queue *table*; a view with that name makes
+    // the DROP fail after the preflight and v15 -> v19 have already run. The error used
+    // to be swallowed (its result was discarded); now it aborts the whole upgrade.
+    conn.execute_batch("CREATE VIEW failover_queue AS SELECT 1 AS x;")
+        .expect("seed blocking view");
+    let before = schema_snapshot(&conn);
+    let err = Database::apply_schema_migrations_on_conn(&conn).expect_err("migration must fail");
+    assert!(
+        err.to_string().contains("failover_queue"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(Database::get_user_version(&conn).expect("user_version"), 15);
+    assert_eq!(
+        schema_snapshot(&conn),
+        before,
+        "failed migration must roll back"
+    );
+}
+
+#[test]
+fn baseline_schema_checksum_is_pinned() {
+    use sha2::{Digest, Sha256};
+    // Hash of the frozen baseline DDL as SQLite stores it (tables + indexes). The baseline
+    // (upstream v3.20.3, schema v18) is shared by fresh databases and the pre-v18 upgrade
+    // path, so it must never change: add a migration instead.
+    let conn = Connection::open_in_memory().expect("open memory db");
+    Database::create_baseline_schema(&conn).expect("create baseline schema");
+    let objects = query_strings(
+        &conn,
+        "SELECT type, name, sql FROM sqlite_master
+         WHERE type IN ('table', 'index') AND sql IS NOT NULL ORDER BY type, name",
+    );
+    let text = objects
+        .iter()
+        .map(|o| format!("{} {} {}", o[0], o[1], normalize_sql(&o[2])))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let checksum = format!("{:x}", Sha256::digest(text.as_bytes()));
+    assert_eq!(
+        checksum,
+        "1a30b32f82a16a1abf62689383d40cfdd8410db14c40fff15f27bac850924341",
+        "baseline schema changed; it is frozen at v{}:\n{text}",
+        schema::BASELINE_SCHEMA_VERSION
+    );
+}
+
+// ─── Decision 1 fixtures: upstream v3.20.3 and old-fork databases (CCS-002/003/009) ──
+
+/// Schema of an upstream v3.20.3 database (user_version 18, no migration ledger).
+const UPSTREAM_V3_20_3_SCHEMA_SQL: &str = include_str!("fixtures/upstream_v3_20_3_schema.sql");
+
+/// Usage rows shared by both fixtures: a `claude-desktop` proxy row, the matching
+/// `claude` session row (a duplicate of it), an unrelated session row and a Codex
+/// session row. Plus a provider and a Claude session-log cursor.
+const FIXTURE_USAGE_ROWS_SQL: &str = "
+    INSERT INTO providers (id, app_type, name, settings_config, meta, is_current)
+        VALUES ('p1', 'claude', 'Provider', '{}', '{}', 1);
+    INSERT INTO proxy_request_logs
+        (request_id, provider_id, app_type, model, input_tokens, output_tokens,
+         cache_read_tokens, cache_creation_tokens, total_cost_usd, latency_ms,
+         status_code, created_at, data_source)
+    VALUES
+        ('proxy-1', 'p1', 'claude-desktop', 'claude-sonnet-4', 10, 20, 0, 0, '0.5', 100,
+         200, 1700000000, 'proxy'),
+        ('session:msg_1', '_session', 'claude', 'claude-sonnet-4', 10, 20, 0, 0, '0.5', 0,
+         200, 1700000010, 'session_log'),
+        ('session:msg_2', '_session', 'claude', 'claude-sonnet-4', 1, 2, 0, 0, '0.25', 0,
+         200, 1700000500, 'session_log'),
+        ('codex-1', '_codex_session', 'codex', 'gpt-5.5', 3, 4, 0, 0, '0.1', 0,
+         200, 1700000600, 'codex_session');
+    INSERT INTO session_log_sync (file_path, last_modified, last_line_offset, last_synced_at)
+        VALUES ('/home/u/.claude/projects/a/main.jsonl', 1, 2, 3);
+";
+
+fn count(conn: &Connection, sql: &str) -> i64 {
+    conn.query_row(sql, [], |row| row.get(0))
+        .unwrap_or_else(|e| panic!("{sql}: {e}"))
+}
+
+fn ledger_by_name(conn: &Connection) -> BTreeMap<String, (i64, String)> {
+    query_strings(conn, "SELECT name, version, source FROM schema_migrations")
+        .into_iter()
+        .map(|r| (r[0].clone(), (r[1].parse().expect("version"), r[2].clone())))
+        .collect()
+}
+
+/// Run the usage queries the dashboard uses on a migrated connection.
+fn assert_usage_queries_work(conn: Connection, expected_requests: u64) -> Database {
+    let db = Database::from_connection(conn);
+    let summary = db
+        .get_usage_summary(None, None, None, None, None)
+        .expect("usage summary on migrated database");
+    assert_eq!(summary.total_requests, expected_requests);
+    db.get_daily_trends(None, None, None, None, None)
+        .expect("daily trends on migrated database");
+    db
+}
+
+#[test]
+fn baseline_schema_matches_upstream_v3_20_3_tables() {
+    // The frozen baseline is upstream's released v18 schema (column order aside).
+    let upstream = Connection::open_in_memory().expect("open memory db");
+    upstream
+        .execute_batch(UPSTREAM_V3_20_3_SCHEMA_SQL)
+        .expect("load upstream fixture");
+    let baseline = Connection::open_in_memory().expect("open memory db");
+    Database::create_baseline_schema(&baseline).expect("baseline schema");
+    let tables = |conn: &Connection| -> BTreeMap<String, String> {
+        schema_snapshot(conn)
+            .into_iter()
+            .filter(|(key, _)| key.starts_with("table "))
+            .collect()
+    };
+    assert_same_schema(
+        &tables(&upstream),
+        &tables(&baseline),
+        "baseline vs upstream",
+    );
+}
+
+#[test]
+fn upstream_v3_20_3_database_migrates_to_fork_head() {
+    let conn = Connection::open_in_memory().expect("open memory db");
+    conn.execute_batch(UPSTREAM_V3_20_3_SCHEMA_SQL)
+        .expect("load upstream fixture");
+    conn.execute_batch(FIXTURE_USAGE_ROWS_SQL)
+        .expect("seed upstream data");
+    assert_eq!(Database::get_user_version(&conn).expect("user_version"), 18);
+    assert_eq!(
+        Database::unsupported_newer_schema_version(&conn).unwrap(),
+        None
+    );
+
+    upgrade_like_startup(&conn);
+    assert_same_schema(&fresh_schema(), &schema_snapshot(&conn), "upstream v3.20.3");
+    // v1..v18 were applied by upstream (backfilled by version), the fork's ran here.
+    assert_ledger(&conn, 18);
+
+    // Every fork column exists and the dedup flag was backfilled: the `claude` session
+    // row duplicates the `claude-desktop` proxy row.
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT dedup_hidden FROM proxy_request_logs WHERE request_id = 'session:msg_1'"
+        ),
+        1
+    );
+    assert_eq!(
+        count(&conn, "SELECT SUM(dedup_hidden) FROM proxy_request_logs"),
+        1
+    );
+    // Upstream's data migrations are not re-run: Codex rows and Claude cursors stay.
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT COUNT(*) FROM proxy_request_logs WHERE data_source = 'codex_session'"
+        ),
+        1
+    );
+    assert_eq!(count(&conn, "SELECT COUNT(*) FROM session_log_sync"), 1);
+
+    // Usage queries see the proxy row, the unrelated session row and the Codex row.
+    let db = assert_usage_queries_work(conn, 3);
+    let conn = db.conn.lock().expect("lock");
+
+    // A second start changes nothing.
+    let ledger = ledger_by_name(&conn);
+    upgrade_like_startup(&conn);
+    assert_eq!(ledger_by_name(&conn), ledger);
+}
+
+/// PR #1's migration names in its own numbering (v1..v27), as old fork builds wrote
+/// them into their version-keyed ledger.
+const OLD_FORK_LEDGER_NAMES: &[&str] = &[
+    "backfill_missing_columns",
+    "usage_stats_and_per_app_proxy_config",
+    "unified_skills",
+    "opencode_support",
+    "pricing_model_source",
+    "usage_daily_rollups_and_copilot_template",
+    "skill_update_detection",
+    "session_log_usage_and_cny_pricing_fix",
+    "refresh_model_pricing",
+    "hermes_support",
+    "rollup_request_model_dimension",
+    "profiles",
+    "input_token_semantics",
+    "grokbuild_proxy_config",
+    "grokbuild_skills_and_mcp",
+    "request_log_dedup_flag_and_index_trim",
+    "migration_ledger_and_startup_repairs",
+    "session_log_sync_byte_offsets",
+    "provider_endpoints_unique",
+    "model_pricing_source_and_seed_version",
+    "proxy_config_drop_app_type_check",
+    "sync_row_versions_and_tombstones",
+    "drop_unused_request_log_status_index",
+    "model_pricing_input_modalities",
+    "model_pricing_currency",
+    "integer_cost_nanos",
+    "openclaw_skills",
+];
+
+/// A database written by an old fork build (PR #1 numbering, user_version 27): the
+/// v3.17 schema plus PR #1's own migrations, but none of upstream's v16..v18.
+fn old_fork_database() -> Connection {
+    let conn = Connection::open_in_memory().expect("open memory db");
+    conn.execute_batch(UPSTREAM_V3_20_3_SCHEMA_SQL)
+        .expect("load upstream fixture");
+    conn.execute_batch(
+        "-- upstream v17/v18 never ran on the old fork
+         DROP TABLE session_usage_dedup;
+         ALTER TABLE session_log_sync DROP COLUMN last_byte_offset;
+         ALTER TABLE session_log_sync DROP COLUMN last_tail_fingerprint;
+         -- old fork v16: dedup flag, trimmed indexes, triggers (an older body)
+         ALTER TABLE proxy_request_logs ADD COLUMN dedup_hidden INTEGER NOT NULL DEFAULT 0;
+         DROP INDEX idx_request_logs_provider;
+         DROP INDEX idx_request_logs_model;
+         CREATE INDEX idx_request_logs_provider_created_at
+             ON proxy_request_logs(provider_id, app_type, created_at);
+         CREATE INDEX idx_request_logs_zero_cost ON proxy_request_logs(created_at)
+             WHERE CAST(total_cost_usd AS REAL) <= 0;
+         CREATE TRIGGER trg_request_logs_dedup_session_insert
+             AFTER INSERT ON proxy_request_logs WHEN 0 BEGIN SELECT 1; END;
+         CREATE TRIGGER trg_request_logs_dedup_proxy_insert
+             AFTER INSERT ON proxy_request_logs WHEN 0 BEGIN SELECT 1; END;
+         -- old fork v18: its own byte cursor (dropped in favour of upstream's v18)
+         ALTER TABLE session_log_sync ADD COLUMN byte_offset INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE session_log_sync ADD COLUMN prefix_hash TEXT;
+         -- old fork v19..v26 (not registered yet): additive columns and indexes
+         CREATE UNIQUE INDEX idx_provider_endpoints_unique
+             ON provider_endpoints(provider_id, app_type, url);
+         ALTER TABLE model_pricing ADD COLUMN source TEXT NOT NULL DEFAULT 'user';
+         ALTER TABLE model_pricing ADD COLUMN seed_version INTEGER NOT NULL DEFAULT 0;
+         DROP INDEX idx_request_logs_status;
+         ALTER TABLE model_pricing ADD COLUMN input_modalities TEXT;
+         ALTER TABLE model_pricing ADD COLUMN currency TEXT NOT NULL DEFAULT 'USD';
+         ALTER TABLE proxy_request_logs ADD COLUMN total_cost_nanos INTEGER;
+         ALTER TABLE usage_daily_rollups ADD COLUMN total_cost_nanos INTEGER;
+         -- old fork v17: version-keyed ledger
+         CREATE TABLE schema_migrations (
+             version INTEGER PRIMARY KEY,
+             name TEXT NOT NULL,
+             checksum TEXT NOT NULL,
+             app_version TEXT NOT NULL,
+             applied_at INTEGER NOT NULL,
+             source TEXT NOT NULL
+         );",
+    )
+    .expect("shape old fork database");
+    for (i, name) in OLD_FORK_LEDGER_NAMES.iter().enumerate() {
+        conn.execute(
+            "INSERT INTO schema_migrations VALUES (?1, ?2, 'old-checksum', '3.17.0-fork', 1, ?3)",
+            params![
+                i as i64 + 1,
+                name,
+                if i < 17 { "backfilled" } else { "migrated" }
+            ],
+        )
+        .expect("seed old fork ledger");
+    }
+    conn.execute_batch(FIXTURE_USAGE_ROWS_SQL)
+        .expect("seed old fork data");
+    Database::set_user_version(&conn, 27).expect("set user_version");
+    conn
+}
+
+#[test]
+fn old_fork_database_is_repaired_by_name() {
+    let conn = old_fork_database();
+    // user_version 27 is above SCHEMA_VERSION, but the ledger shows an old fork build.
+    assert_eq!(
+        Database::unsupported_newer_schema_version(&conn).unwrap(),
+        None
+    );
+
+    upgrade_like_startup(&conn);
+
+    // Upstream's v17/v18 artifacts were added by name.
+    assert!(Database::table_exists(&conn, "session_usage_dedup").unwrap());
+    for column in ["last_byte_offset", "last_tail_fingerprint"] {
+        assert!(Database::has_column(&conn, "session_log_sync", column).unwrap());
+    }
+    // The old fork's extra columns are left alone.
+    assert!(Database::has_column(&conn, "model_pricing", "currency").unwrap());
+    assert!(Database::has_column(&conn, "proxy_request_logs", "total_cost_nanos").unwrap());
+
+    // The ledger is keyed by name now: registered names carry the current numbering,
+    // the old fork's own names are kept so later slices skip them.
+    let ledger = ledger_by_name(&conn);
+    for migration in schema::MIGRATIONS {
+        let (version, source) = ledger
+            .get(migration.name)
+            .unwrap_or_else(|| panic!("{} missing from ledger", migration.name));
+        assert_eq!(*version, migration.version as i64, "{}", migration.name);
+        let expected = match migration.version {
+            16..=18 => "repaired",
+            _ => "legacy_fork",
+        };
+        assert_eq!(source, expected, "{}", migration.name);
+    }
+    for name in schema::LEGACY_FORK_MIGRATIONS {
+        assert_eq!(
+            ledger.get(*name).map(|(_, source)| source.as_str()),
+            Some("legacy_fork"),
+            "{name}"
+        );
+    }
+    assert_eq!(ledger.len(), OLD_FORK_LEDGER_NAMES.len() + 3);
+
+    // Upstream v16 ran by name: Codex session usage is rebuilt by upstream's importer.
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT COUNT(*) FROM proxy_request_logs WHERE data_source = 'codex_session'"
+        ),
+        0
+    );
+    // The old trigger bodies were replaced and the dedup flag backfilled with the
+    // current predicate (a claude-desktop proxy row hides the claude session row).
+    let fresh = Connection::open_in_memory().expect("open memory db");
+    Database::create_tables_on_conn(&fresh).expect("fresh schema");
+    let trigger_sql = |conn: &Connection| {
+        query_strings(
+            conn,
+            "SELECT sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name",
+        )
+    };
+    assert_eq!(trigger_sql(&conn), trigger_sql(&fresh));
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT dedup_hidden FROM proxy_request_logs WHERE request_id = 'session:msg_1'"
+        ),
+        1
+    );
+
+    // Usage queries work: the proxy row and the unrelated session row.
+    let db = assert_usage_queries_work(conn, 2);
+    let conn = db.conn.lock().expect("lock");
+
+    // A second start is a no-op.
+    upgrade_like_startup(&conn);
+    assert_eq!(ledger_by_name(&conn), ledger);
+}
+
+#[test]
+fn unknown_newer_database_is_still_rejected() {
+    // A higher user_version without a recognisable ledger (a newer app's database).
+    let conn = Connection::open_in_memory().expect("open memory db");
+    Database::create_tables_on_conn(&conn).expect("fresh schema");
+    Database::set_user_version(&conn, SCHEMA_VERSION + 1).expect("set user_version");
+    conn.execute(
+        "INSERT INTO schema_migrations (name, version, checksum, app_version, applied_at, source)
+         VALUES ('some_future_migration', ?1, 'x', '9.9.9', 1, 'migrated')",
+        [SCHEMA_VERSION + 1],
+    )
+    .expect("future ledger row");
+    assert_eq!(
+        Database::unsupported_newer_schema_version(&conn).unwrap(),
+        Some(SCHEMA_VERSION + 1)
+    );
+    let err = Database::apply_schema_migrations_on_conn(&conn).expect_err("too new");
+    assert!(err.to_string().contains("数据库版本过新"), "{err}");
+
+    // A name-keyed ledger is never treated as an old fork's, even with known names only.
+    conn.execute(
+        "DELETE FROM schema_migrations WHERE name = 'some_future_migration'",
+        [],
+    )
+    .expect("drop future row");
+    assert_eq!(
+        Database::unsupported_newer_schema_version(&conn).unwrap(),
+        Some(SCHEMA_VERSION + 1)
+    );
+
+    // Without any ledger the same holds.
+    let conn = old_fork_database();
+    conn.execute_batch("DROP TABLE schema_migrations;")
+        .expect("drop ledger");
+    assert_eq!(
+        Database::unsupported_newer_schema_version(&conn).unwrap(),
+        Some(27)
+    );
+}
+
+#[test]
+fn ledger_name_missing_with_artifacts_missing_is_reapplied() {
+    // A current-numbered database whose ledger lost a fork migration's entry and whose
+    // artifacts are gone (e.g. a hand-edited file): the ledger is authoritative by name.
+    let conn = Connection::open_in_memory().expect("open memory db");
+    Database::create_tables_on_conn(&conn).expect("fresh schema");
+    conn.execute_batch(
+        "DELETE FROM schema_migrations WHERE name = 'session_log_sync_byte_cursor';
+         ALTER TABLE session_log_sync DROP COLUMN last_byte_offset;
+         ALTER TABLE session_log_sync DROP COLUMN last_tail_fingerprint;",
+    )
+    .expect("damage database");
+    upgrade_like_startup(&conn);
+    assert_same_schema(&fresh_schema(), &schema_snapshot(&conn), "repaired");
+    assert_eq!(
+        ledger_by_name(&conn).get("session_log_sync_byte_cursor"),
+        Some(&(18, "repaired".to_string()))
+    );
 }

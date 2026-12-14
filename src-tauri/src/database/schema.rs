@@ -1,12 +1,39 @@
 //! Schema 定义和迁移
 //!
 //! 负责数据库表结构的创建和版本迁移。
+//!
+//! ## 两条路径，一套迁移
+//!
+//! - **全新数据库**（无用户表且 `user_version = 0`）：[`Database::create_tables_on_conn`]
+//!   在一个 savepoint 内执行冻结的基线 DDL（[`BASELINE_SCHEMA_VERSION`] 时的完整 schema，
+//!   即上游 v3.20.3 发布的 v18），写入默认数据行，把基线及之前的迁移以 `baseline` 记入
+//!   迁移台账，再执行基线之后注册的迁移，最终 `user_version = SCHEMA_VERSION`。
+//! - **已有数据库**：表结构只通过 [`MIGRATIONS`] 注册表前进
+//!   （[`Database::apply_schema_migrations_on_conn`]），每一步记录到
+//!   [`MIGRATION_LEDGER_TABLE`] 台账（名称、版本、校验和、应用版本、时间、来源）。
+//!   低于基线版本的旧库在迁移链之前执行一次冻结的兼容预处理
+//!   （`prepare_pre_baseline_database`，即上游每次启动都会执行的建表/补列逻辑），
+//!   升级到基线之后不再执行。
+//!
+//! ## 版本号与台账
+//!
+//! v1..v18 是上游发布的迁移，编号与上游完全一致；fork 自己的迁移排在其后（v19 起）。
+//! 台账**按名称**权威：注册表中某个迁移的名称不在台账里时，即使 `user_version`
+//! 已经不小于它的版本号，也会在其产物（列/表/索引）缺失时执行（或在台账已存在时
+//! 直接按名称补跑）。这样可以修复来自上游构建（无台账）和旧 fork 构建（PR #1 的旧编号，
+//! `user_version` 最高 27）的数据库。fork 迁移必须是幂等的。
+//!
+//! 修改 schema 时：**不要**修改基线 DDL 或已发布的迁移，而是在 [`MIGRATIONS`] 末尾追加
+//! `migrate_v{N-1}_to_v{N}`。`SCHEMA_VERSION` 与同步的 `DB_COMPAT_VERSION` 都由注册表推导；
+//! 测试会校验注册表完整性、已发布迁移的校验和、基线 schema 校验和，以及
+//! 「全新库 == 各历史版本升级后的库」。
 
 use super::{lock_conn, Database, SCHEMA_VERSION};
 use crate::error::AppError;
 use crate::services::usage_stats::{backfill_dedup_hidden_sql, request_logs_dedup_trigger_sqls};
 use rusqlite::{params, Connection};
 use serde::Serialize;
+use std::collections::HashSet;
 
 #[derive(Serialize)]
 struct LegacySkillMigrationRow {
@@ -14,423 +41,696 @@ struct LegacySkillMigrationRow {
     app_type: String,
 }
 
+// ─── Migration registry ──────────────────────────────────────
+
+/// 迁移台账表名。它描述的是「这个数据库文件」的迁移历史，因此不进入 SQL 导出/同步快照
+/// （导入时由迁移框架按 `user_version` 回填）。
+pub(crate) const MIGRATION_LEDGER_TABLE: &str = "schema_migrations";
+
+/// 冻结的基线 DDL 对应的 schema 版本：上游 v3.20.3 发布的 v18。
+/// 低于该版本的数据库在迁移链之前执行一次兼容预处理。
+pub(crate) const BASELINE_SCHEMA_VERSION: i32 = 18;
+
+/// 基线（上游 v18）时同步协议的数据库兼容版本（`db-v6`）。
+/// 之后每个 `breaks_sync: true` 的迁移使其加一，见 [`SYNC_DB_COMPAT_VERSION`]。
+const SYNC_DB_COMPAT_AT_BASELINE: u32 = 6;
+
+/// 迁移产物探针：产物（列/表/索引/触发器）已经存在时返回 `true`。
+type ArtifactProbe = fn(&Connection) -> Result<bool, AppError>;
+
+/// 一个已注册的 schema 迁移：把数据库从 `version - 1` 升级到 `version`。
+pub(crate) struct Migration {
+    /// 迁移完成后的 `user_version`。注册表必须从 1 开始连续递增（编译期校验）。
+    pub(crate) version: i32,
+    /// 稳定的英文名称，写入台账；台账按名称判断迁移是否已应用，**不可修改**。
+    pub(crate) name: &'static str,
+    /// 迁移函数 `migrate_v{version-1}_to_v{version}` 源码（去掉注释和空白后）的 SHA-256。
+    /// 已发布的迁移不可修改；源码变化时测试会失败。
+    pub(crate) checksum: &'static str,
+    /// 该迁移是否破坏同步快照兼容性（旧客户端无法导入新快照，或反之）。
+    /// 为 `true` 时同步的 `DB_COMPAT_VERSION` 加一。基线及之前的迁移不参与推导
+    /// （其影响已包含在 [`SYNC_DB_COMPAT_AT_BASELINE`] 中）。
+    pub(crate) breaks_sync: bool,
+    pub(crate) up: fn(&Connection) -> Result<(), AppError>,
+    /// 按名称修复时使用的产物探针；`None` 表示纯数据迁移（无可探测的产物）。
+    /// 无台账的数据库（上游构建、SQL 导入）按版本信任已应用的迁移，但有探针的迁移在
+    /// 产物缺失时仍会补跑；有台账的数据库中名称缺失的迁移，探针为 `None` 时直接执行。
+    pub(crate) applied: Option<ArtifactProbe>,
+}
+
+/// 所有 schema 迁移，按版本排序。新增迁移只能追加到末尾。
+pub(crate) const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "backfill_missing_columns",
+        checksum: "ec508829247b959ace6a9a8011208e440bb9eef51d890ce91a7d0c3739a61cac",
+        breaks_sync: false,
+        up: Database::migrate_v0_to_v1,
+        applied: None,
+    },
+    Migration {
+        version: 2,
+        name: "usage_stats_and_per_app_proxy_config",
+        checksum: "b4d97a3523eaaeec92ee01f65e84d049937e4d81d292bee79c663f4843b0d7bf",
+        breaks_sync: false,
+        up: Database::migrate_v1_to_v2,
+        applied: None,
+    },
+    Migration {
+        version: 3,
+        name: "unified_skills",
+        checksum: "175a543126fe5423f8e6002506e93bd90c731d8adfa1eb2e15a4e6aba475a5e5",
+        breaks_sync: false,
+        up: Database::migrate_v2_to_v3,
+        applied: None,
+    },
+    Migration {
+        version: 4,
+        name: "opencode_support",
+        checksum: "3b8be73a7712643d45792433f8c7053e25f6c3f0dbb95f3365a94347507f8477",
+        breaks_sync: false,
+        up: Database::migrate_v3_to_v4,
+        applied: None,
+    },
+    Migration {
+        version: 5,
+        name: "pricing_model_source",
+        checksum: "dff73d696934859f37b854ca9710a0b3c6f2f23183437aaf276ef79a3d3de197",
+        breaks_sync: false,
+        up: Database::migrate_v4_to_v5,
+        applied: None,
+    },
+    Migration {
+        version: 6,
+        name: "usage_daily_rollups_and_copilot_template",
+        checksum: "dc806a76c299155e87abb083c9626e61a560540951aba56107a313b8572fb464",
+        breaks_sync: false,
+        up: Database::migrate_v5_to_v6,
+        applied: None,
+    },
+    Migration {
+        version: 7,
+        name: "skill_update_detection",
+        checksum: "d2507422d60fe164e7dd481fe568ee7cf37140d5fe20bdd6ceefaff38bbe6fdd",
+        breaks_sync: false,
+        up: Database::migrate_v6_to_v7,
+        applied: None,
+    },
+    Migration {
+        version: 8,
+        name: "session_log_usage_and_cny_pricing_fix",
+        checksum: "63e8a2a060e29fde2a03fe954f68213b6edf67c09a4a2eef40c8f500aa0a4b82",
+        breaks_sync: false,
+        up: Database::migrate_v7_to_v8,
+        applied: None,
+    },
+    Migration {
+        version: 9,
+        name: "refresh_model_pricing",
+        checksum: "d21f2b6359faae213beed261d341282e350dc965e70417fdc840e040d2b02eba",
+        breaks_sync: false,
+        up: Database::migrate_v8_to_v9,
+        applied: None,
+    },
+    Migration {
+        version: 10,
+        name: "hermes_support",
+        checksum: "af3a5a125e83207fc70fd162ac3314f74ca70df0f37cbc487da0c4b977a3eb14",
+        breaks_sync: false,
+        up: Database::migrate_v9_to_v10,
+        applied: None,
+    },
+    Migration {
+        version: 11,
+        name: "rollup_request_model_dimension",
+        checksum: "5a9c758d21e14a54926524d65155e6db3053d25ab5a5cd3278a824a35b254e2e",
+        breaks_sync: false,
+        up: Database::migrate_v10_to_v11,
+        applied: None,
+    },
+    Migration {
+        version: 12,
+        name: "profiles",
+        checksum: "058132d5ecd4ed5934904c28e41517e10ee61bf9ae8e6c40b1911fa827f5583e",
+        breaks_sync: false,
+        up: Database::migrate_v11_to_v12,
+        applied: None,
+    },
+    Migration {
+        version: 13,
+        name: "input_token_semantics",
+        checksum: "0a2341bccdeb7fa467be73ec958be6b85ace524dc94a51f28c20c810871c91a1",
+        breaks_sync: false,
+        up: Database::migrate_v12_to_v13,
+        applied: None,
+    },
+    Migration {
+        version: 14,
+        name: "grokbuild_proxy_config",
+        checksum: "6f2a3c81e624e651bda720d381922477a1ec0d6986069300ed9d4e824bbe8056",
+        breaks_sync: false,
+        up: Database::migrate_v13_to_v14,
+        applied: None,
+    },
+    Migration {
+        version: 15,
+        name: "grokbuild_skills_and_mcp",
+        checksum: "0610c23277e016af33349588c108cef726aff42550799b4fac2c3a2b6cf3ed89",
+        breaks_sync: false,
+        up: Database::migrate_v14_to_v15,
+        applied: None,
+    },
+    // ── 上游 v3.20 迁移（v16..v18，编号与上游一致） ──
+    Migration {
+        version: 16,
+        name: "codex_session_usage_reset",
+        checksum: "7d874343bbe8fa190e63393aa4bbc7a7439ba35259a1e6d38c135880bf3c6306",
+        breaks_sync: false,
+        up: Database::migrate_v15_to_v16,
+        // 纯数据迁移：旧 fork 库（有台账、无此名称）会按名称执行一次，用上游的
+        // Codex 导入器重建 Codex 会话用量
+        applied: None,
+    },
+    Migration {
+        version: 17,
+        name: "session_usage_dedup_ledger",
+        checksum: "548ca7363be8791d8e3d0395b3f6b68c9721b1dde3892cb37786e17c0bb01720",
+        breaks_sync: false,
+        up: Database::migrate_v16_to_v17,
+        applied: Some(Database::session_usage_dedup_ledger_present),
+    },
+    Migration {
+        version: 18,
+        name: "session_log_sync_byte_cursor",
+        checksum: "315c9a1a5be222aba0db19cb1d42f8151ff414173dec38981058b5a85348c79a",
+        breaks_sync: false,
+        up: Database::migrate_v17_to_v18,
+        applied: Some(Database::session_log_sync_byte_cursor_present),
+    },
+    // ── fork 迁移（v19 起，必须幂等） ──
+    Migration {
+        version: 19,
+        name: "request_log_dedup_flag_and_index_trim",
+        checksum: "42eb4e2607574e785075b2af4424a22bd17aab76cc583a0b99fd6e09d1341aea",
+        // 第一个 fork 迁移：fork 快照携带 fork 独有的列与触发器，进入新的 db-v7 路径，
+        // v3.17/v3.20 的客户端不会读取（CCS-003）
+        breaks_sync: true,
+        up: Database::migrate_v18_to_v19,
+        applied: Some(Database::request_log_dedup_flag_present),
+    },
+    Migration {
+        version: 20,
+        name: "migration_ledger_and_startup_repairs",
+        checksum: "6a88c17bbd2b5bf87dc456ea9353670249acfb98dda5285e7fa256a01333632e",
+        breaks_sync: false,
+        up: Database::migrate_v19_to_v20,
+        applied: None,
+    },
+];
+
+/// PR #1 旧 fork 构建（旧编号 v16..v27）中出现过、但尚未（或不再）注册的迁移名称。
+///
+/// 台账只含注册名称与这些名称的数据库视为「旧 fork 库」：即使 `user_version` 高于
+/// `SCHEMA_VERSION` 也接受并按名称修复，而不是报「数据库版本过新」。
+/// 之后的切片注册其中某个迁移时，必须沿用同一名称并把它从这里移除（测试校验二者不相交）。
+/// `session_log_sync_byte_offsets`（旧 v18）已被上游 v18 的字节游标取代，永不注册。
+pub(crate) const LEGACY_FORK_MIGRATIONS: &[&str] = &[
+    "session_log_sync_byte_offsets",
+    "provider_endpoints_unique",
+    "model_pricing_source_and_seed_version",
+    "proxy_config_drop_app_type_check",
+    "sync_row_versions_and_tombstones",
+    "drop_unused_request_log_status_index",
+    "model_pricing_input_modalities",
+    "model_pricing_currency",
+    "integer_cost_nanos",
+    "openclaw_skills",
+];
+
+/// 注册表中最新的 schema 版本（即 `SCHEMA_VERSION`）。
+pub(crate) const LATEST_SCHEMA_VERSION: i32 = MIGRATIONS[MIGRATIONS.len() - 1].version;
+
+/// 同步协议的数据库兼容版本，由注册表推导：基线值 + 基线之后 `breaks_sync` 的迁移数。
+pub(crate) const SYNC_DB_COMPAT_VERSION: u32 = {
+    let mut compat = SYNC_DB_COMPAT_AT_BASELINE;
+    let mut i = 0;
+    while i < MIGRATIONS.len() {
+        if MIGRATIONS[i].version > BASELINE_SCHEMA_VERSION && MIGRATIONS[i].breaks_sync {
+            compat += 1;
+        }
+        i += 1;
+    }
+    compat
+};
+
+// 编译期校验：版本从 1 开始连续递增，基线版本已注册。
+const _: () = {
+    let mut i = 0;
+    while i < MIGRATIONS.len() {
+        assert!(
+            MIGRATIONS[i].version == i as i32 + 1,
+            "MIGRATIONS must be ordered and contiguous starting at version 1"
+        );
+        i += 1;
+    }
+    assert!(
+        BASELINE_SCHEMA_VERSION >= 1 && BASELINE_SCHEMA_VERSION <= LATEST_SCHEMA_VERSION,
+        "BASELINE_SCHEMA_VERSION must be a registered migration"
+    );
+};
+
+/// 台账中一行的来源。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LedgerSource {
+    /// 迁移在这个数据库上按版本顺序实际执行过。
+    Migrated,
+    /// 全新数据库直接以基线 schema 创建，基线及之前的迁移无需执行。
+    Baseline,
+    /// 该版本在台账出现之前（或数据库由 SQL 导入重建之前）就已应用，执行细节未知。
+    Backfilled,
+    /// 台账中缺少该名称（或无台账而产物缺失），按名称补跑过。
+    Repaired,
+}
+
+impl LedgerSource {
+    fn as_str(self) -> &'static str {
+        match self {
+            LedgerSource::Migrated => "migrated",
+            LedgerSource::Baseline => "baseline",
+            LedgerSource::Backfilled => "backfilled",
+            LedgerSource::Repaired => "repaired",
+        }
+    }
+}
+
+/// 从旧 fork 台账（以版本为主键、PR #1 旧编号）接管的行的来源标记。
+const LEGACY_FORK_LEDGER_SOURCE: &str = "legacy_fork";
+
+// ─── Frozen baseline schema (v18, upstream v3.20.3) ────────────────────────────
+
+/// 基线 schema（[`BASELINE_SCHEMA_VERSION`]）的建表语句。**冻结**：
+/// 旧库的兼容预处理也执行这些语句来补齐缺失的表，修改它们会改变历史升级路径，
+/// 测试中的基线校验和也会失败。新的 schema 变更请写成迁移（全新库也会执行基线之后的迁移）。
+const BASELINE_TABLE_SQL: &[&str] = &[
+    // 1. Providers 表（cost_multiplier..provider_type 由 v1→v2 引入，全新库直接包含）
+    "CREATE TABLE IF NOT EXISTS providers (
+        id TEXT NOT NULL,
+        app_type TEXT NOT NULL,
+        name TEXT NOT NULL,
+        settings_config TEXT NOT NULL,
+        website_url TEXT,
+        category TEXT,
+        created_at INTEGER,
+        sort_index INTEGER,
+        notes TEXT,
+        icon TEXT,
+        icon_color TEXT,
+        meta TEXT NOT NULL DEFAULT '{}',
+        is_current BOOLEAN NOT NULL DEFAULT 0,
+        in_failover_queue BOOLEAN NOT NULL DEFAULT 0,
+        cost_multiplier TEXT NOT NULL DEFAULT '1.0',
+        limit_daily_usd TEXT,
+        limit_monthly_usd TEXT,
+        provider_type TEXT,
+        PRIMARY KEY (id, app_type)
+    )",
+    // 2. Provider Endpoints 表
+    "CREATE TABLE IF NOT EXISTS provider_endpoints (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        provider_id TEXT NOT NULL,
+        app_type TEXT NOT NULL,
+        url TEXT NOT NULL,
+        added_at INTEGER,
+        FOREIGN KEY (provider_id, app_type) REFERENCES providers(id, app_type) ON DELETE CASCADE
+    )",
+    // 3. MCP Servers 表
+    "CREATE TABLE IF NOT EXISTS mcp_servers (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, server_config TEXT NOT NULL,
+        description TEXT, homepage TEXT, docs TEXT, tags TEXT NOT NULL DEFAULT '[]',
+        enabled_claude BOOLEAN NOT NULL DEFAULT 0, enabled_codex BOOLEAN NOT NULL DEFAULT 0,
+        enabled_gemini BOOLEAN NOT NULL DEFAULT 0, enabled_grokbuild BOOLEAN NOT NULL DEFAULT 0,
+        enabled_opencode BOOLEAN NOT NULL DEFAULT 0,
+        enabled_hermes BOOLEAN NOT NULL DEFAULT 0
+    )",
+    // 4. Prompts 表
+    "CREATE TABLE IF NOT EXISTS prompts (
+        id TEXT NOT NULL, app_type TEXT NOT NULL, name TEXT NOT NULL, content TEXT NOT NULL,
+        description TEXT, enabled BOOLEAN NOT NULL DEFAULT 1, created_at INTEGER, updated_at INTEGER,
+        PRIMARY KEY (id, app_type)
+    )",
+    // 5. Skills 表（v3.10.0+ 统一结构）
+    "CREATE TABLE IF NOT EXISTS skills (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT,
+        directory TEXT NOT NULL,
+        repo_owner TEXT,
+        repo_name TEXT,
+        repo_branch TEXT DEFAULT 'main',
+        readme_url TEXT,
+        enabled_claude BOOLEAN NOT NULL DEFAULT 0,
+        enabled_codex BOOLEAN NOT NULL DEFAULT 0,
+        enabled_gemini BOOLEAN NOT NULL DEFAULT 0,
+        enabled_grokbuild BOOLEAN NOT NULL DEFAULT 0,
+        enabled_opencode BOOLEAN NOT NULL DEFAULT 0,
+        enabled_hermes BOOLEAN NOT NULL DEFAULT 0,
+        installed_at INTEGER NOT NULL DEFAULT 0,
+        content_hash TEXT,
+        updated_at INTEGER NOT NULL DEFAULT 0
+    )",
+    // 6. Skill Repos 表
+    "CREATE TABLE IF NOT EXISTS skill_repos (
+        owner TEXT NOT NULL, name TEXT NOT NULL, branch TEXT NOT NULL DEFAULT 'main',
+        enabled BOOLEAN NOT NULL DEFAULT 1, PRIMARY KEY (owner, name)
+    )",
+    // 7. Settings 表
+    "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)",
+    // 8. Proxy Config 表（每应用一行，app_type 主键）
+    "CREATE TABLE IF NOT EXISTS proxy_config (
+        app_type TEXT PRIMARY KEY CHECK (app_type IN ('claude','codex','gemini','grokbuild')),
+        proxy_enabled INTEGER NOT NULL DEFAULT 0, listen_address TEXT NOT NULL DEFAULT '127.0.0.1',
+        listen_port INTEGER NOT NULL DEFAULT 15721, enable_logging INTEGER NOT NULL DEFAULT 1,
+        enabled INTEGER NOT NULL DEFAULT 0, auto_failover_enabled INTEGER NOT NULL DEFAULT 0,
+        max_retries INTEGER NOT NULL DEFAULT 3, streaming_first_byte_timeout INTEGER NOT NULL DEFAULT 60,
+        streaming_idle_timeout INTEGER NOT NULL DEFAULT 120, non_streaming_timeout INTEGER NOT NULL DEFAULT 600,
+        circuit_failure_threshold INTEGER NOT NULL DEFAULT 4, circuit_success_threshold INTEGER NOT NULL DEFAULT 2,
+        circuit_timeout_seconds INTEGER NOT NULL DEFAULT 60, circuit_error_rate_threshold REAL NOT NULL DEFAULT 0.6,
+        circuit_min_requests INTEGER NOT NULL DEFAULT 10,
+        default_cost_multiplier TEXT NOT NULL DEFAULT '1',
+        pricing_model_source TEXT NOT NULL DEFAULT 'response',
+        live_takeover_active INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )",
+    // 9. Provider Health 表
+    "CREATE TABLE IF NOT EXISTS provider_health (
+        provider_id TEXT NOT NULL, app_type TEXT NOT NULL, is_healthy INTEGER NOT NULL DEFAULT 1,
+        consecutive_failures INTEGER NOT NULL DEFAULT 0, last_success_at TEXT, last_failure_at TEXT,
+        last_error TEXT, updated_at TEXT NOT NULL,
+        PRIMARY KEY (provider_id, app_type),
+        FOREIGN KEY (provider_id, app_type) REFERENCES providers(id, app_type) ON DELETE CASCADE
+    )",
+    // 10. Proxy Request Logs 表
+    // pricing_model = 写入时实际用于计价的模型名（pricing_model_source 解析结果），
+    // 回填按它重算；NULL 表示 v11 之前的历史行，'' 表示未计价的错误行。
+    "CREATE TABLE IF NOT EXISTS proxy_request_logs (
+        request_id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, app_type TEXT NOT NULL, model TEXT NOT NULL,
+        request_model TEXT,
+        pricing_model TEXT,
+        input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+        input_token_semantics INTEGER NOT NULL DEFAULT 0,
+        input_cost_usd TEXT NOT NULL DEFAULT '0', output_cost_usd TEXT NOT NULL DEFAULT '0',
+        cache_read_cost_usd TEXT NOT NULL DEFAULT '0', cache_creation_cost_usd TEXT NOT NULL DEFAULT '0',
+        total_cost_usd TEXT NOT NULL DEFAULT '0', latency_ms INTEGER NOT NULL, first_token_ms INTEGER,
+        duration_ms INTEGER, status_code INTEGER NOT NULL, error_message TEXT, session_id TEXT,
+        provider_type TEXT, is_streaming INTEGER NOT NULL DEFAULT 0,
+        cost_multiplier TEXT NOT NULL DEFAULT '1.0', created_at INTEGER NOT NULL,
+        data_source TEXT NOT NULL DEFAULT 'proxy'
+    )",
+    // 11. Model Pricing 表
+    "CREATE TABLE IF NOT EXISTS model_pricing (
+        model_id TEXT PRIMARY KEY, display_name TEXT NOT NULL,
+        input_cost_per_million TEXT NOT NULL, output_cost_per_million TEXT NOT NULL,
+        cache_read_cost_per_million TEXT NOT NULL DEFAULT '0',
+        cache_creation_cost_per_million TEXT NOT NULL DEFAULT '0'
+    )",
+    // 12. Stream Check Logs 表
+    "CREATE TABLE IF NOT EXISTS stream_check_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, provider_id TEXT NOT NULL, provider_name TEXT NOT NULL,
+        app_type TEXT NOT NULL, status TEXT NOT NULL, success INTEGER NOT NULL, message TEXT NOT NULL,
+        response_time_ms INTEGER, http_status INTEGER, model_used TEXT,
+        retry_count INTEGER DEFAULT 0, tested_at INTEGER NOT NULL
+    )",
+    // 注意：circuit_breaker_config 已合并到 proxy_config 表中
+    // 13. Proxy Live Backup 表 (Live 配置备份)
+    "CREATE TABLE IF NOT EXISTS proxy_live_backup (
+        app_type TEXT PRIMARY KEY, original_config TEXT NOT NULL, backed_up_at TEXT NOT NULL
+    )",
+    // 14. Usage Daily Rollups 表 (日聚合统计)
+    // request_model 保留路由接管的「客户端别名 → 真实模型」映射维度，
+    // pricing_model 保留写入时的计价基准（request 计价模式下与 model 分叉），
+    // 否则明细被 prune 后接管计费不可审计；历史行迁移时填 ''（未知）。
+    "CREATE TABLE IF NOT EXISTS usage_daily_rollups (
+        date TEXT NOT NULL,
+        app_type TEXT NOT NULL,
+        provider_id TEXT NOT NULL,
+        model TEXT NOT NULL,
+        request_model TEXT NOT NULL DEFAULT '',
+        pricing_model TEXT NOT NULL DEFAULT '',
+        request_count INTEGER NOT NULL DEFAULT 0,
+        success_count INTEGER NOT NULL DEFAULT 0,
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+        input_token_semantics INTEGER NOT NULL DEFAULT 0,
+        total_cost_usd TEXT NOT NULL DEFAULT '0',
+        avg_latency_ms INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (date, app_type, provider_id, model, request_model, pricing_model)
+    )",
+    // 15. Session Log Sync 表 (会话日志同步状态)
+    //
+    // last_byte_offset：Claude 路径的字节游标（seek 增量读）；NULL 表示
+    // 尚无字节游标（旧行号游标或非 Claude 路径行），此时回退全量读。
+    // last_tail_fingerprint：游标边界前尾部字节的指纹，用于识别文件被
+    // 外部重写（同尺寸/更大的替换无法靠 size 检测）；NULL 表示无指纹
+    // 可校验，按纯追加处理。
+    "CREATE TABLE IF NOT EXISTS session_log_sync (
+        file_path TEXT PRIMARY KEY,
+        last_modified INTEGER NOT NULL,
+        last_line_offset INTEGER NOT NULL DEFAULT 0,
+        last_synced_at INTEGER NOT NULL,
+        last_byte_offset INTEGER,
+        last_tail_fingerprint INTEGER
+    )",
+    // Session detail rows are pruned after rollup, so request IDs needed
+    // for fork/rewrite deduplication live in a compact durable ledger.
+    "CREATE TABLE IF NOT EXISTS session_usage_dedup (
+        data_source TEXT NOT NULL,
+        request_id TEXT NOT NULL,
+        semantic_id TEXT NOT NULL,
+        has_entry_id INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (data_source, request_id)
+    )",
+    // 16. Profiles 表（全应用共享的项目实体，payload 按 app 分槽快照
+    //     供应商/MCP/Skills/Prompt；各应用分组的 current 标记在 settings 表）
+    "CREATE TABLE IF NOT EXISTS profiles (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        sort_order INTEGER,
+        created_at INTEGER,
+        updated_at INTEGER
+    )",
+];
+
+/// 每个应用的默认代理配置行：(app_type, max_retries, streaming_first_byte_timeout,
+/// streaming_idle_timeout, non_streaming_timeout, circuit_failure_threshold,
+/// circuit_success_threshold, circuit_timeout_seconds, circuit_error_rate_threshold,
+/// circuit_min_requests)
+type ProxyConfigDefaults = (&'static str, i64, i64, i64, i64, i64, i64, i64, f64, i64);
+const DEFAULT_PROXY_CONFIG_ROWS: &[ProxyConfigDefaults] = &[
+    ("claude", 6, 90, 180, 600, 8, 3, 90, 0.7, 15),
+    ("codex", 3, 60, 120, 600, 4, 2, 60, 0.6, 10),
+    ("gemini", 5, 60, 120, 600, 4, 2, 60, 0.6, 10),
+    ("grokbuild", 3, 60, 120, 600, 4, 2, 60, 0.6, 10),
+];
+
+/// 台账（v20）之前每次启动都会尝试补到 proxy_config 上的列（兼容 v3.9.0-2 等早期结构）。
+const LEGACY_PROXY_CONFIG_COLUMNS: &[(&str, &str)] = &[
+    ("live_takeover_active", "INTEGER NOT NULL DEFAULT 0"),
+    ("proxy_enabled", "INTEGER NOT NULL DEFAULT 0"),
+    ("listen_address", "TEXT NOT NULL DEFAULT '127.0.0.1'"),
+    ("listen_port", "INTEGER NOT NULL DEFAULT 15721"),
+    ("enable_logging", "INTEGER NOT NULL DEFAULT 1"),
+    (
+        "streaming_first_byte_timeout",
+        "INTEGER NOT NULL DEFAULT 60",
+    ),
+    ("streaming_idle_timeout", "INTEGER NOT NULL DEFAULT 120"),
+    ("non_streaming_timeout", "INTEGER NOT NULL DEFAULT 600"),
+];
+
+fn db_err(context: &'static str) -> impl Fn(rusqlite::Error) -> AppError {
+    move |e| AppError::Database(format!("{context}: {e}"))
+}
+
 impl Database {
-    /// 创建所有数据库表
+    /// 创建所有数据库表（见 [`Self::create_tables_on_conn`]）
     pub(crate) fn create_tables(&self) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
         Self::create_tables_on_conn(&conn)
     }
 
-    /// 在指定连接上创建表（供迁移和测试使用）
+    /// 为全新数据库创建当前 schema；对已有数据库不做任何表结构变更。
+    ///
+    /// - 全新数据库（无用户表且 `user_version = 0`）：在一个 savepoint 内创建完整 schema、
+    ///   写入默认行和迁移台账，并把 `user_version` 设为 `SCHEMA_VERSION`。
+    /// - 已有数据库：表结构只通过 [`Self::apply_schema_migrations_on_conn`] 前进。这里只重建
+    ///   应用自有的派生对象（`trg_request_logs_dedup_*` 触发器）：SQL 导出不含触发器，
+    ///   SQL 导入/备份恢复会先删除所有触发器，再调用本函数恢复应用自有的触发器。
     pub(crate) fn create_tables_on_conn(conn: &Connection) -> Result<(), AppError> {
-        // 1. Providers 表
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS providers (
-                id TEXT NOT NULL,
-                app_type TEXT NOT NULL,
-                name TEXT NOT NULL,
-                settings_config TEXT NOT NULL,
-                website_url TEXT,
-                category TEXT,
-                created_at INTEGER,
-                sort_index INTEGER,
-                notes TEXT,
-                icon TEXT,
-                icon_color TEXT,
-                meta TEXT NOT NULL DEFAULT '{}',
-                is_current BOOLEAN NOT NULL DEFAULT 0,
-                in_failover_queue BOOLEAN NOT NULL DEFAULT 0,
-                PRIMARY KEY (id, app_type)
-            )",
-            [],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
-
-        // 2. Provider Endpoints 表
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS provider_endpoints (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                provider_id TEXT NOT NULL,
-                app_type TEXT NOT NULL,
-                url TEXT NOT NULL,
-                added_at INTEGER,
-                FOREIGN KEY (provider_id, app_type) REFERENCES providers(id, app_type) ON DELETE CASCADE
-            )",
-            [],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
-
-        // 3. MCP Servers 表
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS mcp_servers (
-            id TEXT PRIMARY KEY, name TEXT NOT NULL, server_config TEXT NOT NULL,
-            description TEXT, homepage TEXT, docs TEXT, tags TEXT NOT NULL DEFAULT '[]',
-            enabled_claude BOOLEAN NOT NULL DEFAULT 0, enabled_codex BOOLEAN NOT NULL DEFAULT 0,
-            enabled_gemini BOOLEAN NOT NULL DEFAULT 0, enabled_grokbuild BOOLEAN NOT NULL DEFAULT 0,
-            enabled_opencode BOOLEAN NOT NULL DEFAULT 0,
-            enabled_hermes BOOLEAN NOT NULL DEFAULT 0
-        )",
-            [],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
-
-        // 4. Prompts 表
-        conn.execute("CREATE TABLE IF NOT EXISTS prompts (
-            id TEXT NOT NULL, app_type TEXT NOT NULL, name TEXT NOT NULL, content TEXT NOT NULL,
-            description TEXT, enabled BOOLEAN NOT NULL DEFAULT 1, created_at INTEGER, updated_at INTEGER,
-            PRIMARY KEY (id, app_type)
-        )", []).map_err(|e| AppError::Database(e.to_string()))?;
-
-        // 5. Skills 表（v3.10.0+ 统一结构）
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS skills (
-            id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            description TEXT,
-            directory TEXT NOT NULL,
-            repo_owner TEXT,
-            repo_name TEXT,
-            repo_branch TEXT DEFAULT 'main',
-            readme_url TEXT,
-            enabled_claude BOOLEAN NOT NULL DEFAULT 0,
-            enabled_codex BOOLEAN NOT NULL DEFAULT 0,
-            enabled_gemini BOOLEAN NOT NULL DEFAULT 0,
-            enabled_grokbuild BOOLEAN NOT NULL DEFAULT 0,
-            enabled_opencode BOOLEAN NOT NULL DEFAULT 0,
-            enabled_hermes BOOLEAN NOT NULL DEFAULT 0,
-            installed_at INTEGER NOT NULL DEFAULT 0,
-            content_hash TEXT,
-            updated_at INTEGER NOT NULL DEFAULT 0
-        )",
-            [],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
-
-        // 6. Skill Repos 表
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS skill_repos (
-            owner TEXT NOT NULL, name TEXT NOT NULL, branch TEXT NOT NULL DEFAULT 'main',
-            enabled BOOLEAN NOT NULL DEFAULT 1, PRIMARY KEY (owner, name)
-        )",
-            [],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
-
-        // 7. Settings 表
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)",
-            [],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
-
-        // 8. Proxy Config 表（三行结构，app_type 主键）
-        conn.execute("CREATE TABLE IF NOT EXISTS proxy_config (
-            app_type TEXT PRIMARY KEY CHECK (app_type IN ('claude','codex','gemini','grokbuild')),
-            proxy_enabled INTEGER NOT NULL DEFAULT 0, listen_address TEXT NOT NULL DEFAULT '127.0.0.1',
-            listen_port INTEGER NOT NULL DEFAULT 15721, enable_logging INTEGER NOT NULL DEFAULT 1,
-            enabled INTEGER NOT NULL DEFAULT 0, auto_failover_enabled INTEGER NOT NULL DEFAULT 0,
-            max_retries INTEGER NOT NULL DEFAULT 3, streaming_first_byte_timeout INTEGER NOT NULL DEFAULT 60,
-            streaming_idle_timeout INTEGER NOT NULL DEFAULT 120, non_streaming_timeout INTEGER NOT NULL DEFAULT 600,
-            circuit_failure_threshold INTEGER NOT NULL DEFAULT 4, circuit_success_threshold INTEGER NOT NULL DEFAULT 2,
-            circuit_timeout_seconds INTEGER NOT NULL DEFAULT 60, circuit_error_rate_threshold REAL NOT NULL DEFAULT 0.6,
-            circuit_min_requests INTEGER NOT NULL DEFAULT 10,
-            default_cost_multiplier TEXT NOT NULL DEFAULT '1',
-            pricing_model_source TEXT NOT NULL DEFAULT 'response',
-            created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-        )", []).map_err(|e| AppError::Database(e.to_string()))?;
-
-        // 初始化三行数据（每应用不同默认值）
-        //
-        // 兼容旧数据库：
-        // - 老版本 proxy_config 是单例表（没有 app_type 列），此时不能执行三行 seed insert；
-        // - 旧表会在 apply_schema_migrations() 中迁移为三行结构后再插入。
-        if Self::has_column(conn, "proxy_config", "app_type")? {
-            conn.execute(
-                "INSERT OR IGNORE INTO proxy_config (app_type, max_retries,
-                streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout,
-                circuit_failure_threshold, circuit_success_threshold, circuit_timeout_seconds,
-                circuit_error_rate_threshold, circuit_min_requests)
-                VALUES ('claude', 6, 90, 180, 600, 8, 3, 90, 0.7, 15)",
-                [],
-            )
-            .map_err(|e| AppError::Database(e.to_string()))?;
-            conn.execute(
-                "INSERT OR IGNORE INTO proxy_config (app_type, max_retries,
-                streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout,
-                circuit_failure_threshold, circuit_success_threshold, circuit_timeout_seconds,
-                circuit_error_rate_threshold, circuit_min_requests)
-                VALUES ('codex', 3, 60, 120, 600, 4, 2, 60, 0.6, 10)",
-                [],
-            )
-            .map_err(|e| AppError::Database(e.to_string()))?;
-            conn.execute(
-                "INSERT OR IGNORE INTO proxy_config (app_type, max_retries,
-                streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout,
-                circuit_failure_threshold, circuit_success_threshold, circuit_timeout_seconds,
-                circuit_error_rate_threshold, circuit_min_requests)
-                VALUES ('gemini', 5, 60, 120, 600, 4, 2, 60, 0.6, 10)",
-                [],
-            )
-            .map_err(|e| AppError::Database(e.to_string()))?;
-            conn.execute(
-                "INSERT OR IGNORE INTO proxy_config (app_type, max_retries,
-                streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout,
-                circuit_failure_threshold, circuit_success_threshold, circuit_timeout_seconds,
-                circuit_error_rate_threshold, circuit_min_requests)
-                VALUES ('grokbuild', 3, 60, 120, 600, 4, 2, 60, 0.6, 10)",
-                [],
-            )
-            .map_err(|e| AppError::Database(e.to_string()))?;
+        if Self::is_brand_new_database(conn)? {
+            return Self::in_savepoint(conn, "create_schema", || Self::create_fresh_schema(conn));
         }
+        Self::create_request_logs_dedup_triggers_if_supported(conn)?;
+        Ok(())
+    }
 
-        // 9. Provider Health 表
-        conn.execute("CREATE TABLE IF NOT EXISTS provider_health (
-            provider_id TEXT NOT NULL, app_type TEXT NOT NULL, is_healthy INTEGER NOT NULL DEFAULT 1,
-            consecutive_failures INTEGER NOT NULL DEFAULT 0, last_success_at TEXT, last_failure_at TEXT,
-            last_error TEXT, updated_at TEXT NOT NULL,
-            PRIMARY KEY (provider_id, app_type),
-            FOREIGN KEY (provider_id, app_type) REFERENCES providers(id, app_type) ON DELETE CASCADE
-        )", []).map_err(|e| AppError::Database(e.to_string()))?;
+    fn is_brand_new_database(conn: &Connection) -> Result<bool, AppError> {
+        Ok(Self::get_user_version(conn)? == 0 && !Self::has_user_tables(conn)?)
+    }
 
-        // 10. Proxy Request Logs 表
-        // pricing_model = 写入时实际用于计价的模型名（pricing_model_source 解析结果），
-        // 回填按它重算；NULL 表示 v11 之前的历史行，'' 表示未计价的错误行。
-        conn.execute("CREATE TABLE IF NOT EXISTS proxy_request_logs (
-            request_id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, app_type TEXT NOT NULL, model TEXT NOT NULL,
-            request_model TEXT,
-            pricing_model TEXT,
-            input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0,
-            cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
-            input_token_semantics INTEGER NOT NULL DEFAULT 0,
-            input_cost_usd TEXT NOT NULL DEFAULT '0', output_cost_usd TEXT NOT NULL DEFAULT '0',
-            cache_read_cost_usd TEXT NOT NULL DEFAULT '0', cache_creation_cost_usd TEXT NOT NULL DEFAULT '0',
-            total_cost_usd TEXT NOT NULL DEFAULT '0', latency_ms INTEGER NOT NULL, first_token_ms INTEGER,
-            duration_ms INTEGER, status_code INTEGER NOT NULL, error_message TEXT, session_id TEXT,
-            provider_type TEXT, is_streaming INTEGER NOT NULL DEFAULT 0,
-            cost_multiplier TEXT NOT NULL DEFAULT '1.0', created_at INTEGER NOT NULL,
-            data_source TEXT NOT NULL DEFAULT 'proxy',
-            dedup_hidden INTEGER NOT NULL DEFAULT 0
-        )", []).map_err(|e| AppError::Database(e.to_string()))?;
+    fn create_fresh_schema(conn: &Connection) -> Result<(), AppError> {
+        Self::create_baseline_schema(conn)?;
+        Self::seed_default_proxy_config_rows(conn)?;
+        Self::ensure_migration_ledger(conn)?;
+        for migration in MIGRATIONS
+            .iter()
+            .filter(|m| m.version <= BASELINE_SCHEMA_VERSION)
+        {
+            Self::record_migration(conn, migration, LedgerSource::Baseline)?;
+        }
+        Self::set_user_version(conn, BASELINE_SCHEMA_VERSION)?;
+        Self::run_pending_migrations(conn, BASELINE_SCHEMA_VERSION)
+    }
+
+    /// 执行冻结的基线 DDL（全部 `IF NOT EXISTS`）。旧表缺少所需列时跳过对应的索引/触发器，
+    /// 由后续迁移补齐列后再创建。
+    pub(crate) fn create_baseline_schema(conn: &Connection) -> Result<(), AppError> {
+        for sql in BASELINE_TABLE_SQL {
+            conn.execute(sql, []).map_err(db_err("创建表失败"))?;
+        }
 
         // (provider_id, app_type, created_at) 取代旧的 (provider_id, app_type) 索引，
         // 让按 provider 的时间范围查询（额度检查）可以直接界定扫描范围。
         // 旧索引与无人使用的 idx_request_logs_model 在 v18→v19 迁移中删除。
         Self::create_request_logs_provider_index_if_supported(conn)?;
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_request_logs_created_at ON proxy_request_logs(created_at)", [])
-            .map_err(|e| AppError::Database(e.to_string()))?;
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_request_logs_session ON proxy_request_logs(session_id)",
-            [],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_request_logs_status ON proxy_request_logs(status_code)",
-            [],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
+        for (index, column) in [
+            ("idx_request_logs_created_at", "created_at"),
+            ("idx_request_logs_session", "session_id"),
+            ("idx_request_logs_status", "status_code"),
+        ] {
+            if Self::has_column(conn, "proxy_request_logs", column)? {
+                conn.execute(
+                    &format!("CREATE INDEX IF NOT EXISTS {index} ON proxy_request_logs({column})"),
+                    [],
+                )
+                .map_err(|e| AppError::Database(format!("创建索引 {index} 失败: {e}")))?;
+            }
+        }
         Self::create_request_logs_usage_indexes_if_supported(conn)?;
         Self::create_request_logs_dedup_triggers_if_supported(conn)?;
 
-        // 11. Model Pricing 表
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS model_pricing (
-            model_id TEXT PRIMARY KEY, display_name TEXT NOT NULL,
-            input_cost_per_million TEXT NOT NULL, output_cost_per_million TEXT NOT NULL,
-            cache_read_cost_per_million TEXT NOT NULL DEFAULT '0',
-            cache_creation_cost_per_million TEXT NOT NULL DEFAULT '0'
-        )",
-            [],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
-
-        // 12. Stream Check Logs 表
-        conn.execute("CREATE TABLE IF NOT EXISTS stream_check_logs (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, provider_id TEXT NOT NULL, provider_name TEXT NOT NULL,
-            app_type TEXT NOT NULL, status TEXT NOT NULL, success INTEGER NOT NULL, message TEXT NOT NULL,
-            response_time_ms INTEGER, http_status INTEGER, model_used TEXT,
-            retry_count INTEGER DEFAULT 0, tested_at INTEGER NOT NULL
-        )", []).map_err(|e| AppError::Database(e.to_string()))?;
-
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_stream_check_logs_provider
-             ON stream_check_logs(app_type, provider_id, tested_at DESC)",
-            [],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
-
-        // 注意：circuit_breaker_config 已合并到 proxy_config 表中
-
-        // 16. Proxy Live Backup 表 (Live 配置备份)
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS proxy_live_backup (
-            app_type TEXT PRIMARY KEY, original_config TEXT NOT NULL, backed_up_at TEXT NOT NULL
-        )",
-            [],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
-
-        // 17. Usage Daily Rollups 表 (日聚合统计)
-        // request_model 保留路由接管的「客户端别名 → 真实模型」映射维度，
-        // pricing_model 保留写入时的计价基准（request 计价模式下与 model 分叉），
-        // 否则明细被 prune 后接管计费不可审计；历史行迁移时填 ''（未知）。
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS usage_daily_rollups (
-                date TEXT NOT NULL,
-                app_type TEXT NOT NULL,
-                provider_id TEXT NOT NULL,
-                model TEXT NOT NULL,
-                request_model TEXT NOT NULL DEFAULT '',
-                pricing_model TEXT NOT NULL DEFAULT '',
-                request_count INTEGER NOT NULL DEFAULT 0,
-                success_count INTEGER NOT NULL DEFAULT 0,
-                input_tokens INTEGER NOT NULL DEFAULT 0,
-                output_tokens INTEGER NOT NULL DEFAULT 0,
-                cache_read_tokens INTEGER NOT NULL DEFAULT 0,
-                cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
-                input_token_semantics INTEGER NOT NULL DEFAULT 0,
-                total_cost_usd TEXT NOT NULL DEFAULT '0',
-                avg_latency_ms INTEGER NOT NULL DEFAULT 0,
-                PRIMARY KEY (date, app_type, provider_id, model, request_model, pricing_model)
-            )",
-            [],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
-
-        // 18. Session Log Sync 表 (会话日志同步状态)
-        //
-        // last_byte_offset：Claude 路径的字节游标（seek 增量读）；NULL 表示
-        // 尚无字节游标（旧行号游标或非 Claude 路径行），此时回退全量读。
-        // last_tail_fingerprint：游标边界前尾部字节的指纹，用于识别文件被
-        // 外部重写（同尺寸/更大的替换无法靠 size 检测）；NULL 表示无指纹
-        // 可校验，按纯追加处理。
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS session_log_sync (
-                file_path TEXT PRIMARY KEY,
-                last_modified INTEGER NOT NULL,
-                last_line_offset INTEGER NOT NULL DEFAULT 0,
-                last_synced_at INTEGER NOT NULL,
-                last_byte_offset INTEGER,
-                last_tail_fingerprint INTEGER
-            )",
-            [],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
-
-        // Session detail rows are pruned after rollup, so request IDs needed
-        // for fork/rewrite deduplication live in a compact durable ledger.
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS session_usage_dedup (
-                data_source TEXT NOT NULL,
-                request_id TEXT NOT NULL,
-                semantic_id TEXT NOT NULL,
-                has_entry_id INTEGER NOT NULL DEFAULT 0,
-                PRIMARY KEY (data_source, request_id)
-            )",
-            [],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_session_usage_dedup_semantic
-             ON session_usage_dedup(data_source, semantic_id, has_entry_id)",
-            [],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
-
-        // 19. Profiles 表（全应用共享的项目实体，payload 按 app 分槽快照
-        //     供应商/MCP/Skills/Prompt；各应用分组的 current 标记在 settings 表）
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS profiles (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                payload TEXT NOT NULL,
-                sort_order INTEGER,
-                created_at INTEGER,
-                updated_at INTEGER
-            )",
-            [],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
-
-        // 修复跑过未发布开发版的库：current 标记曾是全局 key，现按应用分组
-        // （随 v12 定稿为 current_profile_id_<scope>，不单独 bump 版本）
-        if conn
-            .execute(
-                "INSERT OR REPLACE INTO settings (key, value)
-                 SELECT 'current_profile_id_claude', value FROM settings
-                 WHERE key = 'current_profile_id'",
+        if Self::has_columns(
+            conn,
+            "session_usage_dedup",
+            &["data_source", "semantic_id", "has_entry_id"],
+        )? {
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_session_usage_dedup_semantic
+                 ON session_usage_dedup(data_source, semantic_id, has_entry_id)",
                 [],
             )
-            .is_ok()
-        {
-            let _ = conn.execute("DELETE FROM settings WHERE key = 'current_profile_id'", []);
+            .map_err(db_err("创建 session_usage_dedup 索引失败"))?;
         }
 
-        // 尝试添加 live_takeover_active 列到 proxy_config 表
-        let _ = conn.execute(
-            "ALTER TABLE proxy_config ADD COLUMN live_takeover_active INTEGER NOT NULL DEFAULT 0",
-            [],
-        );
-
-        // 尝试添加基础配置列到 proxy_config 表（兼容 v3.9.0-2 升级）
-        let _ = conn.execute(
-            "ALTER TABLE proxy_config ADD COLUMN proxy_enabled INTEGER NOT NULL DEFAULT 0",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE proxy_config ADD COLUMN listen_address TEXT NOT NULL DEFAULT '127.0.0.1'",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE proxy_config ADD COLUMN listen_port INTEGER NOT NULL DEFAULT 15721",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE proxy_config ADD COLUMN enable_logging INTEGER NOT NULL DEFAULT 1",
-            [],
-        );
-
-        // 尝试添加超时配置列到 proxy_config 表
-        let _ = conn.execute(
-            "ALTER TABLE proxy_config ADD COLUMN streaming_first_byte_timeout INTEGER NOT NULL DEFAULT 60",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE proxy_config ADD COLUMN streaming_idle_timeout INTEGER NOT NULL DEFAULT 120",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE proxy_config ADD COLUMN non_streaming_timeout INTEGER NOT NULL DEFAULT 600",
-            [],
-        );
-
-        // 兼容：若旧版 proxy_config 仍为单例结构（无 app_type），则在启动时直接转换为三行结构
-        // 说明：user_version=2 时不会再触发 v1->v2 迁移，但新代码查询依赖 app_type 列。
-        if Self::table_exists(conn, "proxy_config")?
-            && !Self::has_column(conn, "proxy_config", "app_type")?
-        {
-            Self::migrate_proxy_config_to_per_app(conn)?;
+        if Self::has_columns(
+            conn,
+            "stream_check_logs",
+            &["app_type", "provider_id", "tested_at"],
+        )? {
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_stream_check_logs_provider
+                 ON stream_check_logs(app_type, provider_id, tested_at DESC)",
+                [],
+            )
+            .map_err(db_err("创建 stream_check_logs 索引失败"))?;
         }
 
-        // 确保 in_failover_queue 列存在（对于已存在的 v2 数据库）
-        Self::add_column_if_missing(
+        Self::create_providers_failover_index_if_supported(conn)
+    }
+
+    /// 为故障转移队列创建索引（基于 providers 表）；旧表缺列时跳过。
+    fn create_providers_failover_index_if_supported(conn: &Connection) -> Result<(), AppError> {
+        if Self::has_columns(
             conn,
             "providers",
-            "in_failover_queue",
-            "BOOLEAN NOT NULL DEFAULT 0",
-        )?;
-
-        // 删除旧的 failover_queue 表（如果存在）
-        let _ = conn.execute("DROP INDEX IF EXISTS idx_failover_queue_order", []);
-        let _ = conn.execute("DROP TABLE IF EXISTS failover_queue", []);
-
-        // 为故障转移队列创建索引（基于 providers 表）
-        let _ = conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_providers_failover
-             ON providers(app_type, in_failover_queue, sort_index)",
-            [],
-        );
-
+            &["app_type", "in_failover_queue", "sort_index"],
+        )? {
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_providers_failover
+                 ON providers(app_type, in_failover_queue, sort_index)",
+                [],
+            )
+            .map_err(db_err("创建 failover 索引失败"))?;
+        }
         Ok(())
+    }
+
+    /// 补齐每个应用的默认代理配置行（`INSERT OR IGNORE`，不覆盖已有行）。
+    /// 旧版单例结构（无 app_type 列）由迁移转换后再补。
+    fn seed_default_proxy_config_rows(conn: &Connection) -> Result<(), AppError> {
+        if !Self::has_column(conn, "proxy_config", "app_type")? {
+            return Ok(());
+        }
+        for (
+            app,
+            retries,
+            first_byte,
+            idle,
+            non_streaming,
+            cb_fail,
+            cb_ok,
+            cb_timeout,
+            cb_rate,
+            cb_min,
+        ) in DEFAULT_PROXY_CONFIG_ROWS
+        {
+            conn.execute(
+                "INSERT OR IGNORE INTO proxy_config (app_type, max_retries,
+                streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout,
+                circuit_failure_threshold, circuit_success_threshold, circuit_timeout_seconds,
+                circuit_error_rate_threshold, circuit_min_requests)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    app,
+                    retries,
+                    first_byte,
+                    idle,
+                    non_streaming,
+                    cb_fail,
+                    cb_ok,
+                    cb_timeout,
+                    cb_rate,
+                    cb_min
+                ],
+            )
+            .map_err(|e| AppError::Database(format!("初始化 {app} 代理配置失败: {e}")))?;
+        }
+        Ok(())
+    }
+
+    /// 低于 [`BASELINE_SCHEMA_VERSION`] 的数据库在迁移链之前执行一次的兼容预处理。
+    ///
+    /// 台账（v20）之前，`create_tables_on_conn` 在每次启动、导入和恢复时都会执行这段逻辑，
+    /// 历史迁移依赖它先补齐缺失的表（以当时的完整结构）和 proxy_config 的早期列。
+    /// 这里保持相同的效果（只是不再吞掉 DDL 错误、ALTER 先检查列），使任意历史版本的
+    /// 数据库升级结果不变；其余启动修复（默认行、旧 failover_queue 等）在 v20 迁移中执行。
+    /// 基线版本及之后的数据库不再执行本函数。
+    fn prepare_pre_baseline_database(conn: &Connection) -> Result<(), AppError> {
+        Self::create_baseline_schema(conn)?;
+
+        // 补齐 proxy_config 的早期列（兼容 v3.9.0-2 升级）
+        if Self::table_exists(conn, "proxy_config")? {
+            for (column, definition) in LEGACY_PROXY_CONFIG_COLUMNS {
+                Self::add_column_if_missing(conn, "proxy_config", column, definition)?;
+            }
+        }
+
+        // 兼容：若旧版 proxy_config 仍为单例结构（无 app_type），先转换为每应用一行。
+        // 说明：测试版 user_version=2 的库不会再触发 v1->v2 迁移，但后续迁移依赖 app_type 列。
+        Self::migrate_proxy_config_to_per_app(conn)
     }
 
     /// 应用 Schema 迁移
@@ -439,146 +739,377 @@ impl Database {
         Self::apply_schema_migrations_on_conn(&conn)
     }
 
-    /// 在指定连接上应用 Schema 迁移
+    /// 在指定连接上应用 Schema 迁移，使注册表中的每个迁移都已应用，并把 `user_version`
+    /// 设为 `SCHEMA_VERSION`。整个过程在一个 savepoint 内，任何一步失败都会完整回滚。
+    ///
+    /// - 版本号大于 `user_version` 的迁移按顺序执行（`migrated`）。
+    /// - 版本号不大于 `user_version`、但名称不在台账中的迁移：
+    ///   - 数据库原本就有台账（本 fork 的构建，或 PR #1 旧编号的 fork 构建）：台账按名称
+    ///     权威，探针显示产物已存在时只记录（`backfilled`），否则执行（`repaired`）；
+    ///   - 数据库没有台账（上游构建、SQL 导入、台账之前的构建）：按版本信任，记录为
+    ///     `backfilled`；但有探针的迁移在产物缺失时仍会执行（`repaired`）。
+    /// - `user_version` 高于 `SCHEMA_VERSION` 时，只有台账可识别的旧 fork 库会被接受并修复
+    ///   （见 [`LEGACY_FORK_MIGRATIONS`]），其余报「数据库版本过新」。
     pub(crate) fn apply_schema_migrations_on_conn(conn: &Connection) -> Result<(), AppError> {
-        conn.execute("SAVEPOINT schema_migration;", [])
-            .map_err(|e| AppError::Database(format!("开启迁移 savepoint 失败: {e}")))?;
+        let version = Self::get_user_version(conn)?;
 
-        let mut version = Self::get_user_version(conn)?;
-
-        if version > SCHEMA_VERSION {
-            conn.execute("ROLLBACK TO schema_migration;", []).ok();
-            conn.execute("RELEASE schema_migration;", []).ok();
+        // 在执行任何 DDL 之前拒绝更新版本的数据库
+        if let Some(version) = Self::unsupported_newer_schema_version(conn)? {
             return Err(AppError::Database(format!(
                 "数据库版本过新（{version}），当前应用仅支持 {SCHEMA_VERSION}，请升级应用后再尝试。"
             )));
         }
+        if version < 0 {
+            return Err(AppError::Database(format!(
+                "未知的数据库版本 {version}，无法迁移到 {SCHEMA_VERSION}"
+            )));
+        }
 
-        let result = (|| {
-            while version < SCHEMA_VERSION {
-                match version {
-                    0 => {
-                        log::info!("检测到 user_version=0，迁移到 1（补齐缺失列并设置版本）");
-                        Self::migrate_v0_to_v1(conn)?;
-                        Self::set_user_version(conn, 1)?;
-                    }
-                    1 => {
-                        log::info!(
-                            "迁移数据库从 v1 到 v2（添加使用统计表和完整字段，重构 skills 表）"
-                        );
-                        Self::migrate_v1_to_v2(conn)?;
-                        Self::set_user_version(conn, 2)?;
-                    }
-                    2 => {
-                        log::info!("迁移数据库从 v2 到 v3（Skills 统一管理架构）");
-                        Self::migrate_v2_to_v3(conn)?;
-                        Self::set_user_version(conn, 3)?;
-                    }
-                    3 => {
-                        log::info!("迁移数据库从 v3 到 v4（OpenCode 支持）");
-                        Self::migrate_v3_to_v4(conn)?;
-                        Self::set_user_version(conn, 4)?;
-                    }
-                    4 => {
-                        log::info!("迁移数据库从 v4 到 v5（计费模式支持）");
-                        Self::migrate_v4_to_v5(conn)?;
-                        Self::set_user_version(conn, 5)?;
-                    }
-                    5 => {
-                        log::info!("迁移数据库从 v5 到 v6（使用量聚合表 + Copilot 模板类型统一）");
-                        Self::migrate_v5_to_v6(conn)?;
-                        Self::set_user_version(conn, 6)?;
-                    }
-                    6 => {
-                        log::info!("迁移数据库从 v6 到 v7（Skills 更新检测支持）");
-                        Self::migrate_v6_to_v7(conn)?;
-                        Self::set_user_version(conn, 7)?;
-                    }
-                    7 => {
-                        log::info!("迁移数据库从 v7 到 v8（会话日志使用追踪 + 修正模型定价）");
-                        Self::migrate_v7_to_v8(conn)?;
-                        Self::set_user_version(conn, 8)?;
-                    }
-                    8 => {
-                        log::info!("迁移数据库从 v8 到 v9（全面补充模型定价）");
-                        Self::migrate_v8_to_v9(conn)?;
-                        Self::set_user_version(conn, 9)?;
-                    }
-                    9 => {
-                        log::info!("迁移数据库从 v9 到 v10（添加 Hermes Agent 支持）");
-                        Self::migrate_v9_to_v10(conn)?;
-                        Self::set_user_version(conn, 10)?;
-                    }
-                    10 => {
-                        log::info!("迁移数据库从 v10 到 v11（usage_daily_rollups 保留 request_model 维度）");
-                        Self::migrate_v10_to_v11(conn)?;
-                        Self::set_user_version(conn, 11)?;
-                    }
-                    11 => {
-                        log::info!("迁移数据库从 v11 到 v12（添加项目 Profiles 表）");
-                        Self::migrate_v11_to_v12(conn)?;
-                        Self::set_user_version(conn, 12)?;
-                    }
-                    12 => {
-                        log::info!("迁移数据库从 v12 到 v13（记录输入 token 缓存语义）");
-                        Self::migrate_v12_to_v13(conn)?;
-                        Self::set_user_version(conn, 13)?;
-                    }
-                    13 => {
-                        log::info!("迁移数据库从 v13 到 v14（添加 Grok Build 代理配置）");
-                        Self::migrate_v13_to_v14(conn)?;
-                        Self::set_user_version(conn, 14)?;
-                    }
-                    14 => {
-                        log::info!("迁移数据库从 v14 到 v15（Skills/MCP 添加 Grok Build 支持）");
-                        Self::migrate_v14_to_v15(conn)?;
-                        Self::set_user_version(conn, 15)?;
-                    }
-                    15 => {
-                        log::info!("迁移数据库从 v15 到 v16（重建 Codex 会话用量）");
-                        Self::migrate_v15_to_v16(conn)?;
-                        Self::set_user_version(conn, 16)?;
-                    }
-                    16 => {
-                        log::info!("迁移数据库从 v16 到 v17（添加会话用量持久去重账本）");
-                        Self::migrate_v16_to_v17(conn)?;
-                        Self::set_user_version(conn, 17)?;
-                    }
-                    17 => {
-                        log::info!("迁移数据库从 v17 到 v18（会话日志字节游标列）");
-                        Self::migrate_v17_to_v18(conn)?;
-                        Self::set_user_version(conn, 18)?;
-                    }
-                    18 => {
-                        log::info!(
-                            "迁移数据库从 v18 到 v19（持久化跨源去重标记，精简用量日志索引）"
-                        );
-                        Self::migrate_v18_to_v19(conn)?;
-                        Self::set_user_version(conn, 19)?;
-                    }
-                    _ => {
-                        return Err(AppError::Database(format!(
-                            "未知的数据库版本 {version}，无法迁移到 {SCHEMA_VERSION}"
-                        )));
-                    }
-                }
-                version = Self::get_user_version(conn)?;
+        Self::in_savepoint(conn, "schema_migration", || {
+            if version < BASELINE_SCHEMA_VERSION {
+                Self::prepare_pre_baseline_database(conn)?;
             }
-            Ok(())
-        })();
+            let had_ledger = Self::table_exists(conn, MIGRATION_LEDGER_TABLE)?;
+            let adopted_legacy_fork_ledger = Self::ensure_migration_ledger(conn)?;
+            let recorded = Self::ledger_names(conn)?;
 
-        match result {
-            Ok(_) => {
-                conn.execute("RELEASE schema_migration;", [])
-                    .map_err(|e| AppError::Database(format!("提交迁移 savepoint 失败: {e}")))?;
+            let mut current = version;
+            for migration in MIGRATIONS {
+                if recorded.contains(migration.name) {
+                    continue;
+                }
+                if migration.version > current {
+                    log::info!(
+                        "迁移数据库从 v{} 到 v{}（{}）",
+                        migration.version - 1,
+                        migration.version,
+                        migration.name
+                    );
+                    (migration.up)(conn)?;
+                    Self::set_user_version(conn, migration.version)?;
+                    current = migration.version;
+                    Self::record_migration(conn, migration, LedgerSource::Migrated)?;
+                    continue;
+                }
+
+                let artifacts_present = match migration.applied {
+                    Some(probe) => Some(probe(conn)?),
+                    None => None,
+                };
+                let repair = match (had_ledger, artifacts_present) {
+                    (_, Some(present)) => !present,
+                    (true, None) => true,
+                    (false, None) => false,
+                };
+                if repair {
+                    log::info!(
+                        "按名称修复数据库迁移 v{}（{}）：台账中缺失且产物不完整",
+                        migration.version,
+                        migration.name
+                    );
+                    (migration.up)(conn)?;
+                    Self::record_migration(conn, migration, LedgerSource::Repaired)?;
+                } else {
+                    Self::record_migration(conn, migration, LedgerSource::Backfilled)?;
+                }
+            }
+
+            if adopted_legacy_fork_ledger {
+                // 旧 fork 构建的 dedup 触发器可能是旧定义（例如缺少 claude-desktop 归并）：
+                // 换成当前定义，并按当前谓词补一次标记（隐藏是单向的，重复执行无副作用）。
+                Self::refresh_request_logs_dedup_triggers(conn)?;
+            }
+            if Self::get_user_version(conn)? != SCHEMA_VERSION {
+                Self::set_user_version(conn, SCHEMA_VERSION)?;
+            }
+            Self::warn_on_ledger_mismatch(conn);
+            Ok(())
+        })
+    }
+
+    /// 全新数据库：在基线之后依次执行版本大于 `from` 的迁移，每一步更新 `user_version`
+    /// 并写入台账。
+    fn run_pending_migrations(conn: &Connection, from: i32) -> Result<(), AppError> {
+        for migration in MIGRATIONS.iter().filter(|m| m.version > from) {
+            (migration.up)(conn)?;
+            Self::set_user_version(conn, migration.version)?;
+            Self::record_migration(conn, migration, LedgerSource::Migrated)?;
+        }
+        Ok(())
+    }
+
+    /// 数据库的 `user_version` 高于本应用支持的 `SCHEMA_VERSION`、且不是可按名称修复的
+    /// 旧 fork 库时返回 `Some(user_version)`（应用过旧，需要升级）。
+    pub(crate) fn unsupported_newer_schema_version(
+        conn: &Connection,
+    ) -> Result<Option<i32>, AppError> {
+        let version = Self::get_user_version(conn)?;
+        if version <= SCHEMA_VERSION || Self::is_repairable_legacy_fork_database(conn)? {
+            return Ok(None);
+        }
+        Ok(Some(version))
+    }
+
+    /// 台账是旧 fork 的形态（以版本为主键）、非空，且其中每个名称都是已注册的迁移或
+    /// [`LEGACY_FORK_MIGRATIONS`] 之一：这是 PR #1 旧编号的 fork 构建写出的数据库，
+    /// 可以按名称修复。按名称记录的台账（本构建或更新的构建）不在此列。
+    fn is_repairable_legacy_fork_database(conn: &Connection) -> Result<bool, AppError> {
+        if !Self::has_legacy_fork_ledger(conn)? {
+            return Ok(false);
+        }
+        let names = Self::ledger_names(conn)?;
+        Ok(!names.is_empty()
+            && names.iter().all(|name| {
+                MIGRATIONS.iter().any(|m| m.name == name)
+                    || LEGACY_FORK_MIGRATIONS.contains(&name.as_str())
+            }))
+    }
+
+    /// 在 savepoint 中执行 `f`：成功则提交，失败则回滚并返回原错误。
+    fn in_savepoint(
+        conn: &Connection,
+        name: &str,
+        f: impl FnOnce() -> Result<(), AppError>,
+    ) -> Result<(), AppError> {
+        conn.execute(&format!("SAVEPOINT {name};"), [])
+            .map_err(|e| AppError::Database(format!("开启 savepoint {name} 失败: {e}")))?;
+        match f() {
+            Ok(()) => {
+                conn.execute(&format!("RELEASE {name};"), [])
+                    .map_err(|e| AppError::Database(format!("提交 savepoint {name} 失败: {e}")))?;
                 Ok(())
             }
             Err(e) => {
-                conn.execute("ROLLBACK TO schema_migration;", []).ok();
-                conn.execute("RELEASE schema_migration;", []).ok();
+                conn.execute(&format!("ROLLBACK TO {name};"), []).ok();
+                conn.execute(&format!("RELEASE {name};"), []).ok();
                 Err(e)
             }
         }
+    }
+
+    // --- 迁移产物探针（按名称修复时使用） ---
+
+    /// v17：会话用量持久去重账本
+    fn session_usage_dedup_ledger_present(conn: &Connection) -> Result<bool, AppError> {
+        Self::table_exists(conn, "session_usage_dedup")
+    }
+
+    /// v18：session_log_sync 的字节游标列（表不存在时迁移无事可做，视为已应用）
+    fn session_log_sync_byte_cursor_present(conn: &Connection) -> Result<bool, AppError> {
+        if !Self::table_exists(conn, "session_log_sync")? {
+            return Ok(true);
+        }
+        Self::has_columns(
+            conn,
+            "session_log_sync",
+            &["last_byte_offset", "last_tail_fingerprint"],
+        )
+    }
+
+    /// v19：跨源去重标记列、两个维护触发器与 provider 时间索引
+    fn request_log_dedup_flag_present(conn: &Connection) -> Result<bool, AppError> {
+        if !Self::table_exists(conn, "proxy_request_logs")? {
+            return Ok(true);
+        }
+        if !Self::has_column(conn, "proxy_request_logs", "dedup_hidden")? {
+            return Ok(false);
+        }
+        let objects: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name IN (
+                    'trg_request_logs_dedup_session_insert',
+                    'trg_request_logs_dedup_proxy_insert',
+                    'idx_request_logs_provider_created_at')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(db_err("读取 dedup 触发器失败"))?;
+        Ok(objects == 3)
+    }
+
+    // --- 迁移台账 ---
+
+    /// 创建台账（以名称为主键）。PR #1 旧 fork 构建的台账以版本为主键、使用旧编号：
+    /// 在这里改建为名称主键，已注册名称的行改用当前注册表的版本号，其余（旧 fork 独有的）
+    /// 名称保留原版本号；接管的行来源标记为 `legacy_fork`。
+    /// 返回是否接管了旧 fork 台账。
+    fn ensure_migration_ledger(conn: &Connection) -> Result<bool, AppError> {
+        let legacy_shape = Self::has_legacy_fork_ledger(conn)?;
+        if legacy_shape {
+            conn.execute(
+                &format!(
+                    "ALTER TABLE {MIGRATION_LEDGER_TABLE} RENAME TO {MIGRATION_LEDGER_TABLE}_legacy_fork"
+                ),
+                [],
+            )
+            .map_err(db_err("改建旧 fork 迁移台账失败"))?;
+        }
+        conn.execute(
+            &format!(
+                "CREATE TABLE IF NOT EXISTS {MIGRATION_LEDGER_TABLE} (
+                    name TEXT PRIMARY KEY,
+                    version INTEGER NOT NULL,
+                    checksum TEXT NOT NULL,
+                    app_version TEXT NOT NULL,
+                    applied_at INTEGER NOT NULL,
+                    source TEXT NOT NULL
+                )"
+            ),
+            [],
+        )
+        .map_err(db_err("创建迁移台账失败"))?;
+        if legacy_shape {
+            conn.execute(
+                &format!(
+                    "INSERT OR REPLACE INTO {MIGRATION_LEDGER_TABLE}
+                        (name, version, checksum, app_version, applied_at, source)
+                     SELECT name, version, checksum, app_version, applied_at, ?1
+                     FROM {MIGRATION_LEDGER_TABLE}_legacy_fork"
+                ),
+                [LEGACY_FORK_LEDGER_SOURCE],
+            )
+            .map_err(db_err("迁移旧 fork 台账失败"))?;
+            conn.execute(
+                &format!("DROP TABLE {MIGRATION_LEDGER_TABLE}_legacy_fork"),
+                [],
+            )
+            .map_err(db_err("删除旧 fork 台账失败"))?;
+            for migration in MIGRATIONS {
+                conn.execute(
+                    &format!("UPDATE {MIGRATION_LEDGER_TABLE} SET version = ?1 WHERE name = ?2"),
+                    params![migration.version, migration.name],
+                )
+                .map_err(db_err("重排旧 fork 台账版本失败"))?;
+            }
+            log::info!("已把旧 fork 迁移台账改建为按名称记录");
+        }
+        Ok(legacy_shape)
+    }
+
+    /// 删除并按当前定义重建 dedup 触发器，然后回填 `dedup_hidden`。
+    fn refresh_request_logs_dedup_triggers(conn: &Connection) -> Result<(), AppError> {
+        for trigger in [
+            "trg_request_logs_dedup_session_insert",
+            "trg_request_logs_dedup_proxy_insert",
+        ] {
+            conn.execute(&format!("DROP TRIGGER IF EXISTS {trigger}"), [])
+                .map_err(|e| AppError::Database(format!("删除触发器 {trigger} 失败: {e}")))?;
+        }
+        if Self::create_request_logs_dedup_triggers_if_supported(conn)? {
+            conn.execute(&backfill_dedup_hidden_sql(), [])
+                .map_err(|e| AppError::Database(format!("回填跨源去重标记失败: {e}")))?;
+        }
+        Ok(())
+    }
+
+    /// 台账存在且以 `version` 为主键（PR #1 旧 fork 构建的形态）。
+    fn has_legacy_fork_ledger(conn: &Connection) -> Result<bool, AppError> {
+        if !Self::table_exists(conn, MIGRATION_LEDGER_TABLE)? {
+            return Ok(false);
+        }
+        conn.query_row(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('{MIGRATION_LEDGER_TABLE}')
+                 WHERE name = 'version' AND pk = 1)"
+            ),
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(db_err("读取迁移台账结构失败"))
+    }
+
+    fn ledger_names(conn: &Connection) -> Result<HashSet<String>, AppError> {
+        let mut stmt = conn
+            .prepare(&format!("SELECT name FROM {MIGRATION_LEDGER_TABLE}"))
+            .map_err(db_err("读取迁移台账失败"))?;
+        let names = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(db_err("读取迁移台账失败"))?
+            .collect::<Result<HashSet<_>, _>>()
+            .map_err(db_err("解析迁移台账失败"))?;
+        Ok(names)
+    }
+
+    fn record_migration(
+        conn: &Connection,
+        migration: &Migration,
+        source: LedgerSource,
+    ) -> Result<(), AppError> {
+        conn.execute(
+            &format!(
+                "INSERT OR REPLACE INTO {MIGRATION_LEDGER_TABLE}
+                    (name, version, checksum, app_version, applied_at, source)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+            ),
+            params![
+                migration.name,
+                migration.version,
+                migration.checksum,
+                env!("CARGO_PKG_VERSION"),
+                chrono::Utc::now().timestamp(),
+                source.as_str()
+            ],
+        )
+        .map_err(db_err("写入迁移台账失败"))?;
+        Ok(())
+    }
+
+    /// 台账中的版本/校验和与注册表不一致、或含未知名称时记录警告（用于诊断，不阻止启动）。
+    /// 从旧 fork 台账接管的行（`legacy_fork`）的校验和来自旧源码，不比较。
+    fn warn_on_ledger_mismatch(conn: &Connection) {
+        let rows = match Self::read_migration_ledger_rows(conn) {
+            Ok(rows) => rows,
+            Err(e) => {
+                log::warn!("读取迁移台账失败: {e}");
+                return;
+            }
+        };
+        for (version, name, checksum, source) in rows {
+            match MIGRATIONS.iter().find(|m| m.name == name) {
+                Some(m) if m.version == version && m.checksum == checksum => {}
+                Some(m) if m.version == version && source == LEGACY_FORK_LEDGER_SOURCE => {}
+                Some(m) => log::warn!(
+                    "迁移台账 {name} (v{version}, {checksum}) 与当前注册的迁移 (v{}, {}) 不一致",
+                    m.version,
+                    m.checksum
+                ),
+                None if LEGACY_FORK_MIGRATIONS.contains(&name.as_str()) => {}
+                None => log::warn!("迁移台账包含未注册的迁移 {name} (v{version})"),
+            }
+        }
+    }
+
+    /// 读取迁移台账：(version, name, checksum)，按版本、名称排序。
+    #[cfg(test)]
+    pub(crate) fn read_migration_ledger(
+        conn: &Connection,
+    ) -> Result<Vec<(i32, String, String)>, AppError> {
+        Ok(Self::read_migration_ledger_rows(conn)?
+            .into_iter()
+            .map(|(version, name, checksum, _)| (version, name, checksum))
+            .collect())
+    }
+
+    fn read_migration_ledger_rows(
+        conn: &Connection,
+    ) -> Result<Vec<(i32, String, String, String)>, AppError> {
+        if !Self::table_exists(conn, MIGRATION_LEDGER_TABLE)? {
+            return Ok(Vec::new());
+        }
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT version, name, checksum, source FROM {MIGRATION_LEDGER_TABLE}
+                 ORDER BY version, name"
+            ))
+            .map_err(db_err("读取迁移台账失败"))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .map_err(db_err("读取迁移台账失败"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_err("解析迁移台账失败"))?;
+        Ok(rows)
     }
 
     /// v0 -> v1 迁移：补齐所有缺失列
@@ -1059,14 +1590,16 @@ impl Database {
         // 标记：需要在启动后从文件系统扫描并重建 Skills 数据
         // 说明：v3 结构将 Skills 的 SSOT 迁移到 ~/.cc-switch/skills/，
         // 旧表只存“安装记录”，无法直接无损迁移到新结构，因此改为启动后扫描 app 目录导入。
-        let _ = conn.execute(
+        conn.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES ('skills_ssot_migration_pending', 'true')",
             [],
-        );
-        let _ = conn.execute(
+        )
+        .map_err(|e| AppError::Database(format!("写入 skills 迁移标记失败: {e}")))?;
+        conn.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES ('skills_ssot_migration_snapshot', ?1)",
             [snapshot_json],
-        );
+        )
+        .map_err(|e| AppError::Database(format!("写入 skills 迁移快照失败: {e}")))?;
 
         // 2. 删除旧表
         conn.execute("DROP TABLE IF EXISTS skills", [])
@@ -1649,6 +2182,48 @@ impl Database {
         if hidden > 0 {
             log::info!("已标记 {hidden} 条与 proxy 日志重复的会话用量行");
         }
+        Ok(())
+    }
+
+    /// v19 -> v20 (fork): introduce the migration ledger and run the startup repairs that
+    /// `create_tables_on_conn` used to repeat on every start, one last time.
+    ///
+    /// The repairs are idempotent and order-independent with respect to v1..v19, so
+    /// running them after the chain gives the same result as the old every-start code.
+    fn migrate_v19_to_v20(conn: &Connection) -> Result<(), AppError> {
+        Self::ensure_migration_ledger(conn)?;
+
+        // 补齐缺失的默认代理配置行
+        Self::seed_default_proxy_config_rows(conn)?;
+
+        // 修复跑过未发布开发版的库：current 标记曾是全局 key，现按应用分组
+        // （随 v12 定稿为 current_profile_id_<scope>）
+        if Self::table_exists(conn, "settings")? {
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value)
+                 SELECT 'current_profile_id_claude', value FROM settings
+                 WHERE key = 'current_profile_id'",
+                [],
+            )
+            .map_err(|e| AppError::Database(format!("迁移全局 profile 标记失败: {e}")))?;
+            conn.execute("DELETE FROM settings WHERE key = 'current_profile_id'", [])
+                .map_err(|e| AppError::Database(format!("删除全局 profile 标记失败: {e}")))?;
+        }
+
+        // 故障转移队列：providers.in_failover_queue 取代旧的 failover_queue 表
+        if Self::table_exists(conn, "providers")? {
+            Self::add_column_if_missing(
+                conn,
+                "providers",
+                "in_failover_queue",
+                "BOOLEAN NOT NULL DEFAULT 0",
+            )?;
+        }
+        conn.execute("DROP INDEX IF EXISTS idx_failover_queue_order", [])
+            .map_err(|e| AppError::Database(format!("删除 failover_queue 索引失败: {e}")))?;
+        conn.execute("DROP TABLE IF EXISTS failover_queue", [])
+            .map_err(|e| AppError::Database(format!("删除 failover_queue 表失败: {e}")))?;
+        Self::create_providers_failover_index_if_supported(conn)?;
         Ok(())
     }
 
@@ -3679,6 +4254,16 @@ impl Database {
         Ok(false)
     }
 
+    /// 表存在且包含全部 `columns` 时返回 true。
+    fn has_columns(conn: &Connection, table: &str, columns: &[&str]) -> Result<bool, AppError> {
+        for column in columns {
+            if !Self::has_column(conn, table, column)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     fn add_column_if_missing(
         conn: &Connection,
         table: &str,
@@ -3708,6 +4293,216 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ─── Migration registry ──────────────────────────────────
+
+    const SCHEMA_SOURCE: &str = include_str!("schema.rs");
+
+    /// Body of `fn {fn_name}(...)` with comments and insignificant whitespace removed:
+    /// whitespace outside string literals is dropped, runs of whitespace inside string
+    /// literals collapse to one space, and trailing commas are ignored, so rustfmt
+    /// reflows and comment edits do not change the checksum.
+    fn normalized_fn_body(source: &str, fn_name: &str) -> String {
+        let signature = format!("fn {fn_name}(");
+        let start = source
+            .find(&signature)
+            .unwrap_or_else(|| panic!("function `{fn_name}` not found in schema.rs"));
+        let open = start + source[start..].find('{').expect("function body");
+        let chars: Vec<char> = source[open..].chars().collect();
+
+        let mut out = String::new();
+        let mut depth = 0usize;
+        let mut in_string = false;
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            if in_string {
+                if c == '\\' && i + 1 < chars.len() {
+                    out.push(c);
+                    out.push(chars[i + 1]);
+                    i += 2;
+                    continue;
+                }
+                if c.is_whitespace() {
+                    if !out.ends_with(' ') {
+                        out.push(' ');
+                    }
+                } else {
+                    out.push(c);
+                    if c == '"' {
+                        in_string = false;
+                    }
+                }
+            } else if c == '/' && chars.get(i + 1) == Some(&'/') {
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
+                }
+                continue;
+            } else if c == '"' {
+                in_string = true;
+                out.push(c);
+            } else if !c.is_whitespace() {
+                out.push(c);
+                if c == '{' {
+                    depth += 1;
+                } else if c == '}' {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+            }
+            i += 1;
+        }
+        out.replace(",)", ")").replace(",]", "]").replace(",}", "}")
+    }
+
+    fn migration_fn_name(version: i32) -> String {
+        format!("migrate_v{}_to_v{}", version - 1, version)
+    }
+
+    fn source_checksum(version: i32) -> String {
+        use sha2::{Digest, Sha256};
+        let body = normalized_fn_body(SCHEMA_SOURCE, &migration_fn_name(version));
+        format!("{:x}", Sha256::digest(body.as_bytes()))
+    }
+
+    #[test]
+    fn registered_migration_checksums_match_source() {
+        let mismatches: Vec<String> = MIGRATIONS
+            .iter()
+            .filter_map(|m| {
+                let actual = source_checksum(m.version);
+                (actual != m.checksum).then(|| {
+                    format!(
+                        "v{} {}: registered \"{}\", source \"{actual}\"",
+                        m.version, m.name, m.checksum
+                    )
+                })
+            })
+            .collect();
+        assert!(
+            mismatches.is_empty(),
+            "Released migrations must not change: a database that already ran a migration \
+             will never run the edited version. Add a new migration instead. If the change \
+             is intentional and does not alter behaviour (e.g. a log message), update the \
+             registered checksum:\n{}",
+            mismatches.join("\n")
+        );
+    }
+
+    #[test]
+    fn every_migration_function_is_registered() {
+        let mut found = Vec::new();
+        let mut rest = SCHEMA_SOURCE;
+        while let Some(pos) = rest.find("fn migrate_v") {
+            let tail = &rest[pos + "fn migrate_v".len()..];
+            let end = tail.find('(').expect("signature");
+            let name = &tail[..end];
+            if let Some((from, to)) = name.split_once("_to_v") {
+                if let (Ok(from), Ok(to)) = (from.parse::<i32>(), to.parse::<i32>()) {
+                    // Skip test functions named after migrations.
+                    if tail[end..].starts_with("(conn: &Connection)") {
+                        assert_eq!(to, from + 1, "migrate_v{from}_to_v{to} must step by one");
+                        found.push(to);
+                    }
+                }
+            }
+            rest = tail;
+        }
+        found.sort_unstable();
+        let registered: Vec<i32> = MIGRATIONS.iter().map(|m| m.version).collect();
+        assert_eq!(
+            found, registered,
+            "every migrate_vN_to_vM function must have exactly one MIGRATIONS entry"
+        );
+        assert_eq!(SCHEMA_VERSION, *registered.last().unwrap());
+        let mut names: Vec<&str> = MIGRATIONS.iter().map(|m| m.name).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(
+            names.len(),
+            MIGRATIONS.len(),
+            "migration names must be unique"
+        );
+    }
+
+    #[test]
+    fn schema_version_and_sync_compat_version_move_together() {
+        // DB_COMPAT_VERSION is derived from the registry; this pin makes a schema bump
+        // an explicit decision about sync compatibility. When adding a migration, decide
+        // whether it sets `breaks_sync` (old clients can no longer import the new
+        // snapshot, or vice versa) and update this pair accordingly.
+        assert_eq!(
+            (
+                SCHEMA_VERSION,
+                crate::services::sync_protocol::DB_COMPAT_VERSION
+            ),
+            (20, 7),
+            "SCHEMA_VERSION changed without reviewing DB_COMPAT_VERSION (or vice versa)"
+        );
+        assert_eq!(
+            crate::services::sync_protocol::DB_COMPAT_VERSION,
+            SYNC_DB_COMPAT_VERSION
+        );
+        let derived = SYNC_DB_COMPAT_AT_BASELINE
+            + MIGRATIONS
+                .iter()
+                .filter(|m| m.version > BASELINE_SCHEMA_VERSION && m.breaks_sync)
+                .count() as u32;
+        assert_eq!(SYNC_DB_COMPAT_VERSION, derived);
+    }
+
+    #[test]
+    fn legacy_fork_names_are_not_registered() {
+        // A slice that registers one of PR #1's remaining migrations must keep its name
+        // (old-fork ledgers record it) and remove it from LEGACY_FORK_MIGRATIONS.
+        for name in LEGACY_FORK_MIGRATIONS {
+            assert!(
+                MIGRATIONS.iter().all(|m| m.name != *name),
+                "{name} is registered; remove it from LEGACY_FORK_MIGRATIONS"
+            );
+        }
+    }
+
+    #[test]
+    fn upstream_migrations_keep_upstream_numbering() {
+        // Decision 1 (CCS-002): v1..v18 are upstream's released migrations, the fork's
+        // own migrations come after them, and the first fork migration breaks sync.
+        assert_eq!(BASELINE_SCHEMA_VERSION, 18);
+        let names: Vec<(i32, &str)> = MIGRATIONS
+            .iter()
+            .filter(|m| (16..=19).contains(&m.version))
+            .map(|m| (m.version, m.name))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                (16, "codex_session_usage_reset"),
+                (17, "session_usage_dedup_ledger"),
+                (18, "session_log_sync_byte_cursor"),
+                (19, "request_log_dedup_flag_and_index_trim"),
+            ]
+        );
+        assert!(MIGRATIONS
+            .iter()
+            .filter(|m| m.version <= BASELINE_SCHEMA_VERSION)
+            .all(|m| !m.breaks_sync));
+        assert!(MIGRATIONS[BASELINE_SCHEMA_VERSION as usize].breaks_sync);
+    }
+
+    #[test]
+    fn create_tables_propagates_ddl_errors() {
+        // A read-only connection makes every DDL statement fail; the fresh path must
+        // report it instead of silently leaving a half-created schema.
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("ro.db");
+        Connection::open(&path).expect("create file");
+        let conn = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("open read-only");
+        assert!(Database::create_tables_on_conn(&conn).is_err());
+        assert!(Database::apply_schema_migrations_on_conn(&conn).is_err());
+    }
 
     #[test]
     fn migrate_v12_to_v13_adds_input_token_semantics_columns() -> Result<(), AppError> {
@@ -3750,6 +4545,8 @@ mod tests {
     fn migrate_v13_to_v14_adds_grokbuild_proxy_row_and_preserves_values() -> Result<(), AppError> {
         let conn = Connection::open_in_memory()?;
         Database::create_tables_on_conn(&conn)?;
+        // A real v13 database predates the migration ledger (which is authoritative by name).
+        conn.execute("DROP TABLE schema_migrations", [])?;
         conn.execute("DELETE FROM proxy_config WHERE app_type = 'grokbuild'", [])?;
         conn.execute(
             "UPDATE proxy_config SET enabled = 1, max_retries = 9 WHERE app_type = 'codex'",
@@ -3828,6 +4625,8 @@ mod tests {
     fn migrate_v15_to_v16_resets_only_codex_session_usage() -> Result<(), AppError> {
         let conn = Connection::open_in_memory()?;
         Database::create_tables_on_conn(&conn)?;
+        // A real v15 database predates the migration ledger (which is authoritative by name).
+        conn.execute("DROP TABLE schema_migrations", [])?;
         conn.execute_batch(
             "INSERT INTO proxy_request_logs (
                 request_id, provider_id, app_type, model, input_tokens,
@@ -3970,7 +4769,8 @@ mod tests {
         // v18 形态：建表后去掉 dedup_hidden 相关对象，并恢复旧索引
         Database::create_tables_on_conn(&conn)?;
         conn.execute_batch(
-            "DROP TRIGGER trg_request_logs_dedup_session_insert;
+            "DROP TABLE schema_migrations;
+             DROP TRIGGER trg_request_logs_dedup_session_insert;
              DROP TRIGGER trg_request_logs_dedup_proxy_insert;
              DROP INDEX idx_request_logs_provider_created_at;
              DROP INDEX idx_request_logs_zero_cost;
