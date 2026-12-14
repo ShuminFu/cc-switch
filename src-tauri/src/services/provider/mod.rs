@@ -654,6 +654,135 @@ mod tests {
         );
     }
 
+    /// Every object key in `value` (recursively) that names a credential.
+    fn sensitive_keys_in(value: &Value) -> Vec<String> {
+        let mut found = Vec::new();
+        match value {
+            Value::Object(map) => {
+                for (k, v) in map {
+                    if ProviderService::is_sensitive_config_key(k)
+                        || ProviderService::is_sensitive_json_key(k)
+                    {
+                        found.push(k.clone());
+                    }
+                    found.extend(sensitive_keys_in(v));
+                }
+            }
+            Value::Array(items) => items
+                .iter()
+                .for_each(|v| found.extend(sensitive_keys_in(v))),
+            _ => {}
+        }
+        found
+    }
+
+    #[test]
+    fn extract_gemini_common_config_drops_sensitive_env_keys() {
+        let settings = json!({ "env": {
+            "GOOGLE_API_KEY": "g-key",
+            "GOOGLE_APPLICATION_CREDENTIALS": "/creds.json",
+            "VERTEX_ACCESS_TOKEN": "tok",
+            "GEMINI_API_KEY": "g-gem",
+            "GOOGLE_GEMINI_BASE_URL": "https://example.com",
+            "GEMINI_MODEL": "gemini-2.5-pro"
+        }});
+        let snippet = ProviderService::extract_gemini_common_config(&settings).expect("extract");
+        let parsed: Value = serde_json::from_str(&snippet).expect("json");
+        assert_eq!(parsed, json!({ "GEMINI_MODEL": "gemini-2.5-pro" }));
+    }
+
+    #[test]
+    fn no_extractor_keeps_a_sensitive_key() {
+        let opencode_full_file = json!({
+            "$schema": "https://opencode.ai/config.json",
+            "theme": "dark",
+            "provider": {
+                "a": { "npm": "@ai-sdk/openai-compatible",
+                       "options": { "apiKey": "sk-a", "baseURL": "https://a",
+                                    "headers": { "Authorization": "Bearer x", "x-api-key": "k",
+                                                 "X-Title": "cc" } },
+                       "models": { "m": { "name": "M" } } },
+                "b": { "options": { "api_key": "sk-b", "accessToken": "t" } }
+            },
+            "mcp": { "s": { "environment": { "GITHUB_TOKEN": "ghp", "DEBUG": "1" } } }
+        });
+        let openclaw_full_file = json!({
+            "models": { "providers": { "p": {
+                "baseUrl": "https://p", "apiKey": "sk-p", "api": "openai-completions",
+                "headers": { "Authorization": "Bearer y" },
+                "models": [{ "id": "m", "name": "M" }]
+            }}},
+            "env": { "OPENAI_API_KEY": "sk-env", "LOG_LEVEL": "info" },
+            "gateway": { "auth": { "token": "gw" }, "port": 18789 }
+        });
+        let opencode_fragment = json!({
+            "npm": "@ai-sdk/openai-compatible",
+            "options": { "apiKey": "sk", "baseURL": "https://x", "headers": { "Authorization": "Bearer z" } },
+            "models": { "m": {} }
+        });
+        let openclaw_fragment = json!({
+            "baseUrl": "https://x", "apiKey": "sk", "api": "openai-completions",
+            "headers": { "X-Api-Key": "k" }, "models": []
+        });
+        let claude = json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "t", "AWS_SESSION_TOKEN": "s",
+                                      "ENABLE_TOOL_SEARCH": "true" }, "apiKey": "k" });
+        let gemini = json!({ "env": { "GOOGLE_API_KEY": "k", "GEMINI_MODEL": "m" } });
+
+        let json_cases = [
+            (AppType::OpenCode, opencode_full_file),
+            (AppType::OpenCode, opencode_fragment),
+            (AppType::OpenClaw, openclaw_full_file),
+            (AppType::OpenClaw, openclaw_fragment),
+            (AppType::Claude, claude),
+            (AppType::Gemini, gemini),
+        ];
+        for (app, settings) in json_cases {
+            let snippet = ProviderService::extract_common_config_snippet_from_settings(
+                app.clone(),
+                &settings,
+            )
+            .expect("extract");
+            let parsed: Value = serde_json::from_str(&snippet).expect("snippet is json");
+            let leaked = sensitive_keys_in(&parsed);
+            assert!(
+                leaked.is_empty(),
+                "{app:?} snippet kept {leaked:?}: {snippet}"
+            );
+        }
+
+        let codex = json!({
+            "auth": { "OPENAI_API_KEY": "sk" },
+            "config": "model = \"gpt\"\nexperimental_bearer_token = \"sk\"\n"
+        });
+        let snippet = ProviderService::extract_codex_common_config(&codex).expect("extract");
+        let parsed: toml::Value = toml::from_str(&snippet).expect("snippet is toml");
+        let as_json = serde_json::to_value(parsed).expect("toml to json");
+        let leaked = sensitive_keys_in(&as_json);
+        assert!(
+            leaked.is_empty(),
+            "codex snippet kept {leaked:?}: {snippet}"
+        );
+    }
+
+    #[test]
+    fn opencode_extractor_keeps_non_secret_nested_settings() {
+        let settings = json!({
+            "npm": "@ai-sdk/openai-compatible",
+            "options": { "apiKey": "sk", "headers": { "Authorization": "Bearer z", "X-Title": "cc" } },
+            "models": { "m": { "name": "M" } }
+        });
+        let snippet = ProviderService::extract_opencode_common_config(&settings).expect("extract");
+        let parsed: Value = serde_json::from_str(&snippet).expect("json");
+        assert_eq!(
+            parsed,
+            json!({
+                "npm": "@ai-sdk/openai-compatible",
+                "options": { "headers": { "X-Title": "cc" } },
+                "models": { "m": { "name": "M" } }
+            })
+        );
+    }
+
     #[test]
     fn extract_claude_common_config_strips_all_credentials_keeps_shareable() {
         // env 混入多种凭据（Anthropic/OpenRouter/Google/OpenAI/Gemini + AWS/Vertex）
@@ -3746,6 +3875,56 @@ impl ProviderService {
         }
     }
 
+    /// Whether `app_type` ever merges a common-config snippet into its live
+    /// config. Only these apps get a snippet auto-extracted on startup (CCS-191).
+    pub fn applies_common_config_snippet(app_type: &AppType) -> bool {
+        matches!(app_type, AppType::Claude | AppType::Codex | AppType::Gemini)
+    }
+
+    /// Key check for nested JSON (OpenCode/OpenClaw): `is_sensitive_config_key`
+    /// with `-` read as `_` (so `x-api-key` matches), plus auth headers.
+    fn is_sensitive_json_key(name: &str) -> bool {
+        // camelCase -> snake_case so `apiKey` / `accessToken` hit the suffix rules.
+        let mut normalized = String::with_capacity(name.len() + 4);
+        let mut prev_lower = false;
+        for ch in name.chars() {
+            if ch == '-' {
+                normalized.push('_');
+                prev_lower = false;
+                continue;
+            }
+            if ch.is_ascii_uppercase() && prev_lower {
+                normalized.push('_');
+            }
+            prev_lower = ch.is_ascii_lowercase() || ch.is_ascii_digit();
+            normalized.push(ch);
+        }
+        let upper = normalized.to_ascii_uppercase();
+        Self::is_sensitive_config_key(&normalized)
+            || matches!(
+                upper.as_str(),
+                "AUTHORIZATION" | "PROXY_AUTHORIZATION" | "COOKIE" | "AUTH"
+            )
+    }
+
+    /// Recursively remove every object key that names a credential.
+    fn strip_sensitive_keys(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                map.retain(|key, _| !Self::is_sensitive_json_key(key));
+                for v in map.values_mut() {
+                    Self::strip_sensitive_keys(v);
+                }
+            }
+            Value::Array(items) => {
+                for v in items {
+                    Self::strip_sensitive_keys(v);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// 判断一个 env / 顶层配置键名是否为凭据/机密：凡命中一律不得写入共享的
     /// 通用配置片段。**故意从严**——多剥一个非机密键只是它不被共享（可恢复的小
     /// 不便），漏剥一个凭据则会把密钥注入到每个供应商（不可恢复的泄漏）。因此用
@@ -3963,13 +4142,18 @@ impl ProviderService {
     /// Extracts `.env` values while excluding provider-specific credentials:
     /// - GOOGLE_GEMINI_BASE_URL
     /// - GEMINI_API_KEY
+    /// - every key `is_sensitive_config_key` flags (GOOGLE_API_KEY,
+    ///   GOOGLE_APPLICATION_CREDENTIALS, `*_TOKEN`, ...)
     fn extract_gemini_common_config(settings: &Value) -> Result<String, AppError> {
         let env = settings.get("env").and_then(|v| v.as_object());
 
         let mut snippet = serde_json::Map::new();
         if let Some(env) = env {
             for (key, value) in env {
-                if key == "GOOGLE_GEMINI_BASE_URL" || key == "GEMINI_API_KEY" {
+                if key == "GOOGLE_GEMINI_BASE_URL"
+                    || key == "GEMINI_API_KEY"
+                    || Self::is_sensitive_config_key(key)
+                {
                     continue;
                 }
                 let Value::String(v) = value else {
@@ -4004,6 +4188,7 @@ impl ProviderService {
             }
             // Keep npm and models as they might be common
         }
+        Self::strip_sensitive_keys(&mut config);
 
         if config.is_null() || (config.is_object() && config.as_object().unwrap().is_empty()) {
             return Ok("{}".to_string());
@@ -4025,6 +4210,7 @@ impl ProviderService {
             obj.remove("baseUrl");
             // Keep api and models as they might be common
         }
+        Self::strip_sensitive_keys(&mut config);
 
         if config.is_null() || (config.is_object() && config.as_object().unwrap().is_empty()) {
             return Ok("{}".to_string());

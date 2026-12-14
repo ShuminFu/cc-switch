@@ -321,7 +321,22 @@ fn initialize_common_config_snippets(state: &store::AppState) {
     // Auto-extract common config snippets from clean live files when snippet is missing.
     // This must run before proxy takeover is restored on startup, otherwise we'd read
     // proxy-placeholder configs instead of the user's actual live settings.
+    // OpenCode/OpenClaw/Hermes/Grok Build/Claude Desktop never apply a snippet;
+    // extracting their full live file would only store credentials (CCS-191).
+    let unused: Vec<crate::app_config::AppType> = crate::app_config::AppType::all()
+        .filter(|app| {
+            !crate::services::provider::ProviderService::applies_common_config_snippet(app)
+        })
+        .collect();
+    let unused: Vec<&str> = unused.iter().map(|app| app.as_str()).collect();
+    if let Err(e) = state.db.purge_unused_config_snippets_once(&unused) {
+        log::warn!("✗ Failed to purge unused common config snippets: {e}");
+    }
+
     for app_type in crate::app_config::AppType::all() {
+        if !crate::services::provider::ProviderService::applies_common_config_snippet(&app_type) {
+            continue;
+        }
         if !state
             .db
             .should_auto_extract_config_snippet(app_type.as_str())
@@ -493,5 +508,57 @@ mod tests {
         state.proxy_service.stop_with_restore().await.unwrap();
         let restored: serde_json::Value = crate::config::read_json_file(&path).unwrap();
         assert_eq!(restored, original);
+    }
+
+    /// CCS-191: startup must not store OpenCode/OpenClaw live files (with every
+    /// provider's apiKey) as snippets, and must purge ones stored before.
+    #[test]
+    #[serial_test::serial]
+    fn startup_skips_and_purges_unused_app_snippets() {
+        use serde_json::json;
+        use std::sync::Arc;
+
+        let _home = crate::test_support::TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("memory db"));
+
+        for (path, body) in [
+            (
+                crate::opencode_config::get_opencode_config_path(),
+                json!({"provider": {"a": {"options": {"apiKey": "sk-a"}}}, "theme": "dark"}),
+            ),
+            (
+                crate::openclaw_config::get_openclaw_config_path(),
+                json!({"models": {"providers": {"p": {"apiKey": "sk-p"}}}}),
+            ),
+        ] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            crate::config::write_json_file(&path, &body).unwrap();
+        }
+        db.set_config_snippet("openclaw", Some(r#"{"apiKey":"sk-old"}"#.into()))
+            .unwrap();
+        db.set_config_snippet("claude", Some(r#"{"env":{"A":"1"}}"#.into()))
+            .unwrap();
+
+        let state = crate::store::AppState::new(db.clone());
+        super::initialize_common_config_snippets(&state);
+
+        assert_eq!(db.get_config_snippet("opencode").unwrap(), None);
+        assert_eq!(db.get_config_snippet("openclaw").unwrap(), None);
+        assert_eq!(
+            db.get_config_snippet("claude").unwrap().as_deref(),
+            Some(r#"{"env":{"A":"1"}}"#),
+            "applied snippets are left alone"
+        );
+
+        // The purge runs once: a later value is not removed again.
+        db.set_config_snippet("openclaw", Some("{}".into()))
+            .unwrap();
+        super::initialize_common_config_snippets(&state);
+        assert_eq!(
+            db.get_config_snippet("openclaw").unwrap().as_deref(),
+            Some("{}")
+        );
+        assert_eq!(db.get_config_snippet("opencode").unwrap(), None);
     }
 }

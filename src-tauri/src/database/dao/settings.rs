@@ -8,6 +8,7 @@ use rusqlite::params;
 
 impl Database {
     const LEGACY_COMMON_CONFIG_MIGRATED_KEY: &'static str = "common_config_legacy_migrated_v1";
+    const UNUSED_SNIPPETS_PURGED_KEY: &'static str = "common_config_unused_snippets_purged_v1";
 
     fn config_snippet_cleared_key(app_type: &str) -> String {
         format!("common_config_{app_type}_cleared")
@@ -115,6 +116,26 @@ impl Database {
             .map_err(|e| AppError::Database(e.to_string()))?;
             Ok(())
         }
+    }
+
+    /// One-time cleanup (CCS-191): delete stored common-config snippets for
+    /// apps that never apply them. Startup auto-extraction used to store the
+    /// whole live file there (every provider's apiKey included), and the UI
+    /// never sets them, so they hold nothing a user chose to keep.
+    /// Returns `true` when the cleanup ran.
+    pub fn purge_unused_config_snippets_once(&self, app_types: &[&str]) -> Result<bool, AppError> {
+        if self
+            .get_setting(Self::UNUSED_SNIPPETS_PURGED_KEY)?
+            .as_deref()
+            == Some("true")
+        {
+            return Ok(false);
+        }
+        for app_type in app_types {
+            self.set_config_snippet(app_type, None)?;
+        }
+        self.set_setting(Self::UNUSED_SNIPPETS_PURGED_KEY, "true")?;
+        Ok(true)
     }
 
     /// 设置通用配置片段
