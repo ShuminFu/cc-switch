@@ -1580,7 +1580,9 @@ impl Database {
 
         for row in rows {
             let mut log = row?;
-            Self::maybe_backfill_log_costs(&conn, &mut log, &mut pricing_cache)?;
+            // Display-only: persisting is left to the background backfill so a
+            // page read never turns into per-row UPDATEs under the lock (CCS-139).
+            Self::fill_missing_log_costs(&conn, &mut log, &mut pricing_cache)?;
             logs.push(log);
         }
 
@@ -1603,10 +1605,11 @@ impl Database {
         let detail_sql = format!(
             "SELECT l.request_id, l.provider_id, {detail_pname} as provider_name, l.app_type, l.model,
                     l.request_model, l.cost_multiplier,
-                    input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-                    input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
-                    is_streaming, latency_ms, first_token_ms, duration_ms,
-                    status_code, error_message, created_at, l.data_source, l.pricing_model,
+                    l.input_tokens, l.output_tokens, l.cache_read_tokens, l.cache_creation_tokens,
+                    l.input_cost_usd, l.output_cost_usd, l.cache_read_cost_usd,
+                    l.cache_creation_cost_usd, l.total_cost_usd,
+                    l.is_streaming, l.latency_ms, l.first_token_ms, l.duration_ms,
+                    l.status_code, l.error_message, l.created_at, l.data_source, l.pricing_model,
                     l.input_token_semantics
              FROM proxy_request_logs l
              LEFT JOIN providers p ON l.provider_id = p.id AND l.app_type = p.app_type
@@ -1617,7 +1620,7 @@ impl Database {
         match result {
             Ok(mut detail) => {
                 let mut pricing_cache = HashMap::new();
-                Self::maybe_backfill_log_costs(&conn, &mut detail, &mut pricing_cache)?;
+                Self::fill_missing_log_costs(&conn, &mut detail, &mut pricing_cache)?;
                 Ok(Some(detail))
             }
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
@@ -1888,6 +1891,38 @@ impl Database {
         log: &mut RequestLogDetail,
         pricing_cache: &mut HashMap<String, PricingInfo>,
     ) -> Result<bool, AppError> {
+        if !Self::fill_missing_log_costs(conn, log, pricing_cache)? {
+            return Ok(false);
+        }
+        conn.execute(
+            "UPDATE proxy_request_logs
+             SET input_cost_usd = ?1,
+                 output_cost_usd = ?2,
+                 cache_read_cost_usd = ?3,
+                 cache_creation_cost_usd = ?4,
+                 total_cost_usd = ?5
+             WHERE request_id = ?6",
+            params![
+                log.input_cost_usd,
+                log.output_cost_usd,
+                log.cache_read_cost_usd,
+                log.cache_creation_cost_usd,
+                log.total_cost_usd,
+                log.request_id
+            ],
+        )
+        .map_err(|e| AppError::Database(format!("更新请求成本失败: {e}")))?;
+
+        Ok(true)
+    }
+
+    /// Compute the cost fields of a zero-cost log with usage in memory (no
+    /// write). Returns whether the log was filled in.
+    fn fill_missing_log_costs(
+        conn: &Connection,
+        log: &mut RequestLogDetail,
+        pricing_cache: &mut HashMap<String, PricingInfo>,
+    ) -> Result<bool, AppError> {
         let existing_cost = rust_decimal::Decimal::from_str(&log.total_cost_usd)
             .unwrap_or(rust_decimal::Decimal::ZERO);
         let has_cost = existing_cost > rust_decimal::Decimal::ZERO;
@@ -1942,26 +1977,6 @@ impl Database {
         log.cache_read_cost_usd = format!("{cache_read_cost:.6}");
         log.cache_creation_cost_usd = format!("{cache_creation_cost:.6}");
         log.total_cost_usd = format!("{total_cost:.6}");
-
-        conn.execute(
-            "UPDATE proxy_request_logs
-             SET input_cost_usd = ?1,
-                 output_cost_usd = ?2,
-                 cache_read_cost_usd = ?3,
-                 cache_creation_cost_usd = ?4,
-                 total_cost_usd = ?5
-             WHERE request_id = ?6",
-            params![
-                log.input_cost_usd,
-                log.output_cost_usd,
-                log.cache_read_cost_usd,
-                log.cache_creation_cost_usd,
-                log.total_cost_usd,
-                log.request_id
-            ],
-        )
-        .map_err(|e| AppError::Database(format!("更新请求成本失败: {e}")))?;
-
         Ok(true)
     }
 
@@ -2605,6 +2620,54 @@ mod tests {
         assert_eq!(output_cost, "30.000000");
         assert_eq!(total_cost, "35.000000");
 
+        Ok(())
+    }
+
+    /// CCS-139: reading logs computes missing costs for display only; the
+    /// table is left to the background backfill (no per-row UPDATE).
+    #[test]
+    fn test_request_log_reads_compute_costs_without_writing() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            insert_usage_log(
+                &conn,
+                "codex-read-only-cost",
+                "codex",
+                "_codex_session",
+                "gpt-5.5",
+                "codex_session",
+                1000,
+                1_000_000,
+                1_000_000,
+                0,
+                0,
+                200,
+                "0",
+            )?;
+        }
+
+        let logs = db.get_request_logs(&LogFilters::default(), 0, 10)?;
+        let row = logs
+            .data
+            .iter()
+            .find(|l| l.request_id == "codex-read-only-cost")
+            .expect("row listed");
+        assert_eq!(row.total_cost_usd, "35.000000");
+        let detail = db
+            .get_request_detail("codex-read-only-cost")?
+            .expect("detail");
+        assert_eq!(detail.total_cost_usd, "35.000000");
+
+        let stored: String = lock_conn!(db.conn).query_row(
+            "SELECT total_cost_usd FROM proxy_request_logs WHERE request_id = 'codex-read-only-cost'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(stored, "0", "reads must not persist the computed cost");
+
+        // The background backfill still persists it.
+        assert_eq!(db.backfill_missing_usage_costs()?, 1);
         Ok(())
     }
 

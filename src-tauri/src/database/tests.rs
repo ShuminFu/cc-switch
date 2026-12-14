@@ -1260,3 +1260,42 @@ fn pre_revision_database_missing_a_builtin_keeps_it_deleted() {
 fn pre_revision_backfill_assumes_revision_one() {
     assert_eq!(crate::database::MODEL_PRICING_SEED_REVISION, 1);
 }
+
+/// CCS-139: startup does not roll up/prune old usage logs (that would run in
+/// the setup hook before the window shows); the post-setup maintenance does.
+#[test]
+#[serial_test::serial]
+fn init_leaves_rollup_and_prune_to_background_maintenance() {
+    let _home = crate::test_support::TestHome::new();
+    let old_ts = chrono::Utc::now().timestamp() - 60 * 24 * 60 * 60;
+    {
+        let db = Database::init().expect("first init");
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO proxy_request_logs (
+                request_id, provider_id, app_type, model,
+                input_tokens, output_tokens, total_cost_usd,
+                latency_ms, status_code, created_at
+            ) VALUES ('old-log', 'p1', 'claude', 'claude-3', 100, 50, '0.01', 100, 200, ?1)",
+            [old_ts],
+        )
+        .unwrap();
+    }
+
+    let db = Database::init().expect("second init");
+    let count = |db: &Database| -> i64 {
+        db.conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM proxy_request_logs WHERE request_id = 'old-log'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(count(&db), 1, "init must not prune");
+
+    db.periodic_backup_if_needed().expect("maintenance");
+    assert_eq!(count(&db), 0, "background maintenance rolls up and prunes");
+}

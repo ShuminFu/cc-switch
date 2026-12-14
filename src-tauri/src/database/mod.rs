@@ -160,20 +160,10 @@ impl Database {
         }
         db.ensure_model_pricing_seeded()?;
 
-        // Startup cleanup: prune old logs and reclaim space
-        if let Err(e) = db.cleanup_old_stream_check_logs(7) {
-            log::warn!("Startup stream_check_logs cleanup failed: {e}");
-        }
-        if let Err(e) = db.rollup_and_prune(30) {
-            log::warn!("Startup rollup_and_prune failed: {e}");
-        }
-        // Reclaim disk space after cleanup
-        {
-            let conn = lock_conn!(db.conn);
-            if let Err(e) = conn.execute_batch("PRAGMA incremental_vacuum;") {
-                log::warn!("Startup incremental vacuum failed: {e}");
-            }
-        }
+        // Log cleanup, rollup_and_prune and incremental_vacuum are deliberately
+        // not run here: they would delay the window during setup and the
+        // post-setup maintenance (`periodic_backup_if_needed`) already runs
+        // them in the background (CCS-139).
 
         Ok(db)
     }
