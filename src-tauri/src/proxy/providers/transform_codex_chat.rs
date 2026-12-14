@@ -308,7 +308,8 @@ pub fn responses_to_chat_completions_with_options(
     if let Some(input) = body.get("input") {
         append_responses_input_as_chat_messages(input, &mut messages, &tool_context)?;
     }
-    let messages = collapse_system_messages_to_head(messages);
+    let mut messages = collapse_system_messages_to_head(messages);
+    repair_tool_pairing(&mut messages);
     result["messages"] = json!(messages);
 
     let model = body.get("model").and_then(|v| v.as_str()).unwrap_or("");
@@ -602,6 +603,150 @@ fn map_reasoning_effort(effort: &str, mode: Option<&str>) -> Option<&'static str
 /// 否则返回 `invalid params, chat content has invalid message role: system (2013)`。
 /// 把所有 system 消息合并到首位，避免中间 system（如 Codex 的 `developer` 指令）触发该约束；
 /// 该重排对 OpenAI / DeepSeek 等宽松兼容层也是无损的。
+/// Make tool messages legal for strict Chat upstreams, which reject (400) a
+/// `role: tool` message not declared by the preceding assistant `tool_calls`
+/// and an assistant `tool_calls` entry that never gets a result. This happens
+/// when `previous_response_id` history cannot be restored or a compacted
+/// history starts mid tool turn.
+///
+/// - Orphan tool results become user messages (`Tool result for call <id>: ...`),
+///   placed after the current tool group so it stays contiguous.
+/// - `tool_calls` entries with no result before the next non-tool message are
+///   removed; an assistant message left with neither tool calls nor content is
+///   dropped.
+///
+/// Correctly paired histories are left untouched.
+fn repair_tool_pairing(messages: &mut Vec<Value>) {
+    struct OpenGroup {
+        index: usize,
+        declared: Vec<String>,
+        answered: HashSet<String>,
+    }
+
+    fn role(message: &Value) -> Option<&str> {
+        message.get("role").and_then(Value::as_str)
+    }
+
+    fn tool_call_ids(message: &Value) -> Vec<String> {
+        message
+            .get("tool_calls")
+            .and_then(Value::as_array)
+            .map(|calls| {
+                calls
+                    .iter()
+                    .filter_map(|c| c.get("id").and_then(Value::as_str))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Close the open group: strip unanswered calls; returns how many were removed.
+    fn close(out: &mut Vec<Value>, group: Option<OpenGroup>) -> usize {
+        let Some(group) = group else {
+            return 0;
+        };
+        let unanswered = group
+            .declared
+            .iter()
+            .filter(|id| !group.answered.contains(*id))
+            .count();
+        if unanswered == 0 {
+            return 0;
+        }
+        let assistant = &mut out[group.index];
+        if let Some(calls) = assistant
+            .get_mut("tool_calls")
+            .and_then(Value::as_array_mut)
+        {
+            calls.retain(|call| {
+                call.get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| group.answered.contains(id))
+            });
+            if calls.is_empty() {
+                if let Some(obj) = assistant.as_object_mut() {
+                    obj.remove("tool_calls");
+                }
+            }
+        }
+        let has_content = match assistant.get("content") {
+            Some(Value::String(text)) => !text.trim().is_empty(),
+            Some(Value::Array(parts)) => !parts.is_empty(),
+            _ => false,
+        };
+        if assistant.get("tool_calls").is_none() && !has_content {
+            out.remove(group.index);
+        }
+        unanswered
+    }
+
+    let mut out: Vec<Value> = Vec::with_capacity(messages.len());
+    let mut group: Option<OpenGroup> = None;
+    let mut deferred: Vec<Value> = Vec::new();
+    let mut orphans = 0usize;
+    let mut unanswered = 0usize;
+
+    for message in std::mem::take(messages) {
+        if role(&message) == Some("tool") {
+            let call_id = message
+                .get("tool_call_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            if let Some(open) = group.as_mut() {
+                if open.declared.contains(&call_id) && open.answered.insert(call_id.clone()) {
+                    out.push(message);
+                    continue;
+                }
+            }
+            orphans += 1;
+            let content = match message.get("content") {
+                Some(Value::String(text)) => text.clone(),
+                Some(other) => other.to_string(),
+                None => String::new(),
+            };
+            let converted = json!({
+                "role": "user",
+                "content": format!("Tool result for call {call_id}: {content}")
+            });
+            if group.is_some() {
+                deferred.push(converted);
+            } else {
+                out.push(converted);
+            }
+            continue;
+        }
+
+        unanswered += close(&mut out, group.take());
+        out.append(&mut deferred);
+        let declared = if role(&message) == Some("assistant") {
+            tool_call_ids(&message)
+        } else {
+            Vec::new()
+        };
+        out.push(message);
+        if !declared.is_empty() {
+            group = Some(OpenGroup {
+                index: out.len() - 1,
+                declared,
+                answered: HashSet::new(),
+            });
+        }
+    }
+    // A trailing group is left as-is: only calls followed by another
+    // non-tool message are known to be unanswered.
+    out.append(&mut deferred);
+
+    if orphans > 0 || unanswered > 0 {
+        log::debug!(
+            "[Codex] repaired Chat tool pairing: {orphans} orphan tool result(s) converted, \
+             {unanswered} unanswered tool call(s) removed"
+        );
+    }
+    *messages = out;
+}
+
 fn collapse_system_messages_to_head(messages: Vec<Value>) -> Vec<Value> {
     let mut system_chunks: Vec<String> = Vec::new();
     let mut rest: Vec<Value> = Vec::with_capacity(messages.len());
@@ -2053,6 +2198,81 @@ pub fn chat_error_to_response_error(body: Option<&Value>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn orphan_tool_output_without_history_becomes_user_text() {
+        let input = json!({
+            "model": "m",
+            "previous_response_id": "resp_missing",
+            "input": [
+                { "type": "function_call_output", "call_id": "call_x", "output": "42" }
+            ]
+        });
+        let result = responses_to_chat_completions(input).unwrap();
+        let messages = result["messages"].as_array().unwrap();
+        assert!(messages.iter().all(|m| m["role"] != "tool"));
+        assert_eq!(messages[0]["role"], "user");
+        assert_eq!(messages[0]["content"], "Tool result for call call_x: 42");
+    }
+
+    #[test]
+    fn unanswered_tool_call_is_removed_before_next_user_turn() {
+        let input = json!({
+            "model": "m",
+            "input": [
+                { "type": "message", "role": "user", "content": "hi" },
+                { "type": "function_call", "call_id": "call_a", "name": "ls", "arguments": "{}" },
+                { "type": "message", "role": "user", "content": "never mind" }
+            ]
+        });
+        let result = responses_to_chat_completions(input).unwrap();
+        let messages = result["messages"].as_array().unwrap();
+        assert!(messages.iter().all(|m| m.get("tool_calls").is_none()));
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1]["content"], "never mind");
+    }
+
+    #[test]
+    fn paired_tool_history_is_unchanged_by_repair() {
+        let mut messages = vec![
+            json!({ "role": "system", "content": "s" }),
+            json!({ "role": "user", "content": "go" }),
+            json!({ "role": "assistant", "content": null, "tool_calls": [
+                { "id": "a", "type": "function", "function": { "name": "x", "arguments": "{}" } },
+                { "id": "b", "type": "function", "function": { "name": "y", "arguments": "{}" } }
+            ] }),
+            json!({ "role": "tool", "tool_call_id": "b", "content": "B" }),
+            json!({ "role": "tool", "tool_call_id": "a", "content": "A" }),
+            json!({ "role": "assistant", "content": "done" }),
+        ];
+        let before = serde_json::to_string(&messages).unwrap();
+        repair_tool_pairing(&mut messages);
+        assert_eq!(serde_json::to_string(&messages).unwrap(), before);
+    }
+
+    #[test]
+    fn partial_answers_keep_answered_calls_and_defer_orphans() {
+        let mut messages = vec![
+            json!({ "role": "assistant", "content": "", "tool_calls": [
+                { "id": "a", "type": "function", "function": { "name": "x", "arguments": "{}" } },
+                { "id": "b", "type": "function", "function": { "name": "y", "arguments": "{}" } }
+            ] }),
+            json!({ "role": "tool", "tool_call_id": "zzz", "content": "stray" }),
+            json!({ "role": "tool", "tool_call_id": "a", "content": "A" }),
+            json!({ "role": "user", "content": "next" }),
+        ];
+        repair_tool_pairing(&mut messages);
+        let ids: Vec<&str> = messages[0]["tool_calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["id"].as_str())
+            .collect();
+        assert_eq!(ids, vec!["a"]);
+        assert_eq!(messages[1]["role"], "tool");
+        assert_eq!(messages[2]["content"], "Tool result for call zzz: stray");
+        assert_eq!(messages[3]["content"], "next");
+    }
 
     fn schema_request() -> Value {
         json!({
