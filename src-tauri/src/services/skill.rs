@@ -1346,6 +1346,14 @@ impl SkillService {
         Ok(count)
     }
 
+    /// Whether two paths resolve to the same directory on disk.
+    fn same_dir(a: &Path, b: &Path) -> bool {
+        match (a.canonicalize(), b.canonicalize()) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
+    }
+
     fn ssot_dir_for(location: SkillStorageLocation) -> PathBuf {
         match location {
             SkillStorageLocation::CcSwitch => get_app_config_dir().join("skills"),
@@ -1390,6 +1398,22 @@ impl SkillService {
         let old_dir = Self::get_ssot_dir()?;
         let new_dir = Self::ssot_dir_for(target);
         fs::create_dir_all(&new_dir)?;
+
+        // Both locations can resolve to one directory (a symlinked or
+        // overridden root). Nothing to move then: just switch the setting.
+        // Treating it as a move would "adopt" each skill and then delete the
+        // only copy as the old one.
+        if Self::same_dir(&old_dir, &new_dir) {
+            crate::settings::set_skill_storage_location(target)?;
+            for app in AppType::all() {
+                let _ = Self::sync_to_app(db, &app);
+            }
+            return Ok(MigrationResult {
+                migrated_count: 0,
+                skipped_count: db.get_all_installed_skills()?.len(),
+                errors: vec![],
+            });
+        }
 
         let skills = db.get_all_installed_skills()?;
         let mut result = MigrationResult {
@@ -1531,7 +1555,12 @@ impl SkillService {
         }
         for name in &marker.moved {
             let old = old_dir.join(name);
-            if old.exists() && new_dir.join(name).join("SKILL.md").is_file() {
+            let new = new_dir.join(name);
+            // Never delete a path that is the new copy itself.
+            if Self::same_dir(&old, &new) {
+                continue;
+            }
+            if old.exists() && new.join("SKILL.md").is_file() {
                 if let Err(e) = fs::remove_dir_all(&old) {
                     log::warn!(
                         "Skill {name} moved to new storage but old copy {} could not be removed: {e}",
@@ -1582,8 +1611,12 @@ impl SkillService {
             for name in &marker.created {
                 let created = to_dir.join(name);
                 let original = from_dir.join(name);
-                // Only drop the new copy while the original is still intact.
-                if created.exists() && original.join("SKILL.md").is_file() {
+                // Only drop the new copy while the original is still intact
+                // and is a different directory.
+                if created.exists()
+                    && original.join("SKILL.md").is_file()
+                    && !Self::same_dir(&created, &original)
+                {
                     if let Err(e) = fs::remove_dir_all(&created) {
                         log::warn!("Failed to roll back {}: {e}", created.display());
                     }
@@ -4309,6 +4342,42 @@ mod staged_write_tests {
             .get_setting(STORAGE_MIGRATION_MARKER_KEY)
             .unwrap()
             .is_none());
+    }
+
+    /// Review fix: when both roots resolve to the same directory (symlink),
+    /// migration must only switch the setting and never delete a skill.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn migration_between_symlinked_roots_keeps_the_only_copy() {
+        let (_home, db) = setup();
+        let old = migration_fixture(&db, &["same-1"]);
+        let new = SkillService::ssot_dir_for(SkillStorageLocation::Unified);
+        fs::create_dir_all(new.parent().unwrap()).unwrap();
+        let _ = fs::remove_dir_all(&new);
+        std::os::unix::fs::symlink(&old, &new).unwrap();
+
+        let result = SkillService::migrate_storage(&db, SkillStorageLocation::Unified).unwrap();
+        assert_eq!(result.migrated_count, 0);
+        assert_eq!(
+            crate::settings::get_skill_storage_location(),
+            SkillStorageLocation::Unified
+        );
+        assert_eq!(
+            fs::read_to_string(old.join("same-1/extra.txt")).unwrap(),
+            "same-1"
+        );
+
+        // A leftover marker pointing at the same directory must not delete it either.
+        let marker = StorageMigrationMarker {
+            from: SkillStorageLocation::CcSwitch,
+            to: SkillStorageLocation::Unified,
+            created: vec![],
+            moved: vec!["same-1".into()],
+        };
+        SkillService::write_migration_marker(&db, &marker).unwrap();
+        SkillService::recover_interrupted_storage_migration(&db).unwrap();
+        assert!(old.join("same-1/SKILL.md").exists());
     }
 
     /// Crash after the copies were committed but before the setting switched.
