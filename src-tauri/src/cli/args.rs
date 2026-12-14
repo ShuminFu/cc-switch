@@ -36,7 +36,7 @@ pub enum Command {
     /// List providers (all apps, or one app)
     #[command(visible_alias = "ls")]
     List {
-        /// App id: claude, claude-desktop, codex, gemini, grokbuild, opencode, openclaw, hermes
+        /// App id: claude, claude-desktop, codex, gemini, grokbuild, opencode, openclaw, hermes, pi
         #[arg(value_parser = parse_app)]
         app: Option<AppType>,
     },

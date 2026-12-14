@@ -332,12 +332,16 @@ pub fn import(ctx: &Context, file: &Path) -> Result<Output, CliError> {
         )));
     }
     let db = open_db(ctx)?;
-    let backup_id = db.import_sql(file).map_err(app_err)?;
-    // Same post-import sync as the GUI: write the imported current providers to
-    // the live files and reload settings.
+    let backup_id = {
+        // Same exclusion as the GUI import: the SQL restore replaces the
+        // `skills` table.
+        let _skill_state_guard = crate::services::skill::skill_state_write_guard();
+        db.import_sql(file).map_err(app_err)?
+    };
+    // Same post-import sync as the GUI: live provider files, prompts, model
+    // pricing and the settings cache.
     let state = AppState::new(db);
-    let warning = ProviderService::sync_current_to_live(&state)
-        .and_then(|_| crate::settings::reload_settings())
+    let warning = crate::commands::sync_support::run_post_import_sync(&state)
         .err()
         .map(|e| format!("Imported, but syncing live config files failed: {e}"));
     let mut text = format!(

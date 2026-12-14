@@ -37,8 +37,8 @@ app. Installers do not ship `ccs` yet; copy the binary onto your `PATH`.
 | `ccs import <file>` | Import a SQL backup and re-sync live files (same as Settings → Import) | yes |
 
 `app` is one of `claude`, `claude-desktop`, `codex`, `gemini`, `grokbuild`,
-`opencode`, `openclaw`, `hermes` (the same ids and aliases the GUI accepts).
-OpenCode, OpenClaw and Hermes are additive apps with no single "current"
+`opencode`, `openclaw`, `hermes`, `pi` (the same ids and aliases the GUI
+accepts). OpenCode, OpenClaw, Hermes and Pi are additive apps with no single "current"
 provider, so `ccs switch` refuses them.
 
 ### Global options
