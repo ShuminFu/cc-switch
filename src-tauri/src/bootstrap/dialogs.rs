@@ -2,13 +2,10 @@
 
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
-/// 检测是否为中文环境
+/// 是否使用中文文案：与界面语言一致（设置中的语言，否则系统区域），而不是
+/// 读取 GUI 应用在 macOS/Windows 上通常未设置的 LANG（CCS-197）。
 fn is_chinese_locale() -> bool {
-    std::env::var("LANG")
-        .or_else(|_| std::env::var("LC_ALL"))
-        .or_else(|_| std::env::var("LC_MESSAGES"))
-        .map(|lang| lang.starts_with("zh"))
-        .unwrap_or(false)
+    matches!(crate::settings::resolve_locale().as_str(), "zh" | "zh-TW")
 }
 
 /// 显示迁移错误对话框

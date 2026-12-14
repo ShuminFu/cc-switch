@@ -9,6 +9,8 @@ use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
+use crate::error::AppError;
+
 /// 获取到的模型信息
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,12 +59,19 @@ pub async fn fetch_models(
     is_full_url: bool,
     models_url_override: Option<&str>,
     user_agent: Option<HeaderValue>,
-) -> Result<Vec<FetchedModel>, String> {
+) -> Result<Vec<FetchedModel>, AppError> {
+    // Errors carry an i18n key (Localized) or the HTTP status, so the frontend
+    // picks its message by key/status instead of matching text (CCS-197).
     if api_key.is_empty() {
-        return Err("API Key is required to fetch models".to_string());
+        return Err(AppError::localized(
+            "providerForm.fetchModelsNeedApiKey",
+            "获取模型列表需要 API Key",
+            "API Key is required to fetch models",
+        ));
     }
 
-    let candidates = build_models_url_candidates(base_url, is_full_url, models_url_override)?;
+    let candidates = build_models_url_candidates(base_url, is_full_url, models_url_override)
+        .map_err(AppError::Message)?;
     let client = crate::proxy::http_client::get();
     let mut last_err: Option<String> = None;
 
@@ -79,18 +88,28 @@ pub async fn fetch_models(
         }
         let response = match request.send().await {
             Ok(r) => r,
+            Err(e) if e.is_timeout() => {
+                return Err(AppError::localized(
+                    "providerForm.fetchModelsTimeout",
+                    format!("请求超时: {e}"),
+                    format!("Request timed out: {e}"),
+                ));
+            }
             Err(e) => {
-                return Err(format!("Request failed: {e}"));
+                return Err(AppError::Message(format!("Request failed: {e}")));
             }
         };
 
         let status = response.status();
 
         if status.is_success() {
-            let resp: ModelsResponse = response
-                .json()
-                .await
-                .map_err(|e| format!("Failed to parse response: {e}"))?;
+            let resp: ModelsResponse = response.json().await.map_err(|e| {
+                AppError::localized(
+                    "providerForm.fetchModelsNotSupported",
+                    format!("无法解析模型列表响应: {e}"),
+                    format!("Failed to parse response: {e}"),
+                )
+            })?;
 
             let mut models: Vec<FetchedModel> = resp
                 .data
@@ -113,12 +132,17 @@ pub async fn fetch_models(
         }
 
         let body = truncate_body(response.text().await.unwrap_or_default());
-        return Err(format!("HTTP {status}: {body}"));
+        return Err(AppError::HttpStatus {
+            status: status.as_u16(),
+            body,
+        });
     }
 
-    Err(format!(
-        "All candidates failed: {}",
-        last_err.unwrap_or_else(|| "no candidates".to_string())
+    let last_err = last_err.unwrap_or_else(|| "no candidates".to_string());
+    Err(AppError::localized(
+        "providerForm.fetchModelsEndpointNotFound",
+        format!("所有候选端点均失败: {last_err}"),
+        format!("All candidates failed: {last_err}"),
     ))
 }
 

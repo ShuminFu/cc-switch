@@ -11,28 +11,20 @@ use crate::settings;
 
 use std::str::FromStr;
 
-fn invalid_json_format_error(error: serde_json::Error) -> String {
-    let lang = settings::get_settings()
-        .language
-        .unwrap_or_else(|| "zh".to_string());
-
-    match lang.as_str() {
-        "en" => format!("Invalid JSON format: {error}"),
-        "ja" => format!("JSON形式が無効です: {error}"),
-        _ => format!("无效的 JSON 格式: {error}"),
+fn invalid_format_message(language: &str, kind: &str, error: &str) -> String {
+    match language {
+        "zh" | "zh-TW" => format!("无效的 {kind} 格式: {error}"),
+        "ja" => format!("{kind}形式が無効です: {error}"),
+        _ => format!("Invalid {kind} format: {error}"),
     }
 }
 
-fn invalid_toml_format_error(error: toml_edit::TomlError) -> String {
-    let lang = settings::get_settings()
-        .language
-        .unwrap_or_else(|| "zh".to_string());
+fn invalid_json_format_error(error: serde_json::Error) -> String {
+    invalid_format_message(&settings::resolve_locale(), "JSON", &error.to_string())
+}
 
-    match lang.as_str() {
-        "en" => format!("Invalid TOML format: {error}"),
-        "ja" => format!("TOML形式が無効です: {error}"),
-        _ => format!("无效的 TOML 格式: {error}"),
-    }
+fn invalid_toml_format_error(error: toml_edit::TomlError) -> String {
+    invalid_format_message(&settings::resolve_locale(), "TOML", &error.to_string())
 }
 
 fn validate_common_config_snippet(app_type: &str, snippet: &str) -> Result<(), String> {
@@ -301,7 +293,28 @@ pub async fn set_common_config_snippet(
 
 #[cfg(test)]
 mod tests {
-    use super::validate_common_config_snippet;
+    use super::{invalid_format_message, validate_common_config_snippet};
+
+    #[test]
+    fn invalid_format_message_follows_the_resolved_locale() {
+        assert_eq!(
+            invalid_format_message("en", "JSON", "e"),
+            "Invalid JSON format: e"
+        );
+        assert_eq!(
+            invalid_format_message("ja", "TOML", "e"),
+            "TOML形式が無効です: e"
+        );
+        assert_eq!(
+            invalid_format_message("zh-TW", "JSON", "e"),
+            "无效的 JSON 格式: e"
+        );
+        // Unknown stored values no longer default to Chinese.
+        assert_eq!(
+            invalid_format_message("de", "JSON", "e"),
+            "Invalid JSON format: e"
+        );
+    }
 
     #[test]
     fn validate_common_config_snippet_accepts_comment_only_codex_snippet() {

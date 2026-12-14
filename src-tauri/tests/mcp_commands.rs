@@ -1660,7 +1660,9 @@ fn upsert_invalid_spec_is_rejected_before_any_write() {
     ] {
         let err = McpService::upsert_server(&state, mcp_server("bad", spec, apps(true, false)))
             .expect_err("invalid spec must be rejected");
-        assert!(matches!(err, AppError::McpValidation(_)), "{err}");
+        // Form-fixable errors carry the form's i18n key (CCS-197).
+        let keyed = matches!(&err, AppError::Localized { key, .. } if key.starts_with("mcp."));
+        assert!(keyed || matches!(err, AppError::McpValidation(_)), "{err}");
     }
     assert!(state.db.get_all_mcp_servers().unwrap().is_empty());
     assert_eq!(fs::read_to_string(&mcp_path).unwrap(), original);

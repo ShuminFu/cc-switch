@@ -120,6 +120,100 @@ impl serde::Serialize for AppError {
     }
 }
 
+/// Error returned by Tauri commands as a structured object (CCS-197):
+/// `{ code, key?, params, message }`. The frontend translates by `key` (an
+/// i18n key) or by `code` + `params`, and shows `message` (already rendered in
+/// the UI language) only as a fallback, so rewording a backend message no
+/// longer breaks the frontend's translation. `Display` is the message, for logs.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct CommandError {
+    /// Stable machine-readable category, e.g. `http_status`, `localized`.
+    pub code: &'static str,
+    /// i18n key of the message, when the backend has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<&'static str>,
+    /// Values the translation or the code-based handling needs.
+    pub params: serde_json::Map<String, serde_json::Value>,
+    /// Human-readable message in the resolved UI language.
+    pub message: String,
+}
+
+impl CommandError {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            key: None,
+            params: serde_json::Map::new(),
+            message: message.into(),
+        }
+    }
+
+    pub fn with_param(mut self, name: &str, value: impl Into<serde_json::Value>) -> Self {
+        self.params.insert(name.to_string(), value.into());
+        self
+    }
+
+    /// Convert an [`AppError`], rendering `Localized` messages for `language`.
+    pub fn from_app_error(err: AppError, language: &str) -> Self {
+        let code = err.code();
+        match err {
+            AppError::Localized { key, zh, en } => Self {
+                key: Some(key),
+                ..Self::new(
+                    code,
+                    crate::settings::localized_text(language, &zh, &en).to_string(),
+                )
+            },
+            AppError::HttpStatus { status, body } => {
+                Self::new(code, format!("HTTP {status}: {body}")).with_param("status", status)
+            }
+            other => Self::new(code, other.to_string()),
+        }
+    }
+}
+
+impl std::fmt::Display for CommandError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for CommandError {}
+
+impl From<AppError> for CommandError {
+    fn from(err: AppError) -> Self {
+        Self::from_app_error(err, &crate::settings::resolve_locale())
+    }
+}
+
+impl From<String> for CommandError {
+    fn from(message: String) -> Self {
+        Self::new("message", message)
+    }
+}
+
+impl AppError {
+    /// Stable error category exposed to the frontend via [`CommandError`].
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Config(_) => "config",
+            Self::InvalidInput(_) => "invalid_input",
+            Self::Io { .. } | Self::IoContext { .. } => "io",
+            Self::Json { .. } | Self::JsonSerialize { .. } => "json",
+            Self::Toml { .. } => "toml",
+            Self::Lock(_) => "lock",
+            Self::McpValidation(_) => "mcp_validation",
+            Self::Message(_) => "message",
+            Self::HttpStatus { .. } => "http_status",
+            Self::Localized { .. } => "localized",
+            Self::Database(_) => "database",
+            Self::OmoConfigNotFound => "omo_config_not_found",
+            Self::AllProvidersCircuitOpen => "all_providers_circuit_open",
+            Self::NoProvidersConfigured => "no_providers_configured",
+        }
+    }
+}
+
 /// 格式化为 JSON 错误字符串，前端可解析为结构化错误
 pub fn format_skill_error(
     code: &str,
@@ -143,4 +237,54 @@ pub fn format_skill_error(
         // 如果 JSON 序列化失败，返回简单格式
         format!("ERROR:{code}")
     })
+}
+
+#[cfg(test)]
+mod command_error_tests {
+    use super::*;
+
+    #[test]
+    fn localized_error_serializes_as_object_with_its_key() {
+        let err = AppError::localized("usage_script.timeout", "脚本超时", "Script timed out");
+        let value = serde_json::to_value(CommandError::from_app_error(err, "en")).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "code": "localized",
+                "key": "usage_script.timeout",
+                "params": {},
+                "message": "Script timed out"
+            })
+        );
+    }
+
+    #[test]
+    fn japanese_locale_never_gets_the_chinese_text() {
+        let err = AppError::localized("usage_script.timeout", "脚本超时", "Script timed out");
+        assert_eq!(
+            CommandError::from_app_error(err, "ja").message,
+            "Script timed out"
+        );
+        let err = AppError::localized("usage_script.timeout", "脚本超时", "Script timed out");
+        assert_eq!(
+            CommandError::from_app_error(err, "zh-TW").message,
+            "脚本超时"
+        );
+    }
+
+    #[test]
+    fn http_status_carries_the_status_param() {
+        let err = AppError::HttpStatus {
+            status: 401,
+            body: "nope".into(),
+        };
+        let cmd = CommandError::from_app_error(err, "en");
+        assert_eq!(cmd.code, "http_status");
+        assert_eq!(cmd.params["status"], 401);
+        assert_eq!(cmd.to_string(), "HTTP 401: nope");
+        // Other variants keep their Display text as the message.
+        let cmd = CommandError::from_app_error(AppError::Config("x".into()), "en");
+        assert_eq!((cmd.code, cmd.key), ("config", None));
+        assert_eq!(cmd.message, "配置错误: x");
+    }
 }

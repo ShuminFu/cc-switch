@@ -16,8 +16,17 @@ vi.mock("@tauri-apps/api/core", () => ({
 
     if (!response.ok) {
       const text = await response.text();
-      // Production Tauri commands reject with the serialized error string
-      // (src-tauri/src/error.rs), not an Error instance.
+      // Production Tauri commands reject with the serialized error: a string
+      // for `String`/`AppError`, an object for `CommandError` (src-tauri/src/error.rs).
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = undefined;
+      }
+      if (parsed && typeof parsed === "object" && "code" in parsed) {
+        throw parsed;
+      }
       throw text || `Invoke failed for ${command}`;
     }
 

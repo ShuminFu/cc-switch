@@ -1438,8 +1438,12 @@ pub fn effective_language_from(stored: Option<&str>, system_locale: Option<&str>
     }
 }
 
-/// 当前生效的界面语言（托盘、后端渲染的本地化错误共用）。
-pub fn effective_language() -> String {
+/// The single place that decides the backend's UI language (CCS-197): the
+/// saved `settings.language`, else the system locale (`sys_locale`, which
+/// also works for GUI apps on macOS/Windows where `LANG` is unset). Used by
+/// the tray, startup dialogs, config validation messages and every
+/// `AppError::Localized` rendered for the frontend.
+pub fn resolve_locale() -> String {
     effective_language_from(
         get_settings().language.as_deref(),
         sys_locale::get_locale().as_deref(),

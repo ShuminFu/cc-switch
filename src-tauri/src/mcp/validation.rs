@@ -61,9 +61,13 @@ pub fn validate_server_spec(spec: &Value) -> Result<(), AppError> {
 ///   Numbers and booleans are stringified (`8080` -> `"8080"`) so writers never
 ///   silently drop them; any other value is rejected.
 pub fn normalize_and_validate(spec: &Value) -> Result<Value, AppError> {
+    // The errors a user fixes in the MCP form carry the form's i18n key, so
+    // the frontend translates them by key rather than by text (CCS-197).
     let Some(obj) = spec.as_object() else {
-        return Err(AppError::McpValidation(
-            "MCP 服务器连接定义必须为 JSON 对象".into(),
+        return Err(AppError::localized(
+            "mcp.error.jsonInvalid",
+            "MCP 服务器连接定义必须为 JSON 对象",
+            "The MCP server definition must be a JSON object",
         ));
     };
     let mut out = obj.clone();
@@ -106,8 +110,10 @@ pub fn normalize_and_validate(spec: &Value) -> Result<Value, AppError> {
     if typ == "stdio" {
         let command = obj.get("command").and_then(|v| v.as_str()).unwrap_or("");
         if command.trim().is_empty() {
-            return Err(AppError::McpValidation(
-                "stdio 类型的 MCP 服务器缺少 command 字段（远程服务器请提供 url）".into(),
+            return Err(AppError::localized(
+                "mcp.error.commandRequired",
+                "stdio 类型的 MCP 服务器缺少 command 字段（远程服务器请提供 url）",
+                "A stdio MCP server needs a command (remote servers need a url)",
             ));
         }
         if let Some(args) = obj.get("args") {
@@ -119,9 +125,11 @@ pub fn normalize_and_validate(spec: &Value) -> Result<Value, AppError> {
     } else {
         let url = obj.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
         if url.is_empty() {
-            return Err(AppError::McpValidation(format!(
-                "{typ} 类型的 MCP 服务器缺少 url 字段"
-            )));
+            return Err(AppError::localized(
+                "mcp.wizard.urlRequired",
+                format!("{typ} 类型的 MCP 服务器缺少 url 字段"),
+                format!("A {typ} MCP server needs a url"),
+            ));
         }
         match url::Url::parse(url) {
             Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => {}
@@ -314,8 +322,23 @@ mod tests {
             json!({ "url": "https://x", "headers": ["a"] }),
         ] {
             let err = normalize_and_validate(&bad).unwrap_err();
-            assert!(matches!(err, AppError::McpValidation(_)), "{bad}: {err}");
+            let keyed = matches!(&err, AppError::Localized { key, .. } if key.starts_with("mcp."));
+            assert!(
+                keyed || matches!(err, AppError::McpValidation(_)),
+                "{bad}: {err}"
+            );
         }
+    }
+
+    #[test]
+    fn form_fixable_errors_carry_the_form_i18n_key() {
+        let key = |spec: serde_json::Value| match normalize_and_validate(&spec).unwrap_err() {
+            AppError::Localized { key, .. } => key,
+            other => panic!("{other}"),
+        };
+        assert_eq!(key(json!("x")), "mcp.error.jsonInvalid");
+        assert_eq!(key(json!({ "type": "stdio" })), "mcp.error.commandRequired");
+        assert_eq!(key(json!({ "type": "sse" })), "mcp.wizard.urlRequired");
     }
 
     #[test]

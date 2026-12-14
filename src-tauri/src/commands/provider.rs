@@ -3,7 +3,7 @@ use tauri::{Emitter, State};
 
 use crate::app_config::AppType;
 use crate::commands::copilot::CopilotAuthState;
-use crate::error::AppError;
+use crate::error::{AppError, CommandError};
 use crate::provider::{ClaudeDesktopMode, Provider};
 use crate::services::{
     EndpointLatency, ProviderService, ProviderSortUpdate, SpeedtestService, SwitchResult,
@@ -432,7 +432,7 @@ pub async fn queryProviderUsage(
     copilot_state: State<'_, CopilotAuthState>,
     #[allow(non_snake_case)] providerId: String, // 使用 camelCase 匹配前端
     app: String,
-) -> Result<crate::provider::UsageResult, String> {
+) -> Result<crate::provider::UsageResult, CommandError> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
     // inner 可能以两种形式失败：
     //   1) 返回 Ok(UsageResult { success: false, .. }) —— 确定性失败（401、脚本
@@ -511,7 +511,7 @@ async fn query_provider_usage_inner(
     copilot_state: &CopilotAuthState,
     app_type: AppType,
     provider_id: &str,
-) -> Result<crate::provider::UsageResult, String> {
+) -> Result<crate::provider::UsageResult, CommandError> {
     // 从数据库读取供应商信息，检查特殊模板类型
     let providers = state
         .db
@@ -538,7 +538,7 @@ async fn query_provider_usage_inner(
         };
         let usage = match fetched {
             Ok(usage) => usage,
-            Err(e) => return map_copilot_usage_error(e),
+            Err(e) => return map_copilot_usage_error(e).map_err(CommandError::from),
         };
         let premium = &usage.quota_snapshots.premium_interactions;
         let used = premium.entitlement - premium.remaining;
@@ -662,7 +662,7 @@ async fn query_provider_usage_inner(
 
         return crate::services::balance::get_balance(&base_url, &api_key)
             .await
-            .map_err(|e| format!("Failed to query balance: {e}"));
+            .map_err(|e| CommandError::from(format!("Failed to query balance: {e}")));
     }
 
     // ── 官方订阅额度查询路径 ──
@@ -710,9 +710,11 @@ async fn query_provider_usage_inner(
     }
 
     // ── 通用 JS 脚本路径 ──
+    // CommandError keeps the Localized key and renders the message in the
+    // resolved UI language (never the "{zh} ({en})" Display text, CCS-197).
     ProviderService::query_usage(state, app_type, provider_id)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(CommandError::from)
 }
 
 #[allow(non_snake_case)]
@@ -729,7 +731,7 @@ pub async fn testUsageScript(
     #[allow(non_snake_case)] accessToken: Option<String>,
     #[allow(non_snake_case)] userId: Option<String>,
     #[allow(non_snake_case)] templateType: Option<String>,
-) -> Result<crate::provider::UsageResult, String> {
+) -> Result<crate::provider::UsageResult, CommandError> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
     ProviderService::test_usage_script(
         state.inner(),
@@ -744,7 +746,7 @@ pub async fn testUsageScript(
         templateType.as_deref(),
     )
     .await
-    .map_err(|e| e.to_string())
+    .map_err(CommandError::from)
 }
 
 /// Effective usage-query credentials of a provider config, as the backend

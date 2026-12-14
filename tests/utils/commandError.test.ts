@@ -1,0 +1,87 @@
+import { http, HttpResponse } from "msw";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { CommandError, invokeCommand } from "@/lib/api/invoke";
+import { getCommandErrorInfo, translateCommandError } from "@/utils/errorUtils";
+import { server } from "../msw/server";
+
+const toastError = vi.fn();
+vi.mock("sonner", () => ({
+  toast: { error: (...args: unknown[]) => toastError(...args) },
+}));
+
+// CCS-197: structured backend errors are translated by key/code, with the
+// backend message only as a fallback.
+const t = (key: string, opts?: Record<string, unknown>) =>
+  key === "known.key"
+    ? `translated ${String(opts?.n ?? "")}`.trim()
+    : key.startsWith("providerForm.")
+      ? `t:${key}`
+      : key;
+
+const rejectWith = (command: string, body: Record<string, unknown>) =>
+  server.use(
+    http.post(`http://tauri.local/${command}`, () =>
+      HttpResponse.json(body, { status: 500 }),
+    ),
+  );
+
+describe("structured command errors", () => {
+  beforeEach(() => toastError.mockReset());
+
+  it("keeps code, key and params on the CommandError", async () => {
+    rejectWith("upsert_mcp_server", {
+      code: "localized",
+      key: "mcp.error.commandRequired",
+      params: {},
+      message: "A stdio MCP server needs a command",
+    });
+    const error = (await invokeCommand("upsert_mcp_server").catch(
+      (e: unknown) => e,
+    )) as CommandError;
+    expect(error).toBeInstanceOf(CommandError);
+    expect(error.message).toBe("A stdio MCP server needs a command");
+    expect(error.code).toBe("localized");
+    expect(error.key).toBe("mcp.error.commandRequired");
+    expect(getCommandErrorInfo(error)?.key).toBe("mcp.error.commandRequired");
+  });
+
+  it("translates by key and falls back when the key is unknown", () => {
+    const known = { code: "localized", key: "known.key", params: { n: 2 } };
+    expect(translateCommandError(known, t)).toBe("translated 2");
+    expect(
+      translateCommandError(
+        { code: "localized", key: "backend.only", params: {} },
+        t,
+      ),
+    ).toBe("");
+    expect(translateCommandError("plain string error", t)).toBe("");
+  });
+
+  it("model fetch errors pick the toast by status or key, not by text", async () => {
+    const { showFetchModelsError } = await import("@/lib/api/model-fetch");
+    showFetchModelsError(
+      { code: "http_status", params: { status: 401 }, message: "x" },
+      t as any,
+    );
+    expect(toastError).toHaveBeenLastCalledWith(
+      "t:providerForm.fetchModelsAuthFailed",
+    );
+    showFetchModelsError(
+      {
+        code: "localized",
+        key: "providerForm.fetchModelsTimeout",
+        params: {},
+        message: "Zeitüberschreitung",
+      },
+      t as any,
+    );
+    expect(toastError).toHaveBeenLastCalledWith(
+      "t:providerForm.fetchModelsTimeout",
+    );
+    // Plain strings still go through the text fallback.
+    showFetchModelsError("HTTP 404: nope", t as any);
+    expect(toastError).toHaveBeenLastCalledWith(
+      "t:providerForm.fetchModelsEndpointNotFound",
+    );
+  });
+});

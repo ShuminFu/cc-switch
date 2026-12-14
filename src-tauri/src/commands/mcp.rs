@@ -6,6 +6,7 @@ use std::str::FromStr;
 use tauri::State;
 
 use crate::app_config::AppType;
+use crate::error::CommandError;
 use crate::services::McpService;
 use crate::store::AppState;
 
@@ -28,9 +29,13 @@ pub async fn get_mcp_servers(
 pub async fn upsert_mcp_server(
     state: State<'_, AppState>,
     server: McpServer,
-) -> Result<(), String> {
+) -> Result<(), CommandError> {
     let state = state.inner().clone();
-    run_blocking(move || McpService::upsert_server(&state, server)).await
+    // Structured error: validation failures reach the form with their i18n key.
+    tauri::async_runtime::spawn_blocking(move || McpService::upsert_server(&state, server))
+        .await
+        .map_err(|e| CommandError::new("internal", e.to_string()))?
+        .map_err(CommandError::from)
 }
 
 /// 删除 MCP 服务器

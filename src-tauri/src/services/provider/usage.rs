@@ -71,7 +71,7 @@ pub(crate) async fn execute_and_format_usage_result(
 
             let msg = match err {
                 AppError::Localized { zh, en, .. } => {
-                    settings::localized_text(&settings::effective_language(), &zh, &en).to_string()
+                    settings::localized_text(&settings::resolve_locale(), &zh, &en).to_string()
                 }
                 other => other.to_string(),
             };

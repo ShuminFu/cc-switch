@@ -648,7 +648,7 @@ pub fn create_tray_menu(
     let app_settings = crate::settings::get_settings();
     // 用户未显式设置语言（首次安装）时，按系统区域回退而非硬编码简体，
     // 否则繁中系统的托盘会固定显示简体直到用户手动切换一次。
-    let language = crate::settings::effective_language();
+    let language = crate::settings::resolve_locale();
     let tray_texts = TrayTexts::from_language(&language);
 
     // Get visible apps setting, default to all visible

@@ -1,6 +1,7 @@
 import { invoke } from "./invoke";
 import type { TFunction } from "i18next";
 import { toast } from "sonner";
+import { getCommandErrorInfo, translateCommandError } from "@/utils/errorUtils";
 
 export interface FetchedModel {
   id: string;
@@ -64,7 +65,26 @@ export function showFetchModelsError(
     return;
   }
 
-  // 解析后端错误字符串
+  // Structured backend error first: HTTP status or the error's i18n key.
+  const info = getCommandErrorInfo(err);
+  if (info?.code === "http_status") {
+    const status = Number(info.params.status);
+    if (status === 401 || status === 403) {
+      toast.error(t("providerForm.fetchModelsAuthFailed"));
+      return;
+    }
+    if (status === 404 || status === 405) {
+      toast.error(t("providerForm.fetchModelsEndpointNotFound"));
+      return;
+    }
+  }
+  const byKey = translateCommandError(err, t);
+  if (byKey) {
+    toast.error(byKey);
+    return;
+  }
+
+  // Fallback: match the backend error text
   const msg = String(err);
 
   if (msg.includes("HTTP 401") || msg.includes("HTTP 403")) {

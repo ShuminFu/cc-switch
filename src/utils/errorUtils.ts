@@ -1,3 +1,26 @@
+export interface StructuredCommandError {
+  code: string;
+  key?: string;
+  params: Record<string, unknown>;
+}
+
+/** Read `{ code, key?, params }` from a structured backend rejection. */
+export function parseStructuredError(
+  raw: unknown,
+): StructuredCommandError | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.code !== "string") return undefined;
+  return {
+    code: obj.code,
+    key: typeof obj.key === "string" ? obj.key : undefined,
+    params:
+      obj.params && typeof obj.params === "object"
+        ? (obj.params as Record<string, unknown>)
+        : {},
+  };
+}
+
 /**
  * 从各种错误对象中提取错误信息
  * @param error 错误对象
@@ -35,6 +58,34 @@ export const extractErrorMessage = (error: unknown): string => {
   }
 
   return "";
+};
+
+/**
+ * Structured fields (`code`, `key`, `params`) of a backend command error,
+ * whether given the raw rejection or the wrapping `CommandError`.
+ */
+export const getCommandErrorInfo = (
+  error: unknown,
+): StructuredCommandError | undefined => {
+  if (!error || typeof error !== "object") return undefined;
+  const direct = parseStructuredError(error);
+  if (direct) return direct;
+  return parseStructuredError((error as { cause?: unknown }).cause);
+};
+
+/**
+ * Translate a backend error by its i18n key (CCS-197). Returns "" when the
+ * error has no key or the key is unknown to the frontend, so callers fall
+ * back to the backend message (already in the UI language).
+ */
+export const translateCommandError = (
+  error: unknown,
+  t: (key: string, opts?: any) => string,
+): string => {
+  const info = getCommandErrorInfo(error);
+  if (!info?.key) return "";
+  const translated = t(info.key, info.params);
+  return translated && translated !== info.key ? translated : "";
 };
 
 /**

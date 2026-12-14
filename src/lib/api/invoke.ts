@@ -1,5 +1,7 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
-import { extractErrorMessage } from "@/utils/errorUtils";
+import { extractErrorMessage, parseStructuredError } from "@/utils/errorUtils";
+
+export type { StructuredCommandError } from "@/utils/errorUtils";
 
 type InvokeArgs = Parameters<typeof tauriInvoke>[1];
 type InvokeOptions = Parameters<typeof tauriInvoke>[2];
@@ -16,12 +18,22 @@ export class CommandError extends Error {
   readonly command: string;
   /** The raw rejection value from Tauri. */
   readonly cause: unknown;
+  /** Structured backend error fields (`CommandError` in src-tauri/src/error.rs). */
+  readonly code?: string;
+  readonly key?: string;
+  readonly params?: Record<string, unknown>;
 
   constructor(command: string, message: string, options?: { cause?: unknown }) {
     super(message);
     this.name = "CommandError";
     this.command = command;
     this.cause = options?.cause;
+    const structured = parseStructuredError(options?.cause);
+    if (structured) {
+      this.code = structured.code;
+      this.key = structured.key;
+      this.params = structured.params;
+    }
   }
 
   // `String(error)` / template literals show the backend text, as they did

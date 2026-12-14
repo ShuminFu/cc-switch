@@ -13,6 +13,7 @@ import { mcpPresets, getMcpPresetWithDescription } from "@/config/mcpPresets";
 import McpWizardModal from "./McpWizardModal";
 import {
   extractErrorMessage,
+  translateCommandError,
   translateMcpBackendError,
 } from "@/utils/errorUtils";
 import {
@@ -398,7 +399,8 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
       await onSave();
     } catch (error: any) {
       const detail = extractErrorMessage(error);
-      const mapped = translateMcpBackendError(detail, t);
+      const mapped =
+        translateCommandError(error, t) || translateMcpBackendError(detail, t);
       const msg = mapped || detail || t("mcp.error.saveFailed");
       toast.error(msg, { duration: mapped || detail ? 6000 : 4000 });
     } finally {
