@@ -446,6 +446,8 @@
     "configExported": "Config exported to:",
     "exportFailed": "Export failed",
     "selectFileFailed": "Please choose a valid SQL backup file",
+    "selectDirectoryFailed": "Failed to select directory",
+    "openFileDialogFailed": "Could not open the file picker",
     "configCorrupted": "SQL file may be corrupted or invalid",
     "backupId": "Backup ID",
     "backupManager": {

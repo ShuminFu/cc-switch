@@ -446,6 +446,8 @@
     "configExported": "設定をエクスポートしました:",
     "exportFailed": "エクスポートに失敗しました",
     "selectFileFailed": "有効な SQL バックアップファイルを選択してください",
+    "selectDirectoryFailed": "ディレクトリの選択に失敗しました",
+    "openFileDialogFailed": "ファイル選択ダイアログを開けませんでした",
     "configCorrupted": "SQL ファイルが壊れているか形式が無効な可能性があります",
     "backupId": "バックアップ ID",
     "backupManager": {

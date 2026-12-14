@@ -446,6 +446,8 @@
     "configExported": "設定已匯出至：",
     "exportFailed": "匯出失敗",
     "selectFileFailed": "請選擇有效的 SQL 備份檔案",
+    "selectDirectoryFailed": "選擇目錄失敗",
+    "openFileDialogFailed": "無法開啟檔案選擇對話框",
     "configCorrupted": "SQL 檔案可能已損壞或格式不正確",
     "backupId": "備份 ID",
     "backupManager": {

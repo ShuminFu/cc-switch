@@ -294,7 +294,7 @@ export function useDirectorySettings({
       } catch (error) {
         console.error("[useDirectorySettings] Failed to pick directory", error);
         toast.error(
-          t("settings.selectFileFailed", {
+          t("settings.selectDirectoryFailed", {
             defaultValue: "选择目录失败",
           }),
         );
@@ -316,7 +316,7 @@ export function useDirectorySettings({
         error,
       );
       toast.error(
-        t("settings.selectFileFailed", {
+        t("settings.selectDirectoryFailed", {
           defaultValue: "选择目录失败",
         }),
       );
