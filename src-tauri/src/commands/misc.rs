@@ -18,6 +18,115 @@ use std::os::windows::process::CommandExt;
 #[cfg(target_os = "windows")]
 use crate::process_util::CREATE_NO_WINDOW;
 
+/// Deadline for one `--version` probe; a CLI that waits on the network or on
+/// input (or a slow interactive shell rc) is killed after this (CCS-165).
+const VERSION_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Per-request timeout for "latest version" lookups.
+const LATEST_VERSION_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[derive(Debug)]
+enum ProbeRunError {
+    Io(std::io::Error),
+    TimedOut,
+}
+
+/// Run `cmd` like `Command::output()`, but give up after `timeout`: the
+/// process (and, on Unix, its whole process group, so a shell's children go
+/// too) is killed and [`ProbeRunError::TimedOut`] is returned.
+fn output_with_timeout(
+    cmd: &mut std::process::Command,
+    timeout: std::time::Duration,
+) -> Result<std::process::Output, ProbeRunError> {
+    use std::io::Read;
+    use std::process::Stdio;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        cmd.process_group(0);
+    }
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(ProbeRunError::Io)?;
+
+    let read_pipe = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut buf);
+            }
+            buf
+        })
+    };
+    let stdout = read_pipe(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let stderr = read_pipe(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                kill_process_tree(&mut child);
+                let _ = child.wait();
+                // Reader threads finish once the killed processes close the pipes.
+                return Err(ProbeRunError::TimedOut);
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(25)),
+            Err(e) => {
+                kill_process_tree(&mut child);
+                let _ = child.wait();
+                return Err(ProbeRunError::Io(e));
+            }
+        }
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
+    })
+}
+
+fn kill_process_tree(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        // The child leads its own process group (process_group(0) above).
+        let _ = std::process::Command::new("kill")
+            .args(["-9", "--", &format!("-{}", child.id())])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+}
+
+fn probe_timeout_message() -> String {
+    format!("timeout ({}s)", VERSION_PROBE_TIMEOUT.as_secs())
+}
+
 /// 打开外部链接
 #[tauri::command]
 pub async fn open_external(app: AppHandle, url: String) -> Result<bool, String> {
@@ -184,17 +293,15 @@ pub async fn get_tool_versions(
     } else {
         VALID_TOOLS.to_vec()
     };
-    let mut results = Vec::new();
-
-    for tool in requested {
+    // Probe all tools concurrently; each probe runs on the blocking pool with
+    // its own deadline, so one slow CLI no longer delays the others.
+    let probes = requested.into_iter().map(|tool| {
         let pref = wsl_shell_by_tool.as_ref().and_then(|m| m.get(tool));
         let tool_wsl_shell = pref.and_then(|p| p.wsl_shell.as_deref());
         let tool_wsl_shell_flag = pref.and_then(|p| p.wsl_shell_flag.as_deref());
-
-        results.push(get_single_tool_version_impl(tool, tool_wsl_shell, tool_wsl_shell_flag).await);
-    }
-
-    Ok(results)
+        get_single_tool_version_impl(tool, tool_wsl_shell, tool_wsl_shell_flag)
+    });
+    Ok(futures::future::join_all(probes).await)
 }
 
 #[tauri::command]
@@ -749,6 +856,35 @@ fn windows_cmd_double_quote_arg(value: &str) -> String {
     win_double_quote(value)
 }
 
+/// Probe the locally installed version (blocking: runs `--version` subprocesses
+/// with [`VERSION_PROBE_TIMEOUT`]).
+fn probe_local_version(
+    tool: &str,
+    wsl_distro: Option<&str>,
+    wsl_shell: Option<&str>,
+    wsl_shell_flag: Option<&str>,
+) -> ShellProbe {
+    if let Some(distro) = wsl_distro {
+        return try_get_version_wsl(tool, distro, wsl_shell, wsl_shell_flag);
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        // Windows 上只执行已经定位到的真实可执行文件，避免 `cmd /C tool`
+        // 误触发 App Execution Alias 或协议处理器。
+        scan_cli_version(tool)
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        // PATH 第一个命令优先；只有它确实没装(NotFound)才去常见目录兜底扫描。
+        match try_get_version(tool) {
+            ShellProbe::NotFound(_) => scan_cli_version(tool),
+            found => found,
+        }
+    }
+}
+
 /// 获取单个工具的版本信息（内部实现）
 async fn get_single_tool_version_impl(
     tool: &str,
@@ -766,25 +902,22 @@ async fn get_single_tool_version_impl(
     // 使用全局 HTTP 客户端（已包含代理配置）
     let client = crate::proxy::http_client::get();
 
-    // 1. 获取本地版本
-    let probe = if let Some(distro) = wsl_distro.as_deref() {
-        try_get_version_wsl(tool, distro, wsl_shell, wsl_shell_flag)
-    } else {
-        #[cfg(target_os = "windows")]
-        {
-            // Windows 上只执行已经定位到的真实可执行文件，避免 `cmd /C tool`
-            // 误触发 App Execution Alias 或协议处理器。
-            scan_cli_version(tool)
-        }
-
-        #[cfg(not(target_os = "windows"))]
-        {
-            // PATH 第一个命令优先；只有它确实没装(NotFound)才去常见目录兜底扫描。
-            match try_get_version(tool) {
-                ShellProbe::NotFound(_) => scan_cli_version(tool),
-                found => found,
-            }
-        }
+    // 1. 获取本地版本（子进程探测在阻塞线程池中进行，不占用 async worker）
+    let probe = {
+        let tool = tool.to_string();
+        let wsl_distro = wsl_distro.clone();
+        let wsl_shell = wsl_shell.map(str::to_string);
+        let wsl_shell_flag = wsl_shell_flag.map(str::to_string);
+        tokio::task::spawn_blocking(move || {
+            probe_local_version(
+                &tool,
+                wsl_distro.as_deref(),
+                wsl_shell.as_deref(),
+                wsl_shell_flag.as_deref(),
+            )
+        })
+        .await
+        .unwrap_or_else(|e| ShellProbe::FoundButFailed(format!("probe task failed: {e}")))
     };
     let (local_version, local_error, installed_but_broken) = match probe {
         ShellProbe::Found(v) => (Some(v), None, false),
@@ -933,15 +1066,31 @@ fn pick_latest_version(
     Some(best)
 }
 
-/// 拉取 npm 包的完整 dist-tags(单次请求即含 latest/next/beta/...)。
+/// `dist-tags` endpoint of an npm package: a few hundred bytes instead of the
+/// full packument. Scoped names keep `@` and encode the `/` as `%2f`.
+fn npm_dist_tags_url(package: &str) -> String {
+    format!(
+        "https://registry.npmjs.org/-/package/{}/dist-tags",
+        package.replace('/', "%2f")
+    )
+}
+
+/// 拉取 npm 包的 dist-tags(单次请求即含 latest/next/beta/...)。
 async fn fetch_npm_dist_tags(
     client: &reqwest::Client,
     package: &str,
 ) -> Option<serde_json::Map<String, serde_json::Value>> {
-    let url = format!("https://registry.npmjs.org/{package}");
-    let resp = client.get(&url).send().await.ok()?;
+    let url = npm_dist_tags_url(package);
+    let resp = client
+        .get(&url)
+        .timeout(LATEST_VERSION_REQUEST_TIMEOUT)
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?;
     let json = resp.json::<serde_json::Value>().await.ok()?;
-    json.get("dist-tags")?.as_object().cloned()
+    json.as_object().cloned()
 }
 
 /// 查询某 npm 工具要展示的"最新版本":取 `latest`,并在本地版本领先时按工具的
@@ -961,6 +1110,7 @@ async fn fetch_github_latest_version(client: &reqwest::Client, repo: &str) -> Op
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
     match client
         .get(&url)
+        .timeout(LATEST_VERSION_REQUEST_TIMEOUT)
         .header("User-Agent", "cc-switch")
         .header("Accept", "application/vnd.github+json")
         .send()
@@ -982,7 +1132,12 @@ async fn fetch_github_latest_version(client: &reqwest::Client, repo: &str) -> Op
 /// Helper function to fetch latest version from PyPI
 async fn fetch_pypi_latest_version(client: &reqwest::Client, package: &str) -> Option<String> {
     let url = format!("https://pypi.org/pypi/{package}/json");
-    match client.get(&url).send().await {
+    match client
+        .get(&url)
+        .timeout(LATEST_VERSION_REQUEST_TIMEOUT)
+        .send()
+        .await
+    {
         Ok(resp) => {
             if let Ok(json) = resp.json::<serde_json::Value>().await {
                 json.get("info")
@@ -1043,13 +1198,16 @@ fn try_get_version(tool: &str) -> ShellProbe {
             .filter(|s| is_valid_shell(s))
             .unwrap_or_else(|| "sh".to_string());
         let flag = default_flag_for_shell(&shell);
-        Command::new(shell)
-            .arg(flag)
-            .arg(format!("{tool} --version"))
-            .output()
+        output_with_timeout(
+            Command::new(shell)
+                .arg(flag)
+                .arg(format!("{tool} --version")),
+            VERSION_PROBE_TIMEOUT,
+        )
     };
 
     match output {
+        Err(ProbeRunError::TimedOut) => ShellProbe::FoundButFailed(probe_timeout_message()),
         Ok(out) => {
             let stdout = decode_command_output(&out.stdout).trim().to_string();
             let stderr = decode_command_output(&out.stderr).trim().to_string();
@@ -1071,7 +1229,10 @@ fn try_get_version(tool: &str) -> ShellProbe {
                 }
             }
         }
-        Err(_) => ShellProbe::NotFound(NOT_INSTALLED.to_string()),
+        Err(ProbeRunError::Io(e)) => {
+            log::debug!("[ToolVersion] failed to run {tool} --version: {e}");
+            ShellProbe::NotFound(NOT_INSTALLED.to_string())
+        }
     }
 }
 
@@ -1273,12 +1434,17 @@ fn try_get_version_wsl(
         ("sh".to_string(), "-c", cmd)
     };
 
-    let output = Command::new("wsl.exe")
-        .args(["-d", distro, "--", &shell, flag, &cmd])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
+    let output = output_with_timeout(
+        Command::new("wsl.exe")
+            .args(["-d", distro, "--", &shell, flag, &cmd])
+            .creation_flags(CREATE_NO_WINDOW),
+        VERSION_PROBE_TIMEOUT,
+    );
 
     match output {
+        Err(ProbeRunError::TimedOut) => {
+            ShellProbe::FoundButFailed(format!("[WSL:{distro}] {}", probe_timeout_message()))
+        }
         Ok(out) => {
             let stdout = decode_command_output(&out.stdout).trim().to_string();
             let stderr = decode_command_output(&out.stderr).trim().to_string();
@@ -1307,7 +1473,9 @@ fn try_get_version_wsl(
                 }
             }
         }
-        Err(e) => ShellProbe::NotFound(format!("[WSL:{distro}] exec failed: {e}")),
+        Err(ProbeRunError::Io(e)) => {
+            ShellProbe::NotFound(format!("[WSL:{distro}] exec failed: {e}"))
+        }
     }
 }
 
@@ -1688,26 +1856,29 @@ fn windows_runnable_sibling_for_extensionless_tool(path: &Path) -> Option<std::p
 fn run_windows_tool_version_command(
     tool_path: &Path,
     new_path: &str,
-) -> std::io::Result<std::process::Output> {
+) -> Result<std::process::Output, ProbeRunError> {
     use std::process::Command;
 
     if is_windows_command_script(tool_path) {
         let path = tool_path.to_string_lossy();
         let command = format!("call {} --version", win_quote_path_for_batch(&path));
         let mut cmd = Command::new("cmd");
-        return cmd
-            .args(["/D", "/S", "/C"])
-            .raw_arg(&command)
-            .env("PATH", new_path)
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
+        return output_with_timeout(
+            cmd.args(["/D", "/S", "/C"])
+                .raw_arg(&command)
+                .env("PATH", new_path)
+                .creation_flags(CREATE_NO_WINDOW),
+            VERSION_PROBE_TIMEOUT,
+        );
     }
 
-    Command::new(tool_path)
-        .arg("--version")
-        .env("PATH", new_path)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
+    output_with_timeout(
+        Command::new(tool_path)
+            .arg("--version")
+            .env("PATH", new_path)
+            .creation_flags(CREATE_NO_WINDOW),
+        VERSION_PROBE_TIMEOUT,
+    )
 }
 
 /// 扫描常见路径查找 CLI（PATH 主命令未命中时的兜底单探）。
@@ -1741,13 +1912,19 @@ fn scan_cli_version(tool: &str) -> ShellProbe {
             let output = run_windows_tool_version_command(&tool_path, &new_path);
 
             #[cfg(not(target_os = "windows"))]
-            let output = {
+            let output = output_with_timeout(
                 Command::new(&tool_path)
                     .arg("--version")
-                    .env("PATH", &new_path)
-                    .output()
-            };
+                    .env("PATH", &new_path),
+                VERSION_PROBE_TIMEOUT,
+            );
 
+            if let Err(ProbeRunError::TimedOut) = output {
+                if exec_diagnostic.is_none() {
+                    exec_diagnostic = Some(probe_timeout_message());
+                }
+                continue;
+            }
             if let Ok(out) = output {
                 let stdout = decode_command_output(&out.stdout).trim().to_string();
                 let stderr = decode_command_output(&out.stderr).trim().to_string();
@@ -3781,6 +3958,73 @@ pub async fn set_window_theme(window: tauri::Window, theme: String) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CCS-165: a `--version` that hangs is killed at the deadline, including
+    /// the children of the shell that ran it.
+    #[cfg(unix)]
+    #[test]
+    fn hanging_probe_times_out_and_its_process_group_is_killed() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let script = format!("sleep 60 & echo $! > '{}'; wait", pid_file.display());
+        let started = std::time::Instant::now();
+        let result = output_with_timeout(
+            std::process::Command::new("sh").arg("-c").arg(script),
+            std::time::Duration::from_millis(500),
+        );
+        let elapsed = started.elapsed();
+
+        assert!(matches!(result, Err(ProbeRunError::TimedOut)), "{result:?}");
+        assert!(elapsed < std::time::Duration::from_secs(5), "{elapsed:?}");
+
+        let pid = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .to_string();
+        let mut alive = true;
+        for _ in 0..40 {
+            let status = std::process::Command::new("kill")
+                .args(["-0", &pid])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            if !status.success() {
+                alive = false;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(!alive, "the shell's sleeping child must be killed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_output_is_collected_before_the_deadline() {
+        let out = output_with_timeout(
+            std::process::Command::new("sh")
+                .arg("-c")
+                .arg("echo 1.2.3; echo warn >&2"),
+            VERSION_PROBE_TIMEOUT,
+        )
+        .expect("runs");
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1.2.3");
+        assert_eq!(String::from_utf8_lossy(&out.stderr).trim(), "warn");
+    }
+
+    #[test]
+    fn latest_version_lookups_use_dist_tags_with_a_short_timeout() {
+        assert_eq!(
+            npm_dist_tags_url("@anthropic-ai/claude-code"),
+            "https://registry.npmjs.org/-/package/@anthropic-ai%2fclaude-code/dist-tags"
+        );
+        assert_eq!(
+            npm_dist_tags_url("openclaw"),
+            "https://registry.npmjs.org/-/package/openclaw/dist-tags"
+        );
+        assert!(LATEST_VERSION_REQUEST_TIMEOUT <= std::time::Duration::from_secs(10));
+        assert!(VERSION_PROBE_TIMEOUT <= std::time::Duration::from_secs(10));
+    }
     use std::path::{Path, PathBuf};
 
     #[test]
