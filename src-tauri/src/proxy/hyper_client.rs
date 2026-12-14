@@ -2,7 +2,8 @@
 //!
 //! Uses raw TCP/TLS writes to preserve exact original header name casing.
 //! Supports HTTP CONNECT tunneling through upstream proxies.
-//! Falls back to hyper-util Client (title-case headers) when raw write is not feasible.
+//! Falls back to hyper-util Client (title-case headers) only when the raw path fails
+//! before any request bytes were written (never after, to avoid duplicate requests).
 
 use super::ProxyError;
 use bytes::Bytes;
@@ -62,8 +63,10 @@ fn global_hyper_client() -> &'static HyperClient {
         let mut http = hyper_util::client::legacy::connect::HttpConnector::new();
         http.enforce_http(false);
         http.set_connect_timeout(Some(CONNECT_TIMEOUT));
+        // Same roots (webpki + native) as the raw TLS path, so a CA installed in
+        // the OS store (e.g. a TLS-inspecting corporate proxy) is trusted here too.
         let connector = HttpsConnectorBuilder::new()
-            .with_webpki_roots()
+            .with_tls_config(shared_tls_client_config())
             .https_or_http()
             .enable_http1()
             .wrap_connector(http);
@@ -366,7 +369,13 @@ async fn send_request_with_connect_timeout(
 
         match result {
             Ok(resp) => return Ok(resp),
-            Err(e) => {
+            Err(RawSendError::AfterWrite(e)) => {
+                // The request may already have reached the upstream (and been
+                // billed): never re-send it. The forwarder's retry/failover
+                // loop decides what happens next.
+                return Err(e);
+            }
+            Err(RawSendError::BeforeWrite(e)) => {
                 if proxy_url.is_some() {
                     // Don't bypass configured proxy with direct connect fallback
                     return Err(e);
@@ -375,8 +384,10 @@ async fn send_request_with_connect_timeout(
                     // A connect/TLS timeout would only repeat on the fallback client.
                     return Err(e);
                 }
-                log::warn!("[HyperClient] Raw write failed, falling back to hyper-util: {e}");
-                // Fall through to hyper-util Client
+                log::warn!(
+                    "[HyperClient] Raw connect failed before sending, falling back to hyper-util: {e}"
+                );
+                // Fall through to hyper-util Client (bounded by the same deadline)
             }
         }
     }
@@ -473,6 +484,28 @@ impl tokio::io::AsyncWrite for ProxyStream {
     }
 }
 
+/// Error from [`send_raw_request`], tagged by whether any request bytes may
+/// have been sent. Only [`RawSendError::BeforeWrite`] may be retried on the
+/// fallback client: anything later could duplicate a billable request.
+#[derive(Debug)]
+enum RawSendError {
+    BeforeWrite(ProxyError),
+    AfterWrite(ProxyError),
+}
+
+impl RawSendError {
+    /// Classify a hyper send error: a canceled request was never written
+    /// (hyper had not started encoding it); anything else may have been.
+    fn from_send(e: hyper::Error) -> Self {
+        let err = ProxyError::ForwardFailed(format!("Response parse failed: {e}"));
+        if e.is_canceled() {
+            Self::BeforeWrite(err)
+        } else {
+            Self::AfterWrite(err)
+        }
+    }
+}
+
 /// Send request via raw TCP/TLS with exact original header casing.
 ///
 /// When `proxy_url` is provided, establishes an HTTP CONNECT tunnel through
@@ -486,11 +519,13 @@ async fn send_raw_request(
     body: &[u8],
     proxy_url: Option<&str>,
     connect_timeout: std::time::Duration,
-) -> Result<ProxyResponse, ProxyError> {
+) -> Result<ProxyResponse, RawSendError> {
+    use RawSendError::BeforeWrite;
+
     let scheme = uri.scheme_str().unwrap_or("https");
     let host = uri
         .host()
-        .ok_or_else(|| ProxyError::ForwardFailed("URI has no host".into()))?;
+        .ok_or_else(|| BeforeWrite(ProxyError::ForwardFailed("URI has no host".into())))?;
     let port = uri
         .port_u16()
         .unwrap_or(if scheme == "https" { 443 } else { 80 });
@@ -520,14 +555,12 @@ async fn send_raw_request(
                 raw_pool_checkin(key, conn);
                 return Ok(ProxyResponse::Hyper(resp));
             }
+            // Never written: the pooled connection was closed under us.
             Err(e) if e.is_canceled() => {
                 log::debug!("[HyperClient] pooled connection was closed, reconnecting: {e}");
             }
-            Err(e) => {
-                return Err(ProxyError::ForwardFailed(format!(
-                    "Response parse failed: {e}"
-                )));
-            }
+            // May have reached the upstream: AfterWrite, no re-send anywhere.
+            Err(e) => return Err(RawSendError::from_send(e)),
         }
     }
 
@@ -539,7 +572,8 @@ async fn send_raw_request(
             "Proxy connect",
             connect_via_proxy(proxy, host, port),
         )
-        .await?
+        .await
+        .map_err(BeforeWrite)?
     } else {
         ProxyStream::Tcp(
             with_connect_timeout(connect_timeout, "TCP connect", async {
@@ -547,30 +581,38 @@ async fn send_raw_request(
                     .await
                     .map_err(|e| ProxyError::ForwardFailed(format!("TCP connect failed: {e}")))
             })
-            .await?,
+            .await
+            .map_err(BeforeWrite)?,
         )
     };
 
     let mut conn = if scheme == "https" {
         let tls_connector = global_tls_connector();
-        let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
-            .map_err(|e| ProxyError::ForwardFailed(format!("Invalid server name: {e}")))?;
+        let server_name =
+            rustls::pki_types::ServerName::try_from(host.to_string()).map_err(|e| {
+                BeforeWrite(ProxyError::ForwardFailed(format!(
+                    "Invalid server name: {e}"
+                )))
+            })?;
         let tls_stream = with_connect_timeout(connect_timeout, "TLS handshake", async {
             tls_connector
                 .connect(server_name, stream)
                 .await
                 .map_err(|e| ProxyError::ForwardFailed(format!("TLS handshake failed: {e}")))
         })
-        .await?;
-        RawConn::handshake(tls_stream).await?
+        .await
+        .map_err(BeforeWrite)?;
+        RawConn::handshake(tls_stream).await.map_err(BeforeWrite)?
     } else {
-        RawConn::handshake(stream).await?
+        RawConn::handshake(stream).await.map_err(BeforeWrite)?
     };
 
+    // From here on, only a request hyper reports as canceled (never encoded)
+    // is BeforeWrite; any other failure may have sent bytes upstream.
     let resp = conn
         .send(raw, method.clone())
         .await
-        .map_err(|e| ProxyError::ForwardFailed(format!("Response parse failed: {e}")))?;
+        .map_err(RawSendError::from_send)?;
     raw_pool_checkin(key, conn);
     Ok(ProxyResponse::Hyper(resp))
 }
@@ -808,6 +850,15 @@ async fn connect_via_proxy(
 fn global_tls_connector() -> &'static tokio_rustls::TlsConnector {
     static CONNECTOR: OnceLock<tokio_rustls::TlsConnector> = OnceLock::new();
     CONNECTOR.get_or_init(|| {
+        tokio_rustls::TlsConnector::from(std::sync::Arc::new(shared_tls_client_config()))
+    })
+}
+
+/// Root store shared by the raw TLS connector and the hyper-util fallback:
+/// Mozilla/webpki roots plus native system certificates.
+fn shared_root_store() -> &'static rustls::RootCertStore {
+    static ROOTS: OnceLock<rustls::RootCertStore> = OnceLock::new();
+    ROOTS.get_or_init(|| {
         let mut root_store = rustls::RootCertStore::empty();
         // Baseline: Mozilla/webpki roots
         root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -815,11 +866,21 @@ fn global_tls_connector() -> &'static tokio_rustls::TlsConnector {
         let native = rustls_native_certs::load_native_certs();
         let (added, _errors) = root_store.add_parsable_certificates(native.certs);
         log::debug!("[HyperClient] TLS root store: webpki + {added} native certs");
-        let config = rustls::ClientConfig::builder()
-            .with_root_certificates(root_store)
-            .with_no_client_auth();
-        tokio_rustls::TlsConnector::from(std::sync::Arc::new(config))
+        root_store
     })
+}
+
+/// Client TLS config built from [`shared_root_store`].
+fn shared_tls_client_config() -> rustls::ClientConfig {
+    // Explicit ring provider (as hyper-rustls used before) so this never
+    // depends on a process-wide default provider having been installed.
+    rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("ring supports the default TLS versions")
+    .with_root_certificates(shared_root_store().clone())
+    .with_no_client_auth()
 }
 
 /// Build raw HTTP/1.1 request bytes with original header casing.
@@ -1104,6 +1165,80 @@ mod tests {
 
         assert!(result.is_err());
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    /// CCS-104: an upstream that receives the request and then drops the
+    /// connection must not get the request a second time via the fallback.
+    #[tokio::test]
+    async fn raw_error_after_write_is_not_resent_via_fallback() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::AsyncReadExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let requests = std::sync::Arc::new(AtomicUsize::new(0));
+        let counter = requests.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let counter = counter.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let mut seen = Vec::new();
+                    while let Ok(n) = socket.read(&mut buf).await {
+                        if n == 0 {
+                            break;
+                        }
+                        seen.extend_from_slice(&buf[..n]);
+                        if seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                            counter.fetch_add(1, Ordering::SeqCst);
+                            break;
+                        }
+                    }
+                    // Close without responding.
+                    drop(socket);
+                });
+            }
+        });
+
+        let mut extensions = http::Extensions::new();
+        extensions.insert(OriginalHeaderCases {
+            cases: vec![("host".to_string(), b"Host".to_vec())],
+        });
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::HOST,
+            http::HeaderValue::from_str(&addr.to_string()).unwrap(),
+        );
+        let result = send_request_with_connect_timeout(
+            format!("http://{addr}/v1/messages").parse().unwrap(),
+            http::Method::POST,
+            headers,
+            extensions,
+            b"{}".to_vec(),
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_secs(5),
+            None,
+        )
+        .await;
+
+        assert!(
+            matches!(result, Err(ProxyError::ForwardFailed(_))),
+            "expected a retryable ForwardFailed"
+        );
+        // Give a (wrong) fallback attempt time to arrive.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(requests.load(Ordering::SeqCst), 1, "request sent once");
+        server.abort();
+    }
+
+    #[test]
+    fn fallback_and_raw_tls_share_webpki_and_native_roots() {
+        let roots = shared_root_store();
+        assert!(roots.len() >= webpki_roots::TLS_SERVER_ROOTS.len());
+        // Both connectors are built from shared_tls_client_config(); building
+        // them must not panic and the fallback client must be constructible.
+        let _ = global_tls_connector();
+        let _ = global_hyper_client();
     }
 
     #[test]
