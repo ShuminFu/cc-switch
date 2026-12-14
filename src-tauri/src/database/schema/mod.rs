@@ -244,12 +244,14 @@ mod tests {
         Database::apply_schema_migrations_on_conn(&conn)?;
 
         assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
-        let (lines, bytes, state): (i64, Option<i64>, Option<String>) = conn.query_row(
-            "SELECT last_line_offset, last_byte_offset, parser_state FROM session_log_sync",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?;
-        assert_eq!((lines, bytes, state), (12, None, None));
+        let (lines, bytes, state, fp): (i64, Option<i64>, Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT last_line_offset, last_byte_offset, parser_state, first_line_fingerprint
+                 FROM session_log_sync",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+        assert_eq!((lines, bytes, state, fp), (12, None, None, None));
         Ok(())
     }
 

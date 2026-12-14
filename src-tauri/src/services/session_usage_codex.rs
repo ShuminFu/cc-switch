@@ -17,8 +17,8 @@ use crate::codex_config::get_codex_config_dir;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::services::session_usage::{
-    get_sync_cursor, metadata_modified_nanos, resume_point, save_sync_cursor, CompleteLineReader,
-    SessionSyncResult, SyncCursor,
+    file_fingerprint, get_sync_cursor, metadata_modified_nanos, resume_point, save_sync_cursor,
+    CompleteLineReader, SessionSyncResult, SyncCursor,
 };
 use crate::services::session_usage_writer::{
     created_at_or_now, write_session_usage, SessionUsageRow, UpgradePolicy,
@@ -190,7 +190,8 @@ fn get_codex_sync_cursor(db: &Database, file_path: &Path) -> Result<SyncCursor, 
     let backslash_suffix = format!("\\{file_name}");
     let conn = lock_conn!(db.conn);
     let inherited = conn.query_row(
-        "SELECT last_modified, last_line_offset, last_byte_offset, parser_state
+        "SELECT last_modified, last_line_offset, last_byte_offset, parser_state,
+                first_line_fingerprint
          FROM session_log_sync
          WHERE file_path <> ?1
            AND (substr(file_path, -length(?2)) = ?2
@@ -204,6 +205,7 @@ fn get_codex_sync_cursor(db: &Database, file_path: &Path) -> Result<SyncCursor, 
                 line_offset: row.get(1)?,
                 byte_offset: row.get(2)?,
                 parser_state: row.get(3)?,
+                fingerprint: row.get(4)?,
             })
         },
     );
@@ -626,6 +628,7 @@ fn sync_single_codex_file(db: &Database, file_path: &Path) -> Result<(u32, u32),
             line_offset: reader.line_no,
             byte_offset: Some(reader.pos as i64),
             parser_state: serde_json::to_string(&state).ok(),
+            fingerprint: file_fingerprint(file_path),
         },
     )?;
 

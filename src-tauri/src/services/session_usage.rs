@@ -18,7 +18,7 @@ use crate::services::usage_stats::effective_usage_log_filter;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -428,6 +428,7 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
             line_offset: reader.line_no,
             byte_offset: Some(reader.pos as i64),
             parser_state: None,
+            fingerprint: file_fingerprint(file_path),
         },
     )?;
     tx.commit()
@@ -452,12 +453,43 @@ pub(crate) struct SyncCursor {
     pub byte_offset: Option<i64>,
     /// Source-specific state needed to resume at `byte_offset` (Codex).
     pub parser_state: Option<String>,
+    /// [`file_fingerprint`] when the cursor was saved; a different value means
+    /// the file was replaced (possibly by a longer one) and is re-read.
+    pub fingerprint: Option<String>,
+}
+
+/// Bytes of the first line hashed by [`file_fingerprint`].
+const FINGERPRINT_PREFIX_LEN: usize = 4096;
+
+/// Short hash of the file's first line (at most [`FINGERPRINT_PREFIX_LEN`]
+/// bytes). `None` while the first line is still incomplete or unreadable.
+pub(crate) fn file_fingerprint(path: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let mut file = fs::File::open(path).ok()?;
+    let mut buf = vec![0u8; FINGERPRINT_PREFIX_LEN];
+    let mut len = 0;
+    while len < buf.len() {
+        let n = file.read(&mut buf[len..]).ok()?;
+        if n == 0 {
+            break;
+        }
+        len += n;
+    }
+    let head = &buf[..len];
+    let line = match head.iter().position(|&b| b == b'\n') {
+        Some(end) => &head[..end],
+        None if len == FINGERPRINT_PREFIX_LEN => head,
+        None => return None,
+    };
+    let digest = Sha256::digest(line);
+    Some(digest[..8].iter().map(|b| format!("{b:02x}")).collect())
 }
 
 pub(crate) fn get_sync_cursor(db: &Database, file_path: &str) -> Result<SyncCursor, AppError> {
     let conn = lock_conn!(db.conn);
     let row = conn.query_row(
-        "SELECT last_modified, last_line_offset, last_byte_offset, parser_state
+        "SELECT last_modified, last_line_offset, last_byte_offset, parser_state,
+                first_line_fingerprint
          FROM session_log_sync WHERE file_path = ?1",
         rusqlite::params![file_path],
         |r| {
@@ -466,6 +498,7 @@ pub(crate) fn get_sync_cursor(db: &Database, file_path: &str) -> Result<SyncCurs
                 line_offset: r.get(1)?,
                 byte_offset: r.get(2)?,
                 parser_state: r.get(3)?,
+                fingerprint: r.get(4)?,
             })
         },
     );
@@ -493,8 +526,9 @@ pub(crate) fn save_sync_cursor_on(
 ) -> Result<(), AppError> {
     conn.execute(
         "INSERT OR REPLACE INTO session_log_sync
-            (file_path, last_modified, last_line_offset, last_synced_at, last_byte_offset, parser_state)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            (file_path, last_modified, last_line_offset, last_synced_at, last_byte_offset,
+             parser_state, first_line_fingerprint)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         rusqlite::params![
             file_path,
             cursor.last_modified,
@@ -502,6 +536,7 @@ pub(crate) fn save_sync_cursor_on(
             crate::services::session_usage_writer::now_secs(),
             cursor.byte_offset,
             cursor.parser_state,
+            cursor.fingerprint,
         ],
     )
     .map_err(|e| AppError::Database(format!("更新同步状态失败: {e}")))?;
@@ -611,6 +646,8 @@ fn byte_offset_after_lines(path: &Path, lines: i64) -> std::io::Result<(u64, i64
 /// - Legacy cursor (line count only): convert once by counting newlines; the
 ///   parser state is not valid, so callers that need it must replay.
 /// - File shorter than the stored offset (truncated or replaced): restart.
+/// - First line no longer matches the stored fingerprint (replaced by another,
+///   possibly longer, file): restart.
 pub(crate) fn resume_point(
     path: &Path,
     cursor: &SyncCursor,
@@ -618,6 +655,14 @@ pub(crate) fn resume_point(
 ) -> Result<(u64, i64, bool), AppError> {
     match cursor.byte_offset {
         Some(offset) if offset >= 0 && (offset as u64) <= file_len => {
+            let replaced = offset > 0
+                && cursor
+                    .fingerprint
+                    .as_deref()
+                    .is_some_and(|fp| file_fingerprint(path).as_deref() != Some(fp));
+            if replaced {
+                return Ok((0, 0, false));
+            }
             Ok((offset as u64, cursor.line_offset, true))
         }
         Some(_) => Ok((0, 0, false)),
@@ -1220,6 +1265,44 @@ mod tests {
         let cursor = get_sync_cursor(&db, &path)?;
         assert_eq!(cursor.byte_offset, Some(fresh.len() as i64 + 1));
         assert_eq!(cursor.line_offset, 1);
+        Ok(())
+    }
+
+    /// CCS-143: a file replaced by a longer one (same path, different first
+    /// line) is re-read from the start instead of resuming mid-file.
+    #[test]
+    fn test_replaced_by_longer_file_resets_cursor() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("replaced.jsonl");
+        let path = file.to_string_lossy().to_string();
+        let old = assistant_line("msg_old", 4, true);
+        fs::write(&file, format!("{old}\n")).unwrap();
+        sync_single_file(&db, &file)?;
+        let cursor = get_sync_cursor(&db, &path)?;
+        assert!(cursor.fingerprint.is_some());
+
+        let lines: Vec<String> = (0..3)
+            .map(|i| assistant_line(&format!("msg_rep{i}"), 4, true))
+            .collect();
+        let body = format!("{}\n", lines.join("\n"));
+        assert!(body.len() > old.len() + 1);
+        fs::write(&file, &body).unwrap();
+        // Make sure the mtime moves forward even on coarse filesystems.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+
+        let (imported, _) = sync_single_file(&db, &file)?;
+        assert_eq!(imported, 3);
+        assert!(row_exists(&db, "session:msg_rep0"));
+        let cursor = get_sync_cursor(&db, &path)?;
+        assert_eq!(cursor.line_offset, 3);
+        assert_eq!(cursor.byte_offset, Some(body.len() as i64));
         Ok(())
     }
 

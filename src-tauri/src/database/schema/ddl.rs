@@ -303,7 +303,8 @@ impl Database {
                 last_line_offset INTEGER NOT NULL DEFAULT 0,
                 last_synced_at INTEGER NOT NULL,
                 last_byte_offset INTEGER,
-                parser_state TEXT
+                parser_state TEXT,
+                first_line_fingerprint TEXT
             )",
             [],
         )
