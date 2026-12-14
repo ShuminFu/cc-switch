@@ -1,27 +1,29 @@
 import { useState, useEffect } from "react";
 import type { ProviderCategory } from "@/types";
-import type { AppId } from "@/lib/api";
-import { providerPresets } from "@/config/claudeProviderPresets";
-import { codexProviderPresets } from "@/config/codexProviderPresets";
-import { geminiProviderPresets } from "@/config/geminiProviderPresets";
-import { opencodeProviderPresets } from "@/config/opencodeProviderPresets";
-import { openclawProviderPresets } from "@/config/openclawProviderPresets";
-import { hermesProviderPresets } from "@/config/hermesProviderPresets";
+import type { PresetEntry } from "../ProviderPresetSelector";
 
 interface UseProviderCategoryProps {
-  appId: AppId;
   selectedPresetId: string | null;
+  /** The entries the preset picker shows; ids are resolved against these. */
+  presetEntries: PresetEntry[];
   isEditMode: boolean;
   initialCategory?: ProviderCategory;
 }
+
+/** Category a preset implies (official presets may only set isOfficial). */
+export const presetCategory = (
+  preset: PresetEntry["preset"],
+): ProviderCategory | undefined =>
+  preset.category ||
+  ("isOfficial" in preset && preset.isOfficial ? "official" : undefined);
 
 /**
  * 管理供应商类别状态
  * 根据选择的预设自动更新类别
  */
 export function useProviderCategory({
-  appId,
   selectedPresetId,
+  presetEntries,
   isEditMode,
   initialCategory,
 }: UseProviderCategoryProps) {
@@ -44,51 +46,13 @@ export function useProviderCategory({
 
     if (!selectedPresetId) return;
 
-    // 从预设 ID 提取索引
-    const match = selectedPresetId.match(
-      /^(claude|codex|gemini|opencode|openclaw|hermes)-(\d+)$/,
-    );
-    if (!match) return;
-
-    const [, type, indexStr] = match;
-    const index = parseInt(indexStr, 10);
-
-    if (type === "codex" && appId === "codex") {
-      const preset = codexProviderPresets[index];
-      if (preset) {
-        setCategory(
-          preset.category || (preset.isOfficial ? "official" : undefined),
-        );
-      }
-    } else if (type === "claude" && appId === "claude") {
-      const preset = providerPresets[index];
-      if (preset) {
-        setCategory(
-          preset.category || (preset.isOfficial ? "official" : undefined),
-        );
-      }
-    } else if (type === "gemini" && appId === "gemini") {
-      const preset = geminiProviderPresets[index];
-      if (preset) {
-        setCategory(preset.category || undefined);
-      }
-    } else if (type === "opencode" && appId === "opencode") {
-      const preset = opencodeProviderPresets[index];
-      if (preset) {
-        setCategory(preset.category || undefined);
-      }
-    } else if (type === "openclaw" && appId === "openclaw") {
-      const preset = openclawProviderPresets[index];
-      if (preset) {
-        setCategory(preset.category || undefined);
-      }
-    } else if (type === "hermes" && appId === "hermes") {
-      const preset = hermesProviderPresets[index];
-      if (preset) {
-        setCategory(preset.category || undefined);
-      }
+    // Resolve through the same entries the picker built the id from, so a
+    // hidden or reordered preset can never shift the category to a neighbour.
+    const entry = presetEntries.find((item) => item.id === selectedPresetId);
+    if (entry) {
+      setCategory(presetCategory(entry.preset));
     }
-  }, [appId, selectedPresetId, isEditMode, initialCategory]);
+  }, [selectedPresetId, presetEntries, isEditMode, initialCategory]);
 
   return { category, setCategory };
 }

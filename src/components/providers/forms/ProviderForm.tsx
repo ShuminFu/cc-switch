@@ -253,9 +253,10 @@ function ProviderFormFull({
     pricingModelSource: PricingModelSourceOption;
   }>(() => initialPricingConfig(initialData?.meta));
 
+  const presetEntries = useMemo(() => buildPresetEntries(appId), [appId]);
   const { category } = useProviderCategory({
-    appId,
     selectedPresetId,
+    presetEntries,
     isEditMode,
     initialCategory: initialData?.category,
   });
@@ -358,7 +359,6 @@ function ProviderFormFull({
     [t],
   );
 
-  const presetEntries = useMemo(() => buildPresetEntries(appId), [appId]);
 
   // The link only depends on the selected preset / category, not on appId
   // (every app rendered here shows it), so a single call serves all editors.

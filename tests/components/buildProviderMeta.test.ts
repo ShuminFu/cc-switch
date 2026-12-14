@@ -192,3 +192,40 @@ describe("buildProviderMeta", () => {
     });
   });
 });
+
+describe("buildProviderMeta full payloads (CCS-194)", () => {
+  it("Claude official: no custom-provider fields", () => {
+    const meta = buildProviderMeta(
+      metaInput({
+        baseMeta: undefined,
+        editorPatch: buildClaudeMetaPatch({
+          category: "official",
+          useCommonConfig: false,
+          apiFormat: "anthropic",
+          apiKeyField: "ANTHROPIC_AUTH_TOKEN",
+          isFullUrl: false,
+          customUserAgent: "",
+        }),
+      }),
+    );
+    expect(JSON.parse(JSON.stringify(meta))).toEqual({
+      endpointAutoSelect: true,
+      commonConfigEnabled: false,
+    });
+  });
+
+  it("edit mode keeps meta fields the editor does not own", () => {
+    const meta = buildProviderMeta(
+      metaInput({
+        baseMeta: {
+          notes: "x",
+          someFutureField: { nested: true },
+        } as unknown as ProviderMetaInput["baseMeta"],
+      }),
+    );
+    expect(meta).toMatchObject({
+      notes: "x",
+      someFutureField: { nested: true },
+    });
+  });
+});
