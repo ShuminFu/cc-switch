@@ -1,7 +1,5 @@
 import { getVersion } from "@tauri-apps/api/app";
 
-export type UpdateChannel = "stable" | "beta";
-
 export interface UpdateInfo {
   currentVersion: string;
   availableVersion: string;
@@ -11,7 +9,6 @@ export interface UpdateInfo {
 
 export interface CheckOptions {
   timeout?: number;
-  channel?: UpdateChannel;
 }
 
 export async function getCurrentVersion(): Promise<string> {
@@ -31,7 +28,7 @@ export async function checkForUpdate(
   const { check } = await import("@tauri-apps/plugin-updater");
 
   const currentVersion = await getCurrentVersion();
-  const update = await check({ timeout: opts.timeout ?? 30000 } as any);
+  const update = await check({ timeout: opts.timeout ?? 30000 });
 
   if (!update) {
     return { status: "up-to-date" };
@@ -39,9 +36,10 @@ export async function checkForUpdate(
 
   const info: UpdateInfo = {
     currentVersion,
-    availableVersion: (update as any).version ?? "",
-    notes: (update as any).notes,
-    pubDate: (update as any).date,
+    availableVersion: update.version ?? "",
+    // plugin-updater exposes the release notes as `body`
+    notes: update.body,
+    pubDate: update.date,
   };
 
   return { status: "available", info };

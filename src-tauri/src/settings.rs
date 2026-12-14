@@ -456,6 +456,9 @@ pub struct AppSettings {
     /// User has confirmed the first-run welcome notice
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_run_notice_confirmed: Option<bool>,
+    /// User accepted the WebDAV auto-sync traffic warning
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_sync_confirmed: Option<bool>,
     /// User has confirmed the common config first-run notice
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub common_config_confirmed: Option<bool>,
@@ -600,6 +603,7 @@ impl Default for AppSettings {
             unify_codex_migrate_existing: None,
             failover_confirmed: None,
             first_run_notice_confirmed: None,
+            auto_sync_confirmed: None,
             common_config_confirmed: None,
             language: None,
             visible_apps: None,
@@ -1336,6 +1340,114 @@ pub fn update_s3_sync_status(status: WebDavSyncStatus) -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Collects the serialized field names serde's derive hands to
+    /// `deserialize_struct` (rename_all already applied).
+    fn serde_struct_fields<'de, T: serde::Deserialize<'de>>() -> &'static [&'static str] {
+        struct FieldsProbe(std::cell::Cell<&'static [&'static str]>);
+        #[derive(Debug)]
+        struct Stop;
+        impl std::fmt::Display for Stop {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("stop")
+            }
+        }
+        impl std::error::Error for Stop {}
+        impl serde::de::Error for Stop {
+            fn custom<M: std::fmt::Display>(_msg: M) -> Self {
+                Stop
+            }
+        }
+        impl<'de> serde::Deserializer<'de> for &FieldsProbe {
+            type Error = Stop;
+            fn deserialize_any<V: serde::de::Visitor<'de>>(self, _v: V) -> Result<V::Value, Stop> {
+                Err(Stop)
+            }
+            fn deserialize_struct<V: serde::de::Visitor<'de>>(
+                self,
+                _name: &'static str,
+                fields: &'static [&'static str],
+                _v: V,
+            ) -> Result<V::Value, Stop> {
+                self.0.set(fields);
+                Err(Stop)
+            }
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+                bytes byte_buf option unit unit_struct newtype_struct seq tuple
+                tuple_struct map enum identifier ignored_any
+            }
+        }
+        let probe = FieldsProbe(std::cell::Cell::new(&[]));
+        let _ = T::deserialize(&probe);
+        probe.0.get()
+    }
+
+    /// Field names declared in `export interface <name> { ... }` (top level only).
+    fn ts_interface_fields(source: &str, name: &str) -> std::collections::BTreeSet<String> {
+        let header = format!("export interface {name} {{");
+        let start = source.find(&header).expect("interface not found") + header.len();
+        let mut depth = 1usize;
+        let mut fields = std::collections::BTreeSet::new();
+        for line in source[start..].lines() {
+            let trimmed = line.trim();
+            if depth == 1 && !trimmed.starts_with("//") {
+                if let Some((key, _)) = trimmed.split_once(':') {
+                    let key = key.trim_end_matches('?').trim();
+                    if !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    {
+                        fields.insert(key.to_string());
+                    }
+                }
+            }
+            for c in line.chars() {
+                match c {
+                    '{' => depth += 1,
+                    '}' => depth -= 1,
+                    _ => {}
+                }
+            }
+            if depth == 0 {
+                break;
+            }
+        }
+        fields
+    }
+
+    /// Contract test (CCS-177): every serialized AppSettings field must be
+    /// declared on the TS `Settings` type in src/types.ts, otherwise the
+    /// frontend silently loses or never sends it.
+    #[test]
+    fn app_settings_fields_are_declared_in_ts_settings_type() {
+        let rust_fields = serde_struct_fields::<AppSettings>();
+        assert!(
+            rust_fields.contains(&"autoSyncConfirmed"),
+            "probe did not see AppSettings fields: {rust_fields:?}"
+        );
+        let types_ts = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/types.ts"),
+        )
+        .expect("read src/types.ts");
+        let ts_fields = ts_interface_fields(&types_ts, "Settings");
+        let missing: Vec<&str> = rust_fields
+            .iter()
+            .copied()
+            .filter(|field| !ts_fields.contains(*field))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "AppSettings fields missing from the TS Settings type: {missing:?}"
+        );
+    }
+
+    #[test]
+    fn auto_sync_confirmed_round_trips() {
+        let parsed: AppSettings =
+            serde_json::from_value(serde_json::json!({ "autoSyncConfirmed": true })).unwrap();
+        assert_eq!(parsed.auto_sync_confirmed, Some(true));
+        let value = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(value["autoSyncConfirmed"], serde_json::json!(true));
+    }
     use crate::app_config::AppType;
 
     fn valid_s3_settings() -> S3SyncSettings {

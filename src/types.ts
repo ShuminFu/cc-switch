@@ -422,6 +422,11 @@ export interface Settings {
   currentProviderCodex?: string;
   // 当前 Gemini 供应商 ID（优先于数据库 is_current）
   currentProviderGemini?: string;
+  // 当前 Grok Build / OpenCode / OpenClaw / Hermes 供应商 ID（设备级）
+  currentProviderGrokbuild?: string;
+  currentProviderOpencode?: string;
+  currentProviderOpenclaw?: string;
+  currentProviderHermes?: string;
 
   // ===== Skill 同步设置 =====
   // Skill 同步方式：auto（默认，优先 symlink）、symlink、copy
@@ -431,6 +436,8 @@ export interface Settings {
 
   // ===== WebDAV v2 同步设置 =====
   webdavSync?: WebDavSyncSettings;
+  // Legacy WebDAV backup settings (kept by the backend for compatibility)
+  webdavBackup?: unknown;
 
   // ===== S3 同步设置 =====
   s3Sync?: S3SyncSettings;
