@@ -10,7 +10,7 @@ import { exit } from "@tauri-apps/plugin-process";
  * closed as a last resort.
  *
  * Known limitation of the last resort: close() goes through the backend
- * CloseRequested handler (src-tauri/src/lib.rs), so with
+ * CloseRequested handler (src-tauri/src/bootstrap/window.rs), so with
  * `minimize_to_tray_on_close` enabled it only hides the window into the tray
  * and the process keeps running.
  *

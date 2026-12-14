@@ -22,11 +22,11 @@ export function extractMswCommands(source: string): string[] {
   return [...source.matchAll(MSW_COMMAND_URL)].map((m) => m[1]);
 }
 
-/** Parses the command list of `tauri::generate_handler![ ... ]` in lib.rs. */
+/** Parses the command list of `tauri::generate_handler![ ... ]` (src-tauri/src/commands/registry.rs). */
 export function extractRegisteredCommands(libRs: string): string[] {
   const start = libRs.indexOf("generate_handler![");
   if (start === -1) {
-    throw new Error("generate_handler![ not found in lib.rs");
+    throw new Error("generate_handler![ not found in the command registry");
   }
   const end = libRs.indexOf("]", start);
   const body = libRs

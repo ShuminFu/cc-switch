@@ -35,7 +35,7 @@ describe("Tauri command contract (CCS-003)", () => {
     extractInvokedCommands(read(file)),
   );
   const registered = extractRegisteredCommands(
-    read(path.join(ROOT, "src-tauri/src/lib.rs")),
+    read(path.join(ROOT, "src-tauri/src/commands/registry.rs")),
   );
   const mocked = testFiles.flatMap((file) => extractMswCommands(read(file)));
 
