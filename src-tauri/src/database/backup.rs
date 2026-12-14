@@ -834,10 +834,24 @@ impl Database {
         // 任何失败都发生在改动主库与创建安全备份之前。
         let (_staged_file, staged_conn) = Self::stage_backup_for_restore(&backup_path)?;
 
-        // 本机凭据（如代理调用方 token）不随备份回滚：live 接管文件里写的是当前值，
-        // 换成备份中的旧值（或缺失后重新生成）会让所有经代理的请求 401。
-        let local_snapshot = self.snapshot_to_memory()?;
-        Self::restore_device_local_settings(&local_snapshot, &staged_conn, TransferKind::Backup)?;
+        // Step 1b: 保留本机运行状态（接管前的 live 快照、代理接管开关/监听地址、本机凭据），
+        // 与 SQL 导入一致。否则备份里的旧 proxy_live_backup 会在下次启动时被崩溃恢复
+        // 写回 live 配置；换成备份中的旧代理调用方 token（或缺失后重新生成）会让所有
+        // 经代理的请求 401（CCS-131）。
+        {
+            let local_snapshot = self.snapshot_to_memory()?;
+            Self::restore_tables(
+                &local_snapshot,
+                &staged_conn,
+                sync_policy::BACKUP_RESTORE_PRESERVE_TABLES,
+            )?;
+            Self::restore_proxy_config_local_columns(&local_snapshot, &staged_conn)?;
+            Self::restore_device_local_settings(
+                &local_snapshot,
+                &staged_conn,
+                TransferKind::Backup,
+            )?;
+        }
 
         // Step 2: 创建当前数据库的安全备份；轮转时保留恢复源
         let safety_backup = self.backup_database_file_keeping(&[backup_path.as_path()])?;

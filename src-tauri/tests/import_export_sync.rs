@@ -1186,3 +1186,113 @@ fn restore_db_backup_reports_live_sync_failure_as_warning() {
     );
     let _ = fs::remove_dir_all(&settings_path);
 }
+
+// ===== CCS-103: restoring a .db backup keeps device-local proxy state =====
+
+fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(future)
+}
+
+/// Seed X as current, then take a backup while "takeover" is active (a stale
+/// proxy_live_backup row and proxy_config.enabled = 1 end up in the backup).
+fn backup_taken_during_takeover(state: &cc_switch_lib::AppState) -> String {
+    use cc_switch_lib::ProviderService;
+
+    ProviderService::add(
+        state,
+        AppType::Claude,
+        claude_provider("x", "key-x", "https://x.example"),
+        false,
+    )
+    .expect("add X");
+    ProviderService::switch(state, AppType::Claude, "x").expect("switch X");
+    block_on(state.db.save_live_backup(
+        "claude",
+        &json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "stale-key" } }).to_string(),
+    ))
+    .expect("seed live backup");
+    state
+        .db
+        .set_takeover_enabled("claude", true)
+        .expect("enable takeover");
+    let backup = state
+        .db
+        .backup_database_file()
+        .expect("backup")
+        .expect("db file exists");
+    backup.file_name().unwrap().to_string_lossy().to_string()
+}
+
+#[test]
+fn restore_db_backup_drops_stale_live_backup_on_device_without_takeover() {
+    use cc_switch_lib::ProviderService;
+
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+    fs::create_dir_all(home.join(".claude")).expect("create claude dir");
+    let state = create_test_state().expect("create test state");
+
+    let filename = backup_taken_during_takeover(&state);
+
+    // The proxy was stopped afterwards: no takeover on this device any more.
+    block_on(state.db.delete_live_backup("claude")).expect("clear live backups");
+    state
+        .db
+        .set_takeover_enabled("claude", false)
+        .expect("disable takeover");
+    ProviderService::add(
+        &state,
+        AppType::Claude,
+        claude_provider("y", "key-y", "https://y.example"),
+        false,
+    )
+    .expect("add Y");
+    ProviderService::switch(&state, AppType::Claude, "y").expect("switch Y");
+
+    let result =
+        cc_switch_lib::restore_db_backup_and_resync(&state, &filename).expect("restore succeeds");
+    assert!(result.get("warning").is_none(), "{result}");
+
+    // Live follows the restored current provider.
+    let env = live_claude_env();
+    assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], "key-x");
+    assert_eq!(env["ANTHROPIC_BASE_URL"], "https://x.example");
+
+    // Nothing for crash recovery to write on the next launch.
+    assert!(!block_on(state.db.has_any_live_backup()).expect("query live backups"));
+    assert!(!state.proxy_service.detect_takeover_in_live_configs());
+    let config = block_on(state.db.get_proxy_config_for_app("claude")).expect("proxy config");
+    assert!(
+        !config.enabled,
+        "takeover flag must stay off on this device"
+    );
+}
+
+#[test]
+fn restore_db_backup_keeps_this_devices_takeover_state() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+    fs::create_dir_all(home.join(".claude")).expect("create claude dir");
+    let state = create_test_state().expect("create test state");
+
+    let filename = backup_taken_during_takeover(&state);
+
+    // Takeover is still active on this device, with a newer live snapshot.
+    let current_snapshot = json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "current-key" } }).to_string();
+    block_on(state.db.save_live_backup("claude", &current_snapshot)).expect("update live backup");
+
+    state.db.restore_from_backup(&filename).expect("restore");
+
+    let backup = block_on(state.db.get_live_backup("claude"))
+        .expect("query live backup")
+        .expect("device live backup kept");
+    assert_eq!(backup.original_config, current_snapshot);
+    let config = block_on(state.db.get_proxy_config_for_app("claude")).expect("proxy config");
+    assert!(config.enabled, "takeover flag of this device is kept");
+}

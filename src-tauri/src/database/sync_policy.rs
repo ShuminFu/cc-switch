@@ -66,6 +66,12 @@ pub(crate) fn sync_preserve_tables() -> Vec<&'static str> {
         .collect()
 }
 
+/// Tables whose rows describe this device's runtime state (e.g. the pre-takeover
+/// live config snapshots). Restoring a `.db` backup keeps the current device's
+/// rows instead of the backup's: stale `proxy_live_backup` rows would otherwise
+/// be written over the live CLI configs by crash recovery on the next launch.
+pub(crate) const BACKUP_RESTORE_PRESERVE_TABLES: &[&str] = &["proxy_live_backup"];
+
 /// 表变更是否应触发自动同步上传
 pub(crate) fn should_trigger_for_table(table: &str) -> bool {
     matches!(table_policy(table.trim()), Some(TableSync::Synced))
@@ -160,6 +166,13 @@ mod tests {
         assert!(!should_trigger_for_table("session_log_sync"));
         assert!(!should_trigger_for_table("unknown_table"));
         assert!(sync_preserve_tables().contains(&"session_log_sync"));
+        for table in BACKUP_RESTORE_PRESERVE_TABLES {
+            assert_eq!(
+                table_policy(table),
+                Some(TableSync::LocalOnly { preserve: true }),
+                "{table}"
+            );
+        }
         assert!(!sync_preserve_tables().contains(&"provider_health"));
     }
 
