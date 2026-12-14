@@ -1389,6 +1389,7 @@ mod tests {
             ext.insert(cases.clone());
             let resp = send_request(
                 uri.clone(),
+                "test-upstream",
                 http::Method::POST,
                 headers.clone(),
                 ext,
@@ -1399,7 +1400,7 @@ mod tests {
             .await
             .expect("request succeeds");
             assert_eq!(resp.status(), http::StatusCode::OK);
-            assert_eq!(resp.bytes().await.unwrap().as_ref(), b"ok");
+            assert_eq!(resp.bytes_with_limit(1024).await.unwrap().as_ref(), b"ok");
             wait_until_pooled(&test_key(addr)).await;
         }
 
@@ -1439,6 +1440,7 @@ mod tests {
             ext.insert(sample_cases());
             let resp = send_request(
                 uri.clone(),
+                "test-upstream",
                 http::Method::POST,
                 sample_headers(&addr.to_string()),
                 ext,
@@ -1448,7 +1450,7 @@ mod tests {
             )
             .await
             .expect("request succeeds");
-            assert_eq!(resp.bytes().await.unwrap().as_ref(), b"ok");
+            assert_eq!(resp.bytes_with_limit(1024).await.unwrap().as_ref(), b"ok");
         }
         assert_eq!(requests.lock().unwrap().len(), 2);
         assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 2);
