@@ -51,6 +51,32 @@ pub fn official_provider_supports_proxy_takeover(app_type: &AppType, provider: &
         && crate::proxy::providers::is_codex_official_provider(provider)
 }
 
+/// Whether the app's live config is owned by proxy takeover: a restore backup
+/// exists or the live file holds takeover placeholders. Holds even while the
+/// proxy server is stopped, so it is the one check shared by `switch()` and the
+/// tray (CCS-164).
+pub fn is_app_taken_over(state: &AppState, app_type: &AppType) -> bool {
+    futures::executor::block_on(state.db.get_live_backup(app_type.as_str()))
+        .ok()
+        .flatten()
+        .is_some()
+        || state
+            .proxy_service
+            .detect_takeover_in_live_config_for_app(app_type)
+}
+
+/// Whether selecting `provider` is refused because the app is under takeover:
+/// using a proxy with official APIs may get accounts banned.
+pub fn official_provider_blocked_under_takeover(
+    app_type: &AppType,
+    provider: &Provider,
+    taken_over: bool,
+) -> bool {
+    taken_over
+        && provider.category.as_deref() == Some("official")
+        && !official_provider_supports_proxy_takeover(app_type, provider)
+}
+
 /// 统一会话开关变更后，立即按新开关状态重写当前官方 Codex 供应商的
 /// live 配置，使开关即时生效（无需等下一次切换）。
 /// 当前供应商非官方（或不存在）时为 no-op：注入只作用于官方配置，
@@ -2890,23 +2916,11 @@ impl ProviderService {
         // Backup or live placeholders mean the live file is owned by proxy
         // takeover, even if the proxy server is temporarily stopped or is in the
         // activation window before enabled=true is committed.
-        let is_app_taken_over =
-            futures::executor::block_on(state.db.get_live_backup(app_type.as_str()))
-                .ok()
-                .flatten()
-                .is_some();
-        let live_taken_over = state
-            .proxy_service
-            .detect_takeover_in_live_config_for_app(&app_type);
-
-        let should_hot_switch = is_app_taken_over || live_taken_over;
+        let should_hot_switch = is_app_taken_over(state, &app_type);
 
         // Block switching to official providers when proxy takeover is active.
         // Using a proxy with official APIs (Anthropic/OpenAI/Google) may cause account bans.
-        if should_hot_switch
-            && _provider.category.as_deref() == Some("official")
-            && !official_provider_supports_proxy_takeover(&app_type, _provider)
-        {
+        if official_provider_blocked_under_takeover(&app_type, _provider, should_hot_switch) {
             return Err(AppError::localized(
                 "switch.official_blocked_by_proxy",
                 "代理接管模式下不能切换到官方供应商，使用代理访问官方 API 可能导致账号被封禁。请先关闭代理接管，或选择第三方供应商。",

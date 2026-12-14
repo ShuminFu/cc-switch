@@ -103,6 +103,26 @@ export function useAppEventBridges(
     handleSyncStatus("settings.s3Sync.autoSyncFailedToast", "s3-sync-conflict"),
   );
 
+  // A tray switch/Auto click failed: the backend already resynced the tray
+  // menu; tell the user, since the click itself gives no feedback.
+  useTauriEvent<{ appType: string; message: string }>(
+    "tray-action-failed",
+    async (payload) => {
+      await invalidateSettings(queryClient);
+      await queryClient.invalidateQueries({ queryKey: providerKeys.all });
+      await queryClient.invalidateQueries({ queryKey: proxyKeys.status });
+      await queryClient.invalidateQueries({
+        queryKey: proxyKeys.takeoverStatus,
+      });
+      toast.error(
+        t("notifications.trayActionFailed", {
+          error: payload?.message || t("common.unknown"),
+        }),
+        { duration: 8000 },
+      );
+    },
+  );
+
   useTauriEvent<{ appType: string; providerName: string }>(
     "proxy-official-warning",
     (payload) => {

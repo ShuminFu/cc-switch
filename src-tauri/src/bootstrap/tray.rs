@@ -9,24 +9,8 @@ use crate::tray;
 
 /// 更新托盘菜单的Tauri命令
 #[tauri::command]
-pub(crate) async fn update_tray_menu(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-) -> Result<bool, String> {
-    match tray::create_tray_menu(&app, state.inner()) {
-        Ok(new_menu) => {
-            if let Some(tray) = app.tray_by_id(tray::TRAY_ID) {
-                tray.set_menu(Some(new_menu))
-                    .map_err(|e| format!("更新托盘菜单失败: {e}"))?;
-                return Ok(true);
-            }
-            Ok(false)
-        }
-        Err(err) => {
-            log::error!("创建托盘菜单失败: {err}");
-            Ok(false)
-        }
-    }
+pub(crate) async fn update_tray_menu(app: tauri::AppHandle) -> Result<bool, String> {
+    Ok(tray::refresh_tray_menu(&app))
 }
 
 #[cfg(target_os = "macos")]

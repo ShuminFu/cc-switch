@@ -442,9 +442,8 @@ pub fn handle_provider_tray_event(app: &tauri::AppHandle, event_id: &str) -> boo
                 let app_handle = app.clone();
                 let app_type = section.app_type.clone();
                 tauri::async_runtime::spawn_blocking(move || {
-                    if let Err(e) = handle_auto_click(&app_handle, &app_type) {
-                        log::error!("切换{}Auto模式失败: {e}", section.log_name);
-                    }
+                    let result = handle_auto_click(&app_handle, &app_type);
+                    finish_tray_action(&app_handle, &app_type, section.log_name, result);
                 });
                 return true;
             }
@@ -455,9 +454,8 @@ pub fn handle_provider_tray_event(app: &tauri::AppHandle, event_id: &str) -> boo
             let provider_id = suffix.to_string();
             let app_type = section.app_type.clone();
             tauri::async_runtime::spawn_blocking(move || {
-                if let Err(e) = handle_provider_click(&app_handle, &app_type, &provider_id) {
-                    log::error!("切换{}供应商失败: {e}", section.log_name);
-                }
+                let result = handle_provider_click(&app_handle, &app_type, &provider_id);
+                finish_tray_action(&app_handle, &app_type, section.log_name, result);
             });
             return true;
         }
@@ -465,68 +463,120 @@ pub fn handle_provider_tray_event(app: &tauri::AppHandle, event_id: &str) -> boo
     false
 }
 
-/// 处理 Auto 点击：启用 proxy 和 auto_failover
-fn handle_auto_click(app: &tauri::AppHandle, app_type: &AppType) -> Result<(), AppError> {
-    if let Some(app_state) = app.try_state::<AppState>() {
-        let app_type_str = app_type.as_str();
+/// Event emitted when a tray switch/Auto click fails (CCS-164).
+pub const EVENT_TRAY_ACTION_FAILED: &str = "tray-action-failed";
 
-        // 真正启用 failover：启动代理服务 + 执行接管 + 开启 auto_failover
-        let proxy_service = &app_state.proxy_service;
-
-        // 1) 确保代理服务运行（会自动设置 proxy_enabled = true）
-        let is_running = futures::executor::block_on(proxy_service.is_running());
-        if !is_running {
-            log::info!("[Tray] Auto 模式：启动代理服务");
-            if let Err(e) = futures::executor::block_on(proxy_service.start()) {
-                log::error!("[Tray] 启动代理服务失败: {e}");
-                return Err(AppError::Message(format!("启动代理服务失败: {e}")));
-            }
-        }
-
-        // 2) 执行 Live 配置接管（确保该 app 被代理接管）
-        log::info!("[Tray] Auto 模式：对 {app_type_str} 执行接管");
-        if let Err(e) =
-            futures::executor::block_on(proxy_service.set_takeover_for_app(app_type_str, true))
-        {
-            log::error!("[Tray] 执行接管失败: {e}");
-            return Err(AppError::Message(format!("执行接管失败: {e}")));
-        }
-
-        // 3) 切到队列 P1，成功后才开启 auto_failover（失败时回滚自动加入的队列项）
-        let p1_provider_id =
-            futures::executor::block_on(crate::services::failover::FailoverService::enable(
-                &app_state.db,
-                proxy_service,
-                app_type_str,
-            ))
-            .map_err(|e| {
-                log::error!("[Tray] Auto 模式开启失败: {e}");
-                AppError::Message(format!("Auto 模式开启失败: {e}"))
-            })?;
-
-        // 4) 更新托盘菜单
-        if let Ok(new_menu) = create_tray_menu(app, app_state.inner()) {
-            if let Some(tray) = app.tray_by_id(TRAY_ID) {
-                let _ = tray.set_menu(Some(new_menu));
-            }
-        }
-
-        // 5) 发射事件到前端
-        let event_data = serde_json::json!({
-            "appType": app_type_str,
-            "proxyEnabled": true,
-            "autoFailoverEnabled": true,
-            "providerId": p1_provider_id
+/// Runs after every tray switch/Auto click, whatever the outcome: resync the
+/// menu (a failed click must not leave the clicked item checked) and report a
+/// failure to the frontend.
+fn finish_tray_action(
+    app: &tauri::AppHandle,
+    app_type: &AppType,
+    log_name: &str,
+    result: Result<(), AppError>,
+) {
+    refresh_tray_menu(app);
+    if let Err(e) = result {
+        log::error!("托盘操作失败（{log_name}）: {e}");
+        let payload = serde_json::json!({
+            "appType": app_type.as_str(),
+            "message": e.to_string(),
         });
-        if let Err(e) = app.emit("proxy-flags-changed", event_data.clone()) {
-            log::error!("发射 proxy-flags-changed 事件失败: {e}");
-        }
-        // 发射 provider-switched 事件（保持向后兼容，Auto 切换也算一种切换）
-        if let Err(e) = app.emit("provider-switched", event_data) {
-            log::error!("发射 provider-switched 事件失败: {e}");
+        if let Err(emit_err) = app.emit(EVENT_TRAY_ACTION_FAILED, payload) {
+            log::error!("发射 {EVENT_TRAY_ACTION_FAILED} 事件失败: {emit_err}");
         }
     }
+}
+
+/// 处理 Auto 点击：启用 proxy 和 auto_failover
+fn handle_auto_click(app: &tauri::AppHandle, app_type: &AppType) -> Result<(), AppError> {
+    let Some(app_state) = app.try_state::<AppState>() else {
+        return Ok(());
+    };
+    let p1_provider_id = enable_auto_mode(app_state.inner(), app_type)?;
+
+    // 发射事件到前端
+    let event_data = serde_json::json!({
+        "appType": app_type.as_str(),
+        "proxyEnabled": true,
+        "autoFailoverEnabled": true,
+        "providerId": p1_provider_id
+    });
+    if let Err(e) = app.emit("proxy-flags-changed", event_data.clone()) {
+        log::error!("发射 proxy-flags-changed 事件失败: {e}");
+    }
+    // 发射 provider-switched 事件（保持向后兼容，Auto 切换也算一种切换）
+    if let Err(e) = app.emit("provider-switched", event_data) {
+        log::error!("发射 provider-switched 事件失败: {e}");
+    }
     Ok(())
+}
+
+/// Start the proxy, take the app over, set the Auto flags and switch to queue
+/// P1. Any failure after the first change undoes what this call changed
+/// (takeover, flags, a proxy it started). Returns the P1 provider id.
+pub(crate) fn enable_auto_mode(
+    app_state: &AppState,
+    app_type: &AppType,
+) -> Result<String, AppError> {
+    let app_type_str = app_type.as_str();
+    let proxy_service = &app_state.proxy_service;
+    let previous_flags = app_state.db.get_proxy_flags_sync(app_type_str);
+    let was_running = futures::executor::block_on(proxy_service.is_running());
+    let was_taken_over = crate::services::provider::is_app_taken_over(app_state, app_type);
+
+    let rollback = |reason: &str| {
+        log::warn!("[Tray] Auto 模式启用失败，回滚: {reason}");
+        if !was_taken_over {
+            if let Err(e) =
+                futures::executor::block_on(proxy_service.set_takeover_for_app(app_type_str, false))
+            {
+                log::error!("[Tray] 回滚接管失败: {e}");
+            }
+        }
+        if let Err(e) =
+            app_state
+                .db
+                .set_proxy_flags_sync(app_type_str, previous_flags.0, previous_flags.1)
+        {
+            log::error!("[Tray] 回滚代理标志失败: {e}");
+        }
+        if !was_running {
+            if let Err(e) = futures::executor::block_on(proxy_service.stop()) {
+                log::error!("[Tray] 回滚停止代理服务失败: {e}");
+            }
+        }
+    };
+
+    // 1) 确保代理服务运行（会自动设置 proxy_enabled = true）
+    if !was_running {
+        log::info!("[Tray] Auto 模式：启动代理服务");
+        if let Err(e) = futures::executor::block_on(proxy_service.start()) {
+            rollback(&e);
+            return Err(AppError::Message(format!("启动代理服务失败: {e}")));
+        }
+    }
+
+    // 2) 执行 Live 配置接管（确保该 app 被代理接管）
+    log::info!("[Tray] Auto 模式：对 {app_type_str} 执行接管");
+    if let Err(e) =
+        futures::executor::block_on(proxy_service.set_takeover_for_app(app_type_str, true))
+    {
+        rollback(&e);
+        return Err(AppError::Message(format!("执行接管失败: {e}")));
+    }
+
+    // 3) 切到队列 P1，成功后才开启 auto_failover（FailoverService 自己回滚
+    //    自动加入的队列项）；失败时再撤销上面的启动与接管。
+    futures::executor::block_on(crate::services::failover::FailoverService::enable(
+        &app_state.db,
+        proxy_service,
+        app_type_str,
+    ))
+    .map_err(|e| {
+        rollback(&e);
+        AppError::Message(format!("Auto 模式开启失败: {e}"))
+    })
 }
 
 /// 处理供应商点击：关闭 auto_failover + 切换供应商
@@ -535,42 +585,59 @@ fn handle_provider_click(
     app_type: &AppType,
     provider_id: &str,
 ) -> Result<(), AppError> {
-    if let Some(app_state) = app.try_state::<AppState>() {
-        let app_type_str = app_type.as_str();
+    let Some(app_state) = app.try_state::<AppState>() else {
+        return Ok(());
+    };
+    let proxy_enabled = switch_provider_from_tray(app_state.inner(), app_type, provider_id)?;
 
-        // 获取当前 proxy 状态，保持 enabled 不变，只关闭 auto_failover
-        let (proxy_enabled, _) = app_state.db.get_proxy_flags_sync(app_type_str);
-        app_state
-            .db
-            .set_proxy_flags_sync(app_type_str, proxy_enabled, false)?;
-
-        // 切换供应商。需要本地路由的供应商也不在这里自动启动代理，
-        // 由用户在页面/设置中手动开启。
-        crate::services::ProviderService::switch(app_state.inner(), app_type.clone(), provider_id)?;
-
-        // 更新托盘菜单
-        if let Ok(new_menu) = create_tray_menu(app, app_state.inner()) {
-            if let Some(tray) = app.tray_by_id(TRAY_ID) {
-                let _ = tray.set_menu(Some(new_menu));
-            }
-        }
-
-        // 发射事件到前端
-        let event_data = serde_json::json!({
-            "appType": app_type_str,
-            "proxyEnabled": proxy_enabled,
-            "autoFailoverEnabled": false,
-            "providerId": provider_id
-        });
-        if let Err(e) = app.emit("proxy-flags-changed", event_data.clone()) {
-            log::error!("发射 proxy-flags-changed 事件失败: {e}");
-        }
-        // 发射 provider-switched 事件（保持向后兼容）
-        if let Err(e) = app.emit("provider-switched", event_data) {
-            log::error!("发射 provider-switched 事件失败: {e}");
-        }
+    // 发射事件到前端
+    let event_data = serde_json::json!({
+        "appType": app_type.as_str(),
+        "proxyEnabled": proxy_enabled,
+        "autoFailoverEnabled": false,
+        "providerId": provider_id
+    });
+    if let Err(e) = app.emit("proxy-flags-changed", event_data.clone()) {
+        log::error!("发射 proxy-flags-changed 事件失败: {e}");
+    }
+    // 发射 provider-switched 事件（保持向后兼容）
+    if let Err(e) = app.emit("provider-switched", event_data) {
+        log::error!("发射 provider-switched 事件失败: {e}");
     }
     Ok(())
+}
+
+/// Turn Auto off and switch to `provider_id`. If the switch fails the previous
+/// flags are restored, so a failed click never silently disables Auto.
+/// Returns the (unchanged) proxy-enabled flag.
+pub(crate) fn switch_provider_from_tray(
+    app_state: &AppState,
+    app_type: &AppType,
+    provider_id: &str,
+) -> Result<bool, AppError> {
+    let app_type_str = app_type.as_str();
+
+    // 获取当前 proxy 状态，保持 enabled 不变，只关闭 auto_failover
+    let (proxy_enabled, auto_failover) = app_state.db.get_proxy_flags_sync(app_type_str);
+    app_state
+        .db
+        .set_proxy_flags_sync(app_type_str, proxy_enabled, false)?;
+
+    // 切换供应商。需要本地路由的供应商也不在这里自动启动代理，
+    // 由用户在页面/设置中手动开启。
+    if let Err(e) =
+        crate::services::ProviderService::switch(app_state, app_type.clone(), provider_id)
+    {
+        if let Err(restore_err) =
+            app_state
+                .db
+                .set_proxy_flags_sync(app_type_str, proxy_enabled, auto_failover)
+        {
+            log::error!("[Tray] 恢复代理标志失败: {restore_err}");
+        }
+        return Err(e);
+    }
+    Ok(proxy_enabled)
 }
 
 /// 创建动态托盘菜单
@@ -608,9 +675,6 @@ pub fn create_tray_menu(
         .item(&open_website_item)
         .separator();
 
-    // Pre-compute proxy running state (used to disable official providers in tray menu)
-    let is_proxy_running = futures::executor::block_on(app_state.proxy_service.is_running());
-
     // 每个应用类型折叠为子菜单，避免供应商过多时菜单过长
     for section in TRAY_SECTIONS.iter() {
         if !visible_apps.is_visible(&section.app_type) {
@@ -644,25 +708,20 @@ pub fn create_tray_menu(
             };
             let submenu_id = format!("submenu_{}", app_type_str);
 
-            // Check if this app is under proxy takeover (for disabling official providers)
-            let is_app_taken_over = is_proxy_running
-                && (futures::executor::block_on(app_state.db.get_live_backup(app_type_str))
-                    .ok()
-                    .flatten()
-                    .is_some()
-                    || app_state
-                        .proxy_service
-                        .detect_takeover_in_live_config_for_app(&section.app_type));
+            // Same check switch() uses: official providers are refused while the
+            // app is taken over, even if the proxy server is stopped (CCS-164).
+            let is_app_taken_over =
+                crate::services::provider::is_app_taken_over(app_state, &section.app_type);
 
             let mut submenu_builder = SubmenuBuilder::with_id(app, &submenu_id, &submenu_label);
 
             for (id, provider) in sort_providers(&providers) {
                 let is_current = current_id == *id;
-                let is_official_blocked = is_app_taken_over
-                    && provider.category.as_deref() == Some("official")
-                    && !crate::services::provider::official_provider_supports_proxy_takeover(
+                let is_official_blocked =
+                    crate::services::provider::official_provider_blocked_under_takeover(
                         &section.app_type,
                         provider,
+                        is_app_taken_over,
                     );
                 let label = if is_official_blocked {
                     format!("{} \u{26D4}", &provider.name) // ⛔ emoji
@@ -842,16 +901,30 @@ fn update_tray_usage_labels(app: &tauri::AppHandle) {
     }
 }
 
-pub fn refresh_tray_menu(app: &tauri::AppHandle) {
+/// Rebuild the tray menu from the current state. The one place that calls
+/// `create_tray_menu` + `set_menu` after startup. Returns whether the menu was
+/// replaced.
+pub fn refresh_tray_menu(app: &tauri::AppHandle) -> bool {
     use crate::store::AppState;
 
-    if let Some(state) = app.try_state::<AppState>() {
-        if let Ok(new_menu) = create_tray_menu(app, state.inner()) {
-            if let Some(tray) = app.tray_by_id(TRAY_ID) {
-                if let Err(e) = tray.set_menu(Some(new_menu)) {
-                    log::error!("刷新托盘菜单失败: {e}");
-                }
-            }
+    let Some(state) = app.try_state::<AppState>() else {
+        return false;
+    };
+    let new_menu = match create_tray_menu(app, state.inner()) {
+        Ok(menu) => menu,
+        Err(e) => {
+            log::error!("创建托盘菜单失败: {e}");
+            return false;
+        }
+    };
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return false;
+    };
+    match tray.set_menu(Some(new_menu)) {
+        Ok(()) => true,
+        Err(e) => {
+            log::error!("刷新托盘菜单失败: {e}");
+            false
         }
     }
 }
@@ -1058,6 +1131,97 @@ pub(crate) async fn refresh_all_usage_in_tray(app: &tauri::AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::{format_script_summary, format_subscription_summary, TRAY_ID, TRAY_SECTIONS};
+
+    mod actions {
+        use crate::app_config::AppType;
+        use crate::provider::Provider;
+        use crate::services::provider::{
+            is_app_taken_over, official_provider_blocked_under_takeover,
+        };
+        use crate::store::AppState;
+        use std::sync::Arc;
+
+        fn state() -> AppState {
+            AppState::new(Arc::new(
+                crate::database::Database::memory().expect("memory db"),
+            ))
+        }
+
+        fn provider(id: &str, category: Option<&str>) -> Provider {
+            let mut p = Provider::with_id(
+                id.to_string(),
+                format!("Provider {id}"),
+                serde_json::json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "k" } }),
+                None,
+            );
+            p.category = category.map(str::to_string);
+            p
+        }
+
+        /// CCS-164: a failed tray switch must not leave Auto failover off.
+        #[test]
+        #[serial_test::serial]
+        fn failed_tray_switch_restores_the_auto_failover_flag() {
+            let _home = crate::test_support::TestHome::new();
+            let state = state();
+            state
+                .db
+                .set_proxy_flags_sync("claude", true, true)
+                .expect("set flags");
+
+            let result =
+                super::super::switch_provider_from_tray(&state, &AppType::Claude, "does-not-exist");
+
+            assert!(result.is_err());
+            assert_eq!(state.db.get_proxy_flags_sync("claude"), (true, true));
+        }
+
+        /// CCS-164: the tray disables exactly the providers switch() refuses.
+        #[tokio::test]
+        #[serial_test::serial]
+        async fn tray_blocking_and_switch_share_the_takeover_check() {
+            let _home = crate::test_support::TestHome::new();
+            let state = state();
+            let official = provider("official", Some("official"));
+            let third_party = provider("relay", Some("custom"));
+            state.db.save_provider("claude", &official).unwrap();
+            state.db.save_provider("claude", &third_party).unwrap();
+
+            // Not taken over: nothing is blocked.
+            assert!(!is_app_taken_over(&state, &AppType::Claude));
+            assert!(!official_provider_blocked_under_takeover(
+                &AppType::Claude,
+                &official,
+                false
+            ));
+
+            // A restore backup marks the app as taken over even with the proxy stopped.
+            state
+                .db
+                .save_live_backup("claude", "{}")
+                .await
+                .expect("seed backup");
+            let taken_over = is_app_taken_over(&state, &AppType::Claude);
+            assert!(taken_over);
+            assert!(official_provider_blocked_under_takeover(
+                &AppType::Claude,
+                &official,
+                taken_over
+            ));
+            assert!(!official_provider_blocked_under_takeover(
+                &AppType::Claude,
+                &third_party,
+                taken_over
+            ));
+
+            let err = crate::services::ProviderService::switch(&state, AppType::Claude, "official")
+                .expect_err("switch refuses the blocked official provider");
+            assert!(
+                err.to_string().contains("official") || err.to_string().contains("官方"),
+                "{err}"
+            );
+        }
+    }
     use crate::app_config::AppType;
     use crate::provider::{UsageData, UsageResult};
     use crate::services::subscription::{

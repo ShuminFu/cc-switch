@@ -61,3 +61,23 @@ describe("useAppEventBridges sync conflict toast", () => {
     },
   );
 });
+
+describe("useAppEventBridges tray failures", () => {
+  beforeEach(() => {
+    handlers.clear();
+  });
+
+  it("shows the backend error when a tray action fails", async () => {
+    renderBridges();
+    const handler = handlers.get("tray-action-failed");
+    expect(handler).toBeDefined();
+
+    await act(async () => {
+      await handler!({ appType: "claude", message: "switch refused" });
+    });
+
+    expect(
+      await screen.findByText("notifications.trayActionFailed"),
+    ).toBeInTheDocument();
+  });
+});
