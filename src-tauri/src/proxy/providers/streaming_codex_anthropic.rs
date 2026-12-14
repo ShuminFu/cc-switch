@@ -764,6 +764,26 @@ mod tests {
     use super::*;
     use futures::stream;
 
+    // Every converted stream in these tests is checked against the Responses
+    // streaming contract (CCS-195/196).
+    fn create_responses_sse_stream_from_anthropic<E: std::error::Error + Send + 'static>(
+        stream: impl futures::Stream<Item = Result<Bytes, E>> + Send + 'static,
+    ) -> impl futures::Stream<Item = Result<Bytes, std::io::Error>> + Send {
+        create_responses_sse_stream_from_anthropic_with_context(stream, CodexToolContext::default())
+    }
+
+    fn create_responses_sse_stream_from_anthropic_with_context<
+        E: std::error::Error + Send + 'static,
+    >(
+        stream: impl futures::Stream<Item = Result<Bytes, E>> + Send + 'static,
+        context: CodexToolContext,
+    ) -> impl futures::Stream<Item = Result<Bytes, std::io::Error>> + Send {
+        crate::proxy::providers::sse_contract::checked_stream(
+            super::create_responses_sse_stream_from_anthropic_with_context(stream, context),
+            crate::proxy::providers::sse_contract::assert_responses_stream_contract,
+        )
+    }
+
     async fn run(input: &str) -> String {
         let upstream = stream::iter(vec![Ok::<_, std::io::Error>(Bytes::from(
             input.as_bytes().to_vec(),
@@ -789,10 +809,13 @@ mod tests {
     }
 
     fn render_message_events(body: &Value) -> String {
-        responses_sse_events_from_anthropic_message(body, CodexToolContext::default())
-            .into_iter()
-            .map(|chunk| String::from_utf8_lossy(&chunk).to_string())
-            .collect()
+        let output: String =
+            responses_sse_events_from_anthropic_message(body, CodexToolContext::default())
+                .into_iter()
+                .map(|chunk| String::from_utf8_lossy(&chunk).to_string())
+                .collect();
+        crate::proxy::providers::sse_contract::assert_responses_stream_contract(&output);
+        output
     }
 
     #[test]

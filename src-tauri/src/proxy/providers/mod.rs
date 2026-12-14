@@ -27,6 +27,8 @@ pub(crate) mod gemini_schema;
 pub mod gemini_shadow;
 pub mod models;
 pub(crate) mod reasoning_bridge;
+#[cfg(test)]
+pub(crate) mod sse_contract;
 pub mod streaming;
 pub mod streaming_codex_anthropic;
 pub mod streaming_codex_chat;

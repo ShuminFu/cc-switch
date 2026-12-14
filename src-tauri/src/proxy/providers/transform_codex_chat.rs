@@ -92,6 +92,18 @@ impl CodexToolContext {
             .is_some_and(|spec| matches!(&spec.kind, CodexToolKind::Custom))
     }
 
+    /// Whether streamed arguments of this Chat tool are surfaced as
+    /// `function_call_arguments` events. Custom tools stream `custom_tool_call_input`
+    /// instead, and a `tool_search_call` item carries its arguments only on done.
+    pub(crate) fn streams_function_arguments(&self, chat_name: &str) -> bool {
+        !self.lookup_chat_name(chat_name).is_some_and(|spec| {
+            matches!(
+                &spec.kind,
+                CodexToolKind::Custom | CodexToolKind::ToolSearch
+            )
+        })
+    }
+
     pub(crate) fn chat_name_for_response_function(
         &self,
         name: &str,

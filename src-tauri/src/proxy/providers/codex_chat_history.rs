@@ -969,4 +969,190 @@ mod tests {
         assert_eq!(history.enrich_request(&mut request).await, 1);
         assert_eq!(request["input"][0]["reasoning_content"], "Need a file.");
     }
+
+    // ==================== eviction, id keying and round trip (CCS-195) ====================
+
+    #[tokio::test]
+    async fn evicts_the_oldest_response_past_the_response_limit() {
+        let history = CodexChatHistoryStore::default();
+        for i in 0..=MAX_CACHED_RESPONSES {
+            history
+                .record_response(&json!({
+                    "id": format!("resp_{i}"),
+                    "output": [call(&format!("call_{i}")).1]
+                }))
+                .await;
+        }
+        {
+            let inner = history.inner.read().await;
+            assert_eq!(inner.responses.len(), MAX_CACHED_RESPONSES);
+            assert_eq!(inner.response_order.len(), MAX_CACHED_RESPONSES);
+            assert_eq!(inner.total_calls, MAX_CACHED_RESPONSES);
+            assert!(!inner.responses.contains_key("resp_0"));
+            assert!(!inner.call_index.contains_key("call_0"));
+            assert_eq!(inner.response_order.front().unwrap(), "resp_1");
+        }
+
+        // The evicted call can no longer be restored; the newest still can.
+        for (previous, call_id, restored) in [
+            ("resp_0", "call_0", 0),
+            (
+                &*format!("resp_{MAX_CACHED_RESPONSES}"),
+                &*format!("call_{MAX_CACHED_RESPONSES}"),
+                1,
+            ),
+        ] {
+            let mut request = json!({
+                "previous_response_id": previous,
+                "input": [{ "type": "function_call_output", "call_id": call_id, "output": "ok" }]
+            });
+            assert_eq!(
+                history.enrich_request(&mut request).await,
+                restored,
+                "{previous}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn many_calls_under_one_id_stay_within_the_call_limit() {
+        let history = CodexChatHistoryStore::default();
+        for i in 0..MAX_CACHED_CALLS + 10 {
+            history
+                .record_response(
+                    &json!({ "id": "resp_shared", "output": [call(&format!("c{i}")).1] }),
+                )
+                .await;
+        }
+        let inner = history.inner.read().await;
+        assert_eq!(inner.total_calls, MAX_CACHED_CALLS);
+        assert_eq!(
+            inner.responses["resp_shared"].call_order.len(),
+            MAX_CACHED_CALLS
+        );
+        assert_eq!(inner.responses["resp_shared"].call_order[0], "c10");
+        assert_eq!(inner.call_index.len(), MAX_CACHED_CALLS);
+    }
+
+    #[tokio::test]
+    async fn stream_with_different_created_and_completed_ids_is_found_by_both() {
+        let history = Arc::new(CodexChatHistoryStore::default());
+        let item = json!({
+            "type": "function_call", "call_id": "call_1", "name": "read_file",
+            "arguments": "{}", "reasoning_content": "Need a file."
+        });
+        let sse = format!(
+            "event: response.created\ndata: {}\n\nevent: response.output_item.done\ndata: {}\n\nevent: response.completed\ndata: {}\n\n",
+            json!({"type": "response.created", "response": {"id": "resp_created"}}),
+            json!({"type": "response.output_item.done", "output_index": 0, "item": item}),
+            json!({"type": "response.completed", "response": {"id": "resp_completed", "output": [item]}}),
+        );
+        record_responses_sse_stream(
+            futures::stream::iter(vec![Ok::<_, std::io::Error>(Bytes::from(sse))]),
+            history.clone(),
+        )
+        .collect::<Vec<_>>()
+        .await;
+
+        for previous in ["resp_created", "resp_completed"] {
+            let mut request = json!({
+                "previous_response_id": previous,
+                "input": [{ "type": "function_call_output", "call_id": "call_1", "output": "ok" }]
+            });
+            assert_eq!(history.enrich_request(&mut request).await, 1, "{previous}");
+            assert_eq!(request["input"][0]["reasoning_content"], "Need a file.");
+        }
+    }
+
+    #[tokio::test]
+    async fn chat_tool_turn_round_trips_through_codex_history() {
+        use super::super::streaming_codex_chat::create_responses_sse_stream_from_chat;
+        use super::super::transform_codex_chat::responses_to_chat_completions;
+
+        // 1. A Chat upstream streams reasoning plus two parallel tool calls.
+        let chat_sse = [
+            r#"data: {"id":"chatcmpl_rt","model":"m","choices":[{"delta":{"role":"assistant","reasoning_content":"Read both files."}}]}"#,
+            r#"data: {"id":"chatcmpl_rt","model":"m","choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"a\"}"}},{"index":1,"id":"call_b","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"b\"}"}}]},"finish_reason":"tool_calls"}]}"#,
+            "data: [DONE]",
+        ]
+        .map(|line| Ok::<_, std::io::Error>(Bytes::from(format!("{line}\n\n"))));
+
+        // 2. It is converted to Responses SSE and recorded on the way to Codex.
+        let history = Arc::new(CodexChatHistoryStore::default());
+        let output: Vec<u8> = record_responses_sse_stream(
+            create_responses_sse_stream_from_chat(futures::stream::iter(chat_sse)),
+            history.clone(),
+        )
+        .map(|chunk| chunk.unwrap().to_vec())
+        .concat()
+        .await;
+        let events = crate::proxy::providers::sse_contract::assert_responses_stream_contract(
+            &String::from_utf8(output).unwrap(),
+        );
+        let completed = &events.last().unwrap().data["response"];
+        let response_id = completed["id"].as_str().unwrap().to_string();
+
+        // 3. Codex replays the calls without reasoning_content (it drops unknown
+        //    fields) and appends the tool results.
+        let mut replayed: Vec<Value> = completed["output"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["type"] == "function_call")
+            .map(|item| {
+                json!({
+                    "type": "function_call", "call_id": item["call_id"],
+                    "name": item["name"], "arguments": item["arguments"]
+                })
+            })
+            .collect();
+        assert_eq!(replayed.len(), 2);
+        replayed.push(json!({"type": "function_call_output", "call_id": "call_a", "output": "A"}));
+        replayed.push(json!({"type": "function_call_output", "call_id": "call_b", "output": "B"}));
+        let mut request = json!({
+            "model": "m",
+            "previous_response_id": response_id,
+            "input": replayed
+        });
+
+        // 4. The history store restores reasoning, then the request goes to Chat.
+        assert_eq!(history.enrich_request(&mut request).await, 2);
+        let chat = responses_to_chat_completions(request).unwrap();
+        let messages = chat["messages"].as_array().unwrap();
+        let assistant: Vec<&Value> = messages
+            .iter()
+            .filter(|m| m["role"] == "assistant")
+            .collect();
+        assert_eq!(assistant.len(), 1, "{messages:#?}");
+        assert_eq!(assistant[0]["reasoning_content"], "Read both files.");
+        let tool_calls = assistant[0]["tool_calls"].as_array().unwrap();
+        let calls: Vec<(&str, &str, &str)> = tool_calls
+            .iter()
+            .map(|call| {
+                (
+                    call["id"].as_str().unwrap(),
+                    call["function"]["name"].as_str().unwrap(),
+                    call["function"]["arguments"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                ("call_a", "read_file", r#"{"path":"a"}"#),
+                ("call_b", "read_file", r#"{"path":"b"}"#)
+            ]
+        );
+        let tools: Vec<(&str, &str)> = messages
+            .iter()
+            .filter(|m| m["role"] == "tool")
+            .map(|m| {
+                (
+                    m["tool_call_id"].as_str().unwrap(),
+                    m["content"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(tools, [("call_a", "A"), ("call_b", "B")]);
+    }
 }

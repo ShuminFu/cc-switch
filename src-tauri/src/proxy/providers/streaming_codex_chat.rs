@@ -512,10 +512,10 @@ impl ChatToResponsesState {
             current_name = state.name.clone();
         }
 
-        let is_custom_tool = self.tool_context.is_custom_tool_chat_name(&current_name);
+        let streams_arguments = self.tool_context.streams_function_arguments(&current_name);
         let mut events = Vec::new();
 
-        if !args_delta.is_empty() && !is_custom_tool {
+        if !args_delta.is_empty() && streams_arguments {
             if let Some(output_index) = output_index {
                 events.push(sse::function_call_arguments_delta(
                     output_index,
@@ -571,7 +571,7 @@ impl ChatToResponsesState {
             events.push(sse::output_item_added(assigned, &item));
 
             if !state.arguments.is_empty()
-                && !self.tool_context.is_custom_tool_chat_name(&state.name)
+                && self.tool_context.streams_function_arguments(&state.name)
             {
                 events.push(sse::function_call_arguments_delta(
                     assigned,
@@ -760,7 +760,7 @@ impl ChatToResponsesState {
                     &state.item_id,
                     &input,
                 ));
-            } else {
+            } else if self.tool_context.streams_function_arguments(&state.name) {
                 events.push(sse::function_call_arguments_done(
                     output_index,
                     &state.item_id,
@@ -1154,6 +1154,24 @@ fn chat_sse_chunk_error(event_name: Option<&str>, chunk: &Value) -> Option<Value
 mod tests {
     use super::*;
     use futures::{stream, StreamExt};
+
+    // Every converted stream in these tests is checked against the Responses
+    // streaming contract (CCS-195/196).
+    fn create_responses_sse_stream_from_chat<E: std::error::Error + Send + 'static>(
+        stream: impl futures::Stream<Item = Result<Bytes, E>> + Send + 'static,
+    ) -> impl futures::Stream<Item = Result<Bytes, std::io::Error>> + Send {
+        create_responses_sse_stream_from_chat_with_context(stream, CodexToolContext::default())
+    }
+
+    fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error + Send + 'static>(
+        stream: impl futures::Stream<Item = Result<Bytes, E>> + Send + 'static,
+        tool_context: CodexToolContext,
+    ) -> impl futures::Stream<Item = Result<Bytes, std::io::Error>> + Send {
+        crate::proxy::providers::sse_contract::checked_stream(
+            super::create_responses_sse_stream_from_chat_with_context(stream, tool_context),
+            crate::proxy::providers::sse_contract::assert_responses_stream_contract,
+        )
+    }
 
     async fn collect(chunks: Vec<&str>) -> String {
         collect_with_context(chunks, CodexToolContext::default()).await
