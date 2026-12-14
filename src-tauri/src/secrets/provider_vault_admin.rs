@@ -295,6 +295,54 @@ mod tests {
         provider_vault::set_enabled_for_test(None);
     }
 
+    /// Upstream's ID rename (`replace_provider_id`) goes through the vault:
+    /// the new id owns its entries and the old id's entries are removed.
+    #[test]
+    fn renaming_a_provider_id_moves_its_keychain_entries() {
+        let db = Database::memory().unwrap();
+        provider_vault::set_enabled_for_test(Some(true));
+        db.save_provider("claude", &provider("vault-rename-old", "sk-rename"))
+            .unwrap();
+        let old_ref = "claude/vault-rename-old/env/ANTHROPIC_AUTH_TOKEN";
+        let new_ref = "claude/vault-rename-new/env/ANTHROPIC_AUTH_TOKEN";
+        assert!(provider_vault::ref_exists(
+            provider_vault::vault_backend(),
+            old_ref
+        ));
+
+        let renamed = db
+            .get_provider_by_id("vault-rename-old", "claude")
+            .unwrap()
+            .map(|mut p| {
+                p.id = "vault-rename-new".to_string();
+                p
+            })
+            .unwrap();
+        db.replace_provider_id("claude", "vault-rename-old", &renamed)
+            .unwrap();
+
+        let raw = raw_config(&db, "vault-rename-new").to_string();
+        assert!(!raw.contains("sk-rename"), "{raw}");
+        assert!(raw.contains(new_ref), "{raw}");
+        assert!(provider_vault::ref_exists(
+            provider_vault::vault_backend(),
+            new_ref
+        ));
+        assert!(!provider_vault::ref_exists(
+            provider_vault::vault_backend(),
+            old_ref
+        ));
+        let p = db
+            .get_provider_by_id("vault-rename-new", "claude")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            p.settings_config["env"]["ANTHROPIC_AUTH_TOKEN"],
+            json!("sk-rename")
+        );
+        provider_vault::set_enabled_for_test(None);
+    }
+
     #[test]
     fn universal_provider_keys_are_vaulted() {
         let db = Database::memory().unwrap();

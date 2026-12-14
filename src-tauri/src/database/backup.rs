@@ -334,15 +334,18 @@ impl Database {
                 .map_err(|e| AppError::Database(e.to_string()))?;
             let rows = stmt
                 .query_map([], |row| {
+                    // Non-text configs (never written by the app) are skipped
+                    // like unparsable ones instead of failing the export.
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
+                        row.get_ref(2)?.as_str().ok().map(str::to_owned),
                     ))
                 })
                 .map_err(|e| AppError::Database(e.to_string()))?;
             for row in rows {
                 let (app, id, json) = row.map_err(|e| AppError::Database(e.to_string()))?;
+                let Some(json) = json else { continue };
                 if let Ok(value) = serde_json::from_str(&json) {
                     out.push((app, id, value));
                 }

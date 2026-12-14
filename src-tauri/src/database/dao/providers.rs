@@ -452,14 +452,15 @@ impl Database {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
+                    row.get_ref(2)?.as_str().ok().map(str::to_owned),
                 ))
             })
             .map_err(|e| AppError::Database(e.to_string()))?;
         let mut out = Vec::new();
         for row in rows {
             let (app, id, json) = row.map_err(|e| AppError::Database(e.to_string()))?;
-            // Rows that do not parse are left alone (never rewritten).
+            // Rows that are not text or do not parse are left alone (never rewritten).
+            let Some(json) = json else { continue };
             if let Ok(settings_config) = serde_json::from_str(&json) {
                 out.push(ProviderRow {
                     app,
