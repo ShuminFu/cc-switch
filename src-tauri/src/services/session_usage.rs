@@ -1531,6 +1531,69 @@ mod tests {
     }
 
     #[test]
+    fn test_later_session_snapshot_never_overwrites_proxy_row() -> Result<(), AppError> {
+        // Claude 代理行与会话行共用 `session:<message_id>`。代理记录了截断的流
+        // （output 5），之后的会话快照 output 更大：代理行必须原样保留（token 与费用）。
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO proxy_request_logs (
+                    request_id, provider_id, app_type, model, request_model,
+                    input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                    input_cost_usd, output_cost_usd, cache_read_cost_usd,
+                    cache_creation_cost_usd, total_cost_usd,
+                    latency_ms, status_code, created_at, data_source, cost_multiplier
+                ) VALUES ('session:msg_1', 'prov-a', 'claude', 'claude-opus-4-8',
+                          'claude-opus-4-8', 10, 5, 100, 50,
+                          '0.1', '0.2', '0.3', '0.4', '1.0',
+                          100, 200, 1000, 'proxy', '2')",
+                [],
+            )?;
+        }
+        let snapshot = || -> Result<_, AppError> {
+            let conn = lock_conn!(db.conn);
+            Ok(conn.query_row(
+                "SELECT input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                        input_cost_usd, output_cost_usd, cache_read_cost_usd,
+                        cache_creation_cost_usd, total_cost_usd, model, data_source
+                 FROM proxy_request_logs WHERE request_id = 'session:msg_1'",
+                [],
+                |row| {
+                    Ok((
+                        (
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, i64>(2)?,
+                            row.get::<_, i64>(3)?,
+                        ),
+                        (
+                            row.get::<_, String>(4)?,
+                            row.get::<_, String>(5)?,
+                            row.get::<_, String>(6)?,
+                            row.get::<_, String>(7)?,
+                            row.get::<_, String>(8)?,
+                        ),
+                        row.get::<_, String>(9)?,
+                        row.get::<_, String>(10)?,
+                    ))
+                },
+            )?)
+        };
+        let before = snapshot()?;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("main.jsonl");
+        fs::write(&file, format!("{}\n", assistant_line("msg_1", 50))).unwrap();
+        let result = sync_with_cursor(&db, &file)?;
+        assert_eq!(result.imported, 0);
+
+        assert_eq!(snapshot()?, before);
+        assert_eq!(output_tokens_of(&db, "session:msg_1"), (1, 5));
+        Ok(())
+    }
+
+    #[test]
     fn test_unchanged_files_are_skipped_and_missing_cursors_pruned() -> Result<(), AppError> {
         let db = Database::memory()?;
         let tmp = tempfile::tempdir().unwrap();
