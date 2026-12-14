@@ -2886,17 +2886,76 @@ rm -f {quoted_config} {quoted_script}
 /// 包括旧版本写在系统临时目录中的文件。尽力而为，不返回错误。
 pub fn cleanup_stale_provider_launch_files() {
     let max_age = std::time::Duration::from_secs(24 * 60 * 60);
-    let mut dirs = vec![std::env::temp_dir()];
+    // 系统临时目录是共享的：只认 CC Switch 自己写出的文件形状（Strict），
+    // 避免误删其它工具的 claude_*.json；私有的 run 目录沿用宽松匹配。
+    let mut dirs = vec![(std::env::temp_dir(), LaunchFileMatch::Strict)];
     let run_dir = crate::config::get_app_config_dir().join("run");
     if run_dir.is_dir() {
-        dirs.push(run_dir);
+        dirs.push((run_dir, LaunchFileMatch::Loose));
     }
-    for dir in dirs {
-        let removed = remove_stale_launch_files(&dir, max_age, std::time::SystemTime::now());
+    for (dir, matching) in dirs {
+        let removed =
+            remove_stale_launch_files(&dir, max_age, std::time::SystemTime::now(), matching);
         if removed > 0 {
             log::info!("已清理 {removed} 个残留的终端启动文件: {}", dir.display());
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LaunchFileMatch {
+    /// CC Switch 私有目录：任何 claude_*.json 都是我们写的。
+    Loose,
+    /// 共享临时目录：claude_*.json 必须是 `claude_<id>_<suffix>.json`，
+    /// suffix 为旧版的进程号（纯数字）或 tempfile 的 6 位随机串，
+    /// 且内容必须是 `{"env": {<string>: <string>}}`。
+    Strict,
+}
+
+/// tempfile::Builder 默认的随机后缀长度（create_launch_file 未修改它）
+const LAUNCH_FILE_RANDOM_LEN: usize = 6;
+
+/// `claude_<id>_<suffix>.json`：suffix 为纯数字（旧版 pid）或 6 位字母数字（tempfile）
+fn is_cc_switch_claude_config_name(name: &str) -> bool {
+    let Some(stem) = name
+        .strip_prefix("claude_")
+        .and_then(|rest| rest.strip_suffix(".json"))
+    else {
+        return false;
+    };
+    let Some((id, suffix)) = stem.rsplit_once('_') else {
+        return false;
+    };
+    if id.is_empty() || suffix.is_empty() {
+        return false;
+    }
+    let is_pid = suffix.chars().all(|c| c.is_ascii_digit());
+    let is_random =
+        suffix.len() == LAUNCH_FILE_RANDOM_LEN && suffix.chars().all(|c| c.is_ascii_alphanumeric());
+    is_pid || is_random
+}
+
+/// 内容是否为 write_claude_config 写出的形状：仅含 `env` 且值全为字符串
+fn has_claude_launch_config_shape(path: &Path) -> bool {
+    const MAX_LEN: u64 = 256 * 1024;
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if meta.len() > MAX_LEN {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(serde_json::Value::Object(root)) = serde_json::from_str::<serde_json::Value>(&text)
+    else {
+        return false;
+    };
+    root.len() == 1
+        && root
+            .get("env")
+            .and_then(|env| env.as_object())
+            .is_some_and(|env| env.values().all(|v| v.is_string()))
 }
 
 fn is_provider_launch_file_name(name: &str) -> bool {
@@ -2909,6 +2968,7 @@ fn remove_stale_launch_files(
     dir: &Path,
     max_age: std::time::Duration,
     now: std::time::SystemTime,
+    matching: LaunchFileMatch,
 ) -> usize {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
@@ -2932,7 +2992,17 @@ fn remove_stale_launch_files(
             .ok()
             .and_then(|modified| now.duration_since(modified).ok())
             .is_some_and(|age| age > max_age);
-        if is_stale && std::fs::remove_file(entry.path()).is_ok() {
+        if !is_stale {
+            continue;
+        }
+        if matching == LaunchFileMatch::Strict
+            && name.ends_with(".json")
+            && !(is_cc_switch_claude_config_name(name)
+                && has_claude_launch_config_shape(&entry.path()))
+        {
+            continue;
+        }
+        if std::fs::remove_file(entry.path()).is_ok() {
             removed += 1;
         }
     }
@@ -3842,15 +3912,74 @@ mod tests {
 
         // 刚创建的文件不算过期
         assert_eq!(
-            remove_stale_launch_files(dir.path(), max_age, std::time::SystemTime::now()),
+            remove_stale_launch_files(
+                dir.path(),
+                max_age,
+                std::time::SystemTime::now(),
+                LaunchFileMatch::Loose
+            ),
             0
         );
 
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(25 * 60 * 60);
-        assert_eq!(remove_stale_launch_files(dir.path(), max_age, later), 3);
+        assert_eq!(
+            remove_stale_launch_files(dir.path(), max_age, later, LaunchFileMatch::Loose),
+            3
+        );
         assert!(dir.path().join("unrelated.json").exists());
         assert!(dir.path().join("claude_notes.txt").exists());
         assert!(!dir.path().join("claude_p_1.json").exists());
+    }
+
+    #[test]
+    fn shared_temp_sweep_keeps_unrelated_claude_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let launch_body = r#"{"env":{"ANTHROPIC_AUTH_TOKEN":"sk"}}"#;
+        // Unrelated files from other tools / the user
+        std::fs::write(dir.path().join("claude_notes.json"), launch_body).unwrap();
+        std::fs::write(
+            dir.path().join("claude_my_settings.json"),
+            r#"{"theme":"dark"}"#,
+        )
+        .unwrap();
+        // Right name shape but wrong content
+        std::fs::write(dir.path().join("claude_p1_Ab3xY9.json"), r#"{"a":1}"#).unwrap();
+        // Legacy (pid suffix) and current (tempfile suffix) launch files
+        std::fs::write(
+            dir.path().join("claude_my-provider_12345.json"),
+            launch_body,
+        )
+        .unwrap();
+        let current = write_claude_config(
+            dir.path(),
+            "p1",
+            &[("ANTHROPIC_AUTH_TOKEN".to_string(), "sk".to_string())],
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("cc_switch_launcher_42.sh"), "x").unwrap();
+
+        let max_age = std::time::Duration::from_secs(24 * 60 * 60);
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(25 * 60 * 60);
+        assert_eq!(
+            remove_stale_launch_files(dir.path(), max_age, later, LaunchFileMatch::Strict),
+            3
+        );
+        assert!(dir.path().join("claude_notes.json").exists());
+        assert!(dir.path().join("claude_my_settings.json").exists());
+        assert!(dir.path().join("claude_p1_Ab3xY9.json").exists());
+        assert!(!dir.path().join("claude_my-provider_12345.json").exists());
+        assert!(!current.exists());
+        assert!(!dir.path().join("cc_switch_launcher_42.sh").exists());
+    }
+
+    #[test]
+    fn cc_switch_claude_config_name_shapes() {
+        assert!(is_cc_switch_claude_config_name("claude_p_1.json"));
+        assert!(is_cc_switch_claude_config_name("claude_p1_Ab3xY9.json"));
+        assert!(!is_cc_switch_claude_config_name("claude_notes.json"));
+        assert!(!is_cc_switch_claude_config_name("claude_my_notes.json"));
+        assert!(!is_cc_switch_claude_config_name("claude__123.json"));
+        assert!(!is_cc_switch_claude_config_name("claude_p_1.txt"));
     }
 
     #[cfg(unix)]
