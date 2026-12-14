@@ -213,7 +213,6 @@ pub(crate) fn invoke_handler(
         crate::commands::get_usage_data_sources,
         // Stream health check
         crate::commands::stream_check_provider,
-        crate::commands::stream_check_all_providers,
         crate::commands::get_stream_check_config,
         crate::commands::save_stream_check_config,
         // Session manager

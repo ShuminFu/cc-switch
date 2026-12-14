@@ -36,8 +36,10 @@ pub enum HealthStatus {
 }
 
 /// 连通性检查配置
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+///
+/// `#[serde(default)]`：缺字段的旧版/部分 JSON 用默认值补齐，而不是整体解析失败。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct StreamCheckConfig {
     /// 单次探测超时（秒）
     pub timeout_secs: u64,
@@ -60,6 +62,24 @@ impl Default for StreamCheckConfig {
     }
 }
 
+impl StreamCheckConfig {
+    pub const TIMEOUT_SECS_RANGE: (u64, u64) = (2, 60);
+    pub const MAX_RETRIES_MAX: u32 = 5;
+    pub const DEGRADED_THRESHOLD_MS_RANGE: (u64, u64) = (1000, 30000);
+
+    /// 把各字段夹到安全范围：超时 2–60 s，重试 0–5 次，降级阈值 1000–30000 ms。
+    /// 0 秒超时会让每次探测立即失败，过大的重试次数会让转圈 (retries+1)×timeout。
+    pub fn sanitized(&self) -> Self {
+        let (t_min, t_max) = Self::TIMEOUT_SECS_RANGE;
+        let (d_min, d_max) = Self::DEGRADED_THRESHOLD_MS_RANGE;
+        Self {
+            timeout_secs: self.timeout_secs.clamp(t_min, t_max),
+            max_retries: self.max_retries.min(Self::MAX_RETRIES_MAX),
+            degraded_threshold_ms: self.degraded_threshold_ms.clamp(d_min, d_max),
+        }
+    }
+}
+
 /// 连通性检查结果
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -69,13 +89,8 @@ pub struct StreamCheckResult {
     pub message: String,
     pub response_time_ms: Option<u64>,
     pub http_status: Option<u16>,
-    /// 保留字段以兼容 `stream_check_logs` 表结构；连通性检查恒为空串。
-    pub model_used: String,
     pub tested_at: i64,
     pub retry_count: u32,
-    /// 细粒度错误分类；连通性检查不再细分，恒为 None。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error_category: Option<String>,
 }
 
 /// 连通性检查服务
@@ -123,10 +138,8 @@ impl StreamCheckService {
             message: "Check failed".to_string(),
             response_time_ms: None,
             http_status: None,
-            model_used: String::new(),
             tested_at: chrono::Utc::now().timestamp(),
             retry_count: config.max_retries,
-            error_category: None,
         }))
     }
 
@@ -236,10 +249,8 @@ impl StreamCheckService {
                 message: "Reachable".to_string(),
                 response_time_ms: Some(response_time),
                 http_status: Some(status),
-                model_used: String::new(),
                 tested_at,
                 retry_count: 0,
-                error_category: None,
             },
             Err(e) => StreamCheckResult {
                 status: HealthStatus::Failed,
@@ -247,10 +258,8 @@ impl StreamCheckService {
                 message: e.to_string(),
                 response_time_ms: Some(response_time),
                 http_status: None,
-                model_used: String::new(),
                 tested_at,
                 retry_count: 0,
-                error_category: None,
             },
         }
     }
@@ -375,6 +384,56 @@ impl StreamCheckService {
 mod tests {
     use super::*;
 
+    #[test]
+    fn config_sanitized_clamps_every_field() {
+        let wild = StreamCheckConfig {
+            timeout_secs: 0,
+            max_retries: 99,
+            degraded_threshold_ms: 10,
+        };
+        assert_eq!(
+            wild.sanitized(),
+            StreamCheckConfig {
+                timeout_secs: 2,
+                max_retries: 5,
+                degraded_threshold_ms: 1000,
+            }
+        );
+        let huge = StreamCheckConfig {
+            timeout_secs: 3600,
+            max_retries: 0,
+            degraded_threshold_ms: 999_999,
+        };
+        assert_eq!(
+            huge.sanitized(),
+            StreamCheckConfig {
+                timeout_secs: 60,
+                max_retries: 0,
+                degraded_threshold_ms: 30000,
+            }
+        );
+        assert_eq!(
+            StreamCheckConfig::default().sanitized(),
+            StreamCheckConfig::default()
+        );
+    }
+
+    #[test]
+    fn config_with_missing_fields_loads_defaults() {
+        let partial: StreamCheckConfig = serde_json::from_str(r#"{"timeoutSecs": 20}"#).unwrap();
+        assert_eq!(partial.timeout_secs, 20);
+        assert_eq!(
+            partial.max_retries,
+            StreamCheckConfig::default().max_retries
+        );
+        assert_eq!(
+            partial.degraded_threshold_ms,
+            StreamCheckConfig::default().degraded_threshold_ms
+        );
+        let empty: StreamCheckConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty, StreamCheckConfig::default());
+    }
+
     fn make_provider(settings_config: serde_json::Value) -> Provider {
         Provider::with_id(
             "test".to_string(),
@@ -429,8 +488,6 @@ mod tests {
             assert!(r.success, "status {status} should be reachable");
             assert_eq!(r.status, HealthStatus::Operational);
             assert_eq!(r.http_status, Some(status));
-            assert!(r.model_used.is_empty());
-            assert!(r.error_category.is_none());
         }
     }
 
