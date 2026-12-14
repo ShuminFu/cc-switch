@@ -427,6 +427,10 @@ impl ProxyServer {
     }
 
     /// 重置指定 Provider 的熔断器
+    pub fn failover_switch_manager(&self) -> Arc<FailoverSwitchManager> {
+        self.state.failover_manager.clone()
+    }
+
     pub async fn reset_provider_circuit_breaker(&self, provider_id: &str, app_type: &str) {
         self.state
             .provider_router

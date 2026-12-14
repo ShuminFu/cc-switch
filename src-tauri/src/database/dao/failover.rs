@@ -28,7 +28,7 @@ impl Database {
                 "SELECT id, name, sort_index, notes
                  FROM providers
                  WHERE app_type = ?1 AND in_failover_queue = 1
-                 ORDER BY COALESCE(sort_index, 999999), id ASC",
+                 ORDER BY COALESCE(sort_index, 999999), created_at ASC, id ASC",
             )
             .map_err(|e| AppError::Database(e.to_string()))?;
 
