@@ -13,6 +13,8 @@ import JsonEditor from "@/components/JsonEditor";
 import type { UniversalProvider, UniversalProviderModels } from "@/types";
 import {
   universalProviderPresets,
+  getPresetDescription,
+  getPresetDisplayName,
   createUniversalProviderFromPreset,
   type UniversalProviderPreset,
 } from "@/config/universalProviderPresets";
@@ -85,7 +87,7 @@ export function UniversalProviderFormModal({
       // 新建模式：使用传入的预设或默认选择第一个预设
       const defaultPreset = initialPreset || universalProviderPresets[0];
       setSelectedPreset(defaultPreset);
-      setName(defaultPreset.name);
+      setName(getPresetDisplayName(defaultPreset, t));
       setBaseUrl("");
       setApiKey("");
       setWebsiteUrl(defaultPreset.websiteUrl || "");
@@ -95,21 +97,21 @@ export function UniversalProviderFormModal({
       setGeminiEnabled(defaultPreset.defaultApps.gemini);
       setModels(deepClone(defaultPreset.defaultModels));
     }
-  }, [editingProvider, initialPreset, isOpen]);
+  }, [editingProvider, initialPreset, isOpen, t]);
 
   // 选择预设
   const handlePresetSelect = useCallback(
     (preset: UniversalProviderPreset) => {
       setSelectedPreset(preset);
       if (!isEditMode) {
-        setName(preset.name);
+        setName(getPresetDisplayName(preset, t));
         setClaudeEnabled(preset.defaultApps.claude);
         setCodexEnabled(preset.defaultApps.codex);
         setGeminiEnabled(preset.defaultApps.gemini);
         setModels(deepClone(preset.defaultModels));
       }
     },
-    [isEditMode],
+    [isEditMode, t],
   );
 
   // 更新模型配置
@@ -380,13 +382,13 @@ requires_openai_auth = true`;
                     name={preset.name}
                     size={16}
                   />
-                  {preset.name}
+                  {getPresetDisplayName(preset, t)}
                 </button>
               ))}
             </div>
             {selectedPreset?.description && (
               <p className="text-xs text-muted-foreground">
-                {selectedPreset.description}
+                {getPresetDescription(selectedPreset, t)}
               </p>
             )}
           </div>

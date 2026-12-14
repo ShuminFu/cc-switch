@@ -40,7 +40,7 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     settingsConfig: {
       env: {},
     },
-    description: "Google 官方 Gemini API (OAuth)",
+    description: "Official Google Gemini API (OAuth)",
     category: "official",
     partnerPromotionKey: "google-official",
     theme: {
@@ -427,19 +427,7 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     category: "aggregator",
     endpointCandidates: ["https://api.therouter.ai"],
   },
-  {
-    name: "自定义",
-    websiteUrl: "",
-    settingsConfig: {
-      env: {
-        GOOGLE_GEMINI_BASE_URL: "",
-        GEMINI_MODEL: "gemini-3.5-flash",
-      },
-    },
-    model: "gemini-3.5-flash",
-    description: "自定义 Gemini API 端点",
-    category: "custom",
-  },
+  // No "custom" entry: the preset grid's own Custom button covers it.
 ];
 
 export function getGeminiPresetByName(

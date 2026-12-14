@@ -1068,7 +1068,9 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                         })
                       }
                     >
-                      {cp.label}
+                      {cp.labelKey
+                        ? t(cp.labelKey, { defaultValue: cp.label })
+                        : cp.label}
                     </Button>
                   ))}
                 </div>

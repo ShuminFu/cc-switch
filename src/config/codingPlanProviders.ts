@@ -12,8 +12,10 @@ import { TEMPLATE_TYPES } from "@/config/constants";
 export interface CodingPlanProviderEntry {
   /** 与后端 QuotaTier 的 `codingPlanProvider` 取值对齐 */
   id: "kimi" | "zhipu" | "zhipu_team" | "minimax" | "zenmux" | "volcengine";
-  /** UsageScriptModal 下拉显示用 */
+  /** UsageScriptModal 下拉显示用（无 labelKey 时直接显示） */
   label: string;
+  /** i18n key for the localized label */
+  labelKey?: string;
   /** base_url 匹配规则 */
   pattern: RegExp;
 }
@@ -23,6 +25,7 @@ export const CODING_PLAN_PROVIDERS: readonly CodingPlanProviderEntry[] = [
   {
     id: "zhipu",
     label: "Zhipu GLM (智谱)",
+    labelKey: "usageScript.codingPlanProviders.zhipu",
     pattern: /bigmodel\.cn|api\.z\.ai/i,
   },
   {
@@ -33,6 +36,7 @@ export const CODING_PLAN_PROVIDERS: readonly CodingPlanProviderEntry[] = [
     // pattern 仅占位（下拉展示用），实际不参与自动检测。
     id: "zhipu_team",
     label: "Zhipu GLM Team (智谱团队)",
+    labelKey: "usageScript.codingPlanProviders.zhipuTeam",
     pattern: /bigmodel\.cn/i,
   },
   {
@@ -51,6 +55,7 @@ export const CODING_PLAN_PROVIDERS: readonly CodingPlanProviderEntry[] = [
     // `volces.com/api/coding` 子串判断同效。
     id: "volcengine",
     label: "火山方舟 (Volcengine)",
+    labelKey: "usageScript.codingPlanProviders.volcengine",
     pattern: /volces\.com\/api\/coding/i,
   },
 ] as const;

@@ -1076,6 +1076,7 @@
       "ucloudCoding": "優雲智算 Coding Plan",
       "shengsuanyun": "勝算雲",
       "qiniu": "七牛雲",
+      "volcengineAgentplan": "火山Agentplan",
       "openrouter": "OpenRouter",
       "deepseek": "DeepSeek",
       "together": "Together AI"
@@ -1644,6 +1645,11 @@
     "rawInputTokens": "原始值：{{value}}"
   },
   "usageScript": {
+    "codingPlanProviders": {
+      "zhipu": "智譜 GLM",
+      "zhipuTeam": "智譜 GLM 團隊版",
+      "volcengine": "火山方舟"
+    },
     "title": "設定用量查詢",
     "enableUsageQuery": "啟用用量查詢",
     "presetTemplate": "預設範本",
@@ -2820,6 +2826,11 @@
     }
   },
   "universalProvider": {
+    "presets": {
+      "newapiDescription": "NewAPI 是一個可自行部署的 API 閘道，支援 Anthropic、OpenAI、Gemini 等多種協定",
+      "customGateway": "自訂閘道",
+      "customGatewayDescription": "自訂設定的 API 閘道"
+    },
     "duplicate": "複製",
     "duplicatedAndSynced": "通用供應商已複製並同步",
     "duplicateError": "複製通用供應商失敗",
