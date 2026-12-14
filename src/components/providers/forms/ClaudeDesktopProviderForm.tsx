@@ -54,7 +54,6 @@ import type {
 import type { OpenClawSuggestedDefaults } from "@/config/openclawProviderPresets";
 import {
   CLAUDE_DESKTOP_ROLE_ROUTE_IDS,
-  claudeDesktopProviderPresets,
   type ClaudeDesktopProviderPreset,
   type ClaudeDesktopRoleId,
 } from "@/config/claudeDesktopProviderPresets";
@@ -69,6 +68,7 @@ import {
 } from "@/lib/api/providers";
 import { resolveManagedAccountId } from "@/lib/authBinding";
 import { claudeDesktopKeys } from "@/lib/query/keys";
+import { getPresetEntries } from "@/config/presetCatalogs";
 
 export type ClaudeDesktopProviderFormValues = ProviderFormData & {
   presetId?: string;
@@ -354,11 +354,7 @@ export function ClaudeDesktopProviderForm({
   }, [form.formState.isSubmitting, isFetchingModels, onSubmittingChange]);
 
   const presetEntries = useMemo<PresetEntry[]>(
-    () =>
-      claudeDesktopProviderPresets.map((preset, index) => ({
-        id: `claude-desktop-${index}`,
-        preset,
-      })),
+    () => getPresetEntries("claude-desktop"),
     [],
   );
 

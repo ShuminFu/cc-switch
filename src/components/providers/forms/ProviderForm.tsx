@@ -19,17 +19,11 @@ import { providerSchema, type ProviderFormData } from "@/lib/schemas/provider";
 import { settingsApi, type AppId } from "@/lib/api";
 import { useDarkMode } from "@/hooks/useDarkMode";
 import type { CustomEndpoint, ProviderCategory, ProviderMeta } from "@/types";
-import { providerPresets } from "@/config/claudeProviderPresets";
-import { codexProviderPresets } from "@/config/codexProviderPresets";
-import { geminiProviderPresets } from "@/config/geminiProviderPresets";
-import { opencodeProviderPresets } from "@/config/opencodeProviderPresets";
 import {
-  openclawProviderPresets,
   rebaseOpenClawSuggestedDefaults,
   type OpenClawProviderPreset,
   type OpenClawSuggestedDefaults,
 } from "@/config/openclawProviderPresets";
-import { hermesProviderPresets } from "@/config/hermesProviderPresets";
 import type { UniversalProviderPreset } from "@/config/universalProviderPresets";
 import { mergeProviderMeta } from "@/utils/providerMetaUtils";
 import { isNonNegativeDecimalString } from "@/types/usage";
@@ -48,6 +42,7 @@ import {
   useProviderCategory,
 } from "./hooks";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { getPresetEntries, isPresetCatalogApp } from "@/config/presetCatalogs";
 import { useSettingsQuery } from "@/lib/query";
 import {
   CLAUDE_DEFAULT_CONFIG,
@@ -154,30 +149,10 @@ const DEFAULT_SETTINGS_CONFIG: Partial<Record<AppId, string>> = {
   hermes: HERMES_DEFAULT_CONFIG,
 };
 
-const toPresetEntries = (
-  appId: AppId,
-  presets: PresetEntry["preset"][],
-): PresetEntry[] =>
-  presets.map((preset, index) => ({ id: `${appId}-${index}`, preset }));
-
 function buildPresetEntries(appId: AppId): PresetEntry[] {
-  switch (appId) {
-    case "codex":
-      return toPresetEntries(appId, codexProviderPresets);
-    case "gemini":
-      return toPresetEntries(appId, geminiProviderPresets);
-    case "opencode":
-      return toPresetEntries(appId, opencodeProviderPresets);
-    case "openclaw":
-      return toPresetEntries(appId, openclawProviderPresets);
-    case "hermes":
-      return toPresetEntries(appId, hermesProviderPresets);
-    default:
-      return toPresetEntries(
-        "claude",
-        providerPresets.filter((p) => !p.hidden),
-      );
-  }
+  return isPresetCatalogApp(appId) && appId !== "claude-desktop"
+    ? getPresetEntries(appId)
+    : getPresetEntries("claude");
 }
 
 const initialPricingConfig = (meta?: ProviderMeta) => ({
@@ -358,7 +333,6 @@ function ProviderFormFull({
     }),
     [t],
   );
-
 
   // The link only depends on the selected preset / category, not on appId
   // (every app rendered here shows it), so a single call serves all editors.

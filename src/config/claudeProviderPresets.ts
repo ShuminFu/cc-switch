@@ -2,6 +2,7 @@
  * 预设供应商配置模板
  */
 import { ProviderCategory } from "../types";
+import { vendorFields } from "./vendors";
 
 export interface TemplateValueConfig {
   label: string;
@@ -92,9 +93,8 @@ export const providerPresets: ProviderPreset[] = [
   },
   {
     name: "Shengsuanyun",
+    ...vendorFields("shengsuanyun"),
     nameKey: "providerForm.presets.shengsuanyun",
-    websiteUrl: "https://www.shengsuanyun.com/?from=CH_4HHXMRYF",
-    apiKeyUrl: "https://www.shengsuanyun.com/?from=CH_4HHXMRYF",
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://router.shengsuanyun.com/api",
@@ -105,10 +105,6 @@ export const providerPresets: ProviderPreset[] = [
         ANTHROPIC_DEFAULT_OPUS_MODEL: "anthropic/claude-opus-4.8",
       },
     },
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "shengsuanyun",
-    icon: "shengsuanyun",
   },
   {
     name: "PatewayAI",
@@ -481,8 +477,8 @@ export const providerPresets: ProviderPreset[] = [
   },
   {
     name: "Kimi For Coding",
+    ...vendorFields("kimi-for-coding"),
     primePartner: true,
-    websiteUrl: "https://www.kimi.com/code/?aff=cc-switch",
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.kimi.com/coding/",
@@ -499,9 +495,6 @@ export const providerPresets: ProviderPreset[] = [
         CLAUDE_CODE_AUTO_COMPACT_WINDOW: "262144",
       },
     },
-    category: "cn_official",
-    icon: "kimi",
-    iconColor: "#6366F1",
   },
   {
     name: "StepFun",

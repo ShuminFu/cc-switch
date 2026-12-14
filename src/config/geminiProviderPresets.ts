@@ -1,4 +1,5 @@
 import type { ProviderCategory } from "@/types";
+import { vendorFields } from "./vendors";
 
 /**
  * Gemini 预设供应商的视觉主题配置
@@ -53,9 +54,8 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
   },
   {
     name: "Shengsuanyun",
+    ...vendorFields("shengsuanyun"),
     nameKey: "providerForm.presets.shengsuanyun",
-    websiteUrl: "https://www.shengsuanyun.com/?from=CH_4HHXMRYF",
-    apiKeyUrl: "https://www.shengsuanyun.com/?from=CH_4HHXMRYF",
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://router.shengsuanyun.com/api",
@@ -65,10 +65,6 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     baseURL: "https://router.shengsuanyun.com/api",
     model: "google/gemini-3.5-flash",
     description: "Shengsuanyun",
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "shengsuanyun",
-    icon: "shengsuanyun",
   },
   {
     name: "Unity2.ai",
@@ -429,20 +425,3 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
   },
   // No "custom" entry: the preset grid's own Custom button covers it.
 ];
-
-export function getGeminiPresetByName(
-  name: string,
-): GeminiProviderPreset | undefined {
-  return geminiProviderPresets.find((preset) => preset.name === name);
-}
-
-export function getGeminiPresetByUrl(
-  url: string,
-): GeminiProviderPreset | undefined {
-  if (!url) return undefined;
-  return geminiProviderPresets.find(
-    (preset) =>
-      preset.baseURL &&
-      url.toLowerCase().includes(preset.baseURL.toLowerCase()),
-  );
-}

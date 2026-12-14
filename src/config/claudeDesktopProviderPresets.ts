@@ -10,6 +10,7 @@
  */
 import { ProviderCategory } from "../types";
 import type { PresetTheme } from "./claudeProviderPresets";
+import { vendorFields } from "./vendors";
 
 export type ClaudeDesktopApiFormat =
   | "anthropic"
@@ -155,10 +156,8 @@ export const claudeDesktopProviderPresets: ClaudeDesktopProviderPreset[] = [
   },
   {
     name: "Shengsuanyun",
+    ...vendorFields("shengsuanyun"),
     nameKey: "providerForm.presets.shengsuanyun",
-    websiteUrl: "https://www.shengsuanyun.com/?from=CH_4HHXMRYF",
-    apiKeyUrl: "https://www.shengsuanyun.com/?from=CH_4HHXMRYF",
-    category: "aggregator",
     baseUrl: "https://router.shengsuanyun.com/api",
     mode: "direct",
     apiFormat: "anthropic",
@@ -167,9 +166,6 @@ export const claudeDesktopProviderPresets: ClaudeDesktopProviderPreset[] = [
       "anthropic/claude-opus-4.8",
       "anthropic/claude-haiku-4.5",
     ),
-    isPartner: true,
-    partnerPromotionKey: "shengsuanyun",
-    icon: "shengsuanyun",
   },
   {
     name: "PatewayAI",
@@ -512,15 +508,12 @@ export const claudeDesktopProviderPresets: ClaudeDesktopProviderPreset[] = [
   },
   {
     name: "Kimi For Coding",
+    ...vendorFields("kimi-for-coding"),
     primePartner: true,
-    websiteUrl: "https://www.kimi.com/code/?aff=cc-switch",
-    category: "cn_official",
     baseUrl: "https://api.kimi.com/coding/",
     mode: "proxy",
     apiFormat: "anthropic",
     modelRoutes: passthroughRoutes(),
-    icon: "kimi",
-    iconColor: "#6366F1",
   },
   {
     name: "StepFun",

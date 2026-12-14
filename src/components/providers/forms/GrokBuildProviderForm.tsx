@@ -49,6 +49,7 @@ import {
   validateGrokBuildConfig,
 } from "@/utils/grokBuildConfig";
 import { resolveProviderIcon } from "@/utils/providerIcon";
+import { presetEntryId } from "@/config/presetCatalogs";
 
 type GrokBuildProviderFormProps = Omit<ProviderFormProps, "appId">;
 
@@ -56,7 +57,7 @@ const grokPresetEntries: Array<{
   id: string;
   preset: CodexProviderPreset;
 }> = codexProviderPresets
-  .map((preset, index) => ({ id: `grokbuild-${index}`, preset }))
+  .map((preset) => ({ id: presetEntryId("grokbuild", preset), preset }))
   .filter(({ preset }) => preset.category !== "official" && !preset.isOfficial);
 
 export const grokApiBackendFromApiFormat = (format: CodexApiFormat): string => {

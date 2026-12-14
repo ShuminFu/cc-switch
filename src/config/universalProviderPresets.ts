@@ -151,12 +151,3 @@ export function getPresetDescription(
     ? String(t(preset.descriptionKey, { defaultValue: preset.description }))
     : preset.description;
 }
-
-/**
- * 根据类型查找预设
- */
-export function findPresetByType(
-  providerType: string,
-): UniversalProviderPreset | undefined {
-  return universalProviderPresets.find((p) => p.providerType === providerType);
-}

@@ -113,8 +113,8 @@ function normalize(values: ProviderFormValues) {
   }
   // Preset ids are list indexes; keep only the app prefix so adding a preset
   // elsewhere in the list does not churn these snapshots.
-  const presetId = values.presetId?.replace(/-\d+$/, "-N");
-  return { ...values, presetId, settingsConfig: settings, meta };
+  // Preset ids are stable `${appId}:${vendor}` strings (CCS-199).
+  return { ...values, settingsConfig: settings, meta };
 }
 
 function mockManagedAuthLoggedIn() {

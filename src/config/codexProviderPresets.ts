@@ -9,6 +9,7 @@ import type {
   PromptCacheRoutingMode,
 } from "../types";
 import type { PresetTheme } from "./claudeProviderPresets";
+import { vendorFields } from "./vendors";
 
 export interface CodexProviderPreset {
   name: string;
@@ -123,19 +124,14 @@ export const codexProviderPresets: CodexProviderPreset[] = [
   },
   {
     name: "Shengsuanyun",
+    ...vendorFields("shengsuanyun"),
     nameKey: "providerForm.presets.shengsuanyun",
-    websiteUrl: "https://www.shengsuanyun.com/?from=CH_4HHXMRYF",
-    apiKeyUrl: "https://www.shengsuanyun.com/?from=CH_4HHXMRYF",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "shengsuanyun",
       "https://router.shengsuanyun.com/api/v1",
       "openai/gpt-5.5",
     ),
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "shengsuanyun",
-    icon: "shengsuanyun",
   },
   {
     name: "PatewayAI",
@@ -598,9 +594,8 @@ requires_openai_auth = true`,
   },
   {
     name: "Kimi For Coding",
+    ...vendorFields("kimi-for-coding"),
     primePartner: true,
-    websiteUrl: "https://www.kimi.com/code/?aff=cc-switch",
-    apiKeyUrl: "https://www.kimi.com/code/?aff=cc-switch",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "kimi_coding",
@@ -624,9 +619,6 @@ requires_openai_auth = true`,
       effortParam: "none",
       outputFormat: "reasoning_content",
     },
-    category: "cn_official",
-    icon: "kimi",
-    iconColor: "#6366F1",
   },
   {
     name: "StepFun",

@@ -31,7 +31,6 @@ exports[`ProviderForm submit payload snapshots (CCS-098) > claude > edit GitHub 
   },
   "name": "Copilot",
   "notes": "",
-  "presetId": undefined,
   "settingsConfig": {
     "env": {
       "ANTHROPIC_BASE_URL": "https://api.githubcopilot.com",
@@ -75,7 +74,6 @@ exports[`ProviderForm submit payload snapshots (CCS-098) > claude > edit with st
   },
   "name": "Existing",
   "notes": "",
-  "presetId": undefined,
   "settingsConfig": {
     "env": {
       "ANTHROPIC_API_KEY": "sk-old",
@@ -113,7 +111,6 @@ exports[`ProviderForm submit payload snapshots (CCS-098) > claude > new custom p
   },
   "name": "My provider",
   "notes": "",
-  "presetId": undefined,
   "settingsConfig": {
     "env": {
       "ANTHROPIC_AUTH_TOKEN": "sk-test",
@@ -153,7 +150,7 @@ exports[`ProviderForm submit payload snapshots (CCS-098) > claude > openai_chat 
   "name": "Nvidia",
   "notes": "",
   "presetCategory": "aggregator",
-  "presetId": "claude-N",
+  "presetId": "claude:nvidia",
   "settingsConfig": {
     "env": {
       "ANTHROPIC_AUTH_TOKEN": "sk-test",
@@ -196,7 +193,7 @@ exports[`ProviderForm submit payload snapshots (CCS-098) > claude > partner pres
   "name": "AiHubMix",
   "notes": "",
   "presetCategory": "aggregator",
-  "presetId": "claude-N",
+  "presetId": "claude:aihubmix",
   "settingsConfig": {
     "env": {
       "ANTHROPIC_API_KEY": "sk-test",
@@ -239,7 +236,6 @@ exports[`ProviderForm submit payload snapshots (CCS-098) > codex > edit Codex OA
   },
   "name": "ChatGPT",
   "notes": "",
-  "presetId": undefined,
   "settingsConfig": {
     "auth": {},
     "config": "model_provider = "custom"
@@ -289,7 +285,6 @@ exports[`ProviderForm submit payload snapshots (CCS-098) > codex > edit anthropi
   },
   "name": "Codex Anthropic",
   "notes": "",
-  "presetId": undefined,
   "settingsConfig": {
     "auth": {
       "OPENAI_API_KEY": "sk-codex",
@@ -341,7 +336,6 @@ exports[`ProviderForm submit payload snapshots (CCS-098) > codex > edit openai_c
   },
   "name": "Codex Chat",
   "notes": "",
-  "presetId": undefined,
   "settingsConfig": {
     "auth": {
       "OPENAI_API_KEY": "sk-codex",
@@ -386,7 +380,6 @@ exports[`ProviderForm submit payload snapshots (CCS-098) > codex > new custom pr
   },
   "name": "My codex",
   "notes": "",
-  "presetId": undefined,
   "settingsConfig": {
     "auth": {
       "OPENAI_API_KEY": "",
@@ -433,7 +426,7 @@ exports[`ProviderForm submit payload snapshots (CCS-098) > codex > preset 1`] = 
   "name": "providerForm.presets.shengsuanyun",
   "notes": "",
   "presetCategory": "aggregator",
-  "presetId": "codex-N",
+  "presetId": "codex:shengsuanyun",
   "settingsConfig": {
     "auth": {
       "OPENAI_API_KEY": "",
@@ -480,7 +473,6 @@ exports[`ProviderForm submit payload snapshots (CCS-098) > gemini > edit with st
   },
   "name": "Gemini Proxy",
   "notes": "",
-  "presetId": undefined,
   "settingsConfig": {
     "config": {
       "theme": "dark",
@@ -523,7 +515,7 @@ exports[`ProviderForm submit payload snapshots (CCS-098) > gemini > official pre
   "name": "Google Official",
   "notes": "",
   "presetCategory": "official",
-  "presetId": "gemini-N",
+  "presetId": "gemini:google-official",
   "settingsConfig": {
     "config": {},
     "env": {},
@@ -560,7 +552,7 @@ exports[`ProviderForm submit payload snapshots (CCS-098) > gemini > third-party 
   "name": "providerForm.presets.shengsuanyun",
   "notes": "",
   "presetCategory": "aggregator",
-  "presetId": "gemini-N",
+  "presetId": "gemini:shengsuanyun",
   "settingsConfig": {
     "config": {},
     "env": {
@@ -599,7 +591,6 @@ exports[`ProviderForm submit payload snapshots (CCS-098) > hermes > edit 1`] = `
   },
   "name": "Hermes",
   "notes": "",
-  "presetId": undefined,
   "providerKey": "h1",
   "settingsConfig": {
     "api_key": "k",
@@ -643,7 +634,7 @@ exports[`ProviderForm submit payload snapshots (CCS-098) > hermes > preset 1`] =
   "name": "providerForm.presets.shengsuanyun",
   "notes": "",
   "presetCategory": "aggregator",
-  "presetId": "hermes-N",
+  "presetId": "hermes:shengsuanyun",
   "providerKey": "ssy",
   "settingsConfig": {
     "api_key": "",
@@ -688,7 +679,6 @@ exports[`ProviderForm submit payload snapshots (CCS-098) > openclaw > edit 1`] =
   },
   "name": "Claw",
   "notes": "",
-  "presetId": undefined,
   "providerKey": "claw1",
   "settingsConfig": {
     "api": "openai-completions",
@@ -733,7 +723,7 @@ exports[`ProviderForm submit payload snapshots (CCS-098) > openclaw > preset wit
   "name": "providerForm.presets.shengsuanyun",
   "notes": "",
   "presetCategory": "aggregator",
-  "presetId": "openclaw-N",
+  "presetId": "openclaw:shengsuanyun",
   "providerKey": "ssy",
   "settingsConfig": {
     "api": "anthropic-messages",
@@ -807,7 +797,6 @@ exports[`ProviderForm submit payload snapshots (CCS-098) > opencode > edit 1`] =
   },
   "name": "OpenCode Provider",
   "notes": "",
-  "presetId": undefined,
   "providerKey": "oc1",
   "settingsConfig": {
     "models": {
@@ -853,7 +842,6 @@ exports[`ProviderForm submit payload snapshots (CCS-098) > opencode > edit OMO p
   "name": "OMO",
   "notes": "",
   "presetCategory": "omo",
-  "presetId": undefined,
   "settingsConfig": {
     "agents": {
       "sisyphus": {
@@ -901,7 +889,7 @@ exports[`ProviderForm submit payload snapshots (CCS-098) > opencode > preset 1`]
   "name": "providerForm.presets.shengsuanyun",
   "notes": "",
   "presetCategory": "aggregator",
-  "presetId": "opencode-N",
+  "presetId": "opencode:shengsuanyun",
   "providerKey": "ssy",
   "settingsConfig": {
     "models": {
