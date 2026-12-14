@@ -99,7 +99,7 @@ describe("OpenCode model drafts (FE-PROV-20 / FE-PROV-28)", () => {
     expect(screen.getByDisplayValue("option-x")).toBeInTheDocument();
   });
 
-  it("keeps typed option values as text until blur", () => {
+  it("keeps typed option values as text while committing them parsed", () => {
     const props = renderFields({
       models: { m: { name: "M", options: { provider: "x" } } },
     });
@@ -108,11 +108,11 @@ describe("OpenCode model drafts (FE-PROV-20 / FE-PROV-28)", () => {
     );
     const valueInput = screen.getByDisplayValue("x");
     fireEvent.change(valueInput, { target: { value: '"abc"' } });
-    expect(props.onModelsChange).not.toHaveBeenCalled();
+    // The typed text stays on screen (not rewritten to `abc`) ...
     expect(screen.getByDisplayValue('"abc"')).toBeInTheDocument();
-    fireEvent.blur(valueInput);
-    expect(vi.mocked(props.onModelsChange).mock.calls[0][0].m.options).toEqual({
-      provider: "abc",
-    });
+    // ... while the model receives the parsed JSON value.
+    expect(
+      vi.mocked(props.onModelsChange).mock.calls.at(-1)?.[0].m.options,
+    ).toEqual({ provider: "abc" });
   });
 });

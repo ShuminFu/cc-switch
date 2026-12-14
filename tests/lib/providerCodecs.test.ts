@@ -144,6 +144,30 @@ describe("provider codecs (FE-PROV-22)", () => {
     );
   });
 
+  it("pi: flat baseUrl / apiKey, per-model baseUrl fallback (CCS-021)", () => {
+    const codec = getProviderCodec("pi");
+    const config = {
+      name: "relay",
+      baseUrl: "https://pi.example.com/v1",
+      api: "openai-completions",
+      apiKey: "sk-pi",
+      models: [{ id: "m1" }, { id: "m2" }, { id: "m1" }],
+    };
+    expect(codec.getEndpoint(config)).toBe("https://pi.example.com/v1");
+    expect(codec.getApiKey(config)).toBe("sk-pi");
+    expect(codec.getModels(config)).toEqual(["m1", "m2"]);
+    expect(codec.isOfficial(config)).toBe(false);
+    expect(
+      codec.getEndpoint({
+        models: [{ id: "a" }, { id: "b", baseUrl: "https://model.example" }],
+      }),
+    ).toBe("https://model.example");
+    expect(codec.hasApiKeyField({ models: [] })).toBe(false);
+    expect(
+      codec.setApiKey({ models: [] }, "k", { createIfMissing: true }),
+    ).toEqual({ models: [], apiKey: "k" });
+  });
+
   it("opencode setApiKey creates the nested options object only on request", () => {
     const codec = getProviderCodec("opencode");
     const bare = { npm: "x" };

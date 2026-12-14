@@ -177,9 +177,10 @@ const parseOptionValue = (raw: string): unknown => {
 };
 
 /**
- * Option value input: edits stay text while typing and are interpreted as
- * JSON (numbers, booleans, objects, quoted strings) only on blur, so typing
- * `tru` or `"abc"` is not rewritten mid-keystroke (FE-PROV-28).
+ * Option value input. The IME-safe input keeps the typed text on screen while
+ * each edit is committed parsed as JSON (numbers, booleans, objects, quoted
+ * strings) or as plain text, so typing `tru` is never rewritten mid-keystroke
+ * (FE-PROV-28; upstream #6507 reconciles the draft on blur).
  */
 function OptionValueInput({
   value,
@@ -190,21 +191,10 @@ function OptionValueInput({
   onCommit: (value: unknown) => void;
   placeholder?: string;
 }) {
-  const formatted = formatOptionValue(value);
-  const [localValue, setLocalValue] = useState(formatted);
-
-  useEffect(() => {
-    setLocalValue(formatted);
-  }, [formatted]);
-
   return (
     <ImeSafeInput
-      value={localValue}
-      onValueChange={setLocalValue}
-      onBlur={(event) => {
-        const next = event.currentTarget.value;
-        if (next !== formatted) onCommit(parseOptionValue(next));
-      }}
+      value={formatOptionValue(value)}
+      onValueChange={(next) => onCommit(parseOptionValue(next))}
       placeholder={placeholder}
       className="flex-1"
     />

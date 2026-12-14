@@ -555,14 +555,18 @@ export function ProviderCard({
                 {models.length > 1 ? ` +${models.length - 1}` : ""}
               </span>
             )}
-            {notes && (
-              <p
-                className="truncate text-xs text-muted-foreground"
-                title={notes}
-              >
-                {notes}
-              </p>
-            )}
+            {/* The Codex official identity slot already shows the note. */}
+            {notes &&
+              !(
+                codexOfficialIdentity && codexOfficialIdentity !== "api_key"
+              ) && (
+                <p
+                  className="truncate text-xs text-muted-foreground"
+                  title={notes}
+                >
+                  {notes}
+                </p>
+              )}
           </div>
         </div>
 

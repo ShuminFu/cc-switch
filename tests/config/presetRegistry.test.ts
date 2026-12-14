@@ -7,6 +7,11 @@ import {
 } from "@/config/presetRegistry";
 import { ALL_APP_IDS } from "@/config/apps";
 import { providerPresets } from "@/config/claudeProviderPresets";
+import {
+  grokBuildOfficialPreset,
+  grokBuildProviderPresets,
+} from "@/config/grokBuildProviderPresets";
+import { piProviderPresets } from "@/config/piProviderPresets";
 
 describe("preset registry (FE-PROV-19)", () => {
   it("gives every preset of every app a unique, app-scoped id", () => {
@@ -59,10 +64,23 @@ describe("preset registry (FE-PROV-19)", () => {
     expect(findPresetEntry("codex", entry!.id)).toBeUndefined();
   });
 
-  it("only offers non-official Codex presets to Grok Build", () => {
-    for (const { preset } of getPresetEntries("grokbuild")) {
-      expect(preset.category).not.toBe("official");
-      expect(preset.isOfficial).not.toBe(true);
-    }
+  it("offers Grok Build its own presets with one official login entry", () => {
+    // Upstream keeps a separate Grok Build preset list (grokBuildProviderPresets)
+    // whose only official entry is the Grok login seed.
+    const entries = getPresetEntries("grokbuild");
+    expect(entries[0].preset).toBe(grokBuildOfficialPreset);
+    expect(entries.slice(1).map((entry) => entry.preset)).toEqual(
+      grokBuildProviderPresets,
+    );
+    const official = entries.filter(
+      ({ preset }) => preset.category === "official" || preset.isOfficial,
+    );
+    expect(official).toHaveLength(1);
+  });
+
+  it("registers Pi presets", () => {
+    expect(getPresetEntries("pi").map((entry) => entry.preset)).toEqual(
+      piProviderPresets,
+    );
   });
 });

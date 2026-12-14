@@ -35,12 +35,11 @@ function Harness({ initial }: { initial: OpenClawModel[] }) {
   );
 }
 
+// Upstream's model rows expand through a labelled toggle button.
 const rowTriggers = () =>
-  Array.from(
-    document.querySelectorAll<HTMLButtonElement>(
-      "button[aria-expanded][data-state]:not([role=combobox])",
-    ),
-  );
+  screen.queryAllByRole("button", {
+    name: /toggleModelDetails|展开或收起模型详情/,
+  });
 
 describe("OpenClaw model rows (FE-PROV-11)", () => {
   it("moveItem moves one element", () => {
@@ -62,7 +61,9 @@ describe("OpenClaw model rows (FE-PROV-11)", () => {
     expect(rowTriggers()[1]).toHaveAttribute("aria-expanded", "true");
 
     fireEvent.click(
-      screen.getAllByRole("button", { name: /Remove model|removeModel/ })[0],
+      screen.getAllByRole("button", {
+        name: /Remove model|removeModel|移除模型/,
+      })[0],
     );
     expect(screen.getByDisplayValue("m2")).toBeInTheDocument();
     expect(rowTriggers()).toHaveLength(1);

@@ -186,7 +186,10 @@
       }
     },
     "duplicateLiveIdsLoadFailed": "設定内のプロバイダー識別子を読み込めませんでした。設定を修正してから再度お試しください",
-    "loadFailed": "プロバイダーの読み込みに失敗しました"
+    "loadFailed": "プロバイダーの読み込みに失敗しました",
+    "tabProviderFor": "{{app}} プロバイダー",
+    "configStatusLoading": "アプリの設定を確認中…",
+    "copyName": "{{name}} のコピー"
   },
   "claudeCode": {
     "needsRouting": "ルーティングが必要",
@@ -301,7 +304,8 @@
     "windowControlFailed": "ウィンドウ操作に失敗しました: {{error}}",
     "officialBlockedByProxy": "ローカルルーティングモード中は公式プロバイダーに切り替えできません。ルーティング経由で公式 API にアクセスするとアカウントが停止される可能性があります。",
     "proxyOfficialWarning": "現在のプロバイダー {{name}} は公式です。ローカルルーティングを使用する前にサードパーティプロバイダーに切り替えてください。",
-    "proxyReasonClaudeDesktop": "Claude Desktop ローカルルーティングモードを使用中"
+    "proxyReasonClaudeDesktop": "Claude Desktop ローカルルーティングモードを使用中",
+    "openclawModelsRegisterFailed": "プロバイダーを追加しましたが、モデルを OpenClaw に登録できませんでした: {{error}}"
   },
   "confirm": {
     "deleteProvider": "プロバイダーを削除",
@@ -1447,7 +1451,14 @@
     "codexAuthNotObject": "auth.json は JSON オブジェクトである必要があります。",
     "codexConfigInvalid": "config.toml に構文エラーがあります。修正してから保存してください。",
     "geminiConfigInvalid": "Gemini config.json が有効な JSON ではありません。修正してから保存してください。",
-    "geminiConfigNotObject": "Gemini config.json は JSON オブジェクトである必要があります。"
+    "geminiConfigNotObject": "Gemini config.json は JSON オブジェクトである必要があります。",
+    "settingsConfigInvalid": "プロバイダー設定が有効な JSON オブジェクトではありません。",
+    "providerKeyStatusUnavailable": "このプロバイダーキーが使用中かどうかを確認できませんでした。再読み込みしてもう一度お試しください。",
+    "moveModelUp": "モデルを上へ移動",
+    "moveModelDown": "モデルを下へ移動",
+    "endpointRequiredInline": "API エンドポイントを入力してください",
+    "endpointInvalid": "有効な URL を入力してください（例: https://api.example.com/v1）",
+    "endpointScheme": "エンドポイントは http:// または https:// で始まる必要があります"
   },
   "copilot": {
     "authSection": "GitHub Copilot 認証",
@@ -1579,7 +1590,9 @@
     "testUnavailable": "速度テストを実行できません",
     "noResult": "結果がありません",
     "testFailed": "速度テストに失敗しました: {{error}}",
-    "empty": "エンドポイントがありません"
+    "empty": "エンドポイントがありません",
+    "endpointCount": "{{count}} 件のエンドポイント",
+    "removeEndpoint": "エンドポイントを削除"
   },
   "providerAdvanced": {
     "pricingConfig": "課金設定",
@@ -1744,7 +1757,8 @@
     "modelExtraFieldKeyPlaceholder": "variants",
     "sdkOptions": "SDK オプション",
     "modelOptionKeyPlaceholder": "provider",
-    "modelOptionValuePlaceholder": "{\"order\": [\"baseten\"]}"
+    "modelOptionValuePlaceholder": "{\"order\": [\"baseten\"]}",
+    "modelIdDuplicate": "ID {{id}} のモデルは既に存在します"
   },
   "providerPreset": {
     "label": "プロバイダータイプ",
@@ -2947,7 +2961,8 @@
       "disabled": "{{app}} フェイルオーバーを有効にする\nキューの P1 に即時切替し、失敗時は次を順に試行します",
       "takeoverRequired": "先に {{app}} を引き継いでから、フェイルオーバーを有効にしてください"
     },
-    "toggleLabel": "{{app}} フェイルオーバー"
+    "toggleLabel": "{{app}} フェイルオーバー",
+    "priorityBadge": "P{{priority}}"
   },
   "proxy": {
     "panel": {
@@ -3216,7 +3231,8 @@
     "savedAndSynced": "すべてのアプリに保存・同期されました",
     "saveAndSyncError": "保存と同期に失敗しました",
     "configJsonPreview": "設定 JSON プレビュー",
-    "configJsonPreviewHint": "以下は各アプリに同期される設定内容です（表示されているフィールドのみ上書きされ、他のカスタム設定は保持されます）"
+    "configJsonPreviewHint": "以下は各アプリに同期される設定内容です（表示されているフィールドのみ上書きされ、他のカスタム設定は保持されます）",
+    "savedButSyncFailed": "統合プロバイダーを保存しましたが、同期に失敗しました"
   },
   "omo": {
     "editProfile": "OMO 設定を編集",
