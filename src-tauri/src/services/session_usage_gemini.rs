@@ -16,16 +16,14 @@
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::gemini_config::get_gemini_dir;
-use crate::proxy::usage::calculator::{CostCalculator, ModelPricing};
-use crate::proxy::usage::parser::TokenUsage;
 use crate::services::session_usage::{
     get_sync_state, metadata_modified_nanos, update_sync_state, SessionSyncResult,
 };
-use crate::services::usage_stats::{find_model_pricing, should_skip_session_insert, DedupKey};
-use rust_decimal::Decimal;
+use crate::services::session_usage_writer::{
+    created_at_or_now, write_session_usage, SessionUsageRow, UpgradePolicy,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 /// 从 Gemini message 中提取的 token 数据
 #[derive(Debug)]
@@ -234,132 +232,22 @@ fn insert_gemini_session_entry(
     timestamp: Option<&str>,
 ) -> Result<bool, AppError> {
     let conn = lock_conn!(db.conn);
-
-    let created_at = timestamp
-        .and_then(|ts| {
-            chrono::DateTime::parse_from_rfc3339(ts)
-                .ok()
-                .map(|dt| dt.timestamp())
-        })
-        .unwrap_or_else(|| {
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0)
-        });
-
-    // 合并 thoughts 到 output（思考 token 按输出计费）
-    let output_tokens = tokens.output + tokens.thoughts;
-
-    let dedup_key = DedupKey {
+    // Gemini 全量重读可能携带更新值：任何 token / 模型变化都会更新已有行。
+    let row = SessionUsageRow {
+        request_id: request_id.to_string(),
         app_type: "gemini",
-        model,
+        model: model.to_string(),
         input_tokens: tokens.input,
-        output_tokens,
+        // 合并 thoughts 到 output（思考 token 按输出计费）
+        output_tokens: tokens.output + tokens.thoughts,
         cache_read_tokens: tokens.cached,
         cache_creation_tokens: 0,
-        created_at,
+        session_id: session_id.map(str::to_string),
+        created_at: created_at_or_now(timestamp),
+        is_final: true,
+        reported_total_cost: None,
     };
-    if should_skip_session_insert(&conn, request_id, &dedup_key)? {
-        return Ok(false);
-    }
-
-    // 计算费用
-    let usage = TokenUsage {
-        input_tokens: tokens.input,
-        output_tokens,
-        cache_read_tokens: tokens.cached,
-        cache_creation_tokens: 0,
-        model: Some(model.to_string()),
-        message_id: None,
-    };
-
-    let pricing = find_gemini_pricing(&conn, model);
-    let multiplier = Decimal::from(1);
-    let (input_cost, output_cost, cache_read_cost, cache_creation_cost, total_cost) = match pricing
-    {
-        Some(p) => {
-            let cost = CostCalculator::calculate_for_app("gemini", &usage, &p, multiplier);
-            (
-                cost.input_cost.to_string(),
-                cost.output_cost.to_string(),
-                cost.cache_read_cost.to_string(),
-                cost.cache_creation_cost.to_string(),
-                cost.total_cost.to_string(),
-            )
-        }
-        None => (
-            "0".to_string(),
-            "0".to_string(),
-            "0".to_string(),
-            "0".to_string(),
-            "0".to_string(),
-        ),
-    };
-
-    // 使用 UPSERT：新记录插入，已存在记录更新 token 和费用（Gemini 全量重读可能携带更新值）
-    conn.execute(
-        "INSERT INTO proxy_request_logs (
-            request_id, provider_id, app_type, model, request_model,
-            input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-            input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
-            latency_ms, first_token_ms, status_code, error_message, session_id,
-            provider_type, is_streaming, cost_multiplier, created_at, data_source
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
-        ON CONFLICT(request_id) DO UPDATE SET
-            model = excluded.model,
-            input_tokens = excluded.input_tokens,
-            output_tokens = excluded.output_tokens,
-            cache_read_tokens = excluded.cache_read_tokens,
-            input_cost_usd = excluded.input_cost_usd,
-            output_cost_usd = excluded.output_cost_usd,
-            cache_read_cost_usd = excluded.cache_read_cost_usd,
-            cache_creation_cost_usd = excluded.cache_creation_cost_usd,
-            total_cost_usd = excluded.total_cost_usd
-        WHERE input_tokens != excluded.input_tokens
-           OR output_tokens != excluded.output_tokens
-           OR cache_read_tokens != excluded.cache_read_tokens
-           OR model != excluded.model",
-        rusqlite::params![
-            request_id,
-            "_gemini_session",   // provider_id
-            "gemini",            // app_type
-            model,
-            model,               // request_model = model
-            tokens.input,
-            output_tokens,
-            tokens.cached,
-            0i64,                // cache_creation_tokens
-            input_cost,
-            output_cost,
-            cache_read_cost,
-            cache_creation_cost,
-            total_cost,
-            0i64,                // latency_ms
-            Option::<i64>::None, // first_token_ms
-            200i64,              // status_code
-            Option::<String>::None, // error_message
-            session_id.map(|s| s.to_string()),
-            Some("gemini_session"), // provider_type
-            1i64,                // is_streaming
-            "1.0",               // cost_multiplier
-            created_at,
-            "gemini_session",    // data_source
-        ],
-    )
-    .map_err(|e| AppError::Database(format!("插入 Gemini 会话日志失败: {e}")))?;
-
-    // changes() > 0 表示新插入或已更新，== 0 表示值完全相同（无实际变更）
-    let changed = conn.changes() > 0;
-    if changed {
-        crate::usage_events::notify_log_recorded();
-    }
-    Ok(changed)
-}
-
-/// 查找 Gemini 模型定价
-fn find_gemini_pricing(conn: &rusqlite::Connection, model_id: &str) -> Option<ModelPricing> {
-    find_model_pricing(conn, model_id)
+    Ok(write_session_usage(&conn, &row, UpgradePolicy::AnyChange)?.imported())
 }
 
 #[cfg(test)]
@@ -424,6 +312,52 @@ mod tests {
         })?;
         assert_eq!(count, 1);
 
+        Ok(())
+    }
+
+    /// CCS-142: re-syncing a message whose tokens changed updates its row.
+    #[test]
+    fn test_gemini_resync_updates_changed_tokens() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let mut tokens = GeminiTokens {
+            input: 100,
+            output: 10,
+            cached: 0,
+            thoughts: 0,
+        };
+        let id = "gemini_session:s:m";
+        assert!(insert_gemini_session_entry(
+            &db,
+            id,
+            &tokens,
+            "gemini-2.5-pro",
+            Some("s"),
+            None
+        )?);
+        assert!(!insert_gemini_session_entry(
+            &db,
+            id,
+            &tokens,
+            "gemini-2.5-pro",
+            Some("s"),
+            None
+        )?);
+        tokens.output = 70;
+        assert!(insert_gemini_session_entry(
+            &db,
+            id,
+            &tokens,
+            "gemini-2.5-pro",
+            Some("s"),
+            None
+        )?);
+        let conn = lock_conn!(db.conn);
+        let output: i64 = conn.query_row(
+            "SELECT output_tokens FROM proxy_request_logs WHERE request_id = ?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        assert_eq!(output, 70);
         Ok(())
     }
 

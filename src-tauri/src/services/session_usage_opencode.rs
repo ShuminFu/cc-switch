@@ -14,15 +14,13 @@
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::opencode_config::get_opencode_db_path;
-use crate::proxy::usage::calculator::CostCalculator;
-use crate::proxy::usage::parser::TokenUsage;
 use crate::services::session_usage::{
     get_sync_state, metadata_modified_nanos, update_sync_state, SessionSyncResult,
 };
-use crate::services::usage_stats::{find_model_pricing, should_skip_session_insert, DedupKey};
-use rust_decimal::Decimal;
+use crate::services::session_usage_writer::{
+    now_secs, write_session_usage, SessionUsageRow, UpgradePolicy,
+};
 use std::fs;
-use std::time::SystemTime;
 
 /// 从 opencode message.data JSON 中提取的 token 和费用数据
 struct OpenCodeMessageData {
@@ -316,125 +314,65 @@ fn insert_opencode_message(
     session_id: &str,
 ) -> Result<bool, AppError> {
     let conn = lock_conn!(db.conn);
-
-    let created_at = if msg.timestamp_ms > 0 {
-        msg.timestamp_ms / 1000
-    } else {
-        SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0)
-    };
-
-    // OpenCode 使用 Anthropic 风格：input 是新鲜输入，cache 单独计
-    // output 包含 reasoning tokens（按输出计费）
-    let output_with_reasoning = msg.output_tokens + msg.reasoning_tokens;
-
-    let dedup_key = DedupKey {
+    let row = SessionUsageRow {
+        request_id: request_id.to_string(),
         app_type: "opencode",
-        model: &msg.model_id,
+        model: msg.model_id.clone(),
+        // OpenCode 使用 Anthropic 风格：input 是新鲜输入，cache 单独计
         input_tokens: msg.input_tokens,
-        output_tokens: output_with_reasoning,
+        // output 包含 reasoning tokens（按输出计费）
+        output_tokens: msg.output_tokens + msg.reasoning_tokens,
         cache_read_tokens: msg.cache_read_tokens,
         cache_creation_tokens: msg.cache_write_tokens,
-        created_at,
-    };
-    if should_skip_session_insert(&conn, request_id, &dedup_key)? {
-        return Ok(false);
-    }
-
-    // 如果 opencode 已经提供了费用，直接使用；否则从模型定价计算
-    let (input_cost, output_cost, cache_read_cost, cache_creation_cost, total_cost) =
-        if msg.cost > 0.0 {
-            // opencode 已计算费用，直接使用
-            // 简化处理：全部放入 total_cost（opencode 的 cost 是聚合值，无法精确拆分）
-            (
-                "0".to_string(),
-                "0".to_string(),
-                "0".to_string(),
-                "0".to_string(),
-                msg.cost.to_string(),
-            )
+        session_id: Some(session_id.to_string()),
+        created_at: if msg.timestamp_ms > 0 {
+            msg.timestamp_ms / 1000
         } else {
-            // opencode 费用为 0（如免费模型），尝试用 cc-switch 自带的模型定价计算
-            let usage = TokenUsage {
-                input_tokens: msg.input_tokens,
-                output_tokens: output_with_reasoning,
-                cache_read_tokens: msg.cache_read_tokens,
-                cache_creation_tokens: msg.cache_write_tokens,
-                model: Some(msg.model_id.clone()),
-                message_id: None,
-            };
-
-            match find_model_pricing(&conn, &msg.model_id) {
-                Some(pricing) => {
-                    let cost = CostCalculator::calculate_for_app(
-                        "opencode",
-                        &usage,
-                        &pricing,
-                        Decimal::from(1),
-                    );
-                    (
-                        cost.input_cost.to_string(),
-                        cost.output_cost.to_string(),
-                        cost.cache_read_cost.to_string(),
-                        cost.cache_creation_cost.to_string(),
-                        cost.total_cost.to_string(),
-                    )
-                }
-                None => (
-                    "0".to_string(),
-                    "0".to_string(),
-                    "0".to_string(),
-                    "0".to_string(),
-                    "0".to_string(),
-                ),
-            }
-        };
-
-    let inserted_rows = conn.execute(
-        "INSERT OR IGNORE INTO proxy_request_logs (
-            request_id, provider_id, app_type, model, request_model,
-            input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-            input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
-            latency_ms, first_token_ms, status_code, error_message, session_id,
-            provider_type, is_streaming, cost_multiplier, created_at, data_source
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
-        rusqlite::params![
-            request_id,
-            "_opencode_session",   // provider_id
-            "opencode",            // app_type
-            msg.model_id,
-            msg.model_id,          // request_model = model
-            msg.input_tokens,
-            output_with_reasoning,
-            msg.cache_read_tokens,
-            msg.cache_write_tokens,
-            input_cost,
-            output_cost,
-            cache_read_cost,
-            cache_creation_cost,
-            total_cost,
-            0i64,                  // latency_ms
-            Option::<i64>::None,   // first_token_ms
-            200i64,                // status_code
-            Option::<String>::None,// error_message
-            Some(session_id.to_string()),
-            Some("opencode_session"), // provider_type
-            1i64,                  // is_streaming
-            "1.0",                 // cost_multiplier
-            created_at,
-            "opencode_session",    // data_source
-        ],
-    )
-    .map_err(|e| AppError::Database(format!("插入 OpenCode 会话日志失败: {e}")))?;
-
-    Ok(inserted_rows > 0)
+            now_secs()
+        },
+        is_final: true,
+        // opencode 已计算费用则直接使用；为 0（如免费模型）时按模型定价计算
+        reported_total_cost: Some(msg.cost),
+    };
+    Ok(write_session_usage(&conn, &row, UpgradePolicy::AnyChange)?.imported())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CCS-142: OpenCode imports notify the dashboard and count only real writes.
+    #[test]
+    fn test_opencode_import_notifies_and_counts_only_writes() -> Result<(), AppError> {
+        use crate::services::session_usage_writer::NOTIFY_COUNT;
+        use std::sync::atomic::Ordering;
+        let db = Database::memory()?;
+        let msg = OpenCodeMessageData {
+            input_tokens: 10,
+            output_tokens: 5,
+            reasoning_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cost: 0.01,
+            model_id: "m".into(),
+            timestamp_ms: 1_700_000_000_000,
+        };
+        let before = NOTIFY_COUNT.load(Ordering::SeqCst);
+        assert!(insert_opencode_message(
+            &db,
+            "opencode_session:a",
+            &msg,
+            "s"
+        )?);
+        assert!(NOTIFY_COUNT.load(Ordering::SeqCst) > before);
+        assert!(!insert_opencode_message(
+            &db,
+            "opencode_session:a",
+            &msg,
+            "s"
+        )?);
+        Ok(())
+    }
 
     #[test]
     fn test_parse_message_data_full() {

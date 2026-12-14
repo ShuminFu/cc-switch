@@ -11,12 +11,10 @@
 use crate::config::get_claude_config_dir;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
-use crate::proxy::usage::calculator::{CostCalculator, ModelPricing};
-use crate::proxy::usage::parser::TokenUsage;
-use crate::services::usage_stats::{
-    effective_usage_log_filter, find_model_pricing, should_skip_session_insert, DedupKey,
+use crate::services::session_usage_writer::{
+    created_at_or_now, write_session_usage, SessionUsageRow, UpgradePolicy,
 };
-use rust_decimal::Decimal;
+use crate::services::usage_stats::effective_usage_log_filter;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -500,120 +498,27 @@ fn update_sync_state_on(
     Ok(())
 }
 
-/// 插入单条会话日志到 proxy_request_logs，返回是否成功插入 (true=新插入, false=已存在)
+/// Write one Claude message via the shared writer. Returns `true` when a row
+/// was inserted or upgraded (a later, more complete line of the same message).
 fn insert_session_log_entry(
     conn: &rusqlite::Connection,
     request_id: &str,
     msg: &ParsedAssistantUsage,
 ) -> Result<bool, AppError> {
-    let created_at = msg
-        .timestamp
-        .as_ref()
-        .and_then(|ts| {
-            chrono::DateTime::parse_from_rfc3339(ts)
-                .ok()
-                .map(|dt| dt.timestamp())
-        })
-        .unwrap_or_else(|| {
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0)
-        });
-
-    let dedup_key = DedupKey {
+    let row = SessionUsageRow {
+        request_id: request_id.to_string(),
         app_type: "claude",
-        model: &msg.model,
+        model: msg.model.clone(),
         input_tokens: msg.input_tokens,
         output_tokens: msg.output_tokens,
         cache_read_tokens: msg.cache_read_tokens,
         cache_creation_tokens: msg.cache_creation_tokens,
-        created_at,
+        session_id: msg.session_id.clone(),
+        created_at: created_at_or_now(msg.timestamp.as_deref()),
+        is_final: msg.stop_reason.is_some(),
+        reported_total_cost: None,
     };
-    if should_skip_session_insert(conn, request_id, &dedup_key)? {
-        return Ok(false);
-    }
-
-    // 计算费用
-    let usage = TokenUsage {
-        input_tokens: msg.input_tokens,
-        output_tokens: msg.output_tokens,
-        cache_read_tokens: msg.cache_read_tokens,
-        cache_creation_tokens: msg.cache_creation_tokens,
-        model: Some(msg.model.clone()),
-        message_id: None,
-    };
-
-    let pricing = find_model_pricing_for_session(conn, &msg.model);
-    let multiplier = Decimal::from(1);
-    let (input_cost, output_cost, cache_read_cost, cache_creation_cost, total_cost) = match pricing
-    {
-        Some(p) => {
-            let cost = CostCalculator::calculate(&usage, &p, multiplier);
-            (
-                cost.input_cost.to_string(),
-                cost.output_cost.to_string(),
-                cost.cache_read_cost.to_string(),
-                cost.cache_creation_cost.to_string(),
-                cost.total_cost.to_string(),
-            )
-        }
-        None => (
-            "0".to_string(),
-            "0".to_string(),
-            "0".to_string(),
-            "0".to_string(),
-            "0".to_string(),
-        ),
-    };
-
-    let inserted_rows = conn
-        .execute(
-            "INSERT OR IGNORE INTO proxy_request_logs (
-            request_id, provider_id, app_type, model, request_model,
-            input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-            input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
-            latency_ms, first_token_ms, status_code, error_message, session_id,
-            provider_type, is_streaming, cost_multiplier, created_at, data_source
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
-            rusqlite::params![
-                request_id,
-                "_session",         // provider_id: 标记为会话来源
-                "claude",           // app_type
-                msg.model,
-                msg.model,          // request_model = model
-                msg.input_tokens,
-                msg.output_tokens,
-                msg.cache_read_tokens,
-                msg.cache_creation_tokens,
-                input_cost,
-                output_cost,
-                cache_read_cost,
-                cache_creation_cost,
-                total_cost,
-                0i64,               // latency_ms: 会话日志无此数据
-                Option::<i64>::None, // first_token_ms
-                200i64,             // status_code: 会话日志中的请求只要产生计费 token 即视为成功
-                Option::<String>::None, // error_message
-                msg.session_id,
-                Some("session_log"), // provider_type
-                1i64,               // is_streaming: Claude Code 通常使用流式
-                "1.0",              // cost_multiplier
-                created_at,
-                "session_log",      // data_source
-            ],
-        )
-        .map_err(|e| AppError::Database(format!("插入会话日志失败: {e}")))?;
-
-    Ok(inserted_rows > 0)
-}
-
-/// 从 model_pricing 表查找模型定价（支持模糊匹配）
-fn find_model_pricing_for_session(
-    conn: &rusqlite::Connection,
-    model_id: &str,
-) -> Option<ModelPricing> {
-    find_model_pricing(conn, model_id)
+    Ok(write_session_usage(conn, &row, UpgradePolicy::MoreComplete)?.imported())
 }
 
 /// 查询数据来源分布统计
@@ -932,6 +837,89 @@ mod tests {
         drop(conn);
 
         fs::remove_dir_all(&tmp).ok();
+        Ok(())
+    }
+
+    const SNAPSHOT_LINE: &str = r#"{"type":"assistant","message":{"id":"msg_up","model":"claude-sonnet-4-5","stop_reason":null,"usage":{"input_tokens":100,"output_tokens":1,"cache_read_input_tokens":10,"cache_creation_input_tokens":5}},"timestamp":"1970-01-01T00:16:45Z","sessionId":"s-up"}"#;
+    const FINAL_LINE: &str = r#"{"type":"assistant","message":{"id":"msg_up","model":"claude-sonnet-4-5","stop_reason":"end_turn","usage":{"input_tokens":100,"output_tokens":420,"cache_read_input_tokens":10,"cache_creation_input_tokens":5}},"timestamp":"1970-01-01T00:16:45Z","sessionId":"s-up"}"#;
+
+    fn append(path: &Path, text: &str) {
+        use std::io::Write;
+        let mut f = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)
+            .unwrap();
+        f.write_all(text.as_bytes()).unwrap();
+    }
+
+    fn row_tokens_and_cost(db: &Database, request_id: &str) -> (i64, f64) {
+        let conn = db.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT output_tokens, CAST(total_cost_usd AS REAL) FROM proxy_request_logs WHERE request_id = ?1",
+            [request_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    }
+
+    /// CCS-142: a row written from the first in-flight snapshot is upgraded
+    /// when the message's final line arrives in a later sync.
+    #[test]
+    fn test_later_sync_upgrades_snapshot_row() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("s.jsonl");
+        append(&file, &format!("{SNAPSHOT_LINE}\n"));
+        assert_eq!(sync_single_file(&db, &file)?.0, 1);
+        let (out_before, cost_before) = row_tokens_and_cost(&db, "session:msg_up");
+        assert_eq!(out_before, 1);
+
+        append(&file, &format!("{FINAL_LINE}\n"));
+        let (imported, _) = sync_single_file(&db, &file)?;
+        assert_eq!(imported, 1, "the upgrade counts as imported");
+        let (out_after, cost_after) = row_tokens_and_cost(&db, "session:msg_up");
+        assert_eq!(out_after, 420);
+        assert!(cost_after > cost_before, "{cost_after} > {cost_before}");
+
+        // Syncing again changes nothing and imports nothing.
+        append(&file, "\n");
+        assert_eq!(sync_single_file(&db, &file)?.0, 0);
+        Ok(())
+    }
+
+    /// CCS-142: once upgraded, the session row matches the proxy row and the
+    /// dashboard filter stops counting it twice.
+    #[test]
+    fn test_upgraded_row_is_deduplicated_against_proxy_row() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO proxy_request_logs (
+                    request_id, provider_id, app_type, model, request_model,
+                    input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                    total_cost_usd, latency_ms, status_code, created_at, data_source
+                ) VALUES ('proxy-1', 'p', 'claude', 'claude-sonnet-4-5', 'claude-sonnet-4-5',
+                          100, 420, 10, 5, '0.10', 100, 200, 1005, 'proxy')",
+                [],
+            )?;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("s.jsonl");
+        append(&file, &format!("{SNAPSHOT_LINE}\n"));
+        sync_single_file(&db, &file)?;
+        append(&file, &format!("{FINAL_LINE}\n"));
+        sync_single_file(&db, &file)?;
+
+        let conn = lock_conn!(db.conn);
+        let filter = effective_usage_log_filter("l");
+        let counted: i64 = conn.query_row(
+            &format!("SELECT COUNT(*) FROM proxy_request_logs l WHERE {filter}"),
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(counted, 1, "only the proxy row is counted");
         Ok(())
     }
 
