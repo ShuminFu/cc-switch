@@ -145,6 +145,10 @@ impl Database {
             Connection::open(&temp_path).map_err(|e| AppError::Database(e.to_string()))?;
 
         Self::execute_import_sql_restricted(&temp_conn, sql_content)?;
+        // Exports from clients before the pricing tombstones (CCS-056) have no
+        // model_pricing_deleted_seeds table: keep this device's deletions.
+        let import_lacks_seed_tombstones =
+            !Self::table_exists(&temp_conn, "model_pricing_deleted_seeds")?;
 
         // 补齐缺失表/索引并进行基础校验
         Self::create_tables_on_conn(&temp_conn)?;
@@ -160,6 +164,9 @@ impl Database {
             Self::restore_proxy_config_local_columns(&local_snapshot, &temp_conn)?;
         }
         Self::restore_device_local_settings(&local_snapshot, &temp_conn, kind)?;
+        if import_lacks_seed_tombstones {
+            Self::keep_local_seed_tombstones(&local_snapshot, &temp_conn)?;
+        }
 
         // 使用 Backup 将临时库原子写回主库
         {
@@ -240,6 +247,23 @@ impl Database {
                 .execute(
                     "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
                     rusqlite::params![key, value],
+                )
+                .map_err(|e| AppError::Database(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// Copy this device's deleted-built-in-price tombstones into an imported
+    /// database that had none, and drop the matching prices the older client
+    /// re-seeded, so deleted built-ins stay deleted (CCS-161).
+    fn keep_local_seed_tombstones(local: &Connection, target: &Connection) -> Result<(), AppError> {
+        Self::restore_tables(local, target, &["model_pricing_deleted_seeds"])?;
+        if Self::table_exists(target, "model_pricing")? {
+            target
+                .execute(
+                    "DELETE FROM model_pricing
+                     WHERE model_id IN (SELECT model_id FROM model_pricing_deleted_seeds)",
+                    [],
                 )
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
@@ -1029,6 +1053,57 @@ mod tests {
     use crate::error::AppError;
     use crate::settings::{update_settings, AppSettings};
     use serial_test::serial;
+
+    fn pricing_ids(db: &Database) -> Vec<String> {
+        let conn = db.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT model_id FROM model_pricing").unwrap();
+        stmt.query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    /// CCS-161: a sync export from a client without the tombstone table must not
+    /// bring back built-in prices this device deleted.
+    #[test]
+    #[serial]
+    fn sync_import_without_tombstone_table_keeps_local_deletions() -> Result<(), AppError> {
+        let _home = crate::test_support::TestHome::new();
+        let remote_db = Database::memory()?;
+        {
+            let conn = crate::database::lock_conn!(remote_db.conn);
+            conn.execute("DROP TABLE model_pricing_deleted_seeds", [])?;
+            conn.execute(
+                "INSERT INTO providers (id, app_type, name, settings_config, meta)
+                 VALUES ('remote-provider', 'claude', 'Remote Provider', '{}', '{}')",
+                [],
+            )?;
+        }
+        let remote_sql = remote_db.export_sql_string_for_sync()?;
+        assert!(!remote_sql.contains("model_pricing_deleted_seeds"));
+
+        let local_db = Database::memory()?;
+        local_db.delete_model_pricing("deepseek-v4-pro")?;
+        assert!(!pricing_ids(&local_db).contains(&"deepseek-v4-pro".to_string()));
+
+        local_db.import_sql_string_for_sync(&remote_sql)?;
+        local_db.ensure_model_pricing_seeded()?;
+
+        assert!(
+            !pricing_ids(&local_db).contains(&"deepseek-v4-pro".to_string()),
+            "deleted built-in must stay deleted after importing an old export"
+        );
+        let tombstoned: i64 = {
+            let conn = crate::database::lock_conn!(local_db.conn);
+            conn.query_row(
+                "SELECT COUNT(*) FROM model_pricing_deleted_seeds WHERE model_id = 'deepseek-v4-pro'",
+                [],
+                |row| row.get(0),
+            )?
+        };
+        assert_eq!(tombstoned, 1);
+        Ok(())
+    }
 
     #[test]
     #[serial]

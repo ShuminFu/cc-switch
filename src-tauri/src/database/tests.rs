@@ -1206,3 +1206,57 @@ fn init_on_new_path_is_stamped_without_running_migrations() {
         .unwrap();
     assert_eq!(proxy_rows, 4, "proxy_config seeded by create_tables");
 }
+
+/// CCS-161: a database from a client before the seed revision (which re-seeded
+/// every built-in on start) that lacks a built-in has had it deleted by the user;
+/// the first revisioned seeding must not bring it back.
+#[test]
+fn pre_revision_database_missing_a_builtin_keeps_it_deleted() {
+    let db = Database::memory().expect("create memory db");
+    {
+        let conn = db.conn.lock().expect("lock conn");
+        conn.execute(
+            "DELETE FROM model_pricing WHERE model_id = 'deepseek-v4-pro'",
+            [],
+        )
+        .expect("user deletion in the old client (no tombstone)");
+        conn.execute("DELETE FROM model_pricing_deleted_seeds", [])
+            .expect("old clients had no tombstones");
+        conn.execute(
+            "DELETE FROM settings WHERE key = 'model_pricing_seed_revision'",
+            [],
+        )
+        .expect("old clients stored no revision");
+    }
+
+    db.ensure_model_pricing_seeded()
+        .expect("seed after upgrade");
+    db.ensure_model_pricing_seeded().expect("seed again");
+
+    let conn = db.conn.lock().expect("lock conn");
+    let present: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM model_pricing WHERE model_id = 'deepseek-v4-pro'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(present, 0, "deleted built-in must not reappear");
+    let tombstoned: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM model_pricing_deleted_seeds WHERE model_id = 'deepseek-v4-pro'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(tombstoned, 1);
+}
+
+/// The pre-revision backfill treats every built-in missing from an old database
+/// as deleted. That is only right while the built-in list is the revision-1 list
+/// the old clients shipped: when bumping the revision, restrict the backfill to
+/// the revision-1 ids before changing this assertion.
+#[test]
+fn pre_revision_backfill_assumes_revision_one() {
+    assert_eq!(crate::database::MODEL_PRICING_SEED_REVISION, 1);
+}

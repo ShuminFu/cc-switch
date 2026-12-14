@@ -1294,6 +1294,44 @@ impl Database {
         Ok(ids)
     }
 
+    /// First run of the revisioned seed logic on a database written by an older
+    /// client (no stored revision): those clients re-seeded every built-in on
+    /// each start, so a built-in missing from a non-empty `model_pricing` was
+    /// deleted by the user. Record it in the tombstone table so seeding does not
+    /// bring it back (CCS-161).
+    ///
+    /// The built-in list has not changed since revision 1 (when tombstones were
+    /// introduced); see `pre_revision_backfill_assumes_revision_one`.
+    fn backfill_pre_revision_seed_deletions(conn: &Connection) -> Result<(), AppError> {
+        if !Self::table_exists(conn, "model_pricing")?
+            || !Self::table_exists(conn, "model_pricing_deleted_seeds")?
+        {
+            return Ok(());
+        }
+        let mut stmt = conn
+            .prepare("SELECT model_id FROM model_pricing")
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let existing: std::collections::HashSet<String> = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| AppError::Database(e.to_string()))?
+            .collect::<Result<_, _>>()
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        if existing.is_empty() {
+            return Ok(());
+        }
+        for (model_id, ..) in MODEL_PRICING_SEED {
+            if existing.contains(*model_id) {
+                continue;
+            }
+            conn.execute(
+                "INSERT OR IGNORE INTO model_pricing_deleted_seeds (model_id) VALUES (?1)",
+                [model_id],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        }
+        Ok(())
+    }
+
     /// 确保模型定价表具备默认数据（每个种子修订只执行一次）
     pub fn ensure_model_pricing_seeded(&self) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
@@ -1315,6 +1353,9 @@ impl Database {
             .and_then(|value| value.trim().parse::<i64>().ok());
         if stored.is_some_and(|stored| stored >= revision) {
             return Ok(());
+        }
+        if stored.is_none() {
+            Self::backfill_pre_revision_seed_deletions(conn)?;
         }
 
         // 新修订：INSERT OR IGNORE 追加新模型（跳过用户删除过的 ID）；
