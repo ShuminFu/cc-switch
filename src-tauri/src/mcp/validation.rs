@@ -194,13 +194,65 @@ fn string_map(value: &Value, field: &str) -> Result<Value, AppError> {
         .map(Value::Object)
 }
 
+/// `cmd /c <wrapped> ...` → `(<wrapped>, [...])` when `<wrapped>`'s file stem is
+/// one CC Switch wraps on Windows (`npx`, `npm`, ...). Anything else (e.g.
+/// `cmd /c mytool.bat`) is a real user command and is left alone.
+fn unwrap_cmd_parts(command: &str, args: &[Value]) -> Option<(String, Vec<Value>)> {
+    let is_cmd = matches!(command.to_ascii_lowercase().as_str(), "cmd" | "cmd.exe");
+    let has_c = args
+        .first()
+        .and_then(|v| v.as_str())
+        .is_some_and(|a| a.eq_ignore_ascii_case("/c"));
+    if !(is_cmd && has_c) {
+        return None;
+    }
+    let inner = args.get(1)?.as_str()?;
+    let stem = std::path::Path::new(inner)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(inner);
+    // Windows paths use '\\', which Path only splits on Windows.
+    let stem = stem.rsplit(['\\', '/']).next().unwrap_or(stem);
+    let stem = stem.split('.').next().unwrap_or(stem);
+    let wrapped = crate::claude_mcp::WINDOWS_WRAP_COMMANDS
+        .iter()
+        .any(|c| stem.eq_ignore_ascii_case(c));
+    wrapped.then(|| (inner.to_string(), args[2..].to_vec()))
+}
+
+/// Remove the Windows `cmd /c` wrapper CC Switch (or Claude Code's /doctor
+/// advice) adds around `npx`/`npm`/... so stored specs stay cross-platform.
+/// The wrapper is re-added only when writing Claude's config on Windows.
+pub fn unwrap_windows_cmd(spec: &Value) -> Value {
+    let Some(obj) = spec.as_object() else {
+        return spec.clone();
+    };
+    let Some(command) = obj.get("command").and_then(|v| v.as_str()) else {
+        return spec.clone();
+    };
+    let args = obj
+        .get("args")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    match unwrap_cmd_parts(command, &args) {
+        Some((inner, rest)) => {
+            let mut out = obj.clone();
+            out.insert("command".into(), Value::String(inner));
+            out.insert("args".into(), Value::Array(rest));
+            Value::Object(out)
+        }
+        None => spec.clone(),
+    }
+}
+
 /// Reduce an MCP spec (in any app's flavour) to the fields that decide what the
 /// server actually is, so that two definitions can be compared for equality:
 ///
 /// - the transport type is defaulted (`httpUrl` or a bare `url` mean http,
 ///   `streamable_http` is http, otherwise stdio);
 /// - Gemini's `httpUrl` is mapped to `url`;
-/// - a Windows `cmd /c <command> ...` wrapper is unwrapped;
+/// - a Windows `cmd /c <npx/npm/...> ...` wrapper is unwrapped;
 /// - UI/app-specific fields (enabled, timeouts, names, ...) and empty
 ///   `args`/`env`/`headers`/`cwd` are dropped.
 pub fn normalize_spec(spec: &Value) -> Value {
@@ -241,16 +293,9 @@ pub fn normalize_spec(spec: &Value) -> Value {
             .and_then(|v| v.as_array())
             .cloned()
             .unwrap_or_default();
-        let is_cmd = matches!(command.to_ascii_lowercase().as_str(), "cmd" | "cmd.exe");
-        let has_c = args
-            .first()
-            .and_then(|v| v.as_str())
-            .is_some_and(|a| a.eq_ignore_ascii_case("/c"));
-        if is_cmd && has_c && args.len() >= 2 {
-            if let Some(inner) = args[1].as_str() {
-                command = inner.to_string();
-                args.drain(..2);
-            }
+        if let Some((inner, rest)) = unwrap_cmd_parts(&command, &args) {
+            command = inner;
+            args = rest;
         }
         out.insert("command".into(), json!(command));
         if !args.is_empty() {
@@ -394,6 +439,33 @@ mod tests {
         assert!(!specs_equivalent(
             &json!({ "command": "x", "env": { "TOKEN": "a" } }),
             &json!({ "command": "x", "env": { "TOKEN": "b" } })
+        ));
+    }
+
+    #[test]
+    fn unwrap_windows_cmd_only_for_wrapped_launchers() {
+        use super::unwrap_windows_cmd;
+        let wrapped = json!({ "command": "CMD.exe", "args": ["/C", "npx.cmd", "-y", "srv"], "env": {"A": "1"} });
+        let out = unwrap_windows_cmd(&wrapped);
+        assert_eq!(out["command"], "npx.cmd");
+        assert_eq!(out["args"], json!(["-y", "srv"]));
+        assert_eq!(out["env"], json!({"A": "1"}));
+
+        let full_path = json!({ "command": "cmd", "args": ["/c", "C:\\Program Files\\nodejs\\node.exe", "s.js"] });
+        assert_eq!(unwrap_windows_cmd(&full_path)["args"], json!(["s.js"]));
+
+        for keep in [
+            json!({ "command": "cmd", "args": ["/c", "mytool.bat"] }),
+            json!({ "command": "cmd", "args": ["/k", "npx"] }),
+            json!({ "command": "npx", "args": ["-y", "srv"] }),
+            json!({ "type": "http", "url": "https://h/mcp" }),
+        ] {
+            assert_eq!(unwrap_windows_cmd(&keep), keep);
+        }
+        // Equality checks use the same rule.
+        assert!(!specs_equivalent(
+            &json!({ "command": "cmd", "args": ["/c", "mytool.bat"] }),
+            &json!({ "command": "mytool.bat" }),
         ));
     }
 }

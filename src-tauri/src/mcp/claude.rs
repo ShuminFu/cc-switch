@@ -66,7 +66,9 @@ fn import_claude_text(
             // 新建服务器：默认仅启用 Claude
             servers.insert(
                 id.clone(),
-                McpServer::imported(id, spec.clone(), &AppType::Claude),
+                // Store the cross-platform form: Claude's Windows `cmd /c`
+                // wrapper is re-added at write time on Windows only.
+                McpServer::imported(id, super::unwrap_windows_cmd(spec), &AppType::Claude),
             );
             changed += 1;
             log::info!("导入新 MCP 服务器 '{id}'");
@@ -179,5 +181,41 @@ impl McpLiveDoc for ClaudeDoc {
         }
         crate::claude_mcp::write_user_config(&root)?;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::import_claude_text;
+    use crate::app_config::MultiAppConfig;
+    use serde_json::json;
+
+    fn import(text: &str) -> serde_json::Value {
+        let mut config = MultiAppConfig::default();
+        import_claude_text(Some(text), &mut config, &mut Vec::new()).expect("import");
+        config.mcp.servers.expect("servers")["srv"].server.clone()
+    }
+
+    #[test]
+    fn import_unwraps_windows_cmd_wrapper_on_every_os() {
+        let text = json!({ "mcpServers": { "srv": {
+            "type": "stdio", "command": "cmd", "args": ["/c", "npx", "-y", "foo"]
+        } } })
+        .to_string();
+        let spec = import(&text);
+        assert_eq!(spec["command"], "npx");
+        assert_eq!(spec["args"], json!(["-y", "foo"]));
+        assert_eq!(spec["type"], "stdio");
+    }
+
+    #[test]
+    fn import_keeps_cmd_for_commands_outside_the_wrap_list() {
+        let text = json!({ "mcpServers": { "srv": {
+            "command": "cmd", "args": ["/c", "mytool.bat", "--x"]
+        } } })
+        .to_string();
+        let spec = import(&text);
+        assert_eq!(spec["command"], "cmd");
+        assert_eq!(spec["args"], json!(["/c", "mytool.bat", "--x"]));
     }
 }
