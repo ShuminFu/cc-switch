@@ -44,6 +44,11 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # The Tauri CLI aborts `tauri build` when an @tauri-apps/* package and its
+      # crate differ in major.minor; catch a one-sided bump here, not at release.
+      - name: Check Tauri npm/crate version pairs
+        run: node scripts/check-tauri-versions.mjs
+
       - name: TypeScript type check
         run: pnpm typecheck
 

@@ -10,9 +10,17 @@ updates:
     commit-message:
       prefix: "chore(deps)"
     groups:
+      # @tauri-apps/* must move with the tauri* crates (see
+      # scripts/check-tauri-versions.mjs); keep them out of the catch-all group
+      # so a one-sided bump is its own, reviewable PR.
+      tauri:
+        patterns:
+          - "@tauri-apps/*"
       frontend-deps:
         patterns:
           - "*"
+        exclude-patterns:
+          - "@tauri-apps/*"
 
   - package-ecosystem: "cargo"
     directory: "/src-tauri"
@@ -24,9 +32,16 @@ updates:
     commit-message:
       prefix: "chore(deps)"
     groups:
+      tauri:
+        patterns:
+          - "tauri"
+          - "tauri-*"
       cargo-deps:
         patterns:
           - "*"
+        exclude-patterns:
+          - "tauri"
+          - "tauri-*"
 
   - package-ecosystem: "github-actions"
     directory: "/"
