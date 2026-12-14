@@ -415,6 +415,8 @@ pub(crate) fn apply_snapshot(
         }
         return Err(db_err);
     }
+    // The import replaces the database wholesale, bypassing the update hook.
+    crate::proxy::config_snapshot::invalidate();
 
     Ok(())
 }

@@ -34,7 +34,6 @@ const SNAPSHOT_TABLES: &[&str] = &[
     "providers",
     "provider_endpoints",
     "proxy_config",
-    "failover_queue",
     "settings",
 ];
 
@@ -217,6 +216,27 @@ mod tests {
             builds,
             "no SQLite reads in steady state"
         );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn whole_database_import_takes_effect_on_next_lookup() {
+        let _home = TestHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        let mut renamed = provider("a");
+        renamed.name = "Imported".to_string();
+        db.save_provider("claude", &renamed).unwrap();
+        db.set_current_provider("claude", "a").unwrap();
+        let sql = db.export_sql_string().unwrap();
+        db.save_provider("claude", &provider("a")).unwrap();
+
+        let cache = ConfigSnapshotCache::new(db.clone());
+        let name = |s: Arc<AppConfigSnapshot>| s.current_provider.as_ref().unwrap().name.clone();
+        assert_eq!(name(cache.get("claude").await.unwrap()), "A");
+
+        // The SQLite backup API does not fire the update hook.
+        db.import_sql_string(&sql).unwrap();
+        assert_eq!(name(cache.get("claude").await.unwrap()), "Imported");
     }
 
     #[tokio::test]
