@@ -442,6 +442,9 @@ pub(crate) enum AutoUploadOutcome {
     Uploaded,
     /// The remote manifest changed since this device last synced; nothing was uploaded.
     Conflict,
+    /// An earlier conflict is still unresolved: auto upload stays paused and
+    /// the remote is not contacted (no fetch, no new conflict event).
+    PausedByConflict,
 }
 
 /// Whether the remote manifest (raw bytes, `None` = no remote snapshot) differs
@@ -460,8 +463,10 @@ pub(crate) fn remote_manifest_diverged(
 }
 
 /// Read the remote manifest first and only run `upload` when the remote still
-/// holds the snapshot this device last synced with.
+/// holds the snapshot this device last synced with. While `remote_conflict` is
+/// set (an unresolved earlier conflict) nothing is fetched or uploaded.
 pub(crate) async fn upload_unless_remote_diverged<Fetch, FetchFut, Upload, UploadFut, T>(
+    remote_conflict: bool,
     last_remote_manifest_hash: Option<&str>,
     fetch_remote_manifest: Fetch,
     upload: Upload,
@@ -472,6 +477,9 @@ where
     Upload: FnOnce() -> UploadFut,
     UploadFut: std::future::Future<Output = Result<T, AppError>>,
 {
+    if remote_conflict {
+        return Ok(AutoUploadOutcome::PausedByConflict);
+    }
     let remote = fetch_remote_manifest().await?;
     if remote_manifest_diverged(remote.as_deref(), last_remote_manifest_hash) {
         return Ok(AutoUploadOutcome::Conflict);
@@ -517,6 +525,7 @@ mod tests {
             local_manifest: &[u8],
         ) -> AutoUploadOutcome {
             let outcome = upload_unless_remote_diverged(
+                false,
                 last_hash.as_deref(),
                 || async { Ok(self.manifest.borrow().clone()) },
                 || async {
@@ -593,6 +602,7 @@ mod tests {
     async fn auto_upload_propagates_fetch_errors_without_uploading() {
         let uploaded = std::cell::Cell::new(false);
         let result = upload_unless_remote_diverged(
+            false,
             None,
             || async { Err(AppError::Config("offline".to_string())) },
             || async {
@@ -603,6 +613,33 @@ mod tests {
         .await;
         assert!(result.is_err());
         assert!(!uploaded.get());
+    }
+
+    /// CCS-132: while a conflict is unresolved, a DB change must not hit the
+    /// remote at all (no manifest fetch, no upload).
+    #[tokio::test]
+    async fn auto_upload_is_paused_without_fetching_while_conflict_is_pending() {
+        let fetched = std::cell::Cell::new(0);
+        let uploaded = std::cell::Cell::new(0);
+        for _ in 0..3 {
+            let outcome = upload_unless_remote_diverged(
+                true,
+                Some("stale"),
+                || async {
+                    fetched.set(fetched.get() + 1);
+                    Ok(Some(b"remote".to_vec()))
+                },
+                || async {
+                    uploaded.set(uploaded.get() + 1);
+                    Ok::<_, AppError>(())
+                },
+            )
+            .await
+            .expect("paused");
+            assert_eq!(outcome, AutoUploadOutcome::PausedByConflict);
+        }
+        assert_eq!(fetched.get(), 0, "manifest must not be fetched");
+        assert_eq!(uploaded.get(), 0);
     }
 
     #[test]

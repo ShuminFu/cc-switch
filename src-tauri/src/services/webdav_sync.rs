@@ -116,6 +116,7 @@ pub async fn auto_upload(
     let probe = settings.clone();
     let last_hash = settings.status.last_remote_manifest_hash.clone();
     upload_unless_remote_diverged(
+        settings.status.remote_conflict,
         last_hash.as_deref(),
         move || async move {
             let auth = auth_for(&probe);

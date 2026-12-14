@@ -101,6 +101,7 @@ pub async fn auto_upload(
     let manifest_key = s3_key(settings, REMOTE_MANIFEST);
     let last_hash = settings.status.last_remote_manifest_hash.clone();
     upload_unless_remote_diverged(
+        settings.status.remote_conflict,
         last_hash.as_deref(),
         move || async move {
             Ok(s3::get_object(&creds, &manifest_key, MAX_MANIFEST_BYTES)

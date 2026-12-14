@@ -73,7 +73,9 @@ fn should_run_auto_sync(settings: Option<&WebDavSyncSettings>) -> bool {
     let Some(sync) = settings else {
         return false;
     };
-    sync.enabled && sync.auto_sync
+    // An unresolved conflict pauses auto upload until a manual upload/download
+    // (or a new remote target) clears it.
+    sync.enabled && sync.auto_sync && !sync.status.remote_conflict
 }
 
 fn persist_auto_sync_conflict(settings: &mut WebDavSyncSettings) -> AppError {
@@ -136,6 +138,10 @@ async fn run_auto_sync_upload(
             let err = persist_auto_sync_conflict(&mut sync_settings);
             log::warn!("[AutoSync] Remote snapshot changed on another device; upload skipped");
             emit_auto_sync_status_updated(app, "conflict", Some(&err.to_string()));
+            Ok(())
+        }
+        Ok(AutoUploadOutcome::PausedByConflict) => {
+            log::debug!("[AutoSync] Unresolved remote conflict; auto upload stays paused");
             Ok(())
         }
         Ok(AutoUploadOutcome::Uploaded) => {
@@ -278,6 +284,13 @@ mod tests {
             ..WebDavSyncSettings::default()
         };
         assert!(should_run_auto_sync(Some(&enabled)));
+
+        let mut in_conflict = enabled.clone();
+        in_conflict.status.remote_conflict = true;
+        assert!(
+            !should_run_auto_sync(Some(&in_conflict)),
+            "auto upload is paused while a conflict is unresolved"
+        );
     }
 
     #[test]

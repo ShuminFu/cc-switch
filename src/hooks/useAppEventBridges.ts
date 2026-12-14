@@ -63,7 +63,7 @@ export function useAppEventBridges(
   });
 
   const handleSyncStatus =
-    (failedToastKey: string) =>
+    (failedToastKey: string, conflictToastId: string) =>
     async (payload: SyncStatusUpdatedPayload | null | undefined) => {
       const statusPayload = payload ?? {};
       await invalidateSettings(queryClient);
@@ -71,7 +71,13 @@ export function useAppEventBridges(
         statusPayload.source === "auto" &&
         statusPayload.status === "conflict"
       ) {
-        toast.warning(t("settings.syncConflict.toast"), { duration: 8000 });
+        // The backend emits one conflict event per episode and then pauses
+        // auto upload; a stable id also collapses any racing duplicates into
+        // a single toast.
+        toast.warning(t("settings.syncConflict.toast"), {
+          id: conflictToastId,
+          duration: 8000,
+        });
         return;
       }
       if (statusPayload.source !== "auto" || statusPayload.status !== "error") {
@@ -86,12 +92,15 @@ export function useAppEventBridges(
 
   useTauriEvent<SyncStatusUpdatedPayload | null | undefined>(
     "webdav-sync-status-updated",
-    handleSyncStatus("settings.webdavSync.autoSyncFailedToast"),
+    handleSyncStatus(
+      "settings.webdavSync.autoSyncFailedToast",
+      "webdav-sync-conflict",
+    ),
   );
 
   useTauriEvent<SyncStatusUpdatedPayload | null | undefined>(
     "s3-sync-status-updated",
-    handleSyncStatus("settings.s3Sync.autoSyncFailedToast"),
+    handleSyncStatus("settings.s3Sync.autoSyncFailedToast", "s3-sync-conflict"),
   );
 
   useTauriEvent<{ appType: string; providerName: string }>(
