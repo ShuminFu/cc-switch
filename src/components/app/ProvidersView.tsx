@@ -172,8 +172,14 @@ export function ProvidersView({
           );
           return;
         }
-        // Invalidate queries to refresh the isInConfig state
-        await invalidateAfterProviderChange(queryClient, activeApp);
+        // Invalidate queries to refresh the isInConfig state. The removal
+        // already succeeded, so a failed refresh must not become an
+        // unhandled rejection or hide the success toast.
+        try {
+          await invalidateAfterProviderChange(queryClient, activeApp);
+        } catch (error) {
+          console.error("Failed to refresh providers after removal:", error);
+        }
         toast.success(
           t("notifications.removeFromConfigSuccess", {
             defaultValue: "已从配置移除",

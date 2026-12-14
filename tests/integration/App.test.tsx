@@ -21,6 +21,26 @@ vi.mock("sonner", () => ({
   },
 }));
 
+// Lets a test make the next provider-change refresh reject (CCS-169).
+const invalidateFailure = vi.hoisted(() => ({ next: null as unknown }));
+
+vi.mock("@/lib/query/keys", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/query/keys")>();
+  return {
+    ...actual,
+    invalidateAfterProviderChange: (
+      ...args: Parameters<typeof actual.invalidateAfterProviderChange>
+    ) => {
+      if (invalidateFailure.next !== null) {
+        const error = invalidateFailure.next;
+        invalidateFailure.next = null;
+        return Promise.reject(error);
+      }
+      return actual.invalidateAfterProviderChange(...args);
+    },
+  };
+});
+
 vi.mock("@/components/providers/ProviderList", () => ({
   ProviderList: ({
     providers,
@@ -416,6 +436,33 @@ describe("App integration with MSW", () => {
       );
       expect(toastSuccessMock).not.toHaveBeenCalled();
       removeSpy.mockRestore();
+    });
+
+    it("still reports success when the refresh after removal rejects (CCS-169 follow-up)", async () => {
+      seedOpenClaw();
+      const removeSpy = vi
+        .spyOn(providersApi, "removeFromLiveConfig")
+        .mockResolvedValueOnce(true);
+      const consoleSpy = vi
+        .spyOn(console, "error")
+        .mockImplementation(() => {});
+
+      await openOpenClaw();
+      invalidateFailure.next = new Error("refetch failed");
+      fireEvent.click(screen.getByText("remove-from-config"));
+      fireEvent.click(screen.getByText("confirm-delete"));
+
+      await waitFor(() => expect(toastSuccessMock).toHaveBeenCalled());
+      await waitFor(() =>
+        expect(screen.queryByTestId("confirm-dialog")).not.toBeInTheDocument(),
+      );
+      expect(consoleSpy).toHaveBeenCalledWith(
+        expect.stringContaining("Failed to refresh providers"),
+        expect.any(Error),
+      );
+      expect(invalidateFailure.next).toBeNull();
+      removeSpy.mockRestore();
+      consoleSpy.mockRestore();
     });
 
     it("closes the dialog when delete rejects", async () => {
