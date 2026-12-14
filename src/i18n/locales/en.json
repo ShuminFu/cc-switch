@@ -963,6 +963,18 @@
       "title": "End-to-end encryption",
       "tooShort": "Use at least {{count}} characters.",
       "unavailable": "The passphrase cannot be read from the system keychain. Uploads are paused until you enter it again."
+    },
+    "secretsVault": {
+      "title": "Store API keys in the system keychain",
+      "description": "Moves provider API keys and tokens out of the CC Switch database into the system keychain. The database, its backups, SQL exports and cloud sync then hold only placeholders. The config files of Claude Code, Codex and other tools still contain the active key.",
+      "enabled": "Provider API keys are now stored in the system keychain.",
+      "disabled": "Provider API keys are stored in the database again.",
+      "unavailable": "No system keychain is available on this device, so this option cannot be turned on. On Linux, run a Secret Service provider such as GNOME Keyring or KWallet.",
+      "exportWarning": "SQL exports and cloud sync do not include the keys while this is on. On another device, re-enter the API keys; a device that already has a provider keeps its own key.",
+      "unresolved": "{{count}} API key(s) are not in this device's keychain. Edit these providers and enter the key again:",
+      "pendingIn": "{{count}} key(s) are still stored in the database.",
+      "pendingOut": "Some keys are still in the keychain.",
+      "retry": "Retry"
     }
   },
   "apps": {
