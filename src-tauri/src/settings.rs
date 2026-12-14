@@ -1168,10 +1168,28 @@ pub fn reload_settings() -> Result<(), AppError> {
         log::warn!("设置锁已毒化，使用恢复值: {e}");
         e.into_inner()
     });
-    let (fresh_settings, failure) = AppSettings::load_from_file();
+    let (mut fresh_settings, failure) = AppSettings::load_from_file();
+    if failure.is_some() {
+        // While settings.json cannot be loaded, provider switches only live in
+        // memory (CCS-102); keep them instead of resetting to the defaults.
+        fresh_settings.carry_current_providers_from(&guard);
+    }
     set_settings_load_failure(failure);
     *guard = fresh_settings;
     Ok(())
+}
+
+impl AppSettings {
+    fn carry_current_providers_from(&mut self, previous: &AppSettings) {
+        self.current_provider_claude = previous.current_provider_claude.clone();
+        self.current_provider_claude_desktop = previous.current_provider_claude_desktop.clone();
+        self.current_provider_codex = previous.current_provider_codex.clone();
+        self.current_provider_gemini = previous.current_provider_gemini.clone();
+        self.current_provider_grokbuild = previous.current_provider_grokbuild.clone();
+        self.current_provider_opencode = previous.current_provider_opencode.clone();
+        self.current_provider_openclaw = previous.current_provider_openclaw.clone();
+        self.current_provider_hermes = previous.current_provider_hermes.clone();
+    }
 }
 
 pub fn get_claude_override_dir() -> Option<PathBuf> {
@@ -2000,6 +2018,32 @@ mod tests {
             fs::read_to_string(third.unwrap().backup_path.unwrap()).unwrap(),
             r#"{"showInTray": "#
         );
+    }
+
+    /// CCS-102 follow-up: a reload while settings.json is still corrupt keeps
+    /// the in-memory current providers (they cannot be persisted).
+    #[test]
+    #[serial_test::serial]
+    fn reload_with_pending_load_failure_keeps_current_providers() {
+        let home = crate::test_support::TestHome::new();
+        let dir = home.path().join(".cc-switch");
+        fs::create_dir_all(&dir).expect("mkdir");
+        fs::write(dir.join("settings.json"), "{not json").expect("write");
+        reload_settings().expect("reload");
+
+        set_current_provider(&AppType::Claude, Some("p1")).expect("switch in memory");
+        set_current_provider(&AppType::Codex, Some("c1")).expect("switch in memory");
+        reload_settings().expect("reload again");
+        assert_eq!(
+            get_current_provider(&AppType::Claude).as_deref(),
+            Some("p1")
+        );
+        assert_eq!(get_current_provider(&AppType::Codex).as_deref(), Some("c1"));
+
+        // Once the file loads again, it is the source of truth.
+        fs::remove_file(dir.join("settings.json")).expect("remove");
+        reload_settings().expect("reset");
+        assert_eq!(get_current_provider(&AppType::Claude), None);
     }
 
     #[test]
