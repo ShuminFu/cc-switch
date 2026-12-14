@@ -167,11 +167,31 @@ fn chunk_is_cumulative(previous: &[Value], current: &[Value], cumulative_mode: b
         .iter()
         .zip(current)
         .all(|(previous, current)| part_extends(previous, current));
-    extends
-        && (cumulative_mode
-            || previous
-                .iter()
-                .any(|part| part.get("functionCall").is_some()))
+    extends && (cumulative_mode || resends_function_call(previous, current))
+}
+
+/// Whether `current` re-sends a functionCall of `previous` in a way an
+/// incremental stream cannot: with the same non-empty id, or as part of a
+/// snapshot that grew. An identical id-less call with nothing new may simply be
+/// a second, identical call.
+fn resends_function_call(previous: &[Value], current: &[Value]) -> bool {
+    let grew = current.len() > previous.len()
+        || previous
+            .iter()
+            .zip(current)
+            .any(|(previous, current)| previous != current);
+    previous.iter().zip(current).any(|(previous, current)| {
+        let (Some(previous_call), Some(current_call)) =
+            (previous.get("functionCall"), current.get("functionCall"))
+        else {
+            return false;
+        };
+        let same_id = matches!(
+            (non_empty_str(previous_call, "id"), non_empty_str(current_call, "id")),
+            (Some(previous), Some(current)) if previous == current
+        );
+        same_id || grew
+    })
 }
 
 fn merge_tool_call_snapshots(
@@ -1151,6 +1171,25 @@ mod tests {
         assert_eq!(calls[0]["args"]["city"], "Tokyo");
         assert_eq!(calls[1]["args"]["city"], "Osaka");
         assert_ne!(calls[0]["id"], calls[1]["id"]);
+    }
+
+    /// CCS-117 follow-up: an identical id-less call in the next chunk is a
+    /// second call (e.g. the same lookup twice), not a cumulative re-send.
+    #[test]
+    fn identical_id_less_calls_in_separate_chunks_are_both_kept() {
+        let chunk = |finish: &str| {
+            format!(
+                "data: {{\"responseId\":\"rdup\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{{{finish}\"content\":{{\"parts\":[{{\"functionCall\":{{\"name\":\"get_weather\",\"args\":{{\"city\":\"Tokyo\"}}}}}}]}}}}],\"usageMetadata\":{{\"promptTokenCount\":4,\"totalTokenCount\":6}}}}\n\n"
+            )
+        };
+        let first = chunk("");
+        let second = chunk("\"finishReason\":\"STOP\",");
+        let output = collect_stream_output(vec![first.as_str(), second.as_str()]);
+        assert_eq!(
+            output.matches("\"type\":\"tool_use\"").count(),
+            2,
+            "{output}"
+        );
     }
 
     /// CCS-117: incremental text that happens to start with everything emitted
