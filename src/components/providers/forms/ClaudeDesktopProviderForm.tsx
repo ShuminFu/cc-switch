@@ -432,6 +432,9 @@ export function ClaudeDesktopProviderForm({
 
   const handlePresetChange = (value: string) => {
     setSelectedPresetId(value);
+    // A saved direct list belongs to the previous preset; restoring it after
+    // a preset/custom switch would bring back the old models.
+    directRoutesSnapshot.current = null;
 
     if (value === "custom") {
       setActivePreset(null);

@@ -320,4 +320,25 @@ describe("ClaudeDesktopProviderForm", () => {
     expect(submitted.meta.claudeDesktopMode).toBe("direct");
     expect(submitted.meta.claudeDesktopModelRoutes ?? {}).toEqual({});
   });
+  it("does not restore a previous preset's direct list after a preset switch (CCS-171 follow-up)", async () => {
+    renderForm(undefined);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /手动指定 Claude Desktop 模型列表/ }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "添加模型" }));
+    fireEvent.change(screen.getByPlaceholderText("claude-sonnet-4-6"), {
+      target: { value: "my-direct-model" },
+    });
+    expect(screen.getByDisplayValue("my-direct-model")).toBeInTheDocument();
+
+    toggleMapping();
+    fireEvent.click(screen.getByRole("button", { name: /火山Agentplan/ }));
+    await waitFor(() =>
+      expect(screen.getAllByRole("switch").length).toBeGreaterThan(0),
+    );
+    toggleMapping();
+
+    expect(screen.queryByDisplayValue("my-direct-model")).toBeNull();
+  }, 20_000);
 });
