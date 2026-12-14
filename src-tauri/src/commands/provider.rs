@@ -740,6 +740,27 @@ pub async fn testUsageScript(
     .map_err(|e| e.to_string())
 }
 
+/// Effective usage-query credentials of a provider config, as the backend
+/// resolves them for `{{apiKey}}`/`{{baseUrl}}` and native usage queries.
+#[derive(Debug, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageCredentials {
+    pub base_url: String,
+    pub api_key: String,
+}
+
+#[allow(non_snake_case)]
+#[tauri::command]
+pub fn resolve_usage_credentials(
+    app: String,
+    settingsConfig: serde_json::Value,
+) -> Result<UsageCredentials, String> {
+    let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
+    let (base_url, api_key) =
+        crate::provider::resolve_usage_credentials_from_settings(&settingsConfig, &app_type);
+    Ok(UsageCredentials { base_url, api_key })
+}
+
 #[tauri::command]
 pub fn read_live_provider_settings(app: String) -> Result<serde_json::Value, String> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
@@ -1243,5 +1264,32 @@ mod copilot_usage_error_tests {
         ] {
             assert!(map_copilot_usage_error(transient).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod usage_credentials_command_tests {
+    use super::{resolve_usage_credentials, UsageCredentials};
+    use serde_json::json;
+
+    #[test]
+    fn resolve_usage_credentials_command_matches_provider_resolver() {
+        let creds = resolve_usage_credentials(
+            "claude".to_string(),
+            json!({"env": {
+                "ANTHROPIC_AUTH_TOKEN": "",
+                "ANTHROPIC_API_KEY": "sk-x",
+                "ANTHROPIC_BASE_URL": "https://api.example.com/"
+            }}),
+        )
+        .expect("resolved");
+        assert_eq!(
+            creds,
+            UsageCredentials {
+                base_url: "https://api.example.com".to_string(),
+                api_key: "sk-x".to_string(),
+            }
+        );
+        assert!(resolve_usage_credentials("nope".to_string(), json!({})).is_err());
     }
 }

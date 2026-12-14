@@ -285,6 +285,14 @@ export const usageKeys = {
   script: (providerId: string, appType: string) =>
     [...usageKeys.all, providerId, appType] as const,
   dataSources: () => [...usageKeys.all, "data-sources"] as const,
+  credentials: (appType: string, providerId: string, settingsConfig: unknown) =>
+    [
+      ...usageKeys.all,
+      "credentials",
+      appType,
+      providerId,
+      JSON.stringify(settingsConfig ?? null),
+    ] as const,
 };
 
 export const modelsDevKeys = {

@@ -66,6 +66,7 @@ pub(crate) fn invoke_handler(
         // usage query
         crate::commands::queryProviderUsage,
         crate::commands::testUsageScript,
+        crate::commands::resolve_usage_credentials,
         // subscription quota
         crate::commands::get_subscription_quota,
         crate::commands::get_codex_oauth_quota,

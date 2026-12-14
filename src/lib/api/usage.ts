@@ -47,6 +47,17 @@ export const usageApi = {
     });
   },
 
+  /**
+   * Effective `{{apiKey}}`/`{{baseUrl}}` of a provider config, resolved by the
+   * backend (Provider::resolve_usage_credentials) for the given app.
+   */
+  resolveCredentials: async (
+    appId: AppId,
+    settingsConfig: unknown,
+  ): Promise<{ apiKey: string; baseUrl: string }> => {
+    return invoke("resolve_usage_credentials", { app: appId, settingsConfig });
+  },
+
   // Proxy usage statistics methods
   getUsageSummary: async (
     startDate?: number,
