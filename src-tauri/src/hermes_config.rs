@@ -30,14 +30,12 @@
 //!     args: ["-y", "@modelcontextprotocol/server-filesystem"]
 //! ```
 
-use crate::config::{atomic_write, get_app_config_dir};
+use crate::config::atomic_write;
 use crate::error::AppError;
-use crate::settings::{effective_backup_retain_count, get_hermes_override_dir};
-use chrono::Local;
+use crate::settings::get_hermes_override_dir;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 // ============================================================================
@@ -86,7 +84,10 @@ fn default_hermes_dir() -> PathBuf {
 /// 对齐 Hermes 的 `os.environ.get("LOCALAPPDATA", "").strip()`:trim 后为空
 /// (缺失/空/纯空白)则回退 `<home>\AppData\Local\hermes`。
 #[cfg(any(target_os = "windows", test))]
-fn windows_local_hermes_dir(localappdata: Option<&std::ffi::OsStr>, home: &Path) -> PathBuf {
+fn windows_local_hermes_dir(
+    localappdata: Option<&std::ffi::OsStr>,
+    home: &std::path::Path,
+) -> PathBuf {
     localappdata
         .map(|value| value.to_string_lossy().trim().to_string())
         .filter(|value| !value.is_empty())
@@ -134,7 +135,7 @@ pub struct HermesModelConfig {
     pub max_tokens: Option<u64>,
     /// Preserve unknown fields for forward compatibility
     #[serde(flatten)]
-    pub extra: HashMap<String, serde_json::Value>,
+    pub extra: indexmap::IndexMap<String, serde_json::Value>,
 }
 
 // ============================================================================
@@ -361,60 +362,22 @@ fn replace_yaml_section(
 // ============================================================================
 
 fn create_hermes_backup(source: &str) -> Result<PathBuf, AppError> {
-    let backup_dir = get_app_config_dir().join("backups").join("hermes");
-    fs::create_dir_all(&backup_dir).map_err(|e| AppError::io(&backup_dir, e))?;
-
-    let base_id = format!("hermes_{}", Local::now().format("%Y%m%d_%H%M%S"));
-    let mut filename = format!("{base_id}.yaml");
-    let mut backup_path = backup_dir.join(&filename);
-    let mut counter = 1;
-
-    while backup_path.exists() {
-        filename = format!("{base_id}_{counter}.yaml");
-        backup_path = backup_dir.join(&filename);
-        counter += 1;
-    }
-
-    crate::config::atomic_write_private(&backup_path, source.as_bytes())?;
-    cleanup_hermes_backups(&backup_dir)?;
-    Ok(backup_path)
-}
-
-fn cleanup_hermes_backups(dir: &Path) -> Result<(), AppError> {
-    let retain = effective_backup_retain_count();
-    let mut entries = fs::read_dir(dir)
-        .map_err(|e| AppError::io(dir, e))?
-        .filter_map(|entry| entry.ok())
-        .filter(|entry| {
-            entry
-                .path()
-                .extension()
-                .map(|ext| ext == "yaml" || ext == "yml")
-                .unwrap_or(false)
-        })
-        .collect::<Vec<_>>();
-
-    if entries.len() <= retain {
-        return Ok(());
-    }
-
-    entries.sort_by_key(|entry| entry.metadata().and_then(|m| m.modified()).ok());
-    let remove_count = entries.len().saturating_sub(retain);
-    for entry in entries.into_iter().take(remove_count) {
-        if let Err(err) = fs::remove_file(entry.path()) {
-            log::warn!(
-                "Failed to remove old Hermes config backup {}: {err}",
-                entry.path().display()
-            );
-        }
-    }
-
-    Ok(())
+    crate::config::create_live_config_backup("hermes", "yaml", &["yaml", "yml"], source)
 }
 
 // ============================================================================
 // High-level Write Helper
 // ============================================================================
+
+/// Parsed value of top-level `section_key` in `raw`, or `None` when the file
+/// does not parse or has no such section.
+fn existing_section_value(raw: &str, section_key: &str) -> Option<serde_yaml::Value> {
+    if raw.trim().is_empty() {
+        return None;
+    }
+    let doc: serde_yaml::Value = serde_yaml::from_str(raw).ok()?;
+    doc.get(section_key).cloned()
+}
 
 /// Write a single top-level YAML section to config.yaml using section-level replacement.
 ///
@@ -439,6 +402,12 @@ fn write_yaml_section_to_config_locked(
     } else {
         String::new()
     };
+
+    // Semantically unchanged section: skip the write and the backup, even if
+    // re-serializing would change quoting, formatting or key order.
+    if existing_section_value(&raw, section_key).as_ref() == Some(value) {
+        return Ok(HermesWriteOutcome::default());
+    }
 
     let new_raw = replace_yaml_section(&raw, section_key, value)?;
 
@@ -1153,6 +1122,50 @@ mod tests {
         test_fn()
     }
 
+    // ---- no-op section writes & backups (CCS-157) ----
+
+    #[test]
+    #[serial]
+    fn semantically_unchanged_section_skips_write_and_backup() {
+        with_test_home(|| {
+            // Flow-style mapping and quoted scalars: re-serializing would differ
+            // textually even though the value is identical.
+            let yaml = "# my notes\nmodel: {default: \"gpt-5\", provider: 'acme'}\nagent:\n  max_turns: 3\n";
+            let config_path = get_hermes_config_path();
+            fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+            fs::write(&config_path, yaml).unwrap();
+
+            let value: serde_yaml::Value =
+                serde_yaml::from_str("provider: acme\ndefault: gpt-5\n").unwrap();
+            let outcome = write_yaml_section_to_config("model", &value).unwrap();
+            assert!(outcome.backup_path.is_none());
+            assert_eq!(fs::read_to_string(&config_path).unwrap(), yaml);
+            let backup_dir = crate::config::get_app_config_dir()
+                .join("backups")
+                .join("hermes");
+            assert!(!backup_dir.exists() || fs::read_dir(&backup_dir).unwrap().count() == 0);
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn hermes_backups_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        with_test_home(|| {
+            let config_path = get_hermes_config_path();
+            fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+            fs::write(&config_path, "model:\n  default: old\n").unwrap();
+
+            let value: serde_yaml::Value = serde_yaml::from_str("default: new\n").unwrap();
+            let outcome = write_yaml_section_to_config("model", &value).unwrap();
+            let backup = PathBuf::from(outcome.backup_path.expect("backup created"));
+            let mode = |p: &std::path::Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&backup), 0o600);
+            assert_eq!(mode(backup.parent().unwrap()), 0o700);
+        });
+    }
+
     // ---- sanitize_hermes_provider_keys tests ----
 
     #[test]
@@ -1796,7 +1809,7 @@ custom_providers:
                 base_url: Some("https://openrouter.ai/api/v1".to_string()),
                 context_length: Some(200000),
                 max_tokens: None,
-                extra: HashMap::new(),
+                extra: indexmap::IndexMap::new(),
             };
             set_model_config(&model).unwrap();
 
@@ -2009,7 +2022,7 @@ custom_providers:
                 base_url: Some("https://user-override.example.com".to_string()),
                 context_length: Some(131072),
                 max_tokens: Some(16384),
-                extra: HashMap::new(),
+                extra: indexmap::IndexMap::new(),
             };
             set_model_config(&initial).unwrap();
 
@@ -2325,7 +2338,7 @@ user_profile_enabled: false
     #[test]
     fn windows_local_hermes_dir_uses_localappdata_when_set() {
         let local = std::ffi::OsString::from("C:\\Users\\tester\\AppData\\Local");
-        let home = Path::new("C:\\Users\\tester");
+        let home = std::path::Path::new("C:\\Users\\tester");
         // Uses LOCALAPPDATA (ignoring home) and appends `hermes`. Build the expected
         // path with `join` so the separator matches the host OS.
         assert_eq!(
@@ -2336,7 +2349,7 @@ user_profile_enabled: false
 
     #[test]
     fn windows_local_hermes_dir_falls_back_to_home_when_localappdata_missing_or_empty() {
-        let home = Path::new("C:\\Users\\tester");
+        let home = std::path::Path::new("C:\\Users\\tester");
         let expected = home.join("AppData").join("Local").join("hermes");
         assert_eq!(windows_local_hermes_dir(None, home), expected);
         let empty = std::ffi::OsString::from("");
@@ -2349,7 +2362,7 @@ user_profile_enabled: false
     #[test]
     fn windows_local_hermes_dir_trims_localappdata() {
         // Mirror Hermes' `os.environ.get("LOCALAPPDATA", "").strip()`.
-        let home = Path::new("C:\\Users\\tester");
+        let home = std::path::Path::new("C:\\Users\\tester");
         // Whitespace-only -> treated as unset, fall back to <home>\AppData\Local.
         let blank = std::ffi::OsString::from("   ");
         assert_eq!(

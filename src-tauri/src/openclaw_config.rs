@@ -3,17 +3,15 @@
 //! 处理 `~/.openclaw/openclaw.json` 配置文件的读写操作（JSON5 格式）。
 //! OpenClaw 使用累加式供应商管理，所有供应商配置共存于同一配置文件中。
 
-use crate::config::{atomic_write_private, get_app_config_dir};
+use crate::config::atomic_write_private;
 use crate::error::AppError;
 use crate::jsonc_document::JsoncDocument;
-use crate::settings::{effective_backup_retain_count, get_openclaw_override_dir};
-use chrono::Local;
+use crate::settings::get_openclaw_override_dir;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 const OPENCLAW_DEFAULT_SOURCE: &str =
@@ -93,10 +91,10 @@ pub struct OpenClawProviderConfig {
     pub api: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<OpenClawModelEntry>,
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub headers: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub headers: IndexMap<String, String>,
     #[serde(flatten)]
-    pub extra: HashMap<String, Value>,
+    pub extra: IndexMap<String, Value>,
 }
 
 /// OpenClaw 模型条目
@@ -113,7 +111,7 @@ pub struct OpenClawModelEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u32>,
     #[serde(flatten)]
-    pub extra: HashMap<String, Value>,
+    pub extra: IndexMap<String, Value>,
 }
 
 /// OpenClaw 模型成本配置
@@ -122,7 +120,7 @@ pub struct OpenClawModelCost {
     pub input: f64,
     pub output: f64,
     #[serde(flatten)]
-    pub extra: HashMap<String, Value>,
+    pub extra: IndexMap<String, Value>,
 }
 
 /// OpenClaw 默认模型配置（agents.defaults.model）
@@ -132,7 +130,7 @@ pub struct OpenClawDefaultModel {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fallbacks: Vec<String>,
     #[serde(flatten)]
-    pub extra: HashMap<String, Value>,
+    pub extra: IndexMap<String, Value>,
 }
 
 /// OpenClaw 模型目录条目（agents.defaults.models 中的值）
@@ -141,7 +139,7 @@ pub struct OpenClawModelCatalogEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
     #[serde(flatten)]
-    pub extra: HashMap<String, Value>,
+    pub extra: IndexMap<String, Value>,
 }
 
 /// OpenClaw agents.defaults 配置
@@ -150,9 +148,9 @@ pub struct OpenClawAgentsDefaults {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<OpenClawDefaultModel>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub models: Option<HashMap<String, OpenClawModelCatalogEntry>>,
+    pub models: Option<IndexMap<String, OpenClawModelCatalogEntry>>,
     #[serde(flatten)]
-    pub extra: HashMap<String, Value>,
+    pub extra: IndexMap<String, Value>,
 }
 
 /// OpenClaw agents 顶层配置
@@ -162,14 +160,14 @@ pub struct OpenClawAgents {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub defaults: Option<OpenClawAgentsDefaults>,
     #[serde(flatten)]
-    pub extra: HashMap<String, Value>,
+    pub extra: IndexMap<String, Value>,
 }
 
 /// OpenClaw env 配置（openclaw.json 的 env 节点）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpenClawEnvConfig {
     #[serde(flatten)]
-    pub vars: HashMap<String, Value>,
+    pub vars: IndexMap<String, Value>,
 }
 
 /// OpenClaw tools 配置（openclaw.json 的 tools 节点）
@@ -182,7 +180,7 @@ pub struct OpenClawToolsConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deny: Vec<String>,
     #[serde(flatten)]
-    pub extra: HashMap<String, Value>,
+    pub extra: IndexMap<String, Value>,
 }
 
 // ============================================================================
@@ -319,55 +317,7 @@ fn write_root_section(section: &str, value: &Value) -> Result<OpenClawWriteOutco
 }
 
 fn create_openclaw_backup(source: &str) -> Result<PathBuf, AppError> {
-    let backup_dir = get_app_config_dir().join("backups").join("openclaw");
-    fs::create_dir_all(&backup_dir).map_err(|e| AppError::io(&backup_dir, e))?;
-
-    let base_id = format!("openclaw_{}", Local::now().format("%Y%m%d_%H%M%S"));
-    let mut filename = format!("{base_id}.json5");
-    let mut backup_path = backup_dir.join(&filename);
-    let mut counter = 1;
-
-    while backup_path.exists() {
-        filename = format!("{base_id}_{counter}.json5");
-        backup_path = backup_dir.join(&filename);
-        counter += 1;
-    }
-
-    atomic_write_private(&backup_path, source.as_bytes())?;
-    cleanup_openclaw_backups(&backup_dir)?;
-    Ok(backup_path)
-}
-
-fn cleanup_openclaw_backups(dir: &Path) -> Result<(), AppError> {
-    let retain = effective_backup_retain_count();
-    let mut entries = fs::read_dir(dir)
-        .map_err(|e| AppError::io(dir, e))?
-        .filter_map(|entry| entry.ok())
-        .filter(|entry| {
-            entry
-                .path()
-                .extension()
-                .map(|ext| ext == "json5" || ext == "json")
-                .unwrap_or(false)
-        })
-        .collect::<Vec<_>>();
-
-    if entries.len() <= retain {
-        return Ok(());
-    }
-
-    entries.sort_by_key(|entry| entry.metadata().and_then(|m| m.modified()).ok());
-    let remove_count = entries.len().saturating_sub(retain);
-    for entry in entries.into_iter().take(remove_count) {
-        if let Err(err) = fs::remove_file(entry.path()) {
-            log::warn!(
-                "Failed to remove old OpenClaw config backup {}: {err}",
-                entry.path().display()
-            );
-        }
-    }
-
-    Ok(())
+    crate::config::create_live_config_backup("openclaw", "json5", &["json5", "json"], source)
 }
 
 fn ensure_object(value: &mut Value) -> &mut Map<String, Value> {
@@ -596,7 +546,8 @@ pub fn set_default_model(model: &OpenClawDefaultModel) -> Result<OpenClawWriteOu
 }
 
 /// 读取模型目录/允许列表（agents.defaults.models）
-pub fn get_model_catalog() -> Result<Option<HashMap<String, OpenClawModelCatalogEntry>>, AppError> {
+pub fn get_model_catalog() -> Result<Option<IndexMap<String, OpenClawModelCatalogEntry>>, AppError>
+{
     let config = read_openclaw_config()?;
 
     let Some(models_value) = config
@@ -614,7 +565,7 @@ pub fn get_model_catalog() -> Result<Option<HashMap<String, OpenClawModelCatalog
 
 /// 设置模型目录/允许列表（agents.defaults.models）
 pub fn set_model_catalog(
-    catalog: &HashMap<String, OpenClawModelCatalogEntry>,
+    catalog: &IndexMap<String, OpenClawModelCatalogEntry>,
 ) -> Result<OpenClawWriteOutcome, AppError> {
     let mut config = read_openclaw_config()?;
     let root = ensure_object(&mut config);
@@ -685,7 +636,7 @@ pub fn get_env_config() -> Result<OpenClawEnvConfig, AppError> {
 
     let Some(env_value) = config.get("env") else {
         return Ok(OpenClawEnvConfig {
-            vars: HashMap::new(),
+            vars: IndexMap::new(),
         });
     };
 
@@ -712,7 +663,7 @@ pub fn get_tools_config() -> Result<OpenClawToolsConfig, AppError> {
             profile: None,
             allow: Vec::new(),
             deny: Vec::new(),
-            extra: HashMap::new(),
+            extra: IndexMap::new(),
         });
     };
 
@@ -729,7 +680,9 @@ pub fn set_tools_config(tools: &OpenClawToolsConfig) -> Result<OpenClawWriteOutc
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::get_app_config_dir;
     use serial_test::serial;
+    use std::path::Path;
 
     fn with_test_paths<T>(source: &str, test: impl FnOnce(&Path) -> T) -> T {
         let home = crate::test_support::TestHome::new();
@@ -775,7 +728,7 @@ mod tests {
             let outcome = set_default_model(&OpenClawDefaultModel {
                 primary: "provider/model".to_string(),
                 fallbacks: Vec::new(),
-                extra: HashMap::new(),
+                extra: IndexMap::new(),
             })
             .unwrap();
 
@@ -810,14 +763,14 @@ mod tests {
             set_default_model(&OpenClawDefaultModel {
                 primary: "keep/model".to_string(),
                 fallbacks: Vec::new(),
-                extra: HashMap::new(),
+                extra: IndexMap::new(),
             })
             .unwrap();
             set_tools_config(&OpenClawToolsConfig {
                 profile: Some("coding".to_string()),
                 allow: Vec::new(),
                 deny: Vec::new(),
-                extra: HashMap::new(),
+                extra: IndexMap::new(),
             })
             .unwrap();
             set_provider(
@@ -877,7 +830,7 @@ mod tests {
             let model = OpenClawDefaultModel {
                 primary: "provider/model".to_string(),
                 fallbacks: vec!["provider/fallback".to_string()],
-                extra: HashMap::new(),
+                extra: IndexMap::new(),
             };
 
             let first_outcome = set_default_model(&model).unwrap();
@@ -894,6 +847,64 @@ mod tests {
             let second_written = fs::read_to_string(get_openclaw_config_path()).unwrap();
             assert_eq!(second_written, first_written);
             assert_eq!(fs::read_dir(&backup_dir).unwrap().count(), backup_count);
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn env_get_then_set_without_edits_is_byte_identical_without_backup() {
+        let source = r#"{
+  // user comment
+  env: { ZED: 'z', ALPHA: "a", vars: { B: 1, A: 2 } },
+  models: { mode: 'merge', providers: {} },
+}
+"#;
+        with_test_paths(source, |config_path| {
+            let env = get_env_config().unwrap();
+            let outcome = set_env_config(&env).unwrap();
+            assert!(outcome.backup_path.is_none());
+            assert_eq!(fs::read_to_string(config_path).unwrap(), source);
+            let backup_dir = get_app_config_dir().join("backups").join("openclaw");
+            assert!(!backup_dir.exists() || fs::read_dir(&backup_dir).unwrap().count() == 0);
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn typed_extras_keep_key_order_on_real_edits() {
+        let source = r#"{
+  env: { ZED: 'z', ALPHA: "a", MID: 'm' },
+}
+"#;
+        with_test_paths(source, |config_path| {
+            let mut env = get_env_config().unwrap();
+            env.vars.insert("NEW".to_string(), json!("n"));
+            set_env_config(&env).unwrap();
+            let written = fs::read_to_string(config_path).unwrap();
+            let pos = |k: &str| {
+                written
+                    .find(k)
+                    .unwrap_or_else(|| panic!("{k} in {written}"))
+            };
+            assert!(
+                pos("ZED") < pos("ALPHA") && pos("ALPHA") < pos("MID") && pos("MID") < pos("NEW")
+            );
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn openclaw_backups_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        with_test_paths("{ env: { A: '1' } }\n", |_| {
+            let mut env = get_env_config().unwrap();
+            env.vars.insert("A".to_string(), json!("2"));
+            let outcome = set_env_config(&env).unwrap();
+            let backup = std::path::PathBuf::from(outcome.backup_path.expect("backup created"));
+            let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&backup), 0o600);
+            assert_eq!(mode(backup.parent().unwrap()), 0o700);
         });
     }
 

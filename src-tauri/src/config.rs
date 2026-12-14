@@ -357,6 +357,73 @@ pub fn atomic_write_private(path: &Path, data: &[u8]) -> Result<(), AppError> {
     atomic_write_private_with_rename(path, data, &mut |from, to| fs::rename(from, to))
 }
 
+/// Save `source` as a rotating backup of a live config file under
+/// `<app config dir>/backups/<app>/<app>_<timestamp>[_n].<ext>` and prune to the
+/// configured retention (files whose extension is in `prune_exts`).
+///
+/// The file is written owner-only (0600) and, on Unix, the backup directory is
+/// tightened to 0700, because live configs hold API keys.
+pub(crate) fn create_live_config_backup(
+    app: &str,
+    ext: &str,
+    prune_exts: &[&str],
+    source: &str,
+) -> Result<PathBuf, AppError> {
+    let backup_dir = get_app_config_dir().join("backups").join(app);
+    fs::create_dir_all(&backup_dir).map_err(|e| AppError::io(&backup_dir, e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&backup_dir, fs::Permissions::from_mode(0o700))
+            .map_err(|e| AppError::io(&backup_dir, e))?;
+    }
+
+    let base_id = format!("{app}_{}", chrono::Local::now().format("%Y%m%d_%H%M%S"));
+    let mut backup_path = backup_dir.join(format!("{base_id}.{ext}"));
+    let mut counter = 1;
+    while backup_path.exists() {
+        backup_path = backup_dir.join(format!("{base_id}_{counter}.{ext}"));
+        counter += 1;
+    }
+
+    atomic_write_private(&backup_path, source.as_bytes())?;
+    prune_live_config_backups(&backup_dir, prune_exts);
+    Ok(backup_path)
+}
+
+fn prune_live_config_backups(dir: &Path, exts: &[&str]) {
+    let retain = crate::settings::effective_backup_retain_count();
+    let mut entries = match fs::read_dir(dir) {
+        Ok(rd) => rd
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| {
+                entry
+                    .path()
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| exts.contains(&e))
+            })
+            .collect::<Vec<_>>(),
+        Err(err) => {
+            log::warn!("Failed to list config backups in {}: {err}", dir.display());
+            return;
+        }
+    };
+    if entries.len() <= retain {
+        return;
+    }
+    entries.sort_by_key(|entry| entry.metadata().and_then(|m| m.modified()).ok());
+    let remove_count = entries.len().saturating_sub(retain);
+    for entry in entries.into_iter().take(remove_count) {
+        if let Err(err) = fs::remove_file(entry.path()) {
+            log::warn!(
+                "Failed to remove old config backup {}: {err}",
+                entry.path().display()
+            );
+        }
+    }
+}
+
 /// [`atomic_write_private`] 的可注入 rename 版本（供调用方测试失败路径）
 pub(crate) fn atomic_write_private_with_rename(
     path: &Path,
