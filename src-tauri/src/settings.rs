@@ -1425,10 +1425,26 @@ pub fn get_webdav_sync_settings() -> Option<WebDavSyncSettings> {
 }
 
 /// 保存 WebDAV 同步设置
+#[cfg(test)]
 pub fn set_webdav_sync_settings(settings: Option<WebDavSyncSettings>) -> Result<(), AppError> {
     mutate_settings(|current| {
         current.webdav_sync = settings;
     })
+}
+
+/// Replace the WebDAV sync settings with `build(current)` inside one settings
+/// write lock, so a status update from a concurrent sync (manifest hash,
+/// conflict flag, last error) can never be overwritten with a stale copy.
+pub fn update_webdav_sync_settings_with<F>(build: F) -> Result<(), AppError>
+where
+    F: FnOnce(Option<&WebDavSyncSettings>) -> Result<WebDavSyncSettings, AppError>,
+{
+    replace_settings_with(|current| {
+        let mut next = current.clone();
+        next.webdav_sync = Some(build(current.webdav_sync.as_ref())?);
+        Ok(next)
+    })
+    .map(|_| ())
 }
 
 /// 仅更新 WebDAV 同步状态，避免覆写 credentials/root/profile 等字段
@@ -1446,10 +1462,24 @@ pub fn get_s3_sync_settings() -> Option<S3SyncSettings> {
     settings_store().read().ok()?.s3_sync.clone()
 }
 
+#[cfg(test)]
 pub fn set_s3_sync_settings(settings: Option<S3SyncSettings>) -> Result<(), AppError> {
     mutate_settings(|current| {
         current.s3_sync = settings;
     })
+}
+
+/// S3 counterpart of [`update_webdav_sync_settings_with`].
+pub fn update_s3_sync_settings_with<F>(build: F) -> Result<(), AppError>
+where
+    F: FnOnce(Option<&S3SyncSettings>) -> Result<S3SyncSettings, AppError>,
+{
+    replace_settings_with(|current| {
+        let mut next = current.clone();
+        next.s3_sync = Some(build(current.s3_sync.as_ref())?);
+        Ok(next)
+    })
+    .map(|_| ())
 }
 
 pub fn update_s3_sync_status(status: WebDavSyncStatus) -> Result<(), AppError> {
@@ -1572,6 +1602,111 @@ mod tests {
         assert_eq!(value["autoSyncConfirmed"], serde_json::json!(true));
     }
     use crate::app_config::AppType;
+
+    /// CCS-162: a settings save racing with a sync status update must keep the
+    /// newest status (the save's read-merge-write holds the settings lock).
+    fn save_racing_status_update_keeps_newest_status(
+        seed: impl FnOnce(),
+        save: impl FnOnce(&dyn Fn()) + Send + 'static,
+        update_status: impl FnOnce(WebDavSyncStatus) + Send + 'static,
+        read_status: impl Fn() -> Option<WebDavSyncStatus>,
+    ) {
+        let _home = crate::test_support::TestHome::new();
+        reload_settings().expect("reload settings");
+        seed();
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+        let saver = std::thread::spawn(move || {
+            save(&move || {
+                let _ = entered_tx.send(());
+                // Hold the merge open long enough for the status update to race.
+                std::thread::sleep(std::time::Duration::from_millis(150));
+            });
+        });
+        entered_rx.recv().expect("save entered its merge");
+        let updater = std::thread::spawn(move || {
+            update_status(WebDavSyncStatus {
+                last_remote_manifest_hash: Some("newest".to_string()),
+                remote_conflict: true,
+                ..WebDavSyncStatus::default()
+            });
+        });
+        saver.join().expect("saver");
+        updater.join().expect("updater");
+
+        let status = read_status().expect("sync settings present");
+        assert_eq!(status.last_remote_manifest_hash.as_deref(), Some("newest"));
+        assert!(status.remote_conflict);
+    }
+
+    fn stale_status() -> WebDavSyncStatus {
+        WebDavSyncStatus {
+            last_remote_manifest_hash: Some("stale".to_string()),
+            ..WebDavSyncStatus::default()
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn webdav_save_racing_status_update_keeps_newest_status() {
+        save_racing_status_update_keeps_newest_status(
+            || {
+                set_webdav_sync_settings(Some(WebDavSyncSettings {
+                    base_url: "https://dav.example.com".to_string(),
+                    username: "u".to_string(),
+                    status: stale_status(),
+                    ..WebDavSyncSettings::default()
+                }))
+                .expect("seed");
+            },
+            |pause| {
+                update_webdav_sync_settings_with(|existing| {
+                    let existing = existing.cloned().expect("existing");
+                    pause();
+                    Ok(WebDavSyncSettings {
+                        auto_sync: true,
+                        ..existing
+                    })
+                })
+                .expect("save");
+            },
+            |status| update_webdav_sync_status(status).expect("status"),
+            || get_webdav_sync_settings().map(|s| s.status),
+        );
+        assert!(
+            get_webdav_sync_settings().unwrap().auto_sync,
+            "save applied"
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn s3_save_racing_status_update_keeps_newest_status() {
+        save_racing_status_update_keeps_newest_status(
+            || {
+                set_s3_sync_settings(Some(S3SyncSettings {
+                    bucket: "b".to_string(),
+                    status: stale_status(),
+                    ..S3SyncSettings::default()
+                }))
+                .expect("seed");
+            },
+            |pause| {
+                update_s3_sync_settings_with(|existing| {
+                    let existing = existing.cloned().expect("existing");
+                    pause();
+                    Ok(S3SyncSettings {
+                        auto_sync: true,
+                        ..existing
+                    })
+                })
+                .expect("save");
+            },
+            |status| update_s3_sync_status(status).expect("status"),
+            || get_s3_sync_settings().map(|s| s.status),
+        );
+        assert!(get_s3_sync_settings().unwrap().auto_sync, "save applied");
+    }
 
     fn valid_s3_settings() -> S3SyncSettings {
         S3SyncSettings {

@@ -136,32 +136,37 @@ pub async fn s3_sync_save_settings(
     #[allow(non_snake_case)] passwordTouched: Option<bool>,
 ) -> Result<Value, String> {
     let password_touched = passwordTouched.unwrap_or(false);
-    let existing = settings::get_s3_sync_settings();
-    let mut sync_settings =
-        resolve_secret_for_request(settings, existing.clone(), !password_touched);
+    // Read-merge-write under one settings lock: a status written by an auto sync
+    // finishing concurrently is merged, never replaced by a stale copy.
+    settings::update_s3_sync_settings_with(|existing| {
+        let existing = existing.cloned();
+        let mut sync_settings =
+            resolve_secret_for_request(settings, existing.clone(), !password_touched);
 
-    sync_settings.normalize();
-    // 前端未给出 allowInsecureHttp 时沿用已保存的显式选择，否则默认不允许，
-    // 避免新配置被当成旧版配置自动迁移为“允许明文 http”。
-    if sync_settings.allow_insecure_http.is_none() {
-        sync_settings.allow_insecure_http = Some(
-            existing
-                .as_ref()
-                .and_then(|e| e.allow_insecure_http)
-                .unwrap_or(false),
-        );
-    }
-    // Preserve server-owned fields that the frontend does not manage
-    if let Some(mut existing_settings) = existing {
-        existing_settings.normalize();
-        sync_settings.status = existing_settings.status.clone();
-        // A different remote target means the stored hashes describe another snapshot.
-        if !sync_settings.same_remote_target(&existing_settings) {
-            sync_settings.status.clear_remote_tracking();
+        sync_settings.normalize();
+        // 前端未给出 allowInsecureHttp 时沿用已保存的显式选择，否则默认不允许，
+        // 避免新配置被当成旧版配置自动迁移为“允许明文 http”。
+        if sync_settings.allow_insecure_http.is_none() {
+            sync_settings.allow_insecure_http = Some(
+                existing
+                    .as_ref()
+                    .and_then(|e| e.allow_insecure_http)
+                    .unwrap_or(false),
+            );
         }
-    }
-    sync_settings.validate().map_err(|e| e.to_string())?;
-    settings::set_s3_sync_settings(Some(sync_settings)).map_err(|e| e.to_string())?;
+        // Preserve server-owned fields that the frontend does not manage
+        if let Some(mut existing_settings) = existing {
+            existing_settings.normalize();
+            sync_settings.status = existing_settings.status.clone();
+            // A different remote target means the stored hashes describe another snapshot.
+            if !sync_settings.same_remote_target(&existing_settings) {
+                sync_settings.status.clear_remote_tracking();
+            }
+        }
+        sync_settings.validate()?;
+        Ok(sync_settings)
+    })
+    .map_err(|e| e.to_string())?;
     Ok(json!({ "success": true }))
 }
 
