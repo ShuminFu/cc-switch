@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useDarkMode } from "@/hooks/useDarkMode";
 import { useTranslation } from "react-i18next";
 import { Eye, EyeOff, RefreshCw } from "lucide-react";
@@ -64,8 +64,15 @@ export function UniversalProviderFormModal({
   const [pendingProvider, setPendingProvider] =
     useState<UniversalProvider | null>(null);
 
+  // Read the latest `t` without making it an effect dependency: switching the
+  // UI language while the modal is open must not re-run the initialisation
+  // below and wipe what the user typed (the default name is computed on open).
+  const tRef = useRef(t);
+  tRef.current = t;
+
   // 初始化表单
   useEffect(() => {
+    const t = tRef.current;
     if (editingProvider) {
       // 编辑模式：加载现有数据
       setName(editingProvider.name);
@@ -97,7 +104,7 @@ export function UniversalProviderFormModal({
       setGeminiEnabled(defaultPreset.defaultApps.gemini);
       setModels(deepClone(defaultPreset.defaultModels));
     }
-  }, [editingProvider, initialPreset, isOpen, t]);
+  }, [editingProvider, initialPreset, isOpen]);
 
   // 选择预设
   const handlePresetSelect = useCallback(

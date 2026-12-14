@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import i18n from "i18next";
 import { useForm } from "react-hook-form";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -69,5 +69,30 @@ describe("preset localization with language=en (CCS-170)", () => {
       screen.getByText(en.universalProvider.presets.customGatewayDescription),
     ).toBeInTheDocument();
     expect(screen.queryByText(/自定义/)).not.toBeInTheDocument();
+  });
+  it("keeps typed fields when the UI language changes while open (CCS-170 follow-up)", async () => {
+    render(
+      <UniversalProviderFormModal
+        isOpen
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+        initialPreset={universalProviderPresets[0]}
+      />,
+    );
+    const field = (id: string) =>
+      document.getElementById(id) as HTMLInputElement;
+    fireEvent.change(field("name"), { target: { value: "My Gateway" } });
+    fireEvent.change(field("baseUrl"), {
+      target: { value: "https://gw.example.com" },
+    });
+    fireEvent.change(field("apiKey"), { target: { value: "sk-typed" } });
+
+    await act(async () => {
+      await i18n.changeLanguage("zh");
+    });
+
+    expect(field("name").value).toBe("My Gateway");
+    expect(field("baseUrl").value).toBe("https://gw.example.com");
+    expect(field("apiKey").value).toBe("sk-typed");
   });
 });
