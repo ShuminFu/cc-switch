@@ -84,7 +84,50 @@ const SYNC_COMMAND_ALLOWLIST: &[&str] = &[
     "upsert_universal_provider",
 ];
 
-fn non_async_commands() -> Vec<(String, String)> {
+/// A `#[tauri::command]` found in the sources.
+struct FoundCommand {
+    name: String,
+    is_async: bool,
+    file: String,
+}
+
+/// The function signature that follows a `#[tauri::command]` attribute,
+/// whatever its visibility (`pub`, `pub(crate)`, `pub(super)`, `pub(in ..)`)
+/// and however many (multi-line) attributes or doc comments sit in between.
+fn command_signature() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        regex::Regex::new(
+            r"(?m)^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?(async[ \t]+)?(?:unsafe[ \t]+)?fn[ \t]+([A-Za-z_][A-Za-z0-9_]*)",
+        )
+        .expect("valid regex")
+    })
+}
+
+/// Parse every `#[tauri::command]` in `text` (one source file).
+fn commands_in(text: &str, file: &str) -> Vec<FoundCommand> {
+    let mut found = Vec::new();
+    let mut search_from = 0;
+    while let Some(offset) = text[search_from..].find("#[tauri::command") {
+        let attr = search_from + offset;
+        // Only a real attribute at the start of a line (not in a comment).
+        let line_start = text[..attr].rfind('\n').map_or(0, |i| i + 1);
+        search_from = attr + 1;
+        if !text[line_start..attr].trim().is_empty() {
+            continue;
+        }
+        if let Some(caps) = command_signature().captures(&text[attr..]) {
+            found.push(FoundCommand {
+                name: caps[2].to_string(),
+                is_async: caps.get(1).is_some(),
+                file: file.to_string(),
+            });
+        }
+    }
+    found
+}
+
+fn all_commands() -> Vec<FoundCommand> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut found = Vec::new();
     let mut stack = vec![root.clone()];
@@ -95,44 +138,62 @@ fn non_async_commands() -> Vec<(String, String)> {
                 stack.push(path);
                 continue;
             }
-            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+            // Skip non-Rust files and this guard (its parser test has fixtures).
+            if path.extension().and_then(|e| e.to_str()) != Some("rs")
+                || path.file_name().and_then(|n| n.to_str()) == Some("sync_command_guard.rs")
+            {
                 continue;
             }
             let text = std::fs::read_to_string(&path).expect("read source");
-            let lines: Vec<&str> = text.lines().collect();
-            for (i, line) in lines.iter().enumerate() {
-                if !line.trim_start().starts_with("#[tauri::command") {
-                    continue;
-                }
-                // Skip further attributes, doc comments and blank lines.
-                let Some(signature) = lines[i + 1..]
-                    .iter()
-                    .map(|l| l.trim())
-                    .find(|l| !(l.is_empty() || l.starts_with("#[") || l.starts_with("//")))
-                else {
-                    continue;
-                };
-                let rest = signature
-                    .strip_prefix("pub(crate) ")
-                    .or_else(|| signature.strip_prefix("pub "))
-                    .unwrap_or(signature);
-                if let Some(name) = rest.strip_prefix("fn ") {
-                    let name: String = name
-                        .chars()
-                        .take_while(|c| c.is_alphanumeric() || *c == '_')
-                        .collect();
-                    let file = path
-                        .strip_prefix(&root)
-                        .unwrap_or(&path)
-                        .display()
-                        .to_string();
-                    found.push((name, file));
-                }
-            }
+            let file = path
+                .strip_prefix(&root)
+                .unwrap_or(&path)
+                .display()
+                .to_string();
+            found.extend(commands_in(&text, &file));
         }
     }
-    found.sort();
+    found.sort_by(|a, b| a.name.cmp(&b.name));
     found
+}
+
+fn non_async_commands() -> Vec<(String, String)> {
+    all_commands()
+        .into_iter()
+        .filter(|c| !c.is_async)
+        .map(|c| (c.name, c.file))
+        .collect()
+}
+
+#[test]
+fn command_parser_handles_visibility_and_multiline_attributes() {
+    let src = r#"
+#[tauri::command]
+pub(super) fn a() {}
+
+#[tauri::command(
+    rename_all = "camelCase"
+)]
+#[allow(non_snake_case)]
+/// docs
+pub(in crate::commands) async fn b() {}
+
+// #[tauri::command] in a comment is ignored
+#[tauri::command]
+fn c() {}
+"#;
+    let found: Vec<(String, bool)> = commands_in(src, "x.rs")
+        .into_iter()
+        .map(|c| (c.name, c.is_async))
+        .collect();
+    assert_eq!(
+        found,
+        vec![
+            ("a".to_string(), false),
+            ("b".to_string(), true),
+            ("c".to_string(), false)
+        ]
+    );
 }
 
 #[test]
@@ -162,7 +223,7 @@ fn no_new_synchronous_tauri_commands() {
 
 #[test]
 fn heavy_commands_are_async() {
-    let found = non_async_commands();
+    let commands = all_commands();
     for name in [
         "sync_session_usage",
         "install_skills_from_zip",
@@ -172,9 +233,10 @@ fn heavy_commands_are_async() {
         "get_usage_summary",
         "get_request_logs",
     ] {
-        assert!(
-            !found.iter().any(|(found, _)| found == name),
-            "{name} must not run on the main thread"
-        );
+        let command = commands
+            .iter()
+            .find(|c| c.name == name)
+            .unwrap_or_else(|| panic!("command {name} not found in src/"));
+        assert!(command.is_async, "{name} must not run on the main thread");
     }
 }
