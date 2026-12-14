@@ -875,6 +875,21 @@ mod tests {
     /// Regression for issue #4272: Fable tier env keys must not enter the shared
     /// Claude common-config snippet (same class as haiku/sonnet/opus model pins).
     #[test]
+    fn extract_claude_common_config_excludes_custom_headers() {
+        let settings = json!({
+            "env": {
+                "ANTHROPIC_CUSTOM_HEADERS": "Authorization: Bearer sk-secret\nx-api-key: k",
+                "DISABLE_TELEMETRY": "1"
+            }
+        });
+        let snippet = ProviderService::extract_claude_common_config(&settings).unwrap();
+        assert!(!snippet.contains("sk-secret"), "{snippet}");
+        let value: Value = serde_json::from_str(&snippet).unwrap();
+        assert!(value["env"].get("ANTHROPIC_CUSTOM_HEADERS").is_none());
+        assert_eq!(value["env"]["DISABLE_TELEMETRY"], "1");
+    }
+
+    #[test]
     fn extract_claude_common_config_strips_fable_model_env_keys() {
         let settings = json!({
             "env": {
@@ -4001,6 +4016,10 @@ impl ProviderService {
             "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
             "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
             "ANTHROPIC_BASE_URL",
+            // Per-provider headers, often carrying auth (`Authorization: Bearer
+            // ...`, `x-api-key: ...`) that the name-based credential check
+            // cannot see; never share them across providers.
+            "ANTHROPIC_CUSTOM_HEADERS",
         ];
 
         const TOP_LEVEL_EXCLUDES: &[&str] = &[
