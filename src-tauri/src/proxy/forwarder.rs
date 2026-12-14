@@ -2615,6 +2615,8 @@ const SKIPPED_REQUEST_HEADERS: &[&str] = &[
     "content-length",
     "transfer-encoding",
     // forwarding / CDN
+    "x-forwarded-for",
+    "x-real-ip",
     "x-forwarded-host",
     "x-forwarded-port",
     "x-forwarded-proto",
@@ -3730,6 +3732,8 @@ mod tests {
             "transfer-encoding",
             "traceparent",
             "cf-ray",
+            "x-forwarded-for",
+            "x-real-ip",
             "x-hop",
             "x-other",
         ] {
