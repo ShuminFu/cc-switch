@@ -21,7 +21,7 @@ mod opencode;
 mod target;
 mod validation;
 
-pub use validation::specs_equivalent;
+pub use validation::{normalize_and_validate, specs_equivalent};
 
 pub(crate) use target::{edit_target, target, targets, McpLiveDoc, McpTarget};
 

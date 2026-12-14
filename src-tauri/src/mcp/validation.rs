@@ -50,6 +50,142 @@ pub fn validate_server_spec(spec: &Value) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Validate a unified MCP spec and return its normalized form, before it is
+/// saved to the database or projected into any app's live config.
+///
+/// - `type` is inferred as `http` when absent and a `url` is present, and the
+///   `streamable_http` / `streamable-http` aliases become `http`; a missing type
+///   without `url` stays implicit stdio.
+/// - stdio needs a non-empty `command`; http/sse need an http(s) `url`.
+/// - `args` must be an array of strings, `env` / `headers` maps of strings.
+///   Numbers and booleans are stringified (`8080` -> `"8080"`) so writers never
+///   silently drop them; any other value is rejected.
+pub fn normalize_and_validate(spec: &Value) -> Result<Value, AppError> {
+    let Some(obj) = spec.as_object() else {
+        return Err(AppError::McpValidation(
+            "MCP 服务器连接定义必须为 JSON 对象".into(),
+        ));
+    };
+    let mut out = obj.clone();
+
+    let has_url = obj
+        .get("url")
+        .and_then(|v| v.as_str())
+        .is_some_and(|u| !u.trim().is_empty());
+    let typ = match obj.get("type") {
+        None | Some(Value::Null) => {
+            if has_url {
+                out.insert("type".into(), Value::String("http".into()));
+                "http"
+            } else {
+                out.remove("type");
+                "stdio"
+            }
+        }
+        Some(Value::String(t)) => match t.trim() {
+            "stdio" => "stdio",
+            "http" => "http",
+            "sse" => "sse",
+            "streamable_http" | "streamable-http" => {
+                out.insert("type".into(), Value::String("http".into()));
+                "http"
+            }
+            other => {
+                return Err(AppError::McpValidation(format!(
+                    "MCP 服务器 type 必须是 'stdio'、'http' 或 'sse'（当前为 '{other}'）"
+                )))
+            }
+        },
+        Some(_) => {
+            return Err(AppError::McpValidation(
+                "MCP 服务器 type 必须是字符串".into(),
+            ))
+        }
+    };
+
+    if typ == "stdio" {
+        let command = obj.get("command").and_then(|v| v.as_str()).unwrap_or("");
+        if command.trim().is_empty() {
+            return Err(AppError::McpValidation(
+                "stdio 类型的 MCP 服务器缺少 command 字段（远程服务器请提供 url）".into(),
+            ));
+        }
+        if let Some(args) = obj.get("args") {
+            out.insert("args".into(), string_array(args, "args")?);
+        }
+        if let Some(env) = obj.get("env") {
+            out.insert("env".into(), string_map(env, "env")?);
+        }
+    } else {
+        let url = obj.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if url.is_empty() {
+            return Err(AppError::McpValidation(format!(
+                "{typ} 类型的 MCP 服务器缺少 url 字段"
+            )));
+        }
+        match url::Url::parse(url) {
+            Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => {}
+            _ => {
+                return Err(AppError::McpValidation(format!(
+                    "{typ} 类型的 MCP 服务器 url 必须是 http(s) 地址: {url}"
+                )))
+            }
+        }
+        if let Some(headers) = obj.get("headers") {
+            out.insert("headers".into(), string_map(headers, "headers")?);
+        }
+    }
+
+    Ok(Value::Object(out))
+}
+
+/// Coerce a scalar to a string: strings as-is, numbers/bools stringified.
+fn scalar_to_string(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+fn string_array(value: &Value, field: &str) -> Result<Value, AppError> {
+    let Some(items) = value.as_array() else {
+        return Err(AppError::McpValidation(format!(
+            "MCP 服务器 {field} 必须是字符串数组"
+        )));
+    };
+    items
+        .iter()
+        .map(|item| {
+            scalar_to_string(item).map(Value::String).ok_or_else(|| {
+                AppError::McpValidation(format!("MCP 服务器 {field} 只能包含字符串: {item}"))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Value::Array)
+}
+
+fn string_map(value: &Value, field: &str) -> Result<Value, AppError> {
+    let Some(map) = value.as_object() else {
+        return Err(AppError::McpValidation(format!(
+            "MCP 服务器 {field} 必须是字符串键值对象"
+        )));
+    };
+    map.iter()
+        .map(|(key, item)| {
+            scalar_to_string(item)
+                .map(|s| (key.clone(), Value::String(s)))
+                .ok_or_else(|| {
+                    AppError::McpValidation(format!(
+                        "MCP 服务器 {field}.{key} 的值必须是字符串: {item}"
+                    ))
+                })
+        })
+        .collect::<Result<serde_json::Map<_, _>, _>>()
+        .map(Value::Object)
+}
+
 /// Reduce an MCP spec (in any app's flavour) to the fields that decide what the
 /// server actually is, so that two definitions can be compared for equality:
 ///
@@ -140,6 +276,65 @@ pub fn specs_equivalent(a: &Value, b: &Value) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn normalize_infers_http_from_url_and_accepts_streamable_aliases() {
+        assert_eq!(
+            normalize_and_validate(&json!({ "url": "https://x/mcp" })).unwrap(),
+            json!({ "type": "http", "url": "https://x/mcp" })
+        );
+        for alias in ["streamable_http", "streamable-http"] {
+            assert_eq!(
+                normalize_and_validate(&json!({ "type": alias, "url": "https://x/mcp" })).unwrap()
+                    ["type"],
+                "http"
+            );
+        }
+        // Implicit stdio stays implicit.
+        assert_eq!(
+            normalize_and_validate(&json!({ "command": "npx" })).unwrap(),
+            json!({ "command": "npx" })
+        );
+    }
+
+    #[test]
+    fn normalize_rejects_incomplete_or_malformed_specs() {
+        for bad in [
+            json!("not an object"),
+            json!({}),
+            json!({ "type": "stdio" }),
+            json!({ "command": "   " }),
+            json!({ "type": "http" }),
+            json!({ "type": "sse", "url": "ftp://x" }),
+            json!({ "type": "ws", "url": "https://x" }),
+            json!({ "type": 1, "command": "x" }),
+            json!({ "command": "x", "args": "--port" }),
+            json!({ "command": "x", "args": [{ "a": 1 }] }),
+            json!({ "command": "x", "env": { "A": null } }),
+            json!({ "url": "https://x", "headers": ["a"] }),
+        ] {
+            let err = normalize_and_validate(&bad).unwrap_err();
+            assert!(matches!(err, AppError::McpValidation(_)), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn normalize_stringifies_scalar_args_env_and_headers() {
+        let out = normalize_and_validate(&json!({
+            "command": "srv",
+            "args": ["--port", 8080, true],
+            "env": { "N": 1, "S": "s" }
+        }))
+        .unwrap();
+        assert_eq!(out["args"], json!(["--port", "8080", "true"]));
+        assert_eq!(out["env"], json!({ "N": "1", "S": "s" }));
+
+        let out = normalize_and_validate(&json!({
+            "type": "http", "url": "https://x", "headers": { "X-Retry": 3 }
+        }))
+        .unwrap();
+        assert_eq!(out["headers"], json!({ "X-Retry": "3" }));
+    }
 
     #[test]
     fn equivalent_specs_across_app_flavours() {

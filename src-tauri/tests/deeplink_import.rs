@@ -198,6 +198,37 @@ mod mcp_live_write {
         );
     }
 
+    /// CCS-136: invalid specs are reported in `failed` and never stored.
+    #[test]
+    fn import_reports_invalid_specs_in_failed() {
+        let _guard = lock_test_mutex();
+        reset_test_fs();
+        let _home = ensure_test_home();
+        seed_live_configs();
+        let (db, state) = state();
+
+        let config = serde_json::json!({
+            "mcpServers": {
+                "no-command": { "type": "stdio" },
+                "remote": { "url": "https://example.com/mcp" }
+            }
+        });
+        let encoded = base64::engine::general_purpose::STANDARD.encode(config.to_string());
+        let url = format!(
+            "ccswitch://v1/import?resource=mcp&apps=claude&config={}&enabled=true",
+            urlencoding_encode(&encoded)
+        );
+        let request = cc_switch_lib::parse_deeplink_url(&url).expect("parse");
+        let result = import_mcp_from_deeplink(&state, request).expect("import");
+
+        assert_eq!(result.imported_ids, vec!["remote".to_string()]);
+        assert_eq!(result.failed.len(), 1);
+        assert_eq!(result.failed[0].id, "no-command");
+        let saved = db.get_all_mcp_servers().unwrap();
+        assert!(!saved.contains_key("no-command"));
+        assert_eq!(saved["remote"].server["type"], "http");
+    }
+
     #[test]
     fn import_with_enabled_true_writes_live_configs() {
         let _guard = lock_test_mutex();

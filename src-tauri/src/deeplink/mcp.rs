@@ -178,7 +178,21 @@ pub fn import_mcp_from_deeplink(
     let mut failed = Vec::new();
     let mut conflicts = Vec::new();
 
-    for (id, server_spec) in mcp_servers.iter() {
+    for (id, raw_spec) in mcp_servers.iter() {
+        // 无效定义（缺 command、非 http(s) url、非字符串参数……）直接报告失败，
+        // 不写数据库，也不写任何 live 文件
+        let server_spec = match crate::mcp::normalize_and_validate(raw_spec) {
+            Ok(spec) => spec,
+            Err(e) => {
+                log::warn!("Invalid MCP server spec in deep link '{id}': {e}");
+                failed.push(McpImportError {
+                    id: id.clone(),
+                    error: format!("{e}"),
+                });
+                continue;
+            }
+        };
+        let server_spec = &server_spec;
         if let Some(existing) = existing_servers.get(id) {
             if !crate::mcp::specs_equivalent(&existing.server, server_spec) {
                 // Different config under the same id: keeping the old spec and

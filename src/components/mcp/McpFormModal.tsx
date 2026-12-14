@@ -334,12 +334,15 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
       }
     }
 
-    if (serverSpec?.type === "stdio" && !serverSpec?.command?.trim()) {
+    // 与后端 normalize_and_validate 一致：省略 type 时有 url 视为 http，否则为 stdio
+    const effectiveType =
+      serverSpec?.type ?? (serverSpec?.url?.trim() ? "http" : "stdio");
+    if (effectiveType === "stdio" && !serverSpec?.command?.trim()) {
       toast.error(t("mcp.error.commandRequired"), { duration: 3000 });
       return;
     }
     if (
-      (serverSpec?.type === "http" || serverSpec?.type === "sse") &&
+      (effectiveType === "http" || effectiveType === "sse") &&
       !serverSpec?.url?.trim()
     ) {
       toast.error(t("mcp.wizard.urlRequired"), { duration: 3000 });

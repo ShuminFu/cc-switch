@@ -43,7 +43,10 @@ impl McpService {
     /// Best-effort per app: one app's broken live file does not stop the new spec
     /// from reaching the others. Failures are aggregated into one error that
     /// names only the failing apps.
-    pub fn upsert_server(state: &AppState, server: McpServer) -> Result<(), AppError> {
+    pub fn upsert_server(state: &AppState, mut server: McpServer) -> Result<(), AppError> {
+        // 先校验并规范化：无效定义既不进数据库，也不写任何 live 文件
+        server.server = mcp::normalize_and_validate(&server.server)?;
+
         // 读取旧状态：用于处理“编辑时取消勾选某个应用”的场景（需要从对应 live 配置中移除）
         let prev_apps = state
             .db
@@ -106,6 +109,10 @@ impl McpService {
         let mut servers = state.db.get_all_mcp_servers()?;
 
         if let Some(server) = servers.get_mut(server_id) {
+            if enabled {
+                // 旧数据可能是在校验加入之前保存的：启用前先校验，避免写出坏条目
+                server.server = mcp::normalize_and_validate(&server.server)?;
+            }
             server.apps.set_enabled_for(&app, enabled);
             state.db.save_mcp_server(server)?;
 
@@ -322,7 +329,15 @@ impl McpService {
             let foreign = Self::foreign_live_entries(doc, &app, servers);
             for server in servers.values() {
                 if server.apps.is_enabled_for(&app) {
-                    doc.upsert(&server.id, &server.server)?;
+                    // 单条无效定义（旧数据）只跳过自身，不阻断其余服务器的投影
+                    match mcp::normalize_and_validate(&server.server) {
+                        Ok(spec) => doc.upsert(&server.id, &spec)?,
+                        Err(err) => log::warn!(
+                            "跳过向 {} 投影无效的 MCP 服务器 '{}': {err}",
+                            app.as_str(),
+                            server.id
+                        ),
+                    }
                 } else if foreign.contains(&server.id) {
                     // 该应用里同 id 的条目是用户自己的另一份定义（导入冲突），
                     // 不是 CC Switch 写的：不删除、不停用。

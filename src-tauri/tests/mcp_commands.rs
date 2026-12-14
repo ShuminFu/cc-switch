@@ -1580,3 +1580,137 @@ fn codex_mcp_upsert_leaves_invalid_toml_untouched_and_reports_codex() {
     assert!(err.to_string().contains("codex"), "{err}");
     assert_eq!(fs::read_to_string(&path).unwrap(), "invalid = [");
 }
+
+fn mcp_server(id: &str, spec: serde_json::Value, apps: McpApps) -> McpServer {
+    McpServer {
+        id: id.to_string(),
+        name: id.to_string(),
+        server: spec,
+        apps,
+        description: None,
+        homepage: None,
+        docs: None,
+        tags: Vec::new(),
+    }
+}
+
+fn apps(claude: bool, codex: bool) -> McpApps {
+    McpApps {
+        claude,
+        codex,
+        gemini: false,
+        grokbuild: false,
+        opencode: false,
+        hermes: false,
+    }
+}
+
+/// CCS-136: a Cursor/VS Code-style `{ "url": ... }` spec is stored as http and
+/// never reaches an app as an empty stdio command.
+#[test]
+fn upsert_url_only_spec_is_stored_as_http() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+    fs::create_dir_all(home.join(".claude")).expect("create ~/.claude");
+    let codex_dir = home.join(".codex");
+    fs::create_dir_all(&codex_dir).expect("create codex dir");
+    fs::write(codex_dir.join("config.toml"), "").expect("seed codex config");
+
+    let state = create_test_state().expect("create test state");
+    McpService::upsert_server(
+        &state,
+        mcp_server(
+            "remote",
+            json!({ "url": "https://example.com/mcp" }),
+            apps(true, true),
+        ),
+    )
+    .expect("url-only spec is valid");
+
+    let saved = state.db.get_all_mcp_servers().unwrap();
+    assert_eq!(saved["remote"].server["type"], "http");
+
+    let claude: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(get_claude_mcp_path()).unwrap()).unwrap();
+    let entry = claude.pointer("/mcpServers/remote").expect("claude entry");
+    assert_eq!(entry["url"], "https://example.com/mcp");
+    assert!(entry.get("command").is_none(), "{entry}");
+
+    let codex = fs::read_to_string(cc_switch_lib::get_codex_config_path()).unwrap();
+    assert!(codex.contains("remote"), "{codex}");
+    assert!(!codex.contains("command = \"\""), "{codex}");
+}
+
+/// CCS-136: an invalid spec changes neither the database nor any live file.
+#[test]
+fn upsert_invalid_spec_is_rejected_before_any_write() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+    fs::create_dir_all(home.join(".claude")).expect("create ~/.claude");
+    let mcp_path = get_claude_mcp_path();
+    let original = "{\n  \"mcpServers\": {}\n}\n";
+    fs::write(&mcp_path, original).expect("seed claude mcp");
+
+    let state = create_test_state().expect("create test state");
+    for spec in [
+        json!({ "type": "stdio" }),
+        json!({ "command": "srv", "args": ["--opt", { "nested": true }] }),
+    ] {
+        let err = McpService::upsert_server(&state, mcp_server("bad", spec, apps(true, false)))
+            .expect_err("invalid spec must be rejected");
+        assert!(matches!(err, AppError::McpValidation(_)), "{err}");
+    }
+    assert!(state.db.get_all_mcp_servers().unwrap().is_empty());
+    assert_eq!(fs::read_to_string(&mcp_path).unwrap(), original);
+
+    // Numeric args are stringified, not dropped.
+    McpService::upsert_server(
+        &state,
+        mcp_server(
+            "num",
+            json!({ "command": "srv", "args": ["--port", 8080] }),
+            apps(false, false),
+        ),
+    )
+    .expect("numeric args are coerced");
+    assert_eq!(
+        state.db.get_all_mcp_servers().unwrap()["num"].server["args"],
+        json!(["--port", "8080"])
+    );
+}
+
+/// CCS-136: one invalid stored row (saved before validation existed) is skipped
+/// during projection instead of aborting the app's whole MCP sync.
+#[test]
+fn sync_all_enabled_skips_invalid_stored_spec_and_projects_the_rest() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+    fs::create_dir_all(home.join(".claude")).expect("create ~/.claude");
+    let mcp_path = get_claude_mcp_path();
+    fs::write(&mcp_path, "{\n  \"mcpServers\": {}\n}\n").expect("seed claude mcp");
+
+    let state = create_test_state().expect("create test state");
+    // Bypass McpService to simulate legacy rows.
+    state
+        .db
+        .save_mcp_server(&mcp_server("a-broken", json!(null), apps(true, false)))
+        .unwrap();
+    state
+        .db
+        .save_mcp_server(&mcp_server(
+            "b-good",
+            json!({ "command": "echo" }),
+            apps(true, false),
+        ))
+        .unwrap();
+
+    McpService::sync_all_enabled(&state).expect("projection continues past bad row");
+
+    let claude: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&mcp_path).unwrap()).unwrap();
+    assert!(claude.pointer("/mcpServers/b-good").is_some(), "{claude}");
+    assert!(claude.pointer("/mcpServers/a-broken").is_none(), "{claude}");
+}
