@@ -269,6 +269,85 @@ async fn signature_rectifier_retries_the_same_provider_with_rectified_body() {
     );
 }
 
+/// A provider gets one rectified retry: a rectified body rejected again for the same
+/// reason is a client error, not a second rectification or a failover (CCS-092).
+#[tokio::test]
+async fn rectified_retry_rejected_again_stops_without_a_second_rectification() {
+    let first = MockUpstream::start(vec![
+        Reply::json(400, SIGNATURE_ERROR),
+        Reply::json(400, SIGNATURE_ERROR),
+    ])
+    .await;
+    let second = MockUpstream::always(Reply::json(200, OK_MESSAGE)).await;
+    let providers = vec![
+        claude_provider("first", &first.url()),
+        claude_provider("second", &second.url()),
+    ];
+    let fx = fixture(&providers, 3, None).await;
+
+    let error = forward(
+        &fx.forwarder,
+        providers,
+        body_with_thinking_history(),
+        HeaderMap::new(),
+    )
+    .await
+    .failed("rectified body still rejected");
+
+    assert_eq!(
+        error.provider.as_ref().map(|p| p.id.as_str()),
+        Some("first")
+    );
+    assert_eq!(upstream_status(error), 400);
+    assert_eq!((first.hits(), second.hits()), (2, 0));
+    let status = fx.forwarder.status_handle().read().await.clone();
+    assert_eq!((status.success_requests, status.failed_requests), (0, 1));
+}
+
+/// A rectified retry that hits a server error fails over, and the next provider starts
+/// with a fresh rectifier budget; the request is counted once (CCS-092).
+#[tokio::test]
+async fn rectifier_budget_is_per_provider_and_stats_count_the_request_once() {
+    let first = MockUpstream::start(vec![
+        Reply::json(400, SIGNATURE_ERROR),
+        Reply::json(500, SERVER_ERROR),
+    ])
+    .await;
+    let second = MockUpstream::start(vec![
+        Reply::json(400, SIGNATURE_ERROR),
+        Reply::json(200, OK_MESSAGE),
+    ])
+    .await;
+    let providers = vec![
+        claude_provider("first", &first.url()),
+        claude_provider("second", &second.url()),
+    ];
+    let fx = fixture(&providers, 3, None).await;
+
+    let result = forward(
+        &fx.forwarder,
+        providers,
+        body_with_thinking_history(),
+        HeaderMap::new(),
+    )
+    .await
+    .served("second provider's rectified retry succeeds");
+
+    assert_eq!(result.provider.id, "second");
+    assert_eq!((first.hits(), second.hits()), (2, 2));
+    let status = fx.forwarder.status_handle().read().await.clone();
+    assert_eq!(
+        (
+            status.total_requests,
+            status.success_requests,
+            status.failed_requests
+        ),
+        (1, 1, 0)
+    );
+    assert_eq!(status.success_rate, 100.0);
+    assert_eq!(status.current_provider_id.as_deref(), Some("second"));
+}
+
 // ==================== permit accounting (HalfOpen probes) ====================
 
 /// failure_threshold=1, success_threshold=1, timeout=0: one recorded failure opens the
