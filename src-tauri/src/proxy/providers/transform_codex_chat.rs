@@ -1825,7 +1825,7 @@ fn chat_tool_calls_to_response_output_items(
     let mut output = Vec::new();
 
     if let Some(tool_calls) = message.get("tool_calls").and_then(|v| v.as_array()) {
-        for (index, tool_call) in tool_calls.iter().enumerate() {
+        for tool_call in tool_calls {
             // Skip tool calls with missing function names (defensive: some models
             // may generate tool calls without providing a valid name)
             let function = tool_call.get("function").unwrap_or(&Value::Null);
@@ -1836,7 +1836,6 @@ fn chat_tool_calls_to_response_output_items(
             }
             output.push(chat_tool_call_to_response_item(
                 tool_call,
-                index,
                 reasoning,
                 tool_context,
             ));
@@ -1852,9 +1851,13 @@ fn chat_tool_calls_to_response_output_items(
     output
 }
 
+/// Unique id for an upstream tool call that came without one.
+pub(crate) fn synthesize_chat_call_id() -> String {
+    format!("call_{}", uuid::Uuid::new_v4().simple())
+}
+
 fn chat_tool_call_to_response_item(
     tool_call: &Value,
-    index: usize,
     reasoning: Option<&str>,
     tool_context: &CodexToolContext,
 ) -> Value {
@@ -1863,7 +1866,7 @@ fn chat_tool_call_to_response_item(
         .and_then(|v| v.as_str())
         .filter(|v| !v.is_empty())
         .map(ToString::to_string)
-        .unwrap_or_else(|| format!("call_{index}"));
+        .unwrap_or_else(synthesize_chat_call_id);
     let function = tool_call.get("function").unwrap_or(&Value::Null);
     let name = function.get("name").and_then(|v| v.as_str()).unwrap_or("");
     let arguments = canonicalize_tool_arguments(function.get("arguments"));
@@ -1889,7 +1892,9 @@ fn chat_legacy_function_call_to_response_item(
         .get("id")
         .and_then(|v| v.as_str())
         .filter(|v| !v.is_empty())
-        .unwrap_or("call_0");
+        .map(ToString::to_string)
+        .unwrap_or_else(synthesize_chat_call_id);
+    let call_id = call_id.as_str();
     let name = function_call
         .get("name")
         .and_then(|v| v.as_str())
@@ -2098,8 +2103,13 @@ pub(crate) fn chat_usage_to_responses_usage(usage: Option<&Value>) -> Value {
     result
 }
 
+/// Responses id for a Chat completion id. A missing or empty upstream id gets
+/// a unique `resp_<uuid>` instead of a shared constant, so cached tool calls
+/// of different responses never collide.
 pub(crate) fn response_id_from_chat_id(id: Option<&str>) -> String {
-    let id = id.unwrap_or("ccswitch");
+    let Some(id) = id.filter(|id| !id.is_empty()) else {
+        return format!("resp_{}", uuid::Uuid::new_v4().simple());
+    };
     if id.starts_with("resp_") {
         id.to_string()
     } else {

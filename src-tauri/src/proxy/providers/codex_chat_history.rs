@@ -8,6 +8,9 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 
 const MAX_CACHED_RESPONSES: usize = 512;
+/// Upper bound on cached call items across all responses, so a response id
+/// shared by many turns (an upstream without ids) cannot grow without limit.
+const MAX_CACHED_CALLS: usize = 4096;
 
 #[derive(Debug, Clone, Default)]
 struct CachedResponse {
@@ -15,11 +18,47 @@ struct CachedResponse {
     call_order: Vec<String>,
 }
 
-#[derive(Debug, Default)]
+impl CachedResponse {
+    /// A copy holding only the requested call ids (in cache order).
+    fn subset(&self, call_ids: &HashSet<String>) -> Self {
+        let call_order: Vec<String> = self
+            .call_order
+            .iter()
+            .filter(|id| call_ids.contains(*id))
+            .cloned()
+            .collect();
+        let calls_by_id = call_order
+            .iter()
+            .filter_map(|id| Some((id.clone(), self.calls_by_id.get(id)?.clone())))
+            .collect();
+        Self {
+            calls_by_id,
+            call_order,
+        }
+    }
+}
+
+#[derive(Debug)]
 struct CodexChatHistoryInner {
     responses: HashMap<String, CachedResponse>,
     response_order: VecDeque<String>,
     call_index: HashMap<String, VecDeque<String>>,
+    total_calls: usize,
+    max_responses: usize,
+    max_calls: usize,
+}
+
+impl Default for CodexChatHistoryInner {
+    fn default() -> Self {
+        Self {
+            responses: HashMap::new(),
+            response_order: VecDeque::new(),
+            call_index: HashMap::new(),
+            total_calls: 0,
+            max_responses: MAX_CACHED_RESPONSES,
+            max_calls: MAX_CACHED_CALLS,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -199,7 +238,9 @@ impl CodexChatHistoryStore {
         requested_call_ids: &HashSet<String>,
     ) -> CachedLookup {
         let inner = self.inner.read().await;
-        let previous = previous_response_id.and_then(|id| inner.responses.get(id).cloned());
+        let previous = previous_response_id
+            .and_then(|id| inner.responses.get(id))
+            .map(|response| response.subset(requested_call_ids));
         let fallback = inner.unique_fallback_calls(requested_call_ids, previous.as_ref());
         CachedLookup { previous, fallback }
     }
@@ -217,6 +258,7 @@ impl CodexChatHistoryInner {
         for (call_id, item) in calls {
             if !cached_response.calls_by_id.contains_key(&call_id) {
                 cached_response.call_order.push(call_id.clone());
+                self.total_calls += 1;
             }
             cached_response.calls_by_id.insert(call_id.clone(), item);
             indexed_call_ids.push(call_id);
@@ -231,12 +273,43 @@ impl CodexChatHistoryInner {
     }
 
     fn prune(&mut self) {
-        while self.response_order.len() > MAX_CACHED_RESPONSES {
+        while self.response_order.len() > self.max_responses {
             let Some(response_id) = self.response_order.pop_front() else {
                 break;
             };
-            self.responses.remove(&response_id);
+            if let Some(response) = self.responses.remove(&response_id) {
+                self.total_calls = self.total_calls.saturating_sub(response.call_order.len());
+            }
             self.remove_response_from_call_index(&response_id);
+        }
+        // Then bound the number of calls: evict the oldest calls of the oldest
+        // response first, dropping a response once it holds no calls.
+        while self.total_calls > self.max_calls {
+            let Some(response_id) = self.response_order.front().cloned() else {
+                break;
+            };
+            let Some(response) = self.responses.get_mut(&response_id) else {
+                self.response_order.pop_front();
+                continue;
+            };
+            if response.call_order.is_empty() {
+                self.responses.remove(&response_id);
+                self.response_order.pop_front();
+                continue;
+            }
+            let call_id = response.call_order.remove(0);
+            response.calls_by_id.remove(&call_id);
+            self.total_calls -= 1;
+            if response.call_order.is_empty() {
+                self.responses.remove(&response_id);
+                self.response_order.pop_front();
+            }
+            if let Some(response_ids) = self.call_index.get_mut(&call_id) {
+                response_ids.retain(|cached_id| cached_id != &response_id);
+                if response_ids.is_empty() {
+                    self.call_index.remove(&call_id);
+                }
+            }
         }
     }
 
@@ -485,6 +558,54 @@ mod tests {
     use super::*;
     use futures::StreamExt;
     use serde_json::json;
+
+    fn call(call_id: &str) -> (String, Value) {
+        (
+            call_id.to_string(),
+            json!({ "type": "function_call", "call_id": call_id, "name": "f", "arguments": "{}" }),
+        )
+    }
+
+    #[test]
+    fn call_limit_evicts_oldest_calls_under_one_response_id() {
+        let mut inner = CodexChatHistoryInner {
+            max_calls: 3,
+            ..CodexChatHistoryInner::default()
+        };
+        for i in 0..5 {
+            inner.insert_calls("resp_shared", vec![call(&format!("call_{i}"))]);
+        }
+        let response = &inner.responses["resp_shared"];
+        assert_eq!(response.call_order, vec!["call_2", "call_3", "call_4"]);
+        assert_eq!(response.calls_by_id.len(), 3);
+        assert_eq!(inner.total_calls, 3);
+        assert!(!inner.call_index.contains_key("call_0"));
+        assert!(!inner.call_index.contains_key("call_1"));
+
+        // Calls spill across responses: the oldest response is drained first.
+        inner.insert_calls("resp_new", vec![call("call_x"), call("call_y")]);
+        assert_eq!(inner.total_calls, 3);
+        assert_eq!(inner.responses["resp_shared"].call_order, vec!["call_4"]);
+        inner.insert_calls("resp_newer", vec![call("call_z")]);
+        assert!(!inner.responses.contains_key("resp_shared"));
+        assert_eq!(inner.response_order, vec!["resp_new", "resp_newer"]);
+    }
+
+    #[tokio::test]
+    async fn lookup_copies_only_requested_calls() {
+        let store = CodexChatHistoryStore::default();
+        store
+            .inner
+            .write()
+            .await
+            .insert_calls("resp_1", vec![call("a"), call("b"), call("c")]);
+        let requested: HashSet<String> = ["b".to_string()].into_iter().collect();
+        let lookup = store.lookup(Some("resp_1"), &requested).await;
+        let previous = lookup.previous.expect("previous response found");
+        assert_eq!(previous.call_order, vec!["b"]);
+        assert_eq!(previous.calls_by_id.len(), 1);
+        assert!(previous.calls_by_id.contains_key("b"));
+    }
 
     #[tokio::test]
     async fn enriches_tool_output_with_cached_function_call_from_previous_response() {

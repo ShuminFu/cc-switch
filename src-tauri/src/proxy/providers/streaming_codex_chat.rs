@@ -10,7 +10,7 @@ use super::{
         chat_error_to_response_error, chat_usage_to_responses_usage,
         custom_tool_input_from_chat_arguments, response_id_from_chat_id,
         response_status_from_finish_reason, response_tool_call_item_from_chat_name,
-        response_tool_call_item_id_from_chat_name, CodexToolContext,
+        response_tool_call_item_id_from_chat_name, synthesize_chat_call_id, CodexToolContext,
     },
 };
 use crate::proxy::json_canonical::canonicalize_tool_arguments_str;
@@ -64,10 +64,11 @@ struct ToolCallState {
     done: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct ChatToResponsesState {
     response_started: bool,
     completed: bool,
+    /// Pinned before response.created (see `ensure_response_started`).
     response_id: String,
     model: String,
     created_at: u64,
@@ -90,32 +91,6 @@ struct ChatToResponsesState {
     tool_context: CodexToolContext,
     /// 首个无法解析为 JSON 的 data 负载/裸文本，流无输出结束时作失败消息
     non_json_data: Option<String>,
-}
-
-impl Default for ChatToResponsesState {
-    fn default() -> Self {
-        Self {
-            response_started: false,
-            completed: false,
-            response_id: "resp_ccswitch".to_string(),
-            model: String::new(),
-            created_at: 0,
-            next_output_index: 0,
-            text: TextItemState::default(),
-            reasoning: ReasoningItemState::default(),
-            reasoning_items: 0,
-            inline_think: InlineThinkState::default(),
-            tools: BTreeMap::new(),
-            next_tool_index_to_add: 0,
-            output_items: Vec::new(),
-            latest_usage: None,
-            finish_reason: None,
-            saw_choice: false,
-            stream_truncated: false,
-            tool_context: CodexToolContext::default(),
-            non_json_data: None,
-        }
-    }
 }
 
 impl ChatToResponsesState {
@@ -141,16 +116,27 @@ impl ChatToResponsesState {
     fn handle_chat_chunk(&mut self, chunk: &Value) -> Vec<Bytes> {
         let mut events = Vec::new();
 
-        if let Some(id) = chunk.get("id").and_then(|v| v.as_str()) {
-            self.response_id = response_id_from_chat_id(Some(id));
+        // id/model/created are pinned from the first chunk that carries a
+        // non-empty value before response.created, and never change afterwards
+        // (an Azure prelude chunk has "id": "").
+        if !self.response_started {
+            if let Some(id) = chunk
+                .get("id")
+                .and_then(|v| v.as_str())
+                .filter(|id| !id.is_empty())
+            {
+                self.response_id = response_id_from_chat_id(Some(id));
+            }
         }
-        if let Some(model) = chunk.get("model").and_then(|v| v.as_str()) {
-            if !model.is_empty() {
+        if self.model.is_empty() {
+            if let Some(model) = chunk.get("model").and_then(|v| v.as_str()) {
                 self.model = model.to_string();
             }
         }
-        if let Some(created) = chunk.get("created").and_then(|v| v.as_u64()) {
-            self.created_at = created;
+        if self.created_at == 0 {
+            if let Some(created) = chunk.get("created").and_then(|v| v.as_u64()) {
+                self.created_at = created;
+            }
         }
 
         events.extend(self.ensure_response_started());
@@ -345,6 +331,7 @@ impl ChatToResponsesState {
         }
 
         self.response_started = true;
+        self.pin_response_id();
         let response = self.base_response("in_progress", Vec::new());
 
         vec![
@@ -669,7 +656,7 @@ impl ChatToResponsesState {
                 };
                 state.added = true;
                 if state.call_id.is_empty() {
-                    state.call_id = format!("call_{key}");
+                    state.call_id = synthesize_chat_call_id();
                 }
                 state.output_index = Some(assigned);
                 state.item_id = response_tool_call_item_id_from_chat_name(
@@ -750,6 +737,13 @@ impl ChatToResponsesState {
             .collect::<Vec<_>>()
     }
 
+    /// Upstreams without an id get a unique `resp_<uuid>` (never a shared constant).
+    fn pin_response_id(&mut self) {
+        if self.response_id.is_empty() {
+            self.response_id = response_id_from_chat_id(None);
+        }
+    }
+
     fn base_response(&self, status: &str, output: Vec<Value>) -> Value {
         json!({
             "id": self.response_id,
@@ -790,6 +784,7 @@ impl ChatToResponsesState {
             return None;
         }
         self.completed = true;
+        self.pin_response_id();
         let mut response = self.base_response("failed", self.completed_output_items());
         response["error"] = error;
 
@@ -1132,6 +1127,60 @@ mod tests {
                 serde_json::from_str(data).ok()
             })
             .collect()
+    }
+
+    fn response_ids(events: &[Value], event_type: &str) -> Vec<String> {
+        events
+            .iter()
+            .filter(|e| e["type"] == event_type)
+            .filter_map(|e| e.pointer("/response/id").and_then(Value::as_str))
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn empty_prelude_id_keeps_one_response_id() {
+        let output = collect(vec![
+            "data: {\"id\":\"\",\"model\":\"\",\"choices\":[],\"prompt_filter_results\":[]}\n\n",
+            "data: {\"id\":\"chatcmpl_real\",\"created\":5,\"model\":\"gpt-4o\",\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ])
+        .await;
+        let events = parse_sse_events(&output);
+        let created = response_ids(&events, "response.created");
+        let completed = response_ids(&events, "response.completed");
+        assert_eq!(created.len(), 1);
+        assert_eq!(created, completed);
+        assert_ne!(created[0], "resp_");
+        assert!(created[0].starts_with("resp_"));
+    }
+
+    #[tokio::test]
+    async fn id_less_streams_get_distinct_response_and_call_ids() {
+        let chunks = vec![
+            "data: {\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"lookup\",\"arguments\":\"{}\"}}]}}]}\n\n",
+            "data: {\"model\":\"m\",\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ];
+        let mut response_seen = Vec::new();
+        let mut calls_seen = Vec::new();
+        for _ in 0..2 {
+            let events = parse_sse_events(&collect(chunks.clone()).await);
+            let ids = response_ids(&events, "response.completed");
+            assert_eq!(ids.len(), 1);
+            response_seen.push(ids[0].clone());
+            let call_id = events
+                .iter()
+                .filter(|e| e["type"] == "response.output_item.done")
+                .find_map(|e| e.pointer("/item/call_id").and_then(Value::as_str))
+                .expect("tool call item")
+                .to_string();
+            assert_ne!(call_id, "call_0");
+            calls_seen.push(call_id);
+        }
+        assert_ne!(response_seen[0], response_seen[1]);
+        assert_ne!(response_seen[0], "resp_ccswitch");
+        assert_ne!(calls_seen[0], calls_seen[1]);
     }
 
     #[tokio::test]
