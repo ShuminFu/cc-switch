@@ -6,9 +6,12 @@ import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { useUpdateModelPricing } from "@/lib/query/usage";
+import { useModelPricing, useUpdateModelPricing } from "@/lib/query/usage";
 import { isNonNegativeDecimalString, type ModelPricing } from "@/types/usage";
-import { ModelsDevPickerDialog } from "./ModelsDevPickerDialog";
+import {
+  ModelsDevPickerDialog,
+  normalizeModelIdForPricing,
+} from "./ModelsDevPickerDialog";
 
 interface PricingEditModalProps {
   open: boolean;
@@ -17,7 +20,10 @@ interface PricingEditModalProps {
   onClose: () => void;
 }
 
-const PRICE_INPUT_STEP = "0.0001";
+// "any": prices may carry more than 4 decimals (e.g. seeded 0.003625 or
+// models.dev imports). isNonNegativeDecimalString + the backend Decimal parse
+// remain the source of truth for validation.
+const PRICE_INPUT_STEP = "any";
 
 export function PricingEditModal({
   open,
@@ -27,6 +33,7 @@ export function PricingEditModal({
 }: PricingEditModalProps) {
   const { t } = useTranslation();
   const updatePricing = useUpdateModelPricing();
+  const { data: existingPricing } = useModelPricing();
   const [isPickerOpen, setIsPickerOpen] = useState(false);
 
   const [formData, setFormData] = useState({
@@ -45,6 +52,26 @@ export function PricingEditModal({
     if (isNew && !formData.modelId.trim()) {
       toast.error(t("usage.modelIdRequired", "模型 ID 不能为空"));
       return;
+    }
+
+    // Adding must not silently replace an existing model's pricing
+    // (the backend upserts with INSERT OR REPLACE).
+    if (isNew) {
+      const normalizedId = normalizeModelIdForPricing(formData.modelId);
+      if (
+        existingPricing?.some(
+          (entry) => normalizeModelIdForPricing(entry.modelId) === normalizedId,
+        )
+      ) {
+        toast.error(
+          t("usage.pricingAlreadyExists", {
+            defaultValue:
+              "Pricing for {{modelId}} already exists. Edit the existing entry instead.",
+            modelId: normalizedId,
+          }),
+        );
+        return;
+      }
     }
 
     // 验证非负数

@@ -1470,6 +1470,7 @@
     "noSearchResults": "No provider presets match your search."
   },
   "usage": {
+    "pricingAlreadyExists": "Pricing for {{modelId}} already exists. Edit the existing entry instead.",
     "title": "Usage Statistics",
     "subtitle": "View AI model usage and cost statistics",
     "today": "24 Hours",

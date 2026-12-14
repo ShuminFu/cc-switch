@@ -1470,6 +1470,7 @@
     "noSearchResults": "沒有相符的預設供應商。"
   },
   "usage": {
+    "pricingAlreadyExists": "{{modelId}} 的定價已存在，請直接編輯現有項目。",
     "title": "使用統計",
     "subtitle": "查看 AI 模型的使用情況和成本統計",
     "today": "24 小時",

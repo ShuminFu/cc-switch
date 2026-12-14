@@ -1470,6 +1470,7 @@
     "noSearchResults": "一致するプロバイダープリセットがありません。"
   },
   "usage": {
+    "pricingAlreadyExists": "{{modelId}} の料金設定は既に存在します。既存の項目を編集してください。",
     "title": "利用統計",
     "subtitle": "AI モデルの利用状況とコスト統計を表示",
     "today": "24時間",

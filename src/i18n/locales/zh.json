@@ -1470,6 +1470,7 @@
     "noSearchResults": "没有匹配的预设供应商。"
   },
   "usage": {
+    "pricingAlreadyExists": "{{modelId}} 的定价已存在，请直接编辑现有条目。",
     "title": "使用统计",
     "subtitle": "查看 AI 模型的使用情况和成本统计",
     "today": "24小时",

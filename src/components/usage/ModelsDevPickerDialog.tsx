@@ -21,7 +21,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { useUpdateModelPricing } from "@/lib/query/usage";
+import { useModelPricing, useUpdateModelPricing } from "@/lib/query/usage";
 import { isTextEditableTarget } from "@/utils/domUtils";
 import { modelsDevKeys } from "@/lib/query/keys";
 
@@ -145,6 +145,7 @@ export function ModelsDevPickerDialog({
 }: ModelsDevPickerDialogProps) {
   const { t } = useTranslation();
   const updatePricing = useUpdateModelPricing();
+  const { data: existingPricing } = useModelPricing();
 
   const [search, setSearch] = useState("");
   const [providerFilter, setProviderFilter] = useState("all");
@@ -217,6 +218,22 @@ export function ModelsDevPickerDialog({
 
   const handleImport = async () => {
     if (!selected) return;
+
+    if (
+      existingPricing?.some(
+        (entry) =>
+          normalizeModelIdForPricing(entry.modelId) === selected.normalizedId,
+      )
+    ) {
+      toast.error(
+        t("usage.pricingAlreadyExists", {
+          defaultValue:
+            "Pricing for {{modelId}} already exists. Edit the existing entry instead.",
+          modelId: selected.normalizedId,
+        }),
+      );
+      return;
+    }
 
     try {
       await updatePricing.mutateAsync({
