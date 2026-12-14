@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::app_config::AppType;
 use crate::database::{validate_cost_multiplier, validate_pricing_source};
 use crate::error::AppError;
-use crate::provider::{Provider, UsageResult};
+use crate::provider::{Provider, ProviderMeta, UsageResult};
 use crate::services::mcp::McpService;
 use crate::settings::CustomEndpoint;
 use crate::store::AppState;
@@ -129,6 +129,14 @@ pub fn reapply_current_codex_official_live(state: &AppState) -> Result<bool, App
         log::warn!("统一会话开关重写 live 后重投影 Codex MCP 失败（将在下次同步时自愈）: {err}");
     }
     Ok(true)
+}
+
+/// Apps a universal provider generates children for.
+const UNIVERSAL_CHILD_APPS: [AppType; 3] = [AppType::Claude, AppType::Codex, AppType::Gemini];
+
+/// Id of the child a universal provider generates for `app`.
+fn universal_child_id(app: &AppType, universal_id: &str) -> String {
+    format!("universal-{}-{universal_id}", app.as_str())
 }
 
 /// Provider business logic service
@@ -1150,6 +1158,133 @@ command = "legacy-cmd"
     fn set_current(db: &Database, app: AppType, id: &str) {
         db.set_current_provider(app.as_str(), id).unwrap();
         crate::settings::set_current_provider(&app, Some(id)).unwrap();
+    }
+
+    fn universal(apps: (bool, bool, bool), key: &str) -> crate::provider::UniversalProvider {
+        let mut u = crate::provider::UniversalProvider::new(
+            "u1".into(),
+            "Uni".into(),
+            "newapi".into(),
+            "https://uni.example".into(),
+            key.into(),
+        );
+        u.apps.claude = apps.0;
+        u.apps.codex = apps.1;
+        u.apps.gemini = apps.2;
+        u
+    }
+
+    fn universal_state() -> (TestHome, Arc<Database>, AppState) {
+        let home = TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("init db"));
+        let state = AppState::new(db.clone());
+        (home, db, state)
+    }
+
+    /// CCS-180 (a) + (d): syncing a current Claude child rewrites live, a later
+    /// switch away keeps the synced key, and child-only meta survives.
+    #[test]
+    #[serial]
+    fn universal_sync_updates_live_of_current_child_and_keeps_child_meta() {
+        let (_home, db, state) = universal_state();
+        ProviderService::upsert_universal(&state, universal((true, false, false), "key-1"))
+            .unwrap();
+        ProviderService::sync_universal_to_apps(&state, "u1").unwrap();
+
+        // Child-only meta set by the user on the generated provider.
+        let mut child = db
+            .get_provider_by_id("universal-claude-u1", "claude")
+            .unwrap()
+            .unwrap();
+        child
+            .meta
+            .get_or_insert_with(Default::default)
+            .limit_daily_usd = Some("5".into());
+        db.save_provider("claude", &child).unwrap();
+        db.save_provider(
+            "claude",
+            &Provider::with_id(
+                "other".into(),
+                "Other".into(),
+                json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "t", "ANTHROPIC_BASE_URL": "https://o" } }),
+                None,
+            ),
+        )
+        .unwrap();
+        ProviderService::switch(&state, AppType::Claude, "universal-claude-u1").unwrap();
+
+        ProviderService::upsert_universal(&state, universal((true, false, false), "key-2"))
+            .unwrap();
+        ProviderService::sync_universal_to_apps(&state, "u1").unwrap();
+
+        let live: Value =
+            serde_json::from_str(&fs::read_to_string(get_claude_settings_path()).unwrap()).unwrap();
+        assert_eq!(live["env"]["ANTHROPIC_AUTH_TOKEN"], "key-2", "live updated");
+
+        ProviderService::switch(&state, AppType::Claude, "other").unwrap();
+        let child = db
+            .get_provider_by_id("universal-claude-u1", "claude")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            child.settings_config["env"]["ANTHROPIC_AUTH_TOKEN"], "key-2",
+            "backfill on switch-away keeps the synced key"
+        );
+        assert_eq!(
+            child.meta.and_then(|m| m.limit_daily_usd).as_deref(),
+            Some("5"),
+            "child-only meta survives the sync"
+        );
+    }
+
+    /// CCS-180 (b): deleting / disabling a universal provider whose child is
+    /// current is refused and leaves everything as it was.
+    #[test]
+    #[serial]
+    fn universal_delete_or_disable_refuses_current_child() {
+        let (_home, db, state) = universal_state();
+        ProviderService::upsert_universal(&state, universal((true, false, false), "k")).unwrap();
+        ProviderService::sync_universal_to_apps(&state, "u1").unwrap();
+        ProviderService::switch(&state, AppType::Claude, "universal-claude-u1").unwrap();
+
+        let err = ProviderService::delete_universal(&state, "u1").expect_err("refused");
+        assert!(err.to_string().contains("universal-claude-u1"), "{err}");
+        assert!(db.get_universal_provider("u1").unwrap().is_some());
+
+        ProviderService::upsert_universal(&state, universal((false, false, false), "k")).unwrap();
+        ProviderService::sync_universal_to_apps(&state, "u1").expect_err("refused");
+
+        assert!(db
+            .get_provider_by_id("universal-claude-u1", "claude")
+            .unwrap()
+            .is_some());
+        assert_eq!(
+            db.get_current_provider("claude").unwrap().as_deref(),
+            Some("universal-claude-u1")
+        );
+    }
+
+    /// CCS-180 (c): children are removed even if the apps flags were cleared
+    /// earlier without a sync.
+    #[test]
+    #[serial]
+    fn universal_delete_removes_children_despite_cleared_flags() {
+        let (_home, db, state) = universal_state();
+        ProviderService::upsert_universal(&state, universal((true, true, true), "k")).unwrap();
+        ProviderService::sync_universal_to_apps(&state, "u1").unwrap();
+        // Flags cleared with upsert only (no sync): the children still exist.
+        ProviderService::upsert_universal(&state, universal((false, false, false), "k")).unwrap();
+
+        ProviderService::delete_universal(&state, "u1").unwrap();
+        for (app, id) in [
+            ("claude", "universal-claude-u1"),
+            ("codex", "universal-codex-u1"),
+            ("gemini", "universal-gemini-u1"),
+        ] {
+            assert!(db.get_provider_by_id(id, app).unwrap().is_none(), "{id}");
+        }
+        assert!(db.get_universal_provider("u1").unwrap().is_none());
     }
 
     /// CCS-178: during takeover a failed live-backup update must not leave the
@@ -4476,82 +4611,131 @@ impl ProviderService {
 
     /// 删除统一供应商
     pub fn delete_universal(state: &AppState, id: &str) -> Result<bool, AppError> {
-        // 获取统一供应商（用于删除生成的子供应商）
-        let provider = state.db.get_universal_provider(id)?;
-
-        // 删除统一供应商
-        state.db.delete_universal_provider(id)?;
-
-        // 删除生成的子供应商
-        if let Some(p) = provider {
-            if p.apps.claude {
-                let claude_id = format!("universal-claude-{id}");
-                let _ = state.db.delete_provider("claude", &claude_id);
-            }
-            if p.apps.codex {
-                let codex_id = format!("universal-codex-{id}");
-                let _ = state.db.delete_provider("codex", &codex_id);
-            }
-            if p.apps.gemini {
-                let gemini_id = format!("universal-gemini-{id}");
-                let _ = state.db.delete_provider("gemini", &gemini_id);
-            }
+        // Refuse before touching anything if a child is the current provider:
+        // deleting it would leave the app with no valid current provider while
+        // live still points at the deleted id.
+        for app in UNIVERSAL_CHILD_APPS {
+            Self::ensure_universal_child_not_current(state, &app, &universal_child_id(&app, id))?;
         }
 
+        // Remove every child id, whatever the stored apps flags say (a flag
+        // cleared earlier without a sync would otherwise orphan the child).
+        for app in UNIVERSAL_CHILD_APPS {
+            state
+                .db
+                .delete_provider(app.as_str(), &universal_child_id(&app, id))?;
+        }
+
+        state.db.delete_universal_provider(id)?;
         Ok(true)
     }
 
     /// 同步统一供应商到各应用
+    ///
+    /// A child that is the app's current provider goes through
+    /// [`ProviderService::update`], so its live file (or takeover backup) is
+    /// rewritten too; other children are just saved. Child-only meta fields
+    /// (usage script, test config, ...) are kept.
     pub fn sync_universal_to_apps(state: &AppState, id: &str) -> Result<bool, AppError> {
         let provider = state
             .db
             .get_universal_provider(id)?
             .ok_or_else(|| AppError::Message(format!("统一供应商 {id} 不存在")))?;
 
-        // 同步到 Claude
-        if let Some(mut claude_provider) = provider.to_claude_provider() {
-            // 合并已有配置
-            if let Some(existing) = state.db.get_provider_by_id(&claude_provider.id, "claude")? {
-                let mut merged = existing.settings_config.clone();
-                Self::merge_json(&mut merged, &claude_provider.settings_config);
-                claude_provider.settings_config = merged;
-            }
-            state.db.save_provider("claude", &claude_provider)?;
-        } else {
-            // 如果禁用了 Claude，删除对应的子供应商
-            let claude_id = format!("universal-claude-{id}");
-            let _ = state.db.delete_provider("claude", &claude_id);
-        }
-
-        // 同步到 Codex
-        if let Some(mut codex_provider) = provider.to_codex_provider() {
-            // 合并已有配置
-            if let Some(existing) = state.db.get_provider_by_id(&codex_provider.id, "codex")? {
-                let mut merged = existing.settings_config.clone();
-                Self::merge_json(&mut merged, &codex_provider.settings_config);
-                codex_provider.settings_config = merged;
-            }
-            state.db.save_provider("codex", &codex_provider)?;
-        } else {
-            let codex_id = format!("universal-codex-{id}");
-            let _ = state.db.delete_provider("codex", &codex_id);
-        }
-
-        // 同步到 Gemini
-        if let Some(mut gemini_provider) = provider.to_gemini_provider() {
-            // 合并已有配置
-            if let Some(existing) = state.db.get_provider_by_id(&gemini_provider.id, "gemini")? {
-                let mut merged = existing.settings_config.clone();
-                Self::merge_json(&mut merged, &gemini_provider.settings_config);
-                gemini_provider.settings_config = merged;
-            }
-            state.db.save_provider("gemini", &gemini_provider)?;
-        } else {
-            let gemini_id = format!("universal-gemini-{id}");
-            let _ = state.db.delete_provider("gemini", &gemini_id);
+        for app in UNIVERSAL_CHILD_APPS {
+            let child = match app {
+                AppType::Claude => provider.to_claude_provider(),
+                AppType::Codex => provider.to_codex_provider(),
+                _ => provider.to_gemini_provider(),
+            };
+            Self::sync_universal_child(state, &app, &universal_child_id(&app, id), child)?;
         }
 
         Ok(true)
+    }
+
+    fn sync_universal_child(
+        state: &AppState,
+        app: &AppType,
+        child_id: &str,
+        child: Option<Provider>,
+    ) -> Result<(), AppError> {
+        let Some(mut child) = child else {
+            // App disabled for this universal provider: remove its child.
+            Self::ensure_universal_child_not_current(state, app, child_id)?;
+            state.db.delete_provider(app.as_str(), child_id)?;
+            return Ok(());
+        };
+
+        if let Some(existing) = state.db.get_provider_by_id(&child.id, app.as_str())? {
+            let mut merged = existing.settings_config.clone();
+            Self::merge_json(&mut merged, &child.settings_config);
+            child.settings_config = merged;
+            child.meta = Self::merge_universal_child_meta(existing.meta, child.meta)?;
+        }
+
+        if Self::universal_child_is_current(state, app, child_id)? {
+            Self::update(state, app.clone(), None, child)?;
+        } else {
+            state.db.save_provider(app.as_str(), &child)?;
+        }
+        Ok(())
+    }
+
+    /// Overlay the universal provider's meta onto the child's, keeping fields
+    /// only the child has (fields absent from the universal meta are skipped
+    /// when serialized, so they are not overwritten).
+    fn merge_universal_child_meta(
+        existing: Option<ProviderMeta>,
+        universal: Option<ProviderMeta>,
+    ) -> Result<Option<ProviderMeta>, AppError> {
+        let (existing, universal) = match (existing, universal) {
+            (None, universal) => return Ok(universal),
+            (existing, None) => return Ok(existing),
+            (Some(e), Some(u)) => (e, u),
+        };
+        let mut base = serde_json::to_value(&existing)
+            .map_err(|e| AppError::Message(format!("序列化供应商元数据失败: {e}")))?;
+        let patch = serde_json::to_value(&universal)
+            .map_err(|e| AppError::Message(format!("序列化供应商元数据失败: {e}")))?;
+        Self::merge_json(&mut base, &patch);
+        serde_json::from_value(base)
+            .map(Some)
+            .map_err(|e| AppError::Message(format!("合并供应商元数据失败: {e}")))
+    }
+
+    fn universal_child_is_current(
+        state: &AppState,
+        app: &AppType,
+        child_id: &str,
+    ) -> Result<bool, AppError> {
+        let effective = crate::settings::get_effective_current_provider(&state.db, app)?;
+        let local = crate::settings::get_current_provider(app);
+        let db_current = state.db.get_current_provider(app.as_str())?;
+        Ok([effective, local, db_current]
+            .iter()
+            .any(|current| current.as_deref() == Some(child_id)))
+    }
+
+    fn ensure_universal_child_not_current(
+        state: &AppState,
+        app: &AppType,
+        child_id: &str,
+    ) -> Result<(), AppError> {
+        if Self::universal_child_is_current(state, app, child_id)? {
+            return Err(AppError::localized(
+                "provider.universal_child_current",
+                format!(
+                    "统一供应商生成的 {} 供应商 {child_id} 正在使用中，请先切换到其他供应商",
+                    app.as_str()
+                ),
+                format!(
+                    "The {} provider {child_id} generated by this universal provider is in use; switch to another provider first",
+                    app.as_str()
+                ),
+            ));
+        }
+        Ok(())
     }
 
     /// 递归合并 JSON：base 为底，patch 覆盖同名字段
