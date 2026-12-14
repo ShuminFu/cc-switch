@@ -499,6 +499,8 @@
       "description": "透過 WebDAV 在多裝置間同步資料庫和技能設定。",
       "baseUrl": "WebDAV 伺服器位址",
       "baseUrlPlaceholder": "https://dav.jianguoyun.com/dav/",
+      "insecureHttpWarning": "此位址使用未加密的 http。WebDAV/S3 憑證和同步資料（包括所有供應商 API Key）會以明文傳輸，同一網路中的任何人都能讀取或竄改。請盡可能使用 https。",
+      "allowInsecureHttp": "允許此位址使用不安全的 HTTP",
       "username": "WebDAV 帳號",
       "usernamePlaceholder": "信箱帳號",
       "password": "WebDAV 密碼",
@@ -534,7 +536,7 @@
         "nextcloud": "Nextcloud",
         "nextcloudHint": "請將 your-server 替換為您的 Nextcloud 伺服器位址，USERNAME 替換為您的使用者名稱。",
         "synology": "Synology NAS",
-        "synologyHint": "請先在 Synology「套件中心」安裝並啟用 WebDAV Server 套件。",
+        "synologyHint": "請先在 Synology「套件中心」安裝並啟用 WebDAV Server 套件，並開啟 HTTPS（連接埠 5006）。DSM 預設的自簽憑證會被拒絕，請使用具有效憑證的網域名稱，例如搭配 Let's Encrypt 的 Synology DDNS 名稱（<name>.synology.me）。",
         "custom": "自訂"
       },
       "remoteRootDefault": "預設: cc-switch-sync",

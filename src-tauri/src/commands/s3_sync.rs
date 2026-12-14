@@ -141,6 +141,16 @@ pub async fn s3_sync_save_settings(
         resolve_secret_for_request(settings, existing.clone(), !password_touched);
 
     sync_settings.normalize();
+    // 前端未给出 allowInsecureHttp 时沿用已保存的显式选择，否则默认不允许，
+    // 避免新配置被当成旧版配置自动迁移为“允许明文 http”。
+    if sync_settings.allow_insecure_http.is_none() {
+        sync_settings.allow_insecure_http = Some(
+            existing
+                .as_ref()
+                .and_then(|e| e.allow_insecure_http)
+                .unwrap_or(false),
+        );
+    }
     // Preserve server-owned fields that the frontend does not manage
     if let Some(mut existing_settings) = existing {
         existing_settings.normalize();
@@ -356,6 +366,7 @@ mod tests {
             endpoint: String::new(),
             remote_root: "cc-switch-sync".to_string(),
             profile: "default".to_string(),
+            allow_insecure_http: None,
             status: crate::settings::WebDavSyncStatus {
                 last_remote_etag: Some("etag".to_string()),
                 last_local_manifest_hash: Some("local".to_string()),

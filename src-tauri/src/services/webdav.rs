@@ -57,6 +57,49 @@ pub fn parse_base_url(raw: &str) -> Result<Url, AppError> {
     }
 }
 
+/// Whether `url` names a loopback host (`localhost`, `127.0.0.0/8`, `::1`).
+pub(crate) fn is_loopback_url(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(domain)) => {
+            let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+            domain == "localhost" || domain.ends_with(".localhost")
+        }
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
+/// Whether `url` would send credentials in cleartext over the network:
+/// plain `http` to a host other than loopback.
+pub(crate) fn is_insecure_http(url: &Url) -> bool {
+    url.scheme() == "http" && !is_loopback_url(url)
+}
+
+/// [`is_insecure_http`] for a raw base URL; unparsable URLs count as not insecure
+/// (they are rejected by [`parse_base_url`] anyway).
+pub(crate) fn is_insecure_http_url(raw: &str) -> bool {
+    Url::parse(raw.trim())
+        .map(|url| is_insecure_http(&url))
+        .unwrap_or(false)
+}
+
+/// Parse a WebDAV base URL and refuse plaintext `http` to a non-loopback host
+/// unless the user explicitly allowed insecure HTTP. Basic-auth credentials and
+/// the full snapshot (all provider API keys) would otherwise cross the LAN in
+/// cleartext.
+pub fn parse_base_url_checked(raw: &str, allow_insecure_http: bool) -> Result<Url, AppError> {
+    let url = parse_base_url(raw)?;
+    if is_insecure_http(&url) && !allow_insecure_http {
+        return Err(AppError::localized(
+            "webdav.base_url.insecure_http",
+            "WebDAV 地址使用未加密的 http，密码和同步数据会以明文传输。请改用 https，或在设置中明确允许不安全的 HTTP。",
+            "The WebDAV URL uses unencrypted http, so the password and synced data travel in cleartext. Use https, or explicitly allow insecure HTTP in the settings.",
+        ));
+    }
+    Ok(url)
+}
+
 /// Build a full URL from a base URL string and path segments.
 ///
 /// Each segment is individually percent-encoded by the `url` crate.
@@ -440,6 +483,29 @@ fn ensure_content_length_within_limit(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn insecure_http_is_refused_unless_allowed() {
+        use super::parse_base_url_checked;
+        // https and loopback http are always fine
+        for ok in [
+            "https://dav.example.com/dav/",
+            "http://127.0.0.1:8080/dav",
+            "http://localhost:5005/",
+            "http://[::1]:5005/",
+        ] {
+            assert!(parse_base_url_checked(ok, false).is_ok(), "{ok}");
+        }
+        // LAN / internet http needs the explicit flag
+        for insecure in ["http://192.168.1.10:5005/", "http://nas.local:5005/"] {
+            let err = parse_base_url_checked(insecure, false).unwrap_err();
+            assert!(err.to_string().contains("http"), "{insecure}: {err}");
+            assert!(parse_base_url_checked(insecure, true).is_ok(), "{insecure}");
+        }
+        assert!(super::is_insecure_http_url("http://your-nas-ip:5005/"));
+        assert!(!super::is_insecure_http_url("https://your-nas-ip:5006/"));
+        assert!(!super::is_insecure_http_url("not a url"));
+    }
+
     use super::*;
     use reqwest::header::{HeaderMap, HeaderValue, CONTENT_LENGTH};
 

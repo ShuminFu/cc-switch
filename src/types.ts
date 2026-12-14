@@ -307,6 +307,8 @@ export interface WebDavSyncSettings {
   password?: string;
   remoteRoot?: string;
   profile?: string;
+  /** Explicitly allow plain http to a non-loopback host (CCS-134). */
+  allowInsecureHttp?: boolean;
   status?: WebDavSyncStatus;
 }
 
@@ -321,6 +323,8 @@ export interface S3SyncSettings {
   endpoint?: string;
   remoteRoot?: string;
   profile?: string;
+  /** Explicitly allow plain http to a non-loopback host (CCS-134). */
+  allowInsecureHttp?: boolean;
   status?: WebDavSyncStatus;
 }
 

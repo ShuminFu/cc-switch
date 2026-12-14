@@ -33,6 +33,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { settingsApi } from "@/lib/api";
+import { isInsecureHttpEndpoint } from "@/lib/utils/syncEndpoint";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import type { SettingsFormState } from "@/hooks/useSettings";
 import type {
@@ -48,7 +49,7 @@ interface WebDavPreset {
   label: string;
   baseUrl: string;
   hint: string;
-  matchPattern?: string; // substring match on URL
+  matchPattern?: string | string[]; // substring match on URL
 }
 
 const WEBDAV_PRESETS: WebDavPreset[] = [
@@ -69,9 +70,11 @@ const WEBDAV_PRESETS: WebDavPreset[] = [
   {
     id: "synology",
     label: "settings.webdavSync.presets.synology",
-    baseUrl: "http://your-nas-ip:5005/",
+    // DSM's HTTPS WebDAV port. Port 5005 is plaintext http and would send the
+    // password and every provider API key in cleartext (CCS-134).
+    baseUrl: "https://your-nas-ip:5006/",
     hint: "settings.webdavSync.presets.synologyHint",
-    matchPattern: ":5005",
+    matchPattern: [":5006", ":5005"],
   },
   {
     id: "custom",
@@ -85,7 +88,11 @@ const WEBDAV_PRESETS: WebDavPreset[] = [
 function detectPreset(url: string): string {
   if (!url) return "custom";
   for (const preset of WEBDAV_PRESETS) {
-    if (preset.matchPattern && url.includes(preset.matchPattern)) {
+    const patterns =
+      typeof preset.matchPattern === "string"
+        ? [preset.matchPattern]
+        : (preset.matchPattern ?? []);
+    if (patterns.some((pattern) => url.includes(pattern))) {
       return preset.id;
     }
   }
@@ -169,6 +176,42 @@ function buildPasswordPreservationKey(values: {
     remoteRoot: values.remoteRoot ?? "cc-switch-sync",
     profile: values.profile ?? "default",
   });
+}
+
+/**
+ * Persistent warning for a plaintext-http endpoint on a non-loopback host, with
+ * the explicit opt-in the backend requires before it will sync (CCS-134).
+ */
+function InsecureHttpNotice({
+  checked,
+  onCheckedChange,
+  disabled,
+}: {
+  checked: boolean;
+  onCheckedChange: (checked: boolean) => void;
+  disabled?: boolean;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div
+      role="alert"
+      className="ml-44 flex flex-col gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-700 dark:text-amber-300"
+    >
+      <div className="flex items-start gap-2">
+        <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+        <span>{t("settings.webdavSync.insecureHttpWarning")}</span>
+      </div>
+      <label className="flex items-center gap-2 pl-5">
+        <Switch
+          checked={checked}
+          onCheckedChange={onCheckedChange}
+          aria-label={t("settings.webdavSync.allowInsecureHttp")}
+          disabled={disabled}
+        />
+        <span>{t("settings.webdavSync.allowInsecureHttp")}</span>
+      </label>
+    </div>
+  );
 }
 
 // ─── Types ──────────────────────────────────────────────────
@@ -316,6 +359,7 @@ export function WebdavSyncSection({
     remoteRoot: config?.remoteRoot ?? "cc-switch-sync",
     profile: config?.profile ?? "default",
     autoSync: config?.autoSync ?? false,
+    allowInsecureHttp: config?.allowInsecureHttp ?? false,
   }));
 
   // ─── S3 form state ─────────────────────────────────────────
@@ -335,6 +379,9 @@ export function WebdavSyncSection({
   const [s3Profile, setS3Profile] = useState(s3Config?.profile ?? "default");
   const [s3AutoSync, setS3AutoSync] = useState(s3Config?.autoSync ?? false);
   const [s3Enabled, setS3Enabled] = useState(s3Config?.enabled ?? false);
+  const [s3AllowInsecureHttp, setS3AllowInsecureHttp] = useState(
+    s3Config?.allowInsecureHttp ?? false,
+  );
   const [s3SecretTouched, setS3SecretTouched] = useState(false);
   const [s3Dirty, setS3Dirty] = useState(false);
   const [s3JustSaved, setS3JustSaved] = useState(false);
@@ -416,6 +463,7 @@ export function WebdavSyncSection({
         remoteRoot: nextRemoteRoot,
         profile: nextProfile,
         autoSync: config.autoSync ?? false,
+        allowInsecureHttp: config.allowInsecureHttp ?? false,
       };
     });
     setPasswordTouched(false);
@@ -434,6 +482,7 @@ export function WebdavSyncSection({
     setS3Profile(s3Config.profile ?? "default");
     setS3AutoSync(s3Config.autoSync ?? false);
     setS3Enabled(s3Config.enabled ?? false);
+    setS3AllowInsecureHttp(s3Config.allowInsecureHttp ?? false);
     setS3SecretTouched(false);
   }, [s3Config, s3Dirty]);
 
@@ -499,6 +548,16 @@ export function WebdavSyncSection({
     [settings?.autoSyncConfirmed],
   );
 
+  const handleAllowInsecureHttpChange = useCallback((checked: boolean) => {
+    setForm((prev) => ({ ...prev, allowInsecureHttp: checked }));
+    setDirty(true);
+    setJustSaved(false);
+    if (justSavedTimerRef.current) {
+      clearTimeout(justSavedTimerRef.current);
+      justSavedTimerRef.current = null;
+    }
+  }, []);
+
   const handleAutoSyncConfirm = useCallback(async () => {
     const target = autoSyncConfirmTarget;
     setAutoSyncConfirmTarget(null);
@@ -543,6 +602,7 @@ export function WebdavSyncSection({
       remoteRoot: form.remoteRoot.trim() || "cc-switch-sync",
       profile: form.profile.trim() || "default",
       autoSync: form.autoSync,
+      allowInsecureHttp: form.allowInsecureHttp,
     };
   }, [form, passwordTouched]);
 
@@ -760,6 +820,7 @@ export function WebdavSyncSection({
       endpoint: s3Endpoint.trim() || undefined,
       remoteRoot: s3RemoteRoot.trim() || "cc-switch-sync",
       profile: s3Profile.trim() || "default",
+      allowInsecureHttp: s3AllowInsecureHttp,
     };
   }, [
     s3Enabled,
@@ -771,6 +832,7 @@ export function WebdavSyncSection({
     s3Endpoint,
     s3RemoteRoot,
     s3Profile,
+    s3AllowInsecureHttp,
   ]);
 
   // ─── S3 Handlers ──────────────────────────────────────────
@@ -1202,6 +1264,14 @@ export function WebdavSyncSection({
               />
             </div>
 
+            {isInsecureHttpEndpoint(form.baseUrl) && (
+              <InsecureHttpNotice
+                checked={form.allowInsecureHttp}
+                onCheckedChange={handleAllowInsecureHttpChange}
+                disabled={isLoading}
+              />
+            )}
+
             {/* Username */}
             <div className="flex items-center gap-4">
               <label className="w-40 text-xs font-medium text-foreground shrink-0">
@@ -1540,6 +1610,17 @@ export function WebdavSyncSection({
                 disabled={isS3Loading}
               />
             </div>
+
+            {isInsecureHttpEndpoint(s3Endpoint) && (
+              <InsecureHttpNotice
+                checked={s3AllowInsecureHttp}
+                onCheckedChange={(checked) => {
+                  setS3AllowInsecureHttp(checked);
+                  markS3Dirty();
+                }}
+                disabled={isS3Loading}
+              />
+            )}
 
             {/* Remote Root */}
             <div className="flex items-center gap-4">

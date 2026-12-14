@@ -499,6 +499,8 @@
       "description": "WebDAV を使ってデバイス間でデータベースとスキル設定を同期します。",
       "baseUrl": "WebDAV サーバー URL",
       "baseUrlPlaceholder": "https://example.com/remote.php/dav/files/user",
+      "insecureHttpWarning": "このアドレスは暗号化されていない http を使用しています。WebDAV/S3 の認証情報と同期データ（すべてのプロバイダー API キーを含む）が平文で送信され、同じネットワーク上の誰でも読み取りや改ざんができます。可能な限り https を使用してください。",
+      "allowInsecureHttp": "このエンドポイントで安全でない HTTP を許可する",
       "username": "ユーザー名",
       "usernamePlaceholder": "メールアドレスまたはユーザー名",
       "password": "パスワード",
@@ -534,7 +536,7 @@
         "nextcloud": "Nextcloud",
         "nextcloudHint": "your-server を Nextcloud サーバーのアドレスに、USERNAME をユーザー名に置き換えてください。",
         "synology": "Synology NAS",
-        "synologyHint": "Synology の「パッケージセンター」で WebDAV Server パッケージをインストール・有効化してください。",
+        "synologyHint": "Synology の「パッケージセンター」で WebDAV Server パッケージをインストール・有効化し、HTTPS（ポート 5006）をオンにしてください。DSM の既定の自己署名証明書は拒否されるため、Let's Encrypt を使った Synology DDNS 名（<name>.synology.me）など、有効な証明書を持つホスト名を使用してください。",
         "custom": "カスタム"
       },
       "remoteRootDefault": "デフォルト: cc-switch-sync",

@@ -135,6 +135,9 @@ pub struct WebDavSyncSettings {
     pub remote_root: String,
     #[serde(default = "default_profile")]
     pub profile: String,
+    /// 显式允许对非回环主机使用明文 http。`None` 表示旧版配置（尚未迁移）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_insecure_http: Option<bool>,
     #[serde(default)]
     pub status: WebDavSyncStatus,
 }
@@ -149,6 +152,7 @@ impl Default for WebDavSyncSettings {
             password: String::new(),
             remote_root: default_remote_root(),
             profile: default_profile(),
+            allow_insecure_http: None,
             status: WebDavSyncStatus::default(),
         }
     }
@@ -170,7 +174,21 @@ impl WebDavSyncSettings {
                 "WebDAV username is required.",
             ));
         }
+        crate::services::webdav::parse_base_url_checked(
+            &self.base_url,
+            self.allow_insecure_http.unwrap_or(false),
+        )?;
         Ok(())
+    }
+
+    /// 旧版配置（无 allow_insecure_http 字段）迁移：已在用 http 的配置自动允许，
+    /// 以免现有局域网同步在升级后中断。
+    fn migrate_insecure_http_flag(&mut self) {
+        if self.allow_insecure_http.is_none() {
+            self.allow_insecure_http = Some(crate::services::webdav::is_insecure_http_url(
+                &self.base_url,
+            ));
+        }
     }
 
     pub fn normalize(&mut self) {
@@ -221,6 +239,9 @@ pub struct S3SyncSettings {
     pub remote_root: String,
     #[serde(default = "default_profile")]
     pub profile: String,
+    /// 显式允许对非回环主机使用明文 http 端点。`None` 表示旧版配置（尚未迁移）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_insecure_http: Option<bool>,
     #[serde(default)]
     pub status: WebDavSyncStatus,
 }
@@ -237,12 +258,22 @@ impl Default for S3SyncSettings {
             endpoint: String::new(),
             remote_root: default_remote_root(),
             profile: default_profile(),
+            allow_insecure_http: None,
             status: WebDavSyncStatus::default(),
         }
     }
 }
 
 impl S3SyncSettings {
+    /// 旧版配置迁移，见 [`WebDavSyncSettings::migrate_insecure_http_flag`]。
+    fn migrate_insecure_http_flag(&mut self) {
+        if self.allow_insecure_http.is_none() {
+            self.allow_insecure_http = Some(crate::services::s3::is_insecure_http_endpoint(
+                &self.endpoint,
+            ));
+        }
+    }
+
     pub fn validate(&self) -> Result<(), crate::error::AppError> {
         if self.bucket.trim().is_empty() {
             return Err(crate::error::AppError::localized(
@@ -302,6 +333,10 @@ impl S3SyncSettings {
                 ));
             }
         }
+        crate::services::s3::ensure_endpoint_transport_allowed(
+            &self.endpoint,
+            self.allow_insecure_http.unwrap_or(false),
+        )?;
         Ok(())
     }
 
@@ -704,6 +739,7 @@ impl AppSettings {
 
         if let Some(sync) = &mut self.webdav_sync {
             sync.normalize();
+            sync.migrate_insecure_http_flag();
             if sync.is_empty() {
                 self.webdav_sync = None;
             }
@@ -711,6 +747,7 @@ impl AppSettings {
 
         if let Some(s3) = &mut self.s3_sync {
             s3.normalize();
+            s3.migrate_insecure_http_flag();
             if s3.is_empty() {
                 self.s3_sync = None;
             }
@@ -1458,6 +1495,65 @@ mod tests {
             secret_access_key: "SECRET".to_string(),
             ..S3SyncSettings::default()
         }
+    }
+
+    #[test]
+    fn legacy_http_sync_configs_are_migrated_to_allow_insecure_http() {
+        let mut settings: AppSettings = serde_json::from_value(serde_json::json!({
+            "webdavSync": {
+                "baseUrl": "http://192.168.1.10:5005/",
+                "username": "alice",
+                "password": "pw"
+            },
+            "s3Sync": {
+                "region": "us-east-1",
+                "bucket": "b",
+                "accessKeyId": "AKID",
+                "secretAccessKey": "SECRET",
+                "endpoint": "http://192.168.1.20:9000"
+            }
+        }))
+        .unwrap();
+        settings.normalize_paths();
+        let webdav = settings.webdav_sync.as_ref().unwrap();
+        assert_eq!(webdav.allow_insecure_http, Some(true));
+        assert!(webdav.validate().is_ok());
+        let s3 = settings.s3_sync.as_ref().unwrap();
+        assert_eq!(s3.allow_insecure_http, Some(true));
+        assert!(s3.validate().is_ok());
+
+        // Legacy https configs are not opted in.
+        let mut settings: AppSettings = serde_json::from_value(serde_json::json!({
+            "webdavSync": { "baseUrl": "https://dav.example.com/", "username": "a" }
+        }))
+        .unwrap();
+        settings.normalize_paths();
+        assert_eq!(
+            settings.webdav_sync.as_ref().unwrap().allow_insecure_http,
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn sync_validate_refuses_lan_http_without_flag() {
+        let webdav = WebDavSyncSettings {
+            base_url: "http://192.168.1.10:5005/".to_string(),
+            username: "alice".to_string(),
+            allow_insecure_http: Some(false),
+            ..WebDavSyncSettings::default()
+        };
+        assert!(webdav.validate().is_err());
+        let webdav = WebDavSyncSettings {
+            allow_insecure_http: Some(true),
+            ..webdav
+        };
+        assert!(webdav.validate().is_ok());
+
+        let mut s3 = valid_s3_settings();
+        s3.endpoint = "http://minio.lan:9000".to_string();
+        assert!(s3.validate().is_err());
+        s3.allow_insecure_http = Some(true);
+        assert!(s3.validate().is_ok());
     }
 
     #[test]

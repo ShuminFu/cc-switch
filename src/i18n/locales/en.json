@@ -499,6 +499,8 @@
       "description": "Sync database and skill configurations across devices via WebDAV.",
       "baseUrl": "WebDAV Server URL",
       "baseUrlPlaceholder": "https://dav.example.com/dav/",
+      "insecureHttpWarning": "This address uses unencrypted http. Your WebDAV/S3 credentials and the synced data (including every provider API key) travel in cleartext, and anyone on the same network can read or tamper with them. Use https whenever possible.",
+      "allowInsecureHttp": "Allow insecure HTTP for this endpoint",
       "username": "WebDAV Account",
       "usernamePlaceholder": "Email or username",
       "password": "WebDAV Password",
@@ -534,7 +536,7 @@
         "nextcloud": "Nextcloud",
         "nextcloudHint": "Replace your-server with your Nextcloud domain and USERNAME with your username.",
         "synology": "Synology NAS",
-        "synologyHint": "Install and enable the WebDAV Server package in Synology Package Center first.",
+        "synologyHint": "Install and enable the WebDAV Server package in Package Center and turn on HTTPS (port 5006). DSM's default self-signed certificate is rejected, so use a hostname with a valid certificate, such as a Synology DDNS name (<name>.synology.me) with Let's Encrypt.",
         "custom": "Custom"
       },
       "remoteRootDefault": "Default: cc-switch-sync",

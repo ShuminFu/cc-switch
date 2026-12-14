@@ -99,6 +99,37 @@ fn split_scheme_host(endpoint: &str) -> (&str, &str) {
     }
 }
 
+/// Whether a custom S3 endpoint uses plaintext `http` to a non-loopback host.
+/// An empty endpoint (AWS) or a bare host (defaults to https) is never insecure.
+pub(crate) fn is_insecure_http_endpoint(endpoint: &str) -> bool {
+    let endpoint = endpoint.trim();
+    let (scheme, rest) = split_scheme_host(endpoint);
+    if scheme != "http" {
+        return false;
+    }
+    match Url::parse(&format!("http://{rest}")) {
+        Ok(url) => !crate::services::webdav::is_loopback_url(&url),
+        // Unparsable host: be conservative and treat it as remote.
+        Err(_) => true,
+    }
+}
+
+/// Refuse a plaintext `http` S3 endpoint on a non-loopback host unless the user
+/// explicitly allowed insecure HTTP (the snapshot carries every provider API key).
+pub fn ensure_endpoint_transport_allowed(
+    endpoint: &str,
+    allow_insecure_http: bool,
+) -> Result<(), AppError> {
+    if is_insecure_http_endpoint(endpoint) && !allow_insecure_http {
+        return Err(AppError::localized(
+            "s3.endpoint.insecure_http",
+            "S3 端点使用未加密的 http，同步数据会以明文传输。请改用 https，或在设置中明确允许不安全的 HTTP。",
+            "The S3 endpoint uses unencrypted http, so synced data travels in cleartext. Use https, or explicitly allow insecure HTTP in the settings.",
+        ));
+    }
+    Ok(())
+}
+
 /// Encode a slash-delimited object key as RFC 3986 path segments.
 ///
 /// Empty segments are dropped (so `a//b/` becomes `a/b`, matching WebDAV), and
@@ -641,6 +672,24 @@ pub(crate) async fn head_object(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn insecure_http_endpoint_is_refused_unless_allowed() {
+        use super::ensure_endpoint_transport_allowed as check;
+        for ok in [
+            "",
+            "https://minio.example.com",
+            "minio.example.com:9000",
+            "http://127.0.0.1:9000",
+            "http://localhost:9000/base",
+        ] {
+            assert!(check(ok, false).is_ok(), "{ok}");
+        }
+        for insecure in ["http://192.168.1.20:9000", "http://minio.lan/"] {
+            assert!(check(insecure, false).is_err(), "{insecure}");
+            assert!(check(insecure, true).is_ok(), "{insecure}");
+        }
+    }
+
     use super::*;
     use chrono::TimeZone;
 

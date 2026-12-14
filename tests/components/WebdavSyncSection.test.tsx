@@ -397,6 +397,39 @@ describe("WebdavSyncSection", () => {
     });
   });
 
+  it("warns about plaintext http and saves the explicit opt-in (CCS-134)", async () => {
+    renderSection({ ...baseConfig, baseUrl: "http://192.168.1.10:5005/" });
+
+    expect(
+      screen.getByText("settings.webdavSync.insecureHttpWarning"),
+    ).toBeInTheDocument();
+    const toggle = screen.getByRole("switch", {
+      name: "settings.webdavSync.allowInsecureHttp",
+    });
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(toggle);
+    fireEvent.click(
+      screen.getByRole("button", { name: "settings.webdavSync.save" }),
+    );
+
+    await waitFor(() => {
+      expect(settingsApiMock.webdavSyncSaveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          baseUrl: "http://192.168.1.10:5005/",
+          allowInsecureHttp: true,
+        }),
+        false,
+      );
+    });
+  });
+
+  it("shows no plaintext warning for https endpoints", () => {
+    renderSection(baseConfig);
+    expect(
+      screen.queryByText("settings.webdavSync.insecureHttpWarning"),
+    ).not.toBeInTheDocument();
+  });
+
   it("blocks upload when there are unsaved changes", async () => {
     renderSection(baseConfig);
 

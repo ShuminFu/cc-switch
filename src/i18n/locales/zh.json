@@ -499,6 +499,8 @@
       "description": "通过 WebDAV 在多设备间同步数据库和技能配置。",
       "baseUrl": "WebDAV 服务器地址",
       "baseUrlPlaceholder": "https://dav.jianguoyun.com/dav/",
+      "insecureHttpWarning": "该地址使用未加密的 http。WebDAV/S3 凭据和同步数据（包括所有供应商 API Key）将以明文传输，同一网络中的任何人都可以读取或篡改。请尽可能使用 https。",
+      "allowInsecureHttp": "允许此地址使用不安全的 HTTP",
       "username": "WebDAV 账户",
       "usernamePlaceholder": "邮箱账号",
       "password": "WebDAV 密码",
@@ -534,7 +536,7 @@
         "nextcloud": "Nextcloud",
         "nextcloudHint": "请将 your-server 替换为你的 Nextcloud 服务器地址，USERNAME 替换为你的用户名。",
         "synology": "群晖 NAS",
-        "synologyHint": "请先在群晖「套件中心」安装并启用 WebDAV Server 套件。",
+        "synologyHint": "请先在群晖「套件中心」安装并启用 WebDAV Server 套件，并开启 HTTPS（端口 5006）。DSM 默认的自签名证书会被拒绝，请使用带有效证书的域名，例如配合 Let's Encrypt 的群晖 DDNS 域名（<name>.synology.me）。",
         "custom": "自定义"
       },
       "remoteRootDefault": "默认: cc-switch-sync",
