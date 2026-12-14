@@ -382,7 +382,14 @@ impl CircuitBreaker {
                     return;
                 }
                 let total = inner.window.len() as u32;
-                if total >= inner.config.min_requests.max(1) {
+                // The window holds at most `window_capacity()` outcomes, so a larger
+                // min_requests must not disable the rule.
+                let min_requests = inner
+                    .config
+                    .min_requests
+                    .max(1)
+                    .min(inner.window_capacity() as u32);
+                if total >= min_requests {
                     let error_rate = f64::from(inner.window_failures) / f64::from(total);
                     if error_rate >= inner.config.error_rate_threshold {
                         log::warn!(
@@ -878,5 +885,25 @@ mod tests {
         let stats = breaker.get_stats().await;
         assert!(!stats.probe_on_next_request);
         assert!(stats.seconds_until_half_open.is_some_and(|s| s > 0));
+    }
+
+    #[tokio::test]
+    async fn error_rate_rule_still_fires_when_min_requests_exceeds_the_window() {
+        let breaker = CircuitBreaker::new(CircuitBreakerConfig {
+            failure_threshold: u32::MAX,
+            error_rate_threshold: 0.5,
+            min_requests: (ERROR_RATE_WINDOW_MAX as u32) * 10,
+            ..Default::default()
+        });
+        for i in 0..2 * ERROR_RATE_WINDOW_MAX {
+            breaker.record_for_epoch(None, i % 2 == 0);
+            if breaker.is_open() {
+                break;
+            }
+        }
+        assert!(
+            breaker.is_open(),
+            "a 50% error rate over a full window trips"
+        );
     }
 }
