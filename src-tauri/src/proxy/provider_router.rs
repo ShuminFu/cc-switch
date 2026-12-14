@@ -160,12 +160,15 @@ impl ProviderRouter {
     ) -> Result<(), AppError> {
         let circuit_key = format!("{app_type}:{provider_id}");
         let breaker = self.get_or_create_circuit_breaker(&circuit_key).await;
+        if used_half_open_permit {
+            breaker.release_half_open_permit();
+        }
         record_outcome(
             &self.db,
             &breaker,
             provider_id,
             app_type,
-            used_half_open_permit,
+            None,
             success,
             error_msg,
             || {},
@@ -246,14 +249,8 @@ impl ProviderRouter {
 
         // 按应用独立读取熔断器配置
         let config = match self.db.get_proxy_config_for_app(app_type).await {
-            Ok(app_config) => crate::proxy::circuit_breaker::CircuitBreakerConfig {
-                failure_threshold: app_config.circuit_failure_threshold,
-                success_threshold: app_config.circuit_success_threshold,
-                timeout_seconds: app_config.circuit_timeout_seconds as u64,
-                error_rate_threshold: app_config.circuit_error_rate_threshold,
-                min_requests: app_config.circuit_min_requests,
-            },
-            Err(_) => crate::proxy::circuit_breaker::CircuitBreakerConfig::default(),
+            Ok(app_config) => CircuitBreakerConfig::from(&app_config),
+            Err(_) => CircuitBreakerConfig::default(),
         };
 
         let breaker = Arc::new(CircuitBreaker::new(config));
@@ -274,7 +271,7 @@ async fn record_outcome(
     breaker: &CircuitBreaker,
     provider_id: &str,
     app_type: &str,
-    used_half_open_permit: bool,
+    epoch: Option<u64>,
     success: bool,
     error_msg: Option<String>,
     after_breaker_update: impl FnOnce(),
@@ -286,11 +283,8 @@ async fn record_outcome(
     };
 
     // 2. 更新熔断器状态
-    if success {
-        breaker.record_success(used_half_open_permit).await;
-    } else {
-        breaker.record_failure(used_half_open_permit).await;
-    }
+    // 结果按放行时的代次记录：熔断器此后已转换过状态时（迟到的请求）忽略。
+    breaker.record_for_epoch(epoch, !success);
     after_breaker_update();
 
     // 3. 更新数据库健康状态（使用配置的阈值）
@@ -353,14 +347,15 @@ impl ProviderPermit {
             app_type,
         } = self;
         // 先更新熔断器（探测失败 → Open），再同步归还名额，避免名额归还与状态更新之间
-        // 放行第二个 HalfOpen 探测。名额由守卫归还，因此以 used_half_open_permit=false 更新计数。
+        // 放行第二个 HalfOpen 探测。名额由守卫归还（按放行代次，过期代次为 no-op）。
         // 若在归还前被取消，守卫的 Drop 会中性归还名额。
+        let epoch = probe.epoch();
         record_outcome(
             &db,
             &breaker,
             &provider_id,
             &app_type,
-            false,
+            epoch,
             success,
             error_msg,
             move || {
@@ -674,12 +669,13 @@ mod tests {
         let state_at_release = std::sync::Arc::new(std::sync::Mutex::new(None));
         let observed = state_at_release.clone();
         let observer = breaker.clone();
+        let epoch = probe.epoch();
         record_outcome(
             &db,
             &breaker,
             "a",
             "claude",
-            false,
+            epoch,
             false,
             Some("probe failed".to_string()),
             move || {
