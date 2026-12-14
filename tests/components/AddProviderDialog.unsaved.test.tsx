@@ -8,6 +8,7 @@ import {
 import { QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 import { AddProviderDialog } from "@/components/providers/AddProviderDialog";
+import { ProviderForm } from "@/components/providers/forms/ProviderForm";
 import { createTestQueryClient } from "../utils/testQueryClient";
 
 // Full ProviderForm renders are slow under a loaded test run.
@@ -122,5 +123,73 @@ describe("AddProviderDialog unsaved changes (CCS-182)", () => {
 
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(screen.queryByText("Discard changes?")).toBeNull();
+  });
+  it("does not prompt after only focusing or clicking a field or its label", async () => {
+    const { onOpenChange } = await renderDialog();
+    fireEvent.focus(nameInput());
+    fireEvent.click(nameInput());
+    fireEvent.click(apiKeyInput());
+    const label = document.querySelector("label");
+    if (label) fireEvent.click(label);
+
+    pressEscape(document.body);
+
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(screen.queryByText("Discard changes?")).toBeNull();
+  });
+
+  it("asks before discarding when the footer Cancel is clicked on a dirty form", async () => {
+    const { onOpenChange } = await renderDialog();
+    fillNameAndKey();
+
+    fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(await screen.findByText("Discard changes?")).toBeInTheDocument();
+  });
+
+  it("closes a pristine form from the footer Cancel immediately", async () => {
+    const { onOpenChange } = await renderDialog();
+    fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+});
+
+describe("ProviderForm dirty tracking (CCS-182 follow-up)", () => {
+  it("does not count show/hide key, focus or label clicks as edits", async () => {
+    const onDirtyChange = vi.fn();
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <ProviderForm
+          appId="claude"
+          providerId="p1"
+          submitLabel="save"
+          onSubmit={vi.fn()}
+          onCancel={vi.fn()}
+          onDirtyChange={onDirtyChange}
+          initialData={{
+            name: "Existing",
+            settingsConfig: {
+              env: {
+                ANTHROPIC_AUTH_TOKEN: "sk-existing",
+                ANTHROPIC_BASE_URL: "https://api.example.com",
+              },
+            },
+          }}
+        />
+      </QueryClientProvider>,
+    );
+    const toggle = await screen.findByRole("button", {
+      name: "apiKeyInput.show",
+    });
+    fireEvent.click(toggle);
+    fireEvent.focus(apiKeyInput());
+    fireEvent.click(apiKeyInput());
+    fireEvent.click(nameInput());
+    fireEvent.click(document.querySelector('label[for="apiKey"]')!);
+    expect(onDirtyChange).not.toHaveBeenCalled();
+
+    fireEvent.change(nameInput(), { target: { value: "Renamed" } });
+    expect(onDirtyChange).toHaveBeenCalledWith(true);
   });
 });

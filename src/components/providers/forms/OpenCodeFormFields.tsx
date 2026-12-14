@@ -662,6 +662,7 @@ export function OpenCodeFormFields({
             type="button"
             variant="outline"
             size="sm"
+            data-marks-dirty
             onClick={handleAddHeader}
             aria-label={t("opencode.addHeader", { defaultValue: "Add header" })}
             className="h-7 gap-1"
@@ -713,6 +714,7 @@ export function OpenCodeFormFields({
                     type="button"
                     variant="ghost"
                     size="icon"
+                    data-marks-dirty
                     onClick={() => handleRemoveHeader(key)}
                     aria-label={t("opencode.removeHeader", {
                       defaultValue: "Remove header",
@@ -765,6 +767,7 @@ export function OpenCodeFormFields({
             type="button"
             variant="outline"
             size="sm"
+            data-marks-dirty
             onClick={() => {
               setExtraOptionsOpen(true);
               handleAddExtraOption();
@@ -819,6 +822,7 @@ export function OpenCodeFormFields({
                     type="button"
                     variant="ghost"
                     size="icon"
+                    data-marks-dirty
                     onClick={() => handleRemoveExtraOption(key)}
                     className="h-9 w-9 text-muted-foreground hover:text-destructive"
                   >
@@ -842,6 +846,7 @@ export function OpenCodeFormFields({
               type="button"
               variant="outline"
               size="sm"
+              data-marks-dirty
               onClick={handleFetchModels}
               disabled={isFetchingModels}
               className="h-7 gap-1"
@@ -857,6 +862,7 @@ export function OpenCodeFormFields({
               type="button"
               variant="outline"
               size="sm"
+              data-marks-dirty
               onClick={handleAddModel}
               className="h-7 gap-1"
             >
@@ -933,6 +939,7 @@ export function OpenCodeFormFields({
                     type="button"
                     variant="ghost"
                     size="icon"
+                    data-marks-dirty
                     onClick={() => handleRemoveModel(key)}
                     className="h-9 w-9 text-muted-foreground hover:text-destructive"
                   >
@@ -1016,6 +1023,7 @@ export function OpenCodeFormFields({
                           type="button"
                           variant="ghost"
                           size="sm"
+                          data-marks-dirty
                           onClick={() => handleAddModelExtraField(key)}
                           className="h-6 px-2 gap-1"
                         >
@@ -1070,6 +1078,7 @@ export function OpenCodeFormFields({
                                 type="button"
                                 variant="ghost"
                                 size="icon"
+                                data-marks-dirty
                                 onClick={() =>
                                   handleRemoveModelExtraField(key, fKey)
                                 }
@@ -1095,6 +1104,7 @@ export function OpenCodeFormFields({
                           type="button"
                           variant="ghost"
                           size="sm"
+                          data-marks-dirty
                           onClick={() => handleAddModelOption(key)}
                           className="h-6 px-2 gap-1"
                         >
@@ -1155,6 +1165,7 @@ export function OpenCodeFormFields({
                                 type="button"
                                 variant="ghost"
                                 size="icon"
+                                data-marks-dirty
                                 onClick={() =>
                                   handleRemoveModelOption(key, optKey)
                                 }

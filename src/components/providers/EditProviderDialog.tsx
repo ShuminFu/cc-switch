@@ -248,7 +248,7 @@ export function EditProviderDialog({
         providerId={provider.id}
         submitLabel={t("common.save")}
         onSubmit={handleSubmit}
-        onCancel={() => onOpenChange(false)}
+        onCancel={requestClose}
         onSubmittingChange={setIsFormSubmitting}
         onDirtyChange={markDirty}
         initialData={initialData}

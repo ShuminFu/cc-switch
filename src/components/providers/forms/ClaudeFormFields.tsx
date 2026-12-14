@@ -831,6 +831,7 @@ export function ClaudeFormFields({
                     type="button"
                     variant="outline"
                     size="sm"
+                    data-marks-dirty
                     onClick={() => {
                       const value =
                         claudeModel ||
@@ -878,6 +879,7 @@ export function ClaudeFormFields({
                     type="button"
                     variant="outline"
                     size="sm"
+                    data-marks-dirty
                     onClick={handleModelFetchClick}
                     disabled={modelFetchLoading}
                     className="h-7 gap-1"

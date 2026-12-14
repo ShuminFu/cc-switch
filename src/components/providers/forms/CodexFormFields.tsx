@@ -407,6 +407,7 @@ export function CodexFormFields({
         type="button"
         variant="outline"
         size="sm"
+        data-marks-dirty
         onClick={handleFetchModels}
         disabled={isFetchingModels}
         className="h-7 gap-1"
@@ -422,6 +423,7 @@ export function CodexFormFields({
         type="button"
         variant="outline"
         size="sm"
+        data-marks-dirty
         onClick={onAdd}
         className="h-7 gap-1"
       >
@@ -491,6 +493,7 @@ export function CodexFormFields({
               type="button"
               variant="outline"
               size="icon"
+              data-marks-dirty
               onClick={handleFetchModels}
               disabled={isFetchingModels}
               className="shrink-0"
@@ -526,6 +529,7 @@ export function CodexFormFields({
                 variant="link"
                 size="sm"
                 className="h-auto p-0 text-xs"
+                data-marks-dirty
                 onClick={handleAddDefaultModelToCatalog}
               >
                 {t("codexConfig.addToModelMapping", {
@@ -968,6 +972,7 @@ export function CodexFormFields({
                           variant="ghost"
                           size="icon"
                           className="h-9 w-9 text-muted-foreground hover:text-destructive"
+                          data-marks-dirty
                           onClick={() => handleRemoveCatalogRow(index)}
                           title={t("common.delete", { defaultValue: "删除" })}
                         >

@@ -295,6 +295,7 @@ export function CommonConfigEditor({
               <Button
                 type="button"
                 variant="outline"
+                data-marks-dirty
                 onClick={onExtract}
                 disabled={isExtracting}
                 className="gap-2"
@@ -314,6 +315,7 @@ export function CommonConfigEditor({
             </Button>
             <Button
               type="button"
+              data-marks-dirty
               onClick={handleModalSave}
               disabled={isSavingSnippet}
               className="gap-2"

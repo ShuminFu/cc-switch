@@ -459,6 +459,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
       </Button>
       <Button
         type="button"
+        data-marks-dirty
         onClick={handleSave}
         disabled={isSaving}
         className="gap-2"
@@ -543,6 +544,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
             />
             <Button
               type="button"
+              data-marks-dirty
               onClick={handleAddEndpoint}
               variant="outline"
               size="icon"
@@ -568,6 +570,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
               return (
                 <div
                   key={entry.id}
+                  data-marks-dirty
                   onClick={() => handleSelect(entry.url)}
                   className={`group flex cursor-pointer items-center justify-between px-3 py-2.5 rounded-lg border transition text-foreground ${
                     isSelected
@@ -623,6 +626,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
 
                     <button
                       type="button"
+                      data-marks-dirty
                       onClick={(event) => {
                         event.stopPropagation();
                         handleRemoveEndpoint(entry);

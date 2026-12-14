@@ -179,6 +179,7 @@ function ModelCombobox({
             {value && (
               <X
                 className="h-3.5 w-3.5 opacity-50 hover:opacity-100 cursor-pointer"
+                data-marks-dirty
                 onClick={(e) => {
                   e.stopPropagation();
                   onChange("");
@@ -1065,6 +1066,7 @@ export function OmoFormFields({
             variant="ghost"
             size="icon"
             className="h-7 w-7 shrink-0 text-destructive"
+            data-marks-dirty
             onClick={() => {
               syncCustoms(customs.filter((row) => row.id !== item.id));
               removeAdvancedDraft(scope, key);
@@ -1166,6 +1168,7 @@ export function OmoFormFields({
       variant="ghost"
       size="sm"
       className="h-6 text-xs"
+      data-marks-dirty
       onClick={onClick}
     >
       <Plus className="h-3.5 w-3.5 mr-1" />
@@ -1210,6 +1213,7 @@ export function OmoFormFields({
             size="sm"
             className="h-7 text-xs"
             disabled={readLocalFile.isPending}
+            data-marks-dirty
             onClick={handleImportFromLocal}
           >
             {readLocalFile.isPending ? (
@@ -1224,6 +1228,7 @@ export function OmoFormFields({
             variant="outline"
             size="sm"
             className="h-7 text-xs"
+            data-marks-dirty
             onClick={handleFillAllRecommended}
           >
             <Wand2 className="h-3.5 w-3.5 mr-1" />

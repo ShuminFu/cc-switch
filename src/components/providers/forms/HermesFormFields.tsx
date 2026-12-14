@@ -349,6 +349,7 @@ export function HermesFormFields({
               type="button"
               variant="outline"
               size="sm"
+              data-marks-dirty
               onClick={handleFetchModels}
               disabled={isFetchingModels}
               className="h-7 gap-1"
@@ -364,6 +365,7 @@ export function HermesFormFields({
               type="button"
               variant="outline"
               size="sm"
+              data-marks-dirty
               onClick={handleAddModel}
               className="h-7 gap-1"
             >
@@ -481,6 +483,7 @@ export function HermesFormFields({
                     type="button"
                     variant="ghost"
                     size="icon"
+                    data-marks-dirty
                     onClick={() => handleRemoveModel(index)}
                     className="h-9 w-9 mt-5 text-muted-foreground hover:text-destructive"
                   >

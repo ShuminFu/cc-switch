@@ -123,6 +123,7 @@ export function ModelInputWithFetch({
           size="icon"
           className="shrink-0"
           type="button"
+          data-marks-dirty
           onClick={onFetch}
           title={t("providerForm.fetchModels")}
         >

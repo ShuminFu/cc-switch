@@ -725,6 +725,7 @@ export function ClaudeDesktopProviderForm({
           type="button"
           variant="outline"
           size="sm"
+          data-marks-dirty
           onClick={handleFetchModels}
           disabled={isFetchingModels}
           className="h-7 gap-1"
@@ -741,6 +742,7 @@ export function ClaudeDesktopProviderForm({
         type="button"
         variant="outline"
         size="sm"
+        data-marks-dirty
         onClick={onAdd}
         className="h-7 gap-1"
       >
@@ -910,6 +912,7 @@ export function ClaudeDesktopProviderForm({
                           type="button"
                           variant="outline"
                           size="sm"
+                          data-marks-dirty
                           onClick={handleFetchModels}
                           disabled={isFetchingModels}
                           className="h-7 gap-1"
@@ -1141,6 +1144,7 @@ export function ClaudeDesktopProviderForm({
                               type="button"
                               variant="ghost"
                               size="icon"
+                              data-marks-dirty
                               onClick={() =>
                                 setRoutes((current) =>
                                   current.filter((_, i) => i !== index),

@@ -169,6 +169,7 @@ export function GeminiFormFields({
               type="button"
               variant="outline"
               size="sm"
+              data-marks-dirty
               onClick={handleFetchModels}
               disabled={isFetchingModels}
               className="h-7 gap-1"

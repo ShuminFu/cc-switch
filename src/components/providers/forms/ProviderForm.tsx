@@ -100,10 +100,13 @@ export interface ProviderFormProps {
   isProxyTakeover?: boolean;
 }
 
-// Clicks on these count as an edit (preset cards, checkboxes, switches,
-// select options, "Fetch models" and similar buttons).
+// Clicks only count as an edit on controls that change the form: buttons opt
+// in with `data-marks-dirty` (preset cards, Fetch models, add/remove rows);
+// switches, checkboxes, radios and menu/select options always count. Focusing
+// or clicking a text field, a label, show/hide-key, copy, speed-test or
+// section toggles does not; typing is caught by the input/change events.
 const EDITING_CLICK_TARGETS =
-  'button, input, select, textarea, label, [role="checkbox"], [role="switch"], [role="radio"], [role="option"], [role="menuitem"]';
+  '[data-marks-dirty], [role="checkbox"], [role="switch"], [role="radio"], [role="option"], [role="menuitem"]';
 
 export function ProviderForm({ onDirtyChange, ...props }: ProviderFormProps) {
   const dirtyRef = useRef(false);
