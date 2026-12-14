@@ -13,6 +13,45 @@ use std::str::FromStr;
 
 // 常量定义
 const TEMPLATE_TYPE_GITHUB_COPILOT: &str = "github_copilot";
+
+/// 把 Copilot 用量查询失败映射为查询结果。
+///
+/// 网络错误（及其他非确定性失败）以 `Err` 传播，前端会重试并保留上次的值；
+/// GitHub 令牌失效、未订阅 Copilot、账号不存在是确定性的：返回
+/// `success: false` 且 `isValid: false`，立即提示而不是继续显示陈旧额度。
+fn map_copilot_usage_error(
+    err: crate::proxy::providers::copilot_auth::CopilotAuthError,
+) -> Result<crate::provider::UsageResult, String> {
+    use crate::proxy::providers::copilot_auth::CopilotAuthError as E;
+    match err {
+        E::GitHubTokenInvalid | E::NoCopilotSubscription | E::AccountNotFound(_) => {
+            let message = err.to_string();
+            Ok(crate::provider::UsageResult {
+                success: false,
+                data: Some(vec![crate::provider::UsageData {
+                    plan_name: None,
+                    remaining: None,
+                    total: None,
+                    used: None,
+                    unit: None,
+                    is_valid: Some(false),
+                    invalid_message: Some(message.clone()),
+                    extra: None,
+                }]),
+                error: Some(message),
+            })
+        }
+        E::NetworkError(_)
+        | E::DeviceFlowNotStarted
+        | E::AuthorizationPending
+        | E::AccessDenied
+        | E::ExpiredToken
+        | E::CopilotTokenFetchFailed(_)
+        | E::ParseError(_)
+        | E::IoError(_)
+        | E::InvalidDomain(_) => Err(format!("Failed to fetch Copilot usage: {err}")),
+    }
+}
 const TEMPLATE_TYPE_TOKEN_PLAN: &str = "token_plan";
 const TEMPLATE_TYPE_BALANCE: &str = "balance";
 const TEMPLATE_TYPE_OFFICIAL_SUBSCRIPTION: &str = "official_subscription";
@@ -486,15 +525,13 @@ async fn query_provider_usage_inner(
             .and_then(|m| m.managed_account_id_for(TEMPLATE_TYPE_GITHUB_COPILOT));
 
         let auth_manager = &copilot_state.0;
-        let usage = match copilot_account_id.as_deref() {
-            Some(account_id) => auth_manager
-                .fetch_usage_for_account(account_id)
-                .await
-                .map_err(|e| format!("Failed to fetch Copilot usage: {e}"))?,
-            None => auth_manager
-                .fetch_usage()
-                .await
-                .map_err(|e| format!("Failed to fetch Copilot usage: {e}"))?,
+        let fetched = match copilot_account_id.as_deref() {
+            Some(account_id) => auth_manager.fetch_usage_for_account(account_id).await,
+            None => auth_manager.fetch_usage().await,
+        };
+        let usage = match fetched {
+            Ok(usage) => usage,
+            Err(e) => return map_copilot_usage_error(e),
         };
         let premium = &usage.quota_snapshots.premium_interactions;
         let used = premium.entitlement - premium.remaining;
@@ -1171,5 +1208,40 @@ mod native_query_credentials_tests {
 
         assert_eq!(base_url, "https://provider.zenmux.example/v1");
         assert_eq!(api_key, "sk-provider");
+    }
+}
+
+#[cfg(test)]
+mod copilot_usage_error_tests {
+    use super::map_copilot_usage_error;
+    use crate::proxy::providers::copilot_auth::CopilotAuthError as E;
+
+    #[test]
+    fn copilot_usage_errors_are_classified() {
+        // 401 from the usage endpoint surfaces as GitHubTokenInvalid.
+        for deterministic in [
+            E::GitHubTokenInvalid,
+            E::NoCopilotSubscription,
+            E::AccountNotFound("a".into()),
+        ] {
+            let result = map_copilot_usage_error(deterministic).expect("deterministic → Ok");
+            assert!(!result.success);
+            let data = result.data.expect("data");
+            assert_eq!(data[0].is_valid, Some(false));
+            assert!(data[0].invalid_message.is_some());
+        }
+        for transient in [
+            E::NetworkError("reset".into()),
+            E::DeviceFlowNotStarted,
+            E::AuthorizationPending,
+            E::AccessDenied,
+            E::ExpiredToken,
+            E::CopilotTokenFetchFailed("502".into()),
+            E::ParseError("x".into()),
+            E::IoError("x".into()),
+            E::InvalidDomain("x".into()),
+        ] {
+            assert!(map_copilot_usage_error(transient).is_err());
+        }
     }
 }

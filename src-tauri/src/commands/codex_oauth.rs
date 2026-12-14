@@ -5,7 +5,7 @@
 //! 大部分认证命令通过通用 `auth_*` 命令（参见 `commands::auth`）暴露给前端，
 //! 此处定义 State wrapper 以及 Codex OAuth 专属的订阅额度和模型列表查询命令。
 
-use crate::proxy::providers::codex_oauth_auth::CodexOAuthManager;
+use crate::proxy::providers::codex_oauth_auth::{CodexOAuthError, CodexOAuthManager};
 use crate::services::model_fetch::FetchedModel;
 use crate::services::subscription::{query_codex_quota, CredentialStatus, SubscriptionQuota};
 use std::sync::Arc;
@@ -31,9 +31,13 @@ pub async fn get_codex_oauth_quota(
 ) -> Result<SubscriptionQuota, String> {
     let manager = &state.0;
 
-    // 解析最终使用的账号 ID：显式 > 默认账号 > 无账号 (not_found)
-    let resolved = match account_id {
-        Some(id) => Some(id),
+    // 解析最终使用的账号 ID：显式（去空白，空串视为未指定）> 默认账号 > 无账号 (not_found)
+    let resolved = match account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        Some(id) => Some(id.to_string()),
         None => manager.default_account_id().await,
     };
     let Some(id) = resolved else {
@@ -43,13 +47,7 @@ pub async fn get_codex_oauth_quota(
     // 获取（必要时自动刷新）access_token
     let token = match manager.get_valid_token_for_account(&id).await {
         Ok(t) => t,
-        Err(e) => {
-            return Ok(SubscriptionQuota::error(
-                "codex_oauth",
-                CredentialStatus::Expired,
-                format!("Codex OAuth token unavailable: {e}"),
-            ));
-        }
+        Err(e) => return map_codex_token_error(e),
     };
 
     // 瞬时传输失败以 Err 传播（前端 reject → retry + 保留上次成功值）。
@@ -60,6 +58,35 @@ pub async fn get_codex_oauth_quota(
         "Codex OAuth access token expired or rejected. Please re-login via cc-switch.",
     )
     .await
+}
+
+/// 把取 token 失败映射为额度查询结果。
+///
+/// - 网络错误是瞬时的：返回 `Err`，前端重试并保留上次成功的额度；
+/// - Refresh Token 失效才是确定性的“已过期”；
+/// - 账号不存在为 `not_found`；
+/// - 其他错误返回 `success: false`，但不标记为过期。
+fn map_codex_token_error(err: CodexOAuthError) -> Result<SubscriptionQuota, String> {
+    const TOOL: &str = "codex_oauth";
+    match err {
+        CodexOAuthError::NetworkError(_) => Err(format!("Codex OAuth token refresh failed: {err}")),
+        CodexOAuthError::RefreshTokenInvalid => Ok(SubscriptionQuota::error(
+            TOOL,
+            CredentialStatus::Expired,
+            format!("Codex OAuth token unavailable: {err}"),
+        )),
+        CodexOAuthError::AccountNotFound(_) => Ok(SubscriptionQuota::not_found(TOOL)),
+        CodexOAuthError::AuthorizationPending
+        | CodexOAuthError::AccessDenied
+        | CodexOAuthError::ExpiredToken
+        | CodexOAuthError::TokenFetchFailed(_)
+        | CodexOAuthError::ParseError(_)
+        | CodexOAuthError::IoError(_) => Ok(SubscriptionQuota::error(
+            TOOL,
+            CredentialStatus::ParseError,
+            format!("Codex OAuth token unavailable: {err}"),
+        )),
+    }
 }
 
 /// 获取 Codex OAuth (ChatGPT Plus/Pro) 可用模型列表
@@ -91,4 +118,43 @@ pub async fn get_codex_oauth_models(
         .map_err(|e| format!("Codex OAuth token unavailable: {e}"))?;
 
     crate::services::codex_oauth_models::fetch_models_with_token(&token, &id).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codex_token_errors_are_classified() {
+        assert!(map_codex_token_error(CodexOAuthError::NetworkError("reset".into())).is_err());
+
+        let expired = map_codex_token_error(CodexOAuthError::RefreshTokenInvalid).unwrap();
+        assert!(matches!(
+            expired.credential_status,
+            CredentialStatus::Expired
+        ));
+        assert!(!expired.success);
+
+        let missing = map_codex_token_error(CodexOAuthError::AccountNotFound("a".into())).unwrap();
+        assert!(matches!(
+            missing.credential_status,
+            CredentialStatus::NotFound
+        ));
+
+        for other in [
+            CodexOAuthError::AuthorizationPending,
+            CodexOAuthError::AccessDenied,
+            CodexOAuthError::ExpiredToken,
+            CodexOAuthError::TokenFetchFailed("x".into()),
+            CodexOAuthError::ParseError("x".into()),
+            CodexOAuthError::IoError("x".into()),
+        ] {
+            let quota = map_codex_token_error(other).unwrap();
+            assert!(!quota.success);
+            assert!(!matches!(
+                quota.credential_status,
+                CredentialStatus::Expired
+            ));
+        }
+    }
 }
