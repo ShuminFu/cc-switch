@@ -3061,18 +3061,22 @@ fn render_provider_launcher_script(
     final_cd_command: &str,
     exec_line: &str,
 ) -> String {
+    // Every path is single-quoted; the trap body is itself a shell word, so
+    // the quoted command is quoted once more (CCS-190).
+    let quoted_config = shell_single_quote(config_path);
+    let quoted_script = shell_single_quote(script_path);
+    let remove_files = format!("rm -f -- {quoted_config} {quoted_script}");
+    let trap_body = shell_single_quote(&remove_files);
     format!(
         r#"#!/usr/bin/env sh
-trap 'rm -f "{config_path}" "{script_path}"' EXIT
+trap {trap_body} EXIT
 echo "Using provider-specific claude config:"
-echo "{config_path}"
+printf '%s\n' {quoted_config}
 {provider_command}
-rm -f {quoted_config} {quoted_script}
+{remove_files}
 {final_cd_command}
 {exec_line}
 "#,
-        quoted_config = shell_single_quote(config_path),
-        quoted_script = shell_single_quote(script_path),
     )
 }
 
@@ -4059,7 +4063,7 @@ mod tests {
             let rm_idx = lines
                 .iter()
                 .position(|l| {
-                    l.starts_with("rm -f ")
+                    l.starts_with("rm -f -- ")
                         && l.contains("'/home/u/.cc-switch/run/claude_p_abc.json'")
                         && l.contains("'/home/u/.cc-switch/run/cc_switch_launcher_xyz.sh'")
                 })
@@ -4129,6 +4133,56 @@ mod tests {
         assert!(status.success());
         assert!(!config.exists(), "config file must be removed");
         assert!(!script.exists(), "launcher script must be removed");
+    }
+
+    /// CCS-190: paths containing `$HOME`, `'`, `"` and a backtick stay literal
+    /// in every line of the script, and the EXIT trap removes exactly those
+    /// files on an early exit.
+    #[cfg(unix)]
+    #[test]
+    fn launcher_script_quotes_hostile_paths_everywhere() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("a $HOME b'c\"d`e");
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("claude_p.json");
+        std::fs::write(&config, "{}").unwrap();
+        // A decoy at the path `$HOME` would expand to must survive.
+        let bystander = root.path().join("keep.json");
+        std::fs::write(&bystander, "{}").unwrap();
+        let script = create_launch_file(&dir, "cc_switch_launcher_", ".sh", |path| {
+            render_provider_launcher_script(
+                &config.to_string_lossy(),
+                &path.to_string_lossy(),
+                // Early exit: the trap is what cleans up.
+                "exit 3",
+                "",
+                "exec true",
+            )
+        })
+        .unwrap();
+
+        let syntax = std::process::Command::new("sh")
+            .arg("-n")
+            .arg(&script)
+            .status()
+            .expect("sh -n");
+        assert!(syntax.success(), "script must parse");
+
+        let out = std::process::Command::new("sh")
+            .arg(&script)
+            .env("HOME", root.path())
+            .output()
+            .expect("run sh");
+        assert_eq!(out.status.code(), Some(3));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains(&*config.to_string_lossy()),
+            "echoed path is literal: {stdout}"
+        );
+        assert!(!config.exists(), "trap removes the config file");
+        assert!(!script.exists(), "trap removes the script");
+        assert!(bystander.exists());
+        assert!(dir.exists());
     }
 
     #[test]
