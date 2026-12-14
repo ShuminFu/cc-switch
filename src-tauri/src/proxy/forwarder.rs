@@ -261,6 +261,9 @@ impl RectifierPipeline {
         ) {
             return RectifierDecision::NotApplicable;
         }
+        if !is_rectifiable_request_error(error) {
+            return RectifierDecision::NotApplicable;
+        }
         let config = &forwarder.rectifier_config;
         let error_message = extract_error_message(error);
         // signature 与 budget 整流依次作用于同一份候选请求体。
@@ -317,13 +320,13 @@ impl RectifierPipeline {
     }
 }
 
-/// Whether a failed rectified retry is the provider's fault (failover) rather than the
-/// client's (stop).
-fn is_provider_side_error(error: &ProxyError) -> bool {
+/// Thinking rectifiers rewrite the conversation history, so only a request-shape
+/// rejection (400/422, or a 2xx semantic failure carrying the upstream message) may
+/// trigger them; a 5xx/429 body that happens to mention "invalid request" must not.
+fn is_rectifiable_request_error(error: &ProxyError) -> bool {
     match error {
-        ProxyError::Timeout(_) | ProxyError::ForwardFailed(_) => true,
-        ProxyError::UpstreamError { status, .. } => *status >= 500,
-        ProxyError::UpstreamFailure { kind, .. } => kind.http_status() >= 500,
+        ProxyError::UpstreamError { status, .. } => matches!(*status, 400 | 422),
+        ProxyError::UpstreamFailure { kind, .. } => !kind.is_retryable(),
         _ => false,
     }
 }
@@ -786,7 +789,9 @@ impl RequestForwarder {
         // 客户端错误（整流后请求仍违法，下一家也修不好）→ 直接返回。
         if let Some(rectifier) = rectifiers.retried() {
             rectifier.log_retry_failed(app_type_str, &error);
-            if is_provider_side_error(&error) {
+            // Same classification as a plain failure (incl. the Codex-official 401/403
+            // exception): 429/401/403/5xx/timeouts fail over and charge this provider.
+            if self.categorize_proxy_error(&error, provider) == ErrorCategory::Retryable {
                 return AttemptOutcome::NextProvider {
                     status_message: format!(
                         "Provider {} {}重试失败: {}",
@@ -3378,6 +3383,138 @@ mod tests {
             axum::response::IntoResponse::into_response(error.error).status(),
             400
         );
+    }
+
+    const SIGNATURE_ERROR_BODY: &str = r#"{"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0: Invalid `signature` in `thinking` block"}}"#;
+
+    fn body_with_thinking_signature() -> Value {
+        json!({
+            "model": "claude-test",
+            "max_tokens": 16,
+            "messages": [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": [
+                    {"type": "thinking", "thinking": "t", "signature": "sig-from-other-provider"},
+                    {"type": "text", "text": "hello"}
+                ]},
+                {"role": "user", "content": "again"}
+            ]
+        })
+    }
+
+    /// First provider rejects the signature, then answers the rectified retry with
+    /// `retry_reply`; second provider always succeeds.
+    async fn forward_rectified_retry(
+        retry_reply: Reply,
+    ) -> (
+        Result<ForwardResult, ForwardError>,
+        RequestForwarder,
+        usize,
+        usize,
+    ) {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let first =
+            MockUpstream::start(vec![Reply::json(400, SIGNATURE_ERROR_BODY), retry_reply]).await;
+        let second =
+            MockUpstream::always(Reply::json(200, r#"{"type":"message","content":[]}"#)).await;
+        let providers = vec![
+            claude_provider_with_base_url("first", &first.url()),
+            claude_provider_with_base_url("second", &second.url()),
+        ];
+        let mut forwarder = test_forwarder(Duration::from_secs(30), Duration::from_secs(30));
+        forwarder.max_attempts = 2;
+        let result = forwarder
+            .forward_with_retry(
+                &AppType::Claude,
+                http::Method::POST,
+                "/v1/messages",
+                body_with_thinking_signature(),
+                HeaderMap::new(),
+                Extensions::new(),
+                providers,
+            )
+            .await;
+        let hits = (first.hits(), second.hits());
+        (result, forwarder, hits.0, hits.1)
+    }
+
+    #[tokio::test]
+    async fn rectified_retry_rate_limit_fails_over_and_charges_provider() {
+        let (result, forwarder, first, second) = forward_rectified_retry(Reply::json(
+            429,
+            r#"{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}"#,
+        ))
+        .await;
+        assert!(result.is_ok(), "next provider should serve the request");
+        assert_eq!((first, second), (2, 1));
+        let stats = forwarder
+            .router
+            .get_circuit_breaker_stats("first", "claude")
+            .await
+            .expect("breaker for first provider");
+        assert_eq!(
+            stats.failed_requests, 1,
+            "429 after rectify charges provider"
+        );
+    }
+
+    #[tokio::test]
+    async fn rectified_retry_bad_request_is_returned_without_failover() {
+        let (result, _forwarder, first, second) =
+            forward_rectified_retry(Reply::json(400, SIGNATURE_ERROR_BODY)).await;
+        let Err(error) = result else {
+            panic!("400 after rectify must reach the client");
+        };
+        assert!(matches!(
+            error.error,
+            ProxyError::UpstreamError { status: 400, .. }
+        ));
+        assert_eq!((first, second), (2, 0));
+    }
+
+    #[test]
+    fn server_error_mentioning_invalid_request_does_not_trigger_rectifier() {
+        let forwarder = test_forwarder(Duration::from_secs(1), Duration::from_secs(1));
+        let adapter = get_adapter(&AppType::Claude);
+        let headers = HeaderMap::new();
+        let extensions = Extensions::new();
+        let request = AttemptRequest {
+            app_type: &AppType::Claude,
+            method: &http::Method::POST,
+            endpoint: "/v1/messages",
+            headers: &headers,
+            extensions: &extensions,
+            adapter: adapter.as_ref(),
+            provider_count: 1,
+        };
+        let provider = claude_provider_with_base_url("p", "https://example.com");
+        let body = body_with_thinking_signature();
+        let upstream = |status: u16, msg: &str| ProxyError::UpstreamError {
+            status,
+            headers: Default::default(),
+            body: Some(format!(r#"{{"error":{{"message":"{msg}"}}}}"#)),
+        };
+        let pipeline = RectifierPipeline::default();
+
+        for msg in ["invalid request", "Invalid `signature` in `thinking` block"] {
+            assert!(matches!(
+                pipeline.plan(&forwarder, &request, &provider, &body, &upstream(502, msg)),
+                RectifierDecision::NotApplicable
+            ));
+        }
+        assert!(matches!(
+            pipeline.plan(
+                &forwarder,
+                &request,
+                &provider,
+                &body,
+                &upstream(400, "Invalid `signature` in `thinking` block")
+            ),
+            RectifierDecision::Retry {
+                rectifier: Rectifier::ThinkingSignature,
+                ..
+            }
+        ));
     }
 
     fn raw_path_extensions() -> Extensions {
