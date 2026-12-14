@@ -959,6 +959,56 @@ command = "legacy-cmd"
         assert!(b.settings_config["env"].get("GEMINI_API_KEY").is_none());
     }
 
+    /// CCS-102: UI/tray switching must keep working while settings.json is
+    /// write-blocked by a load failure, and must not touch the corrupt file.
+    #[test]
+    #[serial]
+    fn switch_succeeds_while_settings_load_failure_is_pending() {
+        let home = TestHome::new();
+        let settings_path = home.path().join(".cc-switch").join("settings.json");
+        fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
+        let corrupt = br#"{"language": "#;
+        fs::write(&settings_path, corrupt).unwrap();
+        crate::settings::reload_settings().expect("reload settings");
+        assert!(crate::settings::get_settings_load_failure().is_some());
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        let state = AppState::new(db.clone());
+        for id in ["a", "b"] {
+            let provider = Provider::with_id(
+                id.into(),
+                format!("Claude {id}"),
+                json!({ "env": {
+                    "ANTHROPIC_AUTH_TOKEN": format!("token-{id}"),
+                    "ANTHROPIC_BASE_URL": format!("https://{id}.example")
+                }}),
+                None,
+            );
+            db.save_provider("claude", &provider).unwrap();
+        }
+
+        ProviderService::switch(&state, AppType::Claude, "a").expect("switch to a");
+        ProviderService::switch(&state, AppType::Claude, "b").expect("switch to b");
+
+        assert_eq!(
+            db.get_current_provider("claude").unwrap().as_deref(),
+            Some("b")
+        );
+        assert_eq!(
+            crate::settings::get_current_provider(&AppType::Claude).as_deref(),
+            Some("b")
+        );
+        assert_eq!(fs::read(&settings_path).unwrap(), corrupt.to_vec());
+
+        // Reset persists the in-memory current provider.
+        crate::settings::reset_settings_after_load_failure().expect("reset");
+        crate::settings::reload_settings().expect("reload after reset");
+        assert_eq!(
+            crate::settings::get_current_provider(&AppType::Claude).as_deref(),
+            Some("b")
+        );
+    }
+
     #[test]
     #[serial]
     fn switch_restores_live_files_when_db_commit_fails() {

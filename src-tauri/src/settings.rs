@@ -1003,6 +1003,35 @@ where
     Ok(())
 }
 
+/// Like [`mutate_settings`], but for device-local runtime state (current
+/// provider) that must keep working while a settings.json load failure is
+/// pending: the change is applied in memory and the file write is skipped
+/// (the corrupt file stays byte-identical). Once the user resets the settings,
+/// `reset_settings_after_load_failure` persists the in-memory value.
+fn mutate_settings_in_memory_if_blocked<F>(mutator: F) -> Result<(), AppError>
+where
+    F: FnOnce(&mut AppSettings),
+{
+    let mut guard = settings_store().write().unwrap_or_else(|e| {
+        log::warn!("设置锁已毒化，使用恢复值: {e}");
+        e.into_inner()
+    });
+    let mut next = guard.clone();
+    mutator(&mut next);
+    next.normalize_paths();
+    let blocked = SETTINGS_LOAD_FAILURE
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some();
+    if blocked {
+        log::warn!("settings.json 加载失败且尚未重置，当前供应商仅保存在内存中");
+    } else {
+        save_settings_file(&next)?;
+    }
+    *guard = next;
+    Ok(())
+}
+
 pub fn is_codex_third_party_history_provider_bucket_migrated() -> bool {
     get_settings()
         .local_migrations
@@ -1210,7 +1239,7 @@ pub fn get_current_provider(app_type: &AppType) -> Option<String> {
 /// 传入 `None` 会清除当前供应商设置。
 pub fn set_current_provider(app_type: &AppType, id: Option<&str>) -> Result<(), AppError> {
     let id_owned = id.map(|s| s.to_string());
-    mutate_settings(|settings| match app_type {
+    mutate_settings_in_memory_if_blocked(|settings| match app_type {
         AppType::Claude => settings.current_provider_claude = id_owned.clone(),
         AppType::ClaudeDesktop => settings.current_provider_claude_desktop = id_owned.clone(),
         AppType::Codex => settings.current_provider_codex = id_owned.clone(),

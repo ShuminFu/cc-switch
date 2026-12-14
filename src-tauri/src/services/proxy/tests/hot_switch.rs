@@ -976,3 +976,63 @@ command = "latest-command"
         "new MCP entries should remain in the restore backup"
     );
 }
+
+/// CCS-102: a corrupt settings.json (write-blocked) must not break hot switch
+/// (and therefore failover, which goes through hot_switch_provider).
+#[tokio::test]
+#[serial]
+async fn hot_switch_succeeds_while_settings_load_failure_is_pending() {
+    let home = TestHome::new();
+    let settings_path = home.path().join(".cc-switch").join("settings.json");
+    std::fs::create_dir_all(settings_path.parent().unwrap()).expect("create dir");
+    let corrupt = br#"{"showInTray": false, "language": "#;
+    std::fs::write(&settings_path, corrupt).expect("write corrupt settings");
+    crate::settings::reload_settings().expect("reload settings");
+    assert!(crate::settings::get_settings_load_failure().is_some());
+
+    let db = Arc::new(Database::memory().expect("init db"));
+    let service = ProxyService::new(db.clone());
+    let provider_a = Provider::with_id(
+        "a".to_string(),
+        "A".to_string(),
+        json!({ "env": { "ANTHROPIC_API_KEY": "a-key" } }),
+        None,
+    );
+    let provider_b = Provider::with_id(
+        "b".to_string(),
+        "B".to_string(),
+        json!({ "env": { "ANTHROPIC_API_KEY": "b-key" } }),
+        None,
+    );
+    db.save_provider("claude", &provider_a).expect("save a");
+    db.save_provider("claude", &provider_b).expect("save b");
+    db.set_current_provider("claude", "a").expect("set current");
+    db.save_live_backup("claude", "{\"env\":{}}")
+        .await
+        .expect("seed live backup");
+
+    service
+        .hot_switch_provider("claude", "b")
+        .await
+        .expect("hot switch must succeed with a pending load failure");
+
+    assert_eq!(
+        db.get_current_provider("claude")
+            .expect("db current")
+            .as_deref(),
+        Some("b")
+    );
+    assert_eq!(
+        crate::settings::get_current_provider(&AppType::Claude).as_deref(),
+        Some("b"),
+        "current provider kept in memory"
+    );
+    assert_eq!(
+        std::fs::read(&settings_path).expect("read settings"),
+        corrupt.to_vec(),
+        "corrupt settings.json must stay byte-identical"
+    );
+
+    std::fs::remove_file(&settings_path).expect("remove corrupt settings");
+    crate::settings::reload_settings().expect("clear load failure");
+}

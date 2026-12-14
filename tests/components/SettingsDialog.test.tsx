@@ -136,6 +136,7 @@ vi.mock("@/hooks/useImportExport", () => ({
 vi.mock("@/lib/api", () => ({
   settingsApi: {
     restart: vi.fn().mockResolvedValue(true),
+    getSettingsLoadFailure: vi.fn().mockResolvedValue(null),
     getCodexHistoryMigrationStatus: vi
       .fn()
       .mockResolvedValue({ pendingItems: 0, failedItems: 0, failures: [] }),

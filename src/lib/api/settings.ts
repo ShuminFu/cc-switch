@@ -40,6 +40,13 @@ export interface CodexHistoryMigrationStatus {
   failures: string[];
 }
 
+/** settings.json load failure reported by the backend (writes are blocked). */
+export interface SettingsLoadFailure {
+  path: string;
+  backupPath?: string;
+  error: string;
+}
+
 export interface WebDavSyncResult {
   status: string;
 }
@@ -79,6 +86,14 @@ export const settingsApi = {
   /** Pending / failed counts from the latest Codex history migrations (retried on next startup) */
   async getCodexHistoryMigrationStatus(): Promise<CodexHistoryMigrationStatus> {
     return await invoke("get_codex_history_migration_status");
+  },
+
+  async getSettingsLoadFailure(): Promise<SettingsLoadFailure | null> {
+    return await invoke("get_settings_load_failure");
+  },
+
+  async resetSettingsAfterLoadFailure(): Promise<void> {
+    await invoke("reset_settings_after_load_failure");
   },
 
   async restart(): Promise<boolean> {
