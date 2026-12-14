@@ -809,7 +809,7 @@ fn load_settings_from_path(path: &Path) -> (AppSettings, Option<SettingsLoadFail
             (settings, None)
         }
         Err(err) => {
-            let backup = backup_corrupt_settings(path);
+            let backup = backup_corrupt_settings_once(path, &bytes);
             log::error!(
                 "解析设置文件失败，将在本次会话中使用默认设置且不写回。路径: {}, 备份: {}, 错误: {}",
                 path.display(),
@@ -829,6 +829,37 @@ fn load_settings_from_path(path: &Path) -> (AppSettings, Option<SettingsLoadFail
             )
         }
     }
+}
+
+/// Copy a corrupt settings file once per distinct content (CCS-189): every
+/// import/sync/restore reloads settings, and while the file stays broken each
+/// reload (or app start) would otherwise leave another copy (possibly holding
+/// sync credentials) and replace the backup path reported to the user. An
+/// existing `<name>.corrupt-*` sibling with identical bytes is reused instead.
+fn backup_corrupt_settings_once(path: &Path, bytes: &[u8]) -> Option<PathBuf> {
+    if let Some(existing) = find_identical_corrupt_backup(path, bytes) {
+        return Some(existing);
+    }
+    backup_corrupt_settings(path)
+}
+
+fn find_identical_corrupt_backup(path: &Path, bytes: &[u8]) -> Option<PathBuf> {
+    let file_name = path.file_name()?.to_string_lossy().to_string();
+    let prefix = format!("{file_name}.corrupt-");
+    let dir = path.parent()?;
+    let mut matches: Vec<PathBuf> = fs::read_dir(dir)
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+        .map(|entry| entry.path())
+        .filter(|candidate| {
+            fs::metadata(candidate).is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64)
+                && fs::read(candidate).is_ok_and(|content| content == bytes)
+        })
+        .collect();
+    // Timestamped names sort chronologically; report the newest copy.
+    matches.sort();
+    matches.pop()
 }
 
 /// 将损坏的设置文件复制为 `<name>.corrupt-<ts>`（0600，可能包含同步凭据）
@@ -1926,6 +1957,76 @@ mod tests {
         let (reloaded, failure) = load_settings_from_path(&path);
         assert!(failure.is_none());
         assert!(reloaded.show_in_tray);
+    }
+
+    #[test]
+    fn repeated_loads_of_the_same_corrupt_file_keep_one_backup() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        fs::write(&path, r#"{"language": "#).expect("write");
+        let corrupt_copies = || {
+            fs::read_dir(dir.path())
+                .unwrap()
+                .filter(|e| {
+                    e.as_ref()
+                        .unwrap()
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("settings.json.corrupt-")
+                })
+                .count()
+        };
+
+        let (_, first) = load_settings_from_path(&path);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let (_, second) = load_settings_from_path(&path);
+        assert_eq!(corrupt_copies(), 1);
+        assert_eq!(
+            first.unwrap().backup_path,
+            second.unwrap().backup_path,
+            "the reported backup stays the same"
+        );
+
+        // A different corrupt content is backed up separately.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        fs::write(&path, r#"{"showInTray": "#).expect("write");
+        let (_, third) = load_settings_from_path(&path);
+        assert_eq!(corrupt_copies(), 2);
+        assert_eq!(
+            fs::read_to_string(third.unwrap().backup_path.unwrap()).unwrap(),
+            r#"{"showInTray": "#
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn reload_settings_twice_on_corrupt_file_creates_one_backup() {
+        let home = crate::test_support::TestHome::new();
+        let dir = home.path().join(".cc-switch");
+        fs::create_dir_all(&dir).expect("mkdir");
+        fs::write(dir.join("settings.json"), "{not json").expect("write");
+
+        reload_settings().expect("reload");
+        let first = get_settings_load_failure().expect("failure");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        reload_settings().expect("reload again");
+        let second = get_settings_load_failure().expect("failure");
+
+        let copies = fs::read_dir(&dir)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("settings.json.corrupt-")
+            })
+            .count();
+        assert_eq!(copies, 1);
+        assert_eq!(first.backup_path, second.backup_path);
+
+        fs::remove_file(dir.join("settings.json")).expect("remove");
+        reload_settings().expect("reset");
     }
 
     #[test]
