@@ -992,7 +992,10 @@ where
 mod tests {
     use super::*;
 
+    // Holds the global sync lock: serial with the transport lock tests that
+    // assert the lock is free (commands::s3_sync / commands::webdav_sync).
     #[tokio::test]
+    #[serial_test::serial]
     async fn webdav_and_s3_operations_share_one_sync_mutex() {
         let webdav_lock = crate::services::webdav_sync::sync_mutex();
         let s3_lock = crate::services::s3_sync::sync_mutex();
