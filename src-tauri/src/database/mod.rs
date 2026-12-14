@@ -12,7 +12,11 @@
 //! ```text
 //! database/
 //! ├── mod.rs        - Database 结构体 + 初始化
-//! ├── schema.rs     - 表结构定义 + Schema 迁移
+//! ├── schema/       - 表结构定义 + Schema 迁移
+//! │   ├── mod.rs        - 迁移调度 + 辅助方法
+//! │   ├── ddl.rs        - 当前版本的完整表结构
+//! │   ├── migrations/   - 按版本拆分的迁移（vNN.rs）及注册表
+//! │   └── pricing_seed.rs - 内置模型定价种子/修复数据
 //! ├── backup.rs     - SQL 导入导出 + 快照备份
 //! ├── migration.rs  - JSON → SQLite 数据迁移
 //! └── dao/          - 数据访问对象
@@ -54,7 +58,7 @@ use std::sync::Mutex;
 // DAO 方法通过 impl Database 提供，无需额外导出
 
 /// 当前 Schema 版本号
-/// 每次修改表结构时递增，并在 schema.rs 中添加相应的迁移逻辑
+/// 每次修改表结构时递增，并在 schema/migrations/ 中新增 vNN.rs 及注册表项
 pub(crate) const SCHEMA_VERSION: i32 = 16;
 
 /// 安全地序列化 JSON，避免 unwrap panic

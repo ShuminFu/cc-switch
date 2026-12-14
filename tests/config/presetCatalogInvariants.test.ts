@@ -123,15 +123,15 @@ describe("preset catalogs: per-protocol base-URL paths", () => {
 
 /**
  * Backend seed pricing table (USD per 1M tokens), parsed from
- * `seed_model_pricing` in src-tauri/src/database/schema.rs.
+ * `MODEL_PRICING_SEED` in src-tauri/src/database/schema/pricing_seed.rs.
  */
 function loadBackendPricing(): Map<string, { input: number; output: number }> {
   const source = readFileSync(
-    resolve(__dirname, "../../src-tauri/src/database/schema.rs"),
+    resolve(__dirname, "../../src-tauri/src/database/schema/pricing_seed.rs"),
     "utf8",
   );
-  const start = source.indexOf("fn seed_model_pricing");
-  const end = source.indexOf("fn ", start + 3);
+  const start = source.indexOf("const MODEL_PRICING_SEED:");
+  const end = source.indexOf("\n];", start);
   const body = source.slice(start, end);
   const tuple =
     /\(\s*"([^"]+)",\s*"[^"]*",\s*"([\d.]+)",\s*"([\d.]+)",\s*"[\d.]+",\s*"[\d.]+",?\s*\)/g;
