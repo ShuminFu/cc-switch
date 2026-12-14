@@ -303,6 +303,32 @@ export const handlers = [
     success({ success: true }),
   ),
 
+  // Sync encryption status (SyncEncryptionSettings inside WebdavSyncSection)
+  http.post(`${TAURI_ENDPOINT}/sync_encryption_get_status`, () =>
+    success({
+      enabled: false,
+      hasPassphrase: false,
+      storage: "none",
+      minPassphraseLength: 12,
+    }),
+  ),
+
+  // Usage panels added upstream (v3.20): models.dev sync config, data sources
+  http.post(`${TAURI_ENDPOINT}/get_models_dev_sync_config`, () =>
+    success({
+      config: {
+        autoSyncEnabled: false,
+        includeCommonModels: true,
+        selectedModelKeys: [],
+        excludedCommonModelKeys: [],
+        lastSyncAt: null,
+        lastSyncError: null,
+      },
+      configPath: "/tmp/models-dev-sync.json",
+    }),
+  ),
+  http.post(`${TAURI_ENDPOINT}/get_usage_data_sources`, () => success([])),
+
   http.post(`${TAURI_ENDPOINT}/get_pi_current_state`, () =>
     success({
       enabledProviderIds: [],
@@ -382,4 +408,25 @@ export const handlers = [
   http.post(`${TAURI_ENDPOINT}/reset_circuit_breaker`, () => success(true)),
   http.post(`${TAURI_ENDPOINT}/get_circuit_breaker_stats`, () => success(null)),
   http.post(`${TAURI_ENDPOINT}/deeplink_frontend_ready`, () => success(null)),
+
+  // Benign defaults for commands that settings/provider components fire on
+  // mount. Without them those invokes reject and the components silently
+  // render their error branches (TEST-04/TEST-40).
+  http.post(`${TAURI_ENDPOINT}/get_installed_skills`, () => success([])),
+  http.post(`${TAURI_ENDPOINT}/list_profiles`, () =>
+    success({
+      profiles: [],
+      currentIds: { claude: null, claudeDesktop: null, codex: null },
+    }),
+  ),
+  http.post(`${TAURI_ENDPOINT}/get_common_config_snippet`, () => success(null)),
+  http.post(`${TAURI_ENDPOINT}/auth_get_status`, async ({ request }) => {
+    const { authProvider } = await withJson<{ authProvider?: string }>(request);
+    return success({
+      provider: authProvider ?? "github_copilot",
+      authenticated: false,
+      default_account_id: null,
+      accounts: [],
+    });
+  }),
 ];

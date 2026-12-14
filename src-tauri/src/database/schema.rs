@@ -770,6 +770,10 @@ impl Database {
                 Self::prepare_pre_baseline_database(conn)?;
             }
             let had_ledger = Self::table_exists(conn, MIGRATION_LEDGER_TABLE)?;
+            // PR #1 旧编号的 v16（request_log_dedup_flag_and_index_trim）在台账出现前写出的库：
+            // user_version 同为 16，但上游 v16 的 Codex 会话用量重置从未执行过，需按名称补跑。
+            let old_fork_v16_without_ledger =
+                !had_ledger && version == 16 && Self::is_old_fork_v16_shape(conn)?;
             let adopted_legacy_fork_ledger = Self::ensure_migration_ledger(conn)?;
             let recorded = Self::ledger_names(conn)?;
 
@@ -799,7 +803,9 @@ impl Database {
                 let repair = match (had_ledger, artifacts_present) {
                     (_, Some(present)) => !present,
                     (true, None) => true,
-                    (false, None) => false,
+                    (false, None) => {
+                        old_fork_v16_without_ledger && migration.name == "codex_session_usage_reset"
+                    }
                 };
                 if repair {
                     log::info!(
@@ -885,6 +891,15 @@ impl Database {
                 Err(e)
             }
         }
+    }
+
+    /// 无台账、`user_version == 16` 的库是否为 PR #1 旧编号的 v16：旧 fork 的 v16 加了
+    /// `proxy_request_logs.dedup_hidden`；上游 v16 库没有这一列（它属于 fork 的 v19，
+    /// 而 fork 的 v19 总伴随台账）。`session_usage_dedup` 不能用作判据：启动时
+    /// `create_tables` 先于迁移执行，会以 `IF NOT EXISTS` 建出该表。
+    fn is_old_fork_v16_shape(conn: &Connection) -> Result<bool, AppError> {
+        Ok(Self::table_exists(conn, "proxy_request_logs")?
+            && Self::has_column(conn, "proxy_request_logs", "dedup_hidden")?)
     }
 
     // --- 迁移产物探针（按名称修复时使用） ---

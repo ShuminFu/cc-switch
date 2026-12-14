@@ -323,7 +323,8 @@ impl Database {
             fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
         }
 
-        crate::config::atomic_write(target_path, dump.as_bytes())
+        // SEC-05: the export holds every provider key; new files are 0600.
+        crate::config::atomic_write_secret(target_path, dump.as_bytes())
     }
 
     /// 从 SQL 文件导入，返回生成的备份 ID（若无备份则为空字符串）
@@ -915,7 +916,7 @@ impl Database {
             .ok_or_else(|| AppError::Config("无效的数据库路径".to_string()))?
             .join("backups");
 
-        fs::create_dir_all(&backup_dir).map_err(|e| AppError::io(&backup_dir, e))?;
+        crate::config::ensure_private_dir(&backup_dir)?;
 
         let base_id = format!(
             "{}{}",
@@ -967,6 +968,10 @@ impl Database {
                 Err(error) => return Err(AppError::io(&backup_path, error.error)),
             }
         }
+
+        // SEC-05: backups are full DB copies. tempfile creates the image 0600 on
+        // Unix; tighten again in case the platform default differs.
+        crate::config::restrict_file_to_owner(&backup_path);
 
         // The newly created safety backup must never be the cleanup victim.
         // During restore, the selected source is protected as well. If the

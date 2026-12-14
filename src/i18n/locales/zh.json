@@ -943,6 +943,21 @@
       "minutes": "{{count}} 分钟",
       "seconds": "{{count}} 秒",
       "title": "后台健康探测"
+    },
+    "syncEncryption": {
+      "change": "更改密码短语",
+      "confirm": "再次输入密码短语",
+      "description": "上传前使用密码短语加密同步的数据库（包括 API 密钥）和技能。每台设备都需要使用相同的密码短语。一旦丢失，云端副本将无法恢复。请先在所有设备上更新 CC Switch。",
+      "disabled": "同步加密已关闭。",
+      "mismatch": "两次输入的密码短语不一致。",
+      "passphrase": "密码短语",
+      "save": "保存密码短语",
+      "saved": "同步加密已开启。下次上传将被加密。",
+      "storedInFile": "系统钥匙串不可用：密码短语已保存在 settings.json 中（仅所有者可访问）。",
+      "storedInKeychain": "密码短语已保存在系统钥匙串中。",
+      "title": "端到端加密",
+      "tooShort": "请至少使用 {{count}} 个字符。",
+      "unavailable": "无法从系统钥匙串读取密码短语。在你重新输入之前，上传将暂停。"
     }
   },
   "apps": {

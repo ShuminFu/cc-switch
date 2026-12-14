@@ -50,7 +50,7 @@ pub fn dedup_scope_for_app<'a>(
 fn response_id(body: &Value, field: &str) -> Option<String> {
     body.get(field)
         .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
+        .filter(|value| !value.trim().is_empty())
         .map(str::to_owned)
 }
 
@@ -75,8 +75,12 @@ impl TokenUsage {
     /// `session:{message_id}` 主键收敛；其他协议加入 app/provider 作用域，避免
     /// 不同上游复用 envelope id 时互相覆盖。
     pub fn dedup_request_id(&self, scope: Option<(&str, &str)>) -> String {
+        // PROV-35: an empty/blank id would collapse every request onto the bare
+        // `session:` key and `INSERT OR REPLACE` would overwrite history.
         self.message_id
-            .as_ref()
+            .as_deref()
+            .map(str::trim)
+            .filter(|message_id| !message_id.is_empty())
             .map(|message_id| match scope {
                 Some((app_type, provider_id)) => {
                     format!("{SESSION_REQUEST_ID_PREFIX}{app_type}:{provider_id}:{message_id}")
@@ -557,6 +561,32 @@ mod tests {
                 .as_deref(),
             Some("gemini_123")
         );
+    }
+
+    #[test]
+    fn test_empty_message_id_does_not_collapse_dedup_key() {
+        let usage = TokenUsage {
+            message_id: Some(String::new()),
+            ..Default::default()
+        };
+        assert_ne!(usage.dedup_request_id(None), SESSION_REQUEST_ID_PREFIX);
+        assert_ne!(usage.dedup_request_id(None), usage.dedup_request_id(None));
+
+        let body = json!({"id": "", "usage": {"input_tokens": 1, "output_tokens": 1}});
+        assert!(TokenUsage::from_claude_response(&body)
+            .unwrap()
+            .message_id
+            .is_none());
+
+        let events = vec![
+            json!({"type": "message_start", "message": {"id": "", "usage": {"input_tokens": 3}}}),
+            json!({"type": "message_delta", "usage": {"output_tokens": 2}}),
+        ];
+        let parsed = TokenUsage::from_claude_stream_events(&events).unwrap();
+        assert!(parsed.message_id.is_none());
+        assert!(!parsed
+            .dedup_request_id(None)
+            .starts_with(SESSION_REQUEST_ID_PREFIX));
     }
 
     #[test]

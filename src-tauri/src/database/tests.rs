@@ -2515,6 +2515,86 @@ fn old_fork_database_is_repaired_by_name() {
     assert_eq!(ledger_by_name(&conn), ledger);
 }
 
+/// An old fork build that stopped at PR #1's v16 (`request_log_dedup_flag_and_index_trim`)
+/// has user_version 16 and no ledger (PR #1 created it in its v17). Upstream's v16
+/// (`codex_session_usage_reset`) never ran on it, so it must run by name rather than
+/// be backfilled on the strength of user_version alone.
+#[test]
+fn old_fork_v16_database_without_ledger_resets_codex_usage() {
+    let conn = Connection::open_in_memory().expect("open memory db");
+    conn.execute_batch(UPSTREAM_V3_20_3_SCHEMA_SQL)
+        .expect("load upstream fixture");
+    conn.execute_batch(
+        "DROP TABLE session_usage_dedup;
+         ALTER TABLE session_log_sync DROP COLUMN last_byte_offset;
+         ALTER TABLE session_log_sync DROP COLUMN last_tail_fingerprint;
+         ALTER TABLE proxy_request_logs ADD COLUMN dedup_hidden INTEGER NOT NULL DEFAULT 0;",
+    )
+    .expect("shape old fork v16 database");
+    conn.execute_batch(FIXTURE_USAGE_ROWS_SQL)
+        .expect("seed old fork data");
+    Database::set_user_version(&conn, 16).expect("set user_version");
+    assert!(!Database::table_exists(&conn, "schema_migrations").unwrap());
+
+    upgrade_like_startup(&conn);
+
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT COUNT(*) FROM proxy_request_logs WHERE data_source = 'codex_session'"
+        ),
+        0
+    );
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT COUNT(*) FROM proxy_request_logs WHERE data_source = 'session_log'"
+        ),
+        2
+    );
+    let ledger = ledger_by_name(&conn);
+    let source = |name: &str| ledger.get(name).map(|(_, s)| s.clone()).unwrap();
+    assert_eq!(source("codex_session_usage_reset"), "repaired");
+    assert_eq!(source("grokbuild_skills_and_mcp"), "backfilled");
+    assert_eq!(source("session_usage_dedup_ledger"), "migrated");
+    assert_eq!(source("session_log_sync_byte_cursor"), "migrated");
+}
+
+/// The disambiguation only applies to the old fork's v16 shape: an upstream v16
+/// database (no `dedup_hidden`) is trusted by version, so its Codex rows stay.
+#[test]
+fn upstream_v16_database_without_ledger_is_not_reset_again() {
+    let conn = Connection::open_in_memory().expect("open memory db");
+    conn.execute_batch(UPSTREAM_V3_20_3_SCHEMA_SQL)
+        .expect("load upstream fixture");
+    conn.execute_batch(
+        "DROP TABLE session_usage_dedup;
+         ALTER TABLE session_log_sync DROP COLUMN last_byte_offset;
+         ALTER TABLE session_log_sync DROP COLUMN last_tail_fingerprint;",
+    )
+    .expect("shape upstream v16 database");
+    conn.execute_batch(FIXTURE_USAGE_ROWS_SQL)
+        .expect("seed upstream data");
+    Database::set_user_version(&conn, 16).expect("set user_version");
+
+    upgrade_like_startup(&conn);
+
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT COUNT(*) FROM proxy_request_logs WHERE data_source = 'codex_session'"
+        ),
+        1
+    );
+    let ledger = ledger_by_name(&conn);
+    assert_eq!(
+        ledger
+            .get("codex_session_usage_reset")
+            .map(|(_, s)| s.as_str()),
+        Some("backfilled")
+    );
+}
+
 #[test]
 fn unknown_newer_database_is_still_rejected() {
     // A higher user_version without a recognisable ledger (a newer app's database).

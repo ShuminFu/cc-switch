@@ -943,6 +943,21 @@
       "minutes": "{{count}} 分鐘",
       "seconds": "{{count}} 秒",
       "title": "背景健康探測"
+    },
+    "syncEncryption": {
+      "change": "變更密語",
+      "confirm": "再次輸入密語",
+      "description": "上傳前使用密語加密同步的資料庫（包括 API 金鑰）和技能。每台裝置都需要使用相同的密語。一旦遺失，雲端副本將無法復原。請先在所有裝置上更新 CC Switch。",
+      "disabled": "同步加密已關閉。",
+      "mismatch": "兩次輸入的密語不一致。",
+      "passphrase": "密語",
+      "save": "儲存密語",
+      "saved": "同步加密已開啟。下次上傳將會加密。",
+      "storedInFile": "系統鑰匙圈無法使用：密語已儲存在 settings.json 中（僅擁有者可存取）。",
+      "storedInKeychain": "密語已儲存在系統鑰匙圈中。",
+      "title": "端對端加密",
+      "tooShort": "請至少使用 {{count}} 個字元。",
+      "unavailable": "無法從系統鑰匙圈讀取密語。在您重新輸入之前，上傳將會暫停。"
     }
   },
   "apps": {

@@ -9,7 +9,7 @@ use cc_switch_lib::{
 mod support;
 use support::{
     create_test_state, create_test_state_with_config, enable_codex_official_auth_preservation,
-    ensure_test_home, reset_test_fs, test_mutex,
+    ensure_test_home, TestEnv,
 };
 
 fn sanitize_provider_name(name: &str) -> String {
@@ -24,8 +24,7 @@ fn sanitize_provider_name(name: &str) -> String {
 
 #[test]
 fn migrate_legacy_common_config_usage_marks_historical_provider_enabled() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     let mut config = MultiAppConfig::default();
@@ -98,8 +97,7 @@ fn migrate_legacy_common_config_usage_marks_historical_provider_enabled() {
 
 #[test]
 fn provider_service_switch_codex_updates_live_and_config() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     enable_codex_official_auth_preservation();
     let _home = ensure_test_home();
 
@@ -248,8 +246,7 @@ command = "say"
 
 #[test]
 fn provider_service_switch_codex_preserves_user_model_provider_id_after_migration() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     let legacy_auth = json!({ "OPENAI_API_KEY": "rightcode-key" });
@@ -356,8 +353,7 @@ requires_openai_auth = true
 
 #[test]
 fn provider_service_switch_codex_preserves_oauth_and_backfills_api_key_from_live_token() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     enable_codex_official_auth_preservation();
     let _home = ensure_test_home();
 
@@ -530,8 +526,7 @@ requires_openai_auth = true
     reason = "this integration-style test must serialize global test HOME and settings mutations across async takeover calls"
 )]
 async fn codex_official_to_deepseek_then_takeover_enters_and_restores_proxy_managed_live_config() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     enable_codex_official_auth_preservation();
     let _home = ensure_test_home();
 
@@ -707,8 +702,7 @@ wire_api = "responses"
 
 #[test]
 fn provider_service_switch_codex_default_removes_auth_json_when_preservation_off() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     // Intentionally do NOT enable preservation: this locks the default opt-out
     // behavior where a third-party switch deletes auth.json outright — the
     // official OAuth login is not preserved, and the third-party key never
@@ -797,8 +791,7 @@ requires_openai_auth = true
 
 #[test]
 fn provider_service_switch_codex_default_injects_bearer_token_into_config() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     // Preservation stays OFF (default). Since Codex 0.149 (openai/codex#39214)
     // custom providers no longer inherit ambient auth, so third-party switches
     // are config-only on every path: the key travels as a provider-scoped
@@ -855,8 +848,7 @@ requires_openai_auth = false
 
 #[test]
 fn provider_service_switch_codex_preserved_login_rejects_empty_third_party_config() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     // Preservation ON + third-party provider with an empty config: auth.json is
     // not written, and an empty config.toml has no provider table to carry the
     // bearer token, so the API key has nowhere to land while the official
@@ -898,8 +890,7 @@ fn provider_service_switch_codex_preserved_login_rejects_empty_third_party_confi
 
 #[test]
 fn provider_service_switch_codex_preserved_login_normalizes_legacy_reroute_config() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     // Preservation ON + a legacy-shape third-party config (top-level
     // openai_base_url rerouting the built-in `openai` provider): the shape
     // has no provider table to carry the bearer token — since 0.149 the
@@ -975,8 +966,7 @@ openai_base_url = "https://relay.example/v1"
 
 #[test]
 fn provider_service_switch_codex_preserved_login_normalizes_config_carried_token() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     // Same legacy reroute shape, but the key sits in the config text itself
     // (raw-edited provider with `auth = {}`): normalization must see
     // config-carried tokens too, not only auth.OPENAI_API_KEY, and the
@@ -1033,8 +1023,7 @@ experimental_bearer_token = "config-carried-key"
 
 #[test]
 fn provider_service_switch_codex_default_normalizes_legacy_reroute_config() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     // Same legacy shape with preservation OFF (default): the switch is
     // config-only on every path, so instead of feeding the built-in
     // provider's ambient auth through auth.json the shape is normalized into
@@ -1086,8 +1075,7 @@ openai_base_url = "https://relay.example/v1"
 
 #[test]
 fn provider_service_switch_codex_preserved_login_rejects_keyless_official_auth_fallback() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     // Preservation ON + a header-auth card with NO API key anywhere
     // (`auth = {}`) whose config also sets `requires_openai_auth = true`:
     // there is no token to inject, so Codex 0.149 resolves auth from the
@@ -1173,8 +1161,7 @@ wire_api = "responses"
 
 #[test]
 fn provider_service_switch_codex_preserved_login_allows_keyless_header_auth_provider() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     // Same keyless header-auth card WITHOUT the fallback flag: 0.149 resolves
     // this provider as unauthenticated, provider headers survive untouched,
     // and the third-party key in http_headers.Authorization does the auth.
@@ -1230,8 +1217,7 @@ http_headers = { Authorization = "Bearer explicit-header-token" }
 
 #[test]
 fn provider_service_switch_codex_supports_official_login_provider_without_auth_write() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     let live_auth = json!({
@@ -1318,8 +1304,7 @@ requires_openai_auth = true
 
 #[test]
 fn provider_service_switch_codex_official_clears_stale_third_party_auth() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     // preservation stays OFF (default): switching to the third-party provider
     // wrote its key into live auth.json, and that residue is what this test
     // expects the official switch to clean up.
@@ -1409,8 +1394,7 @@ requires_openai_auth = true
 
 #[test]
 fn provider_service_reswitch_current_official_keeps_live_auth() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     // Re-selecting the already-current provider performs no backfill, so the
@@ -1456,8 +1440,7 @@ fn provider_service_reswitch_current_official_keeps_live_auth() {
 
 #[test]
 fn read_codex_live_settings_tolerates_missing_auth_when_config_file_exists() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     assert!(
@@ -1480,8 +1463,7 @@ fn read_codex_live_settings_tolerates_missing_auth_when_config_file_exists() {
 
 #[test]
 fn reapply_codex_official_live_resyncs_mcp_servers() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     let live_auth = json!({
@@ -1578,8 +1560,7 @@ fn reapply_codex_official_live_resyncs_mcp_servers() {
 /// Codex MCP 静默消失。这里用坏 JSON 的 ~/.claude.json 复现该场景。
 #[test]
 fn reapply_codex_official_live_projects_mcp_despite_broken_claude_json() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     let live_auth = json!({
@@ -1683,8 +1664,7 @@ fn reapply_codex_official_live_projects_mcp_despite_broken_claude_json() {
 /// 落盘，切换事实上成功，报错只制造分裂假象。
 #[test]
 fn switch_codex_projects_mcp_despite_broken_claude_json() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     write_codex_live_atomic(&json!({ "OPENAI_API_KEY": "sk-old" }), Some(""))
@@ -1765,8 +1745,7 @@ fn switch_codex_projects_mcp_despite_broken_claude_json() {
 /// 状态永远陈旧。
 #[test]
 fn sync_all_enabled_reports_broken_app_but_projects_the_rest() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     write_codex_live_atomic(&json!({ "OPENAI_API_KEY": "sk" }), Some("")).expect("seed codex live");
@@ -1821,8 +1800,7 @@ fn sync_all_enabled_reports_broken_app_but_projects_the_rest() {
 
 #[test]
 fn provider_service_switch_codex_official_accounts_write_auth_json() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     let live_auth_a = json!({
@@ -1914,8 +1892,7 @@ fn provider_service_switch_codex_official_accounts_write_auth_json() {
 
 #[test]
 fn provider_service_switch_codex_backfill_keeps_provider_specific_model_provider_id() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     let legacy_auth = json!({ "OPENAI_API_KEY": "rightcode-key" });
@@ -2041,8 +2018,7 @@ requires_openai_auth = true
 
 #[test]
 fn sync_current_provider_for_app_keeps_live_takeover_and_updates_restore_backup() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     let mut config = MultiAppConfig::default();
@@ -2140,8 +2116,7 @@ fn sync_current_provider_for_app_keeps_live_takeover_and_updates_restore_backup(
 
 #[test]
 fn switch_codex_provider_with_takeover_live_but_stopped_proxy_keeps_proxy_live_config() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     enable_codex_official_auth_preservation();
     let _home = ensure_test_home();
 
@@ -2292,8 +2267,7 @@ wire_api = "responses"
 
 #[test]
 fn explicitly_cleared_common_snippet_is_not_auto_extracted() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     let state = create_test_state().expect("create test state");
@@ -2330,8 +2304,7 @@ fn explicitly_cleared_common_snippet_is_not_auto_extracted() {
 
 #[test]
 fn legacy_common_config_migration_flag_roundtrip() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     let state = create_test_state().expect("create test state");
@@ -2371,8 +2344,7 @@ fn legacy_common_config_migration_flag_roundtrip() {
 
 #[test]
 fn switch_packycode_gemini_updates_security_selected_type() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let home = ensure_test_home();
 
     let mut config = MultiAppConfig::default();
@@ -2424,8 +2396,7 @@ fn switch_packycode_gemini_updates_security_selected_type() {
 
 #[test]
 fn packycode_partner_meta_triggers_security_flag_even_without_keywords() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let home = ensure_test_home();
 
     let mut config = MultiAppConfig::default();
@@ -2479,8 +2450,7 @@ fn packycode_partner_meta_triggers_security_flag_even_without_keywords() {
 
 #[test]
 fn switch_google_official_gemini_preserves_env_vars() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let home = ensure_test_home();
 
     let mut config = MultiAppConfig::default();
@@ -2542,8 +2512,7 @@ fn switch_google_official_gemini_preserves_env_vars() {
 
 #[test]
 fn provider_service_switch_claude_updates_live_and_state() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     let settings_path = get_claude_settings_path();
@@ -2638,8 +2607,7 @@ fn provider_service_switch_claude_updates_live_and_state() {
 /// （用户直接在应用内装插件/改偏好）捕获进通用配置片段，并带到下一个供应商。
 #[test]
 fn switch_claude_syncs_new_shared_keys_from_live_into_common_config() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     let settings_path = get_claude_settings_path();
@@ -2762,8 +2730,7 @@ fn switch_claude_syncs_new_shared_keys_from_live_into_common_config() {
 /// 且不会在切到下一个供应商时被重新注入（否则会"删不掉"）。
 #[test]
 fn switch_claude_syncs_deletions_from_live_into_common_config() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     let settings_path = get_claude_settings_path();
@@ -2854,8 +2821,7 @@ fn switch_claude_syncs_deletions_from_live_into_common_config() {
 /// 回填后旧供应商的存储配置不残留片段内容（autosync 先于 strip，值必然匹配）。
 #[test]
 fn switch_codex_syncs_shared_keys_from_live_into_common_config() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     // A 激活状态下的 live：A 专属路由 + 已共享的 [tui] + 用户刚加的
@@ -3032,8 +2998,7 @@ command = "ghost-cmd"
 /// 同步进通用配置，且不会在切到下一个供应商时被重新注入（否则"删不掉"）。
 #[test]
 fn switch_codex_syncs_deletions_from_live_into_common_config() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     // 片段里有两个共享键，但用户已在 live 里删掉 disable_response_storage
@@ -3114,8 +3079,7 @@ wire_api = "responses"
 /// 未勾选"写入通用配置"的供应商，其 live 改动不应自动污染通用配置片段。
 #[test]
 fn switch_claude_does_not_sync_common_config_for_opted_out_provider() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     let settings_path = get_claude_settings_path();
@@ -3191,8 +3155,7 @@ fn switch_claude_does_not_sync_common_config_for_opted_out_provider() {
 /// 用户显式清空过通用配置（_cleared）后，切换不应把片段重新塞回来。
 #[test]
 fn switch_claude_respects_explicitly_cleared_common_config() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     let settings_path = get_claude_settings_path();
@@ -3259,8 +3222,7 @@ fn switch_claude_respects_explicitly_cleared_common_config() {
 
 #[test]
 fn provider_service_switch_missing_provider_returns_error() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     let state = create_test_state().expect("create test state");
@@ -3280,8 +3242,7 @@ fn provider_service_switch_missing_provider_returns_error() {
 
 #[test]
 fn provider_service_switch_codex_missing_auth_returns_error() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     let mut config = MultiAppConfig::default();
@@ -3317,8 +3278,7 @@ fn provider_service_switch_codex_missing_auth_returns_error() {
 
 #[test]
 fn provider_service_delete_codex_removes_provider_and_files() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let home = ensure_test_home();
 
     let mut config = MultiAppConfig::default();
@@ -3380,8 +3340,7 @@ fn provider_service_delete_codex_removes_provider_and_files() {
 
 #[test]
 fn provider_service_delete_claude_removes_provider_files() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let home = ensure_test_home();
 
     let mut config = MultiAppConfig::default();
@@ -3440,8 +3399,7 @@ fn provider_service_delete_claude_removes_provider_files() {
 
 #[test]
 fn provider_service_delete_current_provider_returns_error() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     let mut config = MultiAppConfig::default();
@@ -3489,8 +3447,7 @@ fn provider_service_delete_current_provider_returns_error() {
 
 #[test]
 fn recover_from_crash_without_backup_cleans_placeholder_instead_of_writing_it_back() {
-    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     // 接管态 Claude Live，且 DB 中无备份（模拟切换 app_config_dir 后新库首启的场景）
@@ -3576,8 +3533,7 @@ fn restore_claude_live_file(content: &serde_json::Value) {
 /// credentials into B's record.
 #[test]
 fn switch_claude_failed_live_write_keeps_pointers_and_does_not_poison_backfill() {
-    let _guard = test_mutex().lock().expect("acquire test mutex");
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     let settings_a = json!({ "env": { "ANTHROPIC_API_KEY": "key-a" } });
@@ -3643,8 +3599,7 @@ fn switch_claude_failed_live_write_keeps_pointers_and_does_not_poison_backfill()
 /// live, the row is kept but must not become current.
 #[test]
 fn add_first_claude_provider_with_failing_live_write_is_not_current() {
-    let _guard = test_mutex().lock().expect("acquire test mutex");
-    reset_test_fs();
+    let _env = TestEnv::new();
     let _home = ensure_test_home();
 
     let state = create_test_state().expect("create test state");
