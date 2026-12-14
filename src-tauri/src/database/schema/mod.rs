@@ -224,6 +224,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn migrate_v16_to_v17_adds_session_sync_byte_cursor_columns() -> Result<(), AppError> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute(
+            "CREATE TABLE session_log_sync (
+                file_path TEXT PRIMARY KEY,
+                last_modified INTEGER NOT NULL,
+                last_line_offset INTEGER NOT NULL DEFAULT 0,
+                last_synced_at INTEGER NOT NULL
+            )",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO session_log_sync VALUES ('/a.jsonl', 5, 12, 7)",
+            [],
+        )?;
+        Database::set_user_version(&conn, 16)?;
+
+        Database::apply_schema_migrations_on_conn(&conn)?;
+
+        assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+        let (lines, bytes, state): (i64, Option<i64>, Option<String>) = conn.query_row(
+            "SELECT last_line_offset, last_byte_offset, parser_state FROM session_log_sync",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        assert_eq!((lines, bytes, state), (12, None, None));
+        Ok(())
+    }
+
+    #[test]
     fn migrate_v12_to_v13_adds_input_token_semantics_columns() -> Result<(), AppError> {
         let conn = Connection::open_in_memory()?;
         conn.execute(

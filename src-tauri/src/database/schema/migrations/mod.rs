@@ -19,6 +19,7 @@ mod v13;
 mod v14;
 mod v15;
 mod v16;
+mod v17;
 
 use crate::database::Database;
 use crate::error::AppError;
@@ -114,6 +115,11 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         from_version: 15,
         description: "迁移数据库从 v15 到 v16（模型定价 ID 统一为规范化小写形式）",
         run: Database::migrate_v15_to_v16,
+    },
+    Migration {
+        from_version: 16,
+        description: "迁移数据库从 v16 到 v17（会话用量同步按字节偏移记录游标）",
+        run: Database::migrate_v16_to_v17,
     },
 ];
 

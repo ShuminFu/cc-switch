@@ -18,7 +18,7 @@ use crate::services::usage_stats::effective_usage_log_filter;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -118,6 +118,10 @@ fn sync_all_unguarded(db: &Database) -> Result<SessionSyncResult, AppError> {
             }
             Err(e) => result.errors.push(format!("{name} 同步失败: {e}")),
         }
+    }
+
+    if let Err(e) = prune_missing_sync_rows(db) {
+        result.errors.push(format!("清理同步状态失败: {e}"));
     }
 
     match claude_error {
@@ -257,35 +261,25 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
     let file_modified = metadata_modified_nanos(&metadata);
 
     // 检查同步状态
-    let (last_modified, last_offset) = get_sync_state(db, &file_path_str)?;
+    let cursor = get_sync_cursor(db, &file_path_str)?;
 
     // 文件未变化则跳过
-    if file_modified <= last_modified {
+    if file_modified <= cursor.last_modified {
         return Ok((0, 0));
     }
 
-    // 从上次偏移位置开始增量解析
-    let file =
-        fs::File::open(file_path).map_err(|e| AppError::Config(format!("无法打开文件: {e}")))?;
-    let reader = BufReader::new(file);
+    // 从上次完整行之后的字节偏移开始增量解析；未写完的末行留到下次（CCS-143）
+    let (start_byte, start_line, _) = resume_point(file_path, &cursor, metadata.len())?;
+    let mut reader = CompleteLineReader::open(file_path, start_byte, start_line)
+        .map_err(|e| AppError::Config(format!("无法打开文件: {e}")))?;
 
-    let mut line_offset: i64 = 0;
     let mut messages: HashMap<String, ParsedAssistantUsage> = HashMap::new();
     let mut current_session_id: Option<String> = None;
 
-    for line_result in reader.lines() {
-        line_offset += 1;
-
-        // 跳过已处理的行
-        if line_offset <= last_offset {
-            continue;
-        }
-
-        let line = match line_result {
-            Ok(l) => l,
-            Err(_) => continue, // 容忍不完整的最后一行
-        };
-
+    while let Some(line) = reader
+        .next_line()
+        .map_err(|e| AppError::Config(format!("读取文件失败: {e}")))?
+    {
         if line.trim().is_empty() {
             continue;
         }
@@ -426,17 +420,214 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
     }
 
     // 更新同步状态
-    update_sync_state_on(&tx, &file_path_str, file_modified, line_offset)?;
+    save_sync_cursor_on(
+        &tx,
+        &file_path_str,
+        &SyncCursor {
+            last_modified: file_modified,
+            line_offset: reader.line_no,
+            byte_offset: Some(reader.pos as i64),
+            parser_state: None,
+        },
+    )?;
     tx.commit()
         .map_err(|e| AppError::Database(format!("提交会话导入事务失败: {e}")))?;
     drop(conn);
 
-    // 仅在确实写入新行时通知前端，避免 INSERT OR IGNORE 跳过时产生空刷新
     if imported > 0 {
         crate::usage_events::notify_log_recorded();
     }
 
     Ok((imported, skipped))
+}
+
+/// Where a session file was last read up to (CCS-143).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SyncCursor {
+    pub last_modified: i64,
+    /// Complete lines consumed so far.
+    pub line_offset: i64,
+    /// Byte offset just past the last complete line; `None` for a row written
+    /// by an older version (only `line_offset` is known).
+    pub byte_offset: Option<i64>,
+    /// Source-specific state needed to resume at `byte_offset` (Codex).
+    pub parser_state: Option<String>,
+}
+
+pub(crate) fn get_sync_cursor(db: &Database, file_path: &str) -> Result<SyncCursor, AppError> {
+    let conn = lock_conn!(db.conn);
+    let row = conn.query_row(
+        "SELECT last_modified, last_line_offset, last_byte_offset, parser_state
+         FROM session_log_sync WHERE file_path = ?1",
+        rusqlite::params![file_path],
+        |r| {
+            Ok(SyncCursor {
+                last_modified: r.get(0)?,
+                line_offset: r.get(1)?,
+                byte_offset: r.get(2)?,
+                parser_state: r.get(3)?,
+            })
+        },
+    );
+    match row {
+        Ok(cursor) => Ok(cursor),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(SyncCursor::default()),
+        Err(e) => Err(AppError::Database(format!("读取同步状态失败: {e}"))),
+    }
+}
+
+pub(crate) fn save_sync_cursor(
+    db: &Database,
+    file_path: &str,
+    cursor: &SyncCursor,
+) -> Result<(), AppError> {
+    let conn = lock_conn!(db.conn);
+    save_sync_cursor_on(&conn, file_path, cursor)
+}
+
+/// [`save_sync_cursor`] on an open connection or transaction.
+pub(crate) fn save_sync_cursor_on(
+    conn: &rusqlite::Connection,
+    file_path: &str,
+    cursor: &SyncCursor,
+) -> Result<(), AppError> {
+    conn.execute(
+        "INSERT OR REPLACE INTO session_log_sync
+            (file_path, last_modified, last_line_offset, last_synced_at, last_byte_offset, parser_state)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![
+            file_path,
+            cursor.last_modified,
+            cursor.line_offset,
+            crate::services::session_usage_writer::now_secs(),
+            cursor.byte_offset,
+            cursor.parser_state,
+        ],
+    )
+    .map_err(|e| AppError::Database(format!("更新同步状态失败: {e}")))?;
+    Ok(())
+}
+
+/// Delete cursors of `.json`/`.jsonl` session files that no longer exist.
+pub(crate) fn prune_missing_sync_rows(db: &Database) -> Result<usize, AppError> {
+    let paths: Vec<String> = {
+        let conn = lock_conn!(db.conn);
+        let mut stmt = conn
+            .prepare(
+                "SELECT file_path FROM session_log_sync
+                 WHERE file_path LIKE '%.jsonl' OR file_path LIKE '%.json'",
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| AppError::Database(e.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        rows
+    };
+    let missing: Vec<String> = paths
+        .into_iter()
+        .filter(|p| Path::new(p).is_absolute() && !Path::new(p).exists())
+        .collect();
+    if missing.is_empty() {
+        return Ok(0);
+    }
+    let conn = lock_conn!(db.conn);
+    for p in &missing {
+        conn.execute(
+            "DELETE FROM session_log_sync WHERE file_path = ?1",
+            rusqlite::params![p],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+    }
+    Ok(missing.len())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Bytes read by [`CompleteLineReader`] on this thread (tests only).
+    pub(crate) static BYTES_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Reads only complete (newline-terminated) lines, starting at a byte offset.
+/// A trailing line still being written is left for the next sync.
+pub(crate) struct CompleteLineReader {
+    reader: BufReader<fs::File>,
+    /// Byte offset just past the last line returned.
+    pub pos: u64,
+    /// Number of complete lines consumed, counted from the start of the file.
+    pub line_no: i64,
+    buf: Vec<u8>,
+}
+
+impl CompleteLineReader {
+    pub(crate) fn open(path: &Path, pos: u64, line_no: i64) -> std::io::Result<Self> {
+        let mut file = fs::File::open(path)?;
+        file.seek(SeekFrom::Start(pos))?;
+        Ok(Self {
+            reader: BufReader::new(file),
+            pos,
+            line_no,
+            buf: Vec::new(),
+        })
+    }
+
+    /// The next complete line (lossy UTF-8, without the newline), or `None`
+    /// at end of file or at an unterminated last line.
+    pub(crate) fn next_line(&mut self) -> std::io::Result<Option<String>> {
+        self.buf.clear();
+        let n = self.reader.read_until(b'\n', &mut self.buf)?;
+        #[cfg(test)]
+        BYTES_READ.with(|c| c.set(c.get() + n as u64));
+        if n == 0 || self.buf.last() != Some(&b'\n') {
+            return Ok(None);
+        }
+        self.pos += n as u64;
+        self.line_no += 1;
+        let mut line = String::from_utf8_lossy(&self.buf).into_owned();
+        line.pop();
+        if line.ends_with('\r') {
+            line.pop();
+        }
+        Ok(Some(line))
+    }
+}
+
+/// Byte offset after the first `lines` complete lines (legacy cursor
+/// conversion). Returns the offset and how many complete lines it covers.
+fn byte_offset_after_lines(path: &Path, lines: i64) -> std::io::Result<(u64, i64)> {
+    let mut reader = CompleteLineReader::open(path, 0, 0)?;
+    while reader.line_no < lines {
+        if reader.next_line()?.is_none() {
+            break;
+        }
+    }
+    Ok((reader.pos, reader.line_no))
+}
+
+/// Where to resume reading `path`: `(byte, line, state_is_valid)`.
+///
+/// - No cursor: start of file.
+/// - Legacy cursor (line count only): convert once by counting newlines; the
+///   parser state is not valid, so callers that need it must replay.
+/// - File shorter than the stored offset (truncated or replaced): restart.
+pub(crate) fn resume_point(
+    path: &Path,
+    cursor: &SyncCursor,
+    file_len: u64,
+) -> Result<(u64, i64, bool), AppError> {
+    match cursor.byte_offset {
+        Some(offset) if offset >= 0 && (offset as u64) <= file_len => {
+            Ok((offset as u64, cursor.line_offset, true))
+        }
+        Some(_) => Ok((0, 0, false)),
+        None if cursor.line_offset > 0 => {
+            let (pos, lines) = byte_offset_after_lines(path, cursor.line_offset)
+                .map_err(|e| AppError::Config(format!("无法读取文件: {e}")))?;
+            Ok((pos, lines, false))
+        }
+        None => Ok((0, 0, true)),
+    }
 }
 
 /// 获取 session_log_sync 表中某条目的同步进度。
@@ -920,6 +1111,131 @@ mod tests {
             |r| r.get(0),
         )?;
         assert_eq!(counted, 1, "only the proxy row is counted");
+        Ok(())
+    }
+
+    fn assistant_line(id: &str, output: u32, stop: bool) -> String {
+        format!(
+            r#"{{"type":"assistant","message":{{"id":"{id}","model":"claude-sonnet-4-5","stop_reason":{},"usage":{{"input_tokens":10,"output_tokens":{output},"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}},"timestamp":"2026-07-01T00:00:00Z","sessionId":"s"}}"#,
+            if stop { "\"end_turn\"" } else { "null" }
+        )
+    }
+
+    fn row_exists(db: &Database, request_id: &str) -> bool {
+        db.conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM proxy_request_logs WHERE request_id = ?1)",
+                [request_id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    /// CCS-143: an unterminated trailing line is not consumed; once completed
+    /// it is imported by the next sync.
+    #[test]
+    fn test_partial_trailing_line_is_imported_once_complete() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("s.jsonl");
+        let first = assistant_line("msg_a", 5, true);
+        let second = assistant_line("msg_b", 7, true);
+        let (head, tail) = second.split_at(second.len() / 2);
+        append(&file, &format!("{first}\n{head}"));
+
+        sync_single_file(&db, &file)?;
+        assert!(row_exists(&db, "session:msg_a"));
+        assert!(!row_exists(&db, "session:msg_b"));
+        let cursor = get_sync_cursor(&db, &file.to_string_lossy())?;
+        assert_eq!(cursor.byte_offset, Some(first.len() as i64 + 1));
+        assert_eq!(cursor.line_offset, 1);
+
+        append(&file, &format!("{tail}\n"));
+        sync_single_file(&db, &file)?;
+        assert!(row_exists(&db, "session:msg_b"));
+        Ok(())
+    }
+
+    /// CCS-143: a re-sync after appending reads only the appended bytes.
+    #[test]
+    fn test_resync_reads_only_appended_bytes() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("big.jsonl");
+        let mut body = String::new();
+        for i in 0..2000 {
+            body.push_str(&assistant_line(&format!("msg_{i}"), 3, true));
+            body.push('\n');
+        }
+        append(&file, &body);
+        sync_single_file(&db, &file)?;
+
+        let mut extra = String::new();
+        while extra.len() < 1024 {
+            extra.push_str(&assistant_line(&format!("msg_x{}", extra.len()), 3, true));
+            extra.push('\n');
+        }
+        append(&file, &extra);
+        BYTES_READ.with(|c| c.set(0));
+        sync_single_file(&db, &file)?;
+        assert_eq!(BYTES_READ.with(|c| c.get()), extra.len() as u64);
+        let cursor = get_sync_cursor(&db, &file.to_string_lossy())?;
+        assert_eq!(cursor.byte_offset, Some((body.len() + extra.len()) as i64));
+        Ok(())
+    }
+
+    /// CCS-143: a legacy line-count cursor is converted without re-importing
+    /// or skipping lines; a truncated file restarts from the beginning.
+    #[test]
+    fn test_legacy_cursor_conversion_and_truncation_reset() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("legacy.jsonl");
+        let path = file.to_string_lossy().to_string();
+        let lines: Vec<String> = (0..3)
+            .map(|i| assistant_line(&format!("msg_l{i}"), 4, true))
+            .collect();
+        append(&file, &format!("{}\n", lines.join("\n")));
+        // An older version consumed the first two lines.
+        update_sync_state(&db, &path, 1, 2)?;
+
+        let (imported, _) = sync_single_file(&db, &file)?;
+        assert_eq!(imported, 1);
+        assert!(!row_exists(&db, "session:msg_l0"));
+        assert!(row_exists(&db, "session:msg_l2"));
+        let cursor = get_sync_cursor(&db, &path)?;
+        assert_eq!(cursor.line_offset, 3);
+        assert_eq!(
+            cursor.byte_offset,
+            Some(fs::metadata(&file).unwrap().len() as i64)
+        );
+
+        // Truncate and rewrite with one new line: the cursor resets.
+        let fresh = assistant_line("msg_new", 4, true);
+        fs::write(&file, format!("{fresh}\n")).unwrap();
+        sync_single_file(&db, &file)?;
+        assert!(row_exists(&db, "session:msg_new"));
+        let cursor = get_sync_cursor(&db, &path)?;
+        assert_eq!(cursor.byte_offset, Some(fresh.len() as i64 + 1));
+        assert_eq!(cursor.line_offset, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn test_prune_drops_cursors_of_deleted_files() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempfile::tempdir().unwrap();
+        let kept = tmp.path().join("kept.jsonl");
+        fs::write(&kept, "").unwrap();
+        let gone = tmp.path().join("gone.jsonl");
+        update_sync_state(&db, &kept.to_string_lossy(), 1, 1)?;
+        update_sync_state(&db, &gone.to_string_lossy(), 1, 1)?;
+        update_sync_state(&db, "opencode:db:session", 1, 0)?;
+        assert_eq!(prune_missing_sync_rows(&db)?, 1);
+        assert_eq!(get_sync_state(&db, &kept.to_string_lossy())?.1, 1);
+        assert_eq!(get_sync_state(&db, "opencode:db:session")?.0, 1);
         Ok(())
     }
 

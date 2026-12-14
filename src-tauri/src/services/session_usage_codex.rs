@@ -17,7 +17,8 @@ use crate::codex_config::get_codex_config_dir;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::services::session_usage::{
-    get_sync_state, metadata_modified_nanos, update_sync_state, SessionSyncResult,
+    get_sync_cursor, metadata_modified_nanos, resume_point, save_sync_cursor, CompleteLineReader,
+    SessionSyncResult, SyncCursor,
 };
 use crate::services::session_usage_writer::{
     created_at_or_now, write_session_usage, SessionUsageRow, UpgradePolicy,
@@ -29,7 +30,7 @@ use std::path::{Path, PathBuf};
 const CODEX_THREAD_REQUEST_ID_PREFIX: &str = "codex_session:thread-v1";
 
 /// 累计 token 用量（跟踪 total_token_usage 字段）
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct CumulativeTokens {
     input: u64,
     cached_input: u64,
@@ -50,7 +51,9 @@ impl DeltaTokens {
     }
 }
 
-/// 单文件解析时的运行状态
+/// 单文件解析时的运行状态。持久化到 `session_log_sync.parser_state`，
+/// 下次同步从上次的字节偏移继续解析而无需重放整个文件（CCS-143）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct FileParseState {
     thread_id: Option<String>,
     current_model: String,
@@ -166,27 +169,28 @@ fn is_history_snapshot_event(state: &FileParseState, line_offset: i64) -> bool {
         .is_some_and(|boundary| line_offset < boundary)
 }
 
-fn get_codex_sync_state(db: &Database, file_path: &Path) -> Result<(i64, i64), AppError> {
+fn get_codex_sync_cursor(db: &Database, file_path: &Path) -> Result<SyncCursor, AppError> {
     let file_path_str = file_path.to_string_lossy().to_string();
-    let state = get_sync_state(db, &file_path_str)?;
-    if state != (0, 0)
+    let cursor = get_sync_cursor(db, &file_path_str)?;
+    if cursor != SyncCursor::default()
         || file_path
             .parent()
             .and_then(Path::file_name)
             .and_then(|name| name.to_str())
             != Some("archived_sessions")
     {
-        return Ok(state);
+        return Ok(cursor);
     }
 
+    // 归档文件继承原路径的游标（含字节偏移与解析状态）
     let Some(file_name) = file_path.file_name().and_then(|name| name.to_str()) else {
-        return Ok(state);
+        return Ok(cursor);
     };
     let slash_suffix = format!("/{file_name}");
     let backslash_suffix = format!("\\{file_name}");
     let conn = lock_conn!(db.conn);
     let inherited = conn.query_row(
-        "SELECT last_modified, last_line_offset
+        "SELECT last_modified, last_line_offset, last_byte_offset, parser_state
          FROM session_log_sync
          WHERE file_path <> ?1
            AND (substr(file_path, -length(?2)) = ?2
@@ -194,16 +198,23 @@ fn get_codex_sync_state(db: &Database, file_path: &Path) -> Result<(i64, i64), A
          ORDER BY last_line_offset DESC, last_modified DESC
          LIMIT 1",
         rusqlite::params![file_path_str, slash_suffix, backslash_suffix],
-        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        |row| {
+            Ok(SyncCursor {
+                last_modified: row.get(0)?,
+                line_offset: row.get(1)?,
+                byte_offset: row.get(2)?,
+                parser_state: row.get(3)?,
+            })
+        },
     );
     drop(conn);
 
     match inherited {
         Ok(inherited) => {
-            update_sync_state(db, &file_path_str, inherited.0, inherited.1)?;
+            save_sync_cursor(db, &file_path_str, &inherited)?;
             Ok(inherited)
         }
-        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(state),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(cursor),
         Err(error) => Err(AppError::Database(format!(
             "查询 Codex 归档文件同步状态失败: {error}"
         ))),
@@ -390,40 +401,63 @@ fn sync_single_codex_file(db: &Database, file_path: &Path) -> Result<(u32, u32),
     let file_modified = metadata_modified_nanos(&metadata);
 
     // 检查同步状态
-    let (last_modified, last_offset) = get_codex_sync_state(db, file_path)?;
+    let cursor = get_codex_sync_cursor(db, file_path)?;
 
     // 文件未变化则跳过
-    if file_modified <= last_modified {
+    if file_modified <= cursor.last_modified {
         return Ok((0, 0));
     }
 
     let identity = read_codex_session_identity(file_path);
 
-    // 打开文件逐行解析
-    let file =
-        fs::File::open(file_path).map_err(|e| AppError::Config(format!("无法打开文件: {e}")))?;
-    let reader = BufReader::new(file);
-    let history_replay_boundary = codex_history_replay_boundary(file_path, identity.as_ref());
-
-    let mut state = FileParseState {
-        thread_id: identity.map(|identity| identity.thread_id),
-        current_model: "unknown".to_string(),
-        prev_total: None,
-        event_index: 0,
-        history_replay_boundary,
+    // Resume from the persisted parser state at the stored byte offset; replay
+    // from the start only for legacy / truncated cursors (CCS-143). A replay
+    // still skips imports up to the last consumed line.
+    let (start_byte, start_line, state_valid) = resume_point(file_path, &cursor, metadata.len())?;
+    let resumed = if state_valid && start_byte > 0 {
+        cursor
+            .parser_state
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<FileParseState>(raw).ok())
+    } else {
+        None
+    };
+    let (mut state, read_from, read_line, last_offset) = match resumed {
+        Some(mut state) => {
+            if state.history_replay_boundary.is_none()
+                && identity
+                    .as_ref()
+                    .is_some_and(|identity| identity.carries_history_snapshot)
+            {
+                state.history_replay_boundary =
+                    codex_history_replay_boundary(file_path, identity.as_ref());
+            }
+            (state, start_byte, start_line, start_line)
+        }
+        None => {
+            let history_replay_boundary =
+                codex_history_replay_boundary(file_path, identity.as_ref());
+            let state = FileParseState {
+                thread_id: identity.map(|identity| identity.thread_id),
+                current_model: "unknown".to_string(),
+                prev_total: None,
+                event_index: 0,
+                history_replay_boundary,
+            };
+            (state, 0, 0, start_line)
+        }
     };
 
-    let mut line_offset: i64 = 0;
+    let mut reader = CompleteLineReader::open(file_path, read_from, read_line)
+        .map_err(|e| AppError::Config(format!("无法打开文件: {e}")))?;
     let mut imported: u32 = 0;
     let mut skipped: u32 = 0;
 
-    for line_result in reader.lines() {
-        line_offset += 1;
-
-        let line = match line_result {
-            Ok(l) => l,
-            Err(_) => continue, // 容忍不完整的最后一行
-        };
+    while let Some(line) = reader
+        .next_line()
+        .map_err(|e| AppError::Config(format!("读取文件失败: {e}")))?
+    {
+        let line_offset = reader.line_no;
 
         if line.trim().is_empty() {
             continue;
@@ -584,7 +618,16 @@ fn sync_single_codex_file(db: &Database, file_path: &Path) -> Result<(u32, u32),
     }
 
     // 更新同步状态
-    update_sync_state(db, &file_path_str, file_modified, line_offset)?;
+    save_sync_cursor(
+        db,
+        &file_path_str,
+        &SyncCursor {
+            last_modified: file_modified,
+            line_offset: reader.line_no,
+            byte_offset: Some(reader.pos as i64),
+            parser_state: serde_json::to_string(&state).ok(),
+        },
+    )?;
 
     Ok((imported, skipped))
 }
@@ -619,6 +662,7 @@ fn insert_codex_session_entry(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::session_usage::{get_sync_state, update_sync_state};
     use tempfile::tempdir;
 
     fn write_jsonl(path: &Path, values: &[serde_json::Value]) {
@@ -668,6 +712,72 @@ mod tests {
                 }}
             }
         })
+    }
+
+    fn codex_rows(db: &Database) -> Vec<(String, i64, i64, i64)> {
+        let conn = db.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT request_id, input_tokens, cache_read_tokens, output_tokens
+                 FROM proxy_request_logs ORDER BY request_id",
+            )
+            .unwrap();
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        rows
+    }
+
+    /// CCS-143: resuming from persisted parser state yields the same rows as a
+    /// full replay, and an unterminated last line waits for the next sync.
+    #[test]
+    fn test_resume_from_parser_state_matches_full_replay() -> Result<(), AppError> {
+        let dir = tempdir().unwrap();
+        let events = [
+            session_meta("thread-r", "thread-r"),
+            turn_context(),
+            token_count(100, 10, 5),
+            token_count(250, 40, 20),
+            token_count(400, 90, 60),
+            token_count(900, 100, 61),
+        ];
+        let full_text = events
+            .iter()
+            .map(serde_json::Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+
+        let full_db = Database::memory()?;
+        let full_file = dir.path().join("full.jsonl");
+        fs::write(&full_file, &full_text).unwrap();
+        sync_single_codex_file(&full_db, &full_file)?;
+
+        let staged_db = Database::memory()?;
+        let staged_file = dir.path().join("staged.jsonl");
+        let cut = full_text.match_indices('\n').nth(3).unwrap().0 + 1;
+        // First sync sees four complete lines plus half of the fifth.
+        let half = cut + (full_text[cut..].find('\n').unwrap() / 2);
+        fs::write(&staged_file, &full_text[..half]).unwrap();
+        sync_single_codex_file(&staged_db, &staged_file)?;
+        let cursor = get_sync_cursor(&staged_db, &staged_file.to_string_lossy())?;
+        assert_eq!(cursor.byte_offset, Some(cut as i64));
+        assert!(cursor.parser_state.is_some());
+        assert_eq!(codex_rows(&staged_db).len(), 2);
+
+        let mut f = fs::OpenOptions::new()
+            .append(true)
+            .open(&staged_file)
+            .unwrap();
+        std::io::Write::write_all(&mut f, &full_text.as_bytes()[half..]).unwrap();
+        drop(f);
+        sync_single_codex_file(&staged_db, &staged_file)?;
+
+        assert_eq!(codex_rows(&staged_db), codex_rows(&full_db));
+        assert_eq!(codex_rows(&full_db).len(), 4);
+        Ok(())
     }
 
     #[test]
