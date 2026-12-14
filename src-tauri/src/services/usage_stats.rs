@@ -492,17 +492,34 @@ fn push_rollup_date_filters(
     }
 }
 
-fn local_day_start_rfc3339(day: NaiveDate) -> String {
-    let local_midnight = day
-        .and_hms_opt(0, 0, 0)
-        .and_then(|naive| match Local.from_local_datetime(&naive) {
+/// First instant of `day` in `tz`: local midnight, the earlier one when
+/// midnight is ambiguous, or the first valid minute after midnight when the day
+/// starts inside a DST gap (e.g. America/Santiago, America/Havana). Shared by
+/// trend buckets and the rollup cutoff.
+pub(crate) fn local_day_start<Tz: TimeZone>(
+    tz: &Tz,
+    day: NaiveDate,
+) -> Option<chrono::DateTime<Tz>> {
+    let midnight = day.and_hms_opt(0, 0, 0)?;
+    // DST gaps are at most a few hours; scan minute by minute past midnight.
+    (0..=24 * 60).find_map(|minutes| {
+        match tz.from_local_datetime(&(midnight + chrono::Duration::minutes(minutes))) {
             chrono::LocalResult::Single(dt) => Some(dt),
             chrono::LocalResult::Ambiguous(earliest, _) => Some(earliest),
             chrono::LocalResult::None => None,
-        })
-        .unwrap_or_else(Local::now);
+        }
+    })
+}
 
-    local_midnight.to_rfc3339()
+fn local_day_start_rfc3339_in<Tz: TimeZone>(tz: &Tz, day: NaiveDate) -> Option<String>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    local_day_start(tz, day).map(|dt| dt.to_rfc3339())
+}
+
+fn local_day_start_rfc3339(day: NaiveDate) -> String {
+    local_day_start_rfc3339_in(&Local, day).unwrap_or_else(|| Local::now().to_rfc3339())
 }
 
 impl Database {
@@ -849,7 +866,21 @@ impl Database {
         }
 
         let duration = end_ts - start_ts;
-        if duration <= 24 * 60 * 60 {
+        // Whole local days older than the detail retention only exist as daily
+        // rollups: hourly buckets would show zeros, so use daily buckets then.
+        let covers_rolled_up_days = {
+            let bounds = compute_rollup_date_bounds(Some(start_ts), Some(end_ts))?;
+            match (&bounds.start, &bounds.end) {
+                (Some(start), Some(end)) if !bounds.is_empty => conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM usage_daily_rollups WHERE date >= ?1 AND date <= ?2)",
+                        params![start, end],
+                        |row| row.get::<_, bool>(0),
+                    )?,
+                _ => false,
+            }
+        };
+        if duration <= 24 * 60 * 60 && !covers_rolled_up_days {
             let bucket_seconds: i64 = 60 * 60;
             let mut bucket_count: i64 = if duration <= 0 {
                 1
@@ -3188,6 +3219,136 @@ mod tests {
         assert_eq!(summary.success_rate, 100.0);
 
         Ok(())
+    }
+
+    /// CCS-163: a single rolled-up day (older than detail retention) selected as
+    /// 00:00-23:59:59 must show its rollup totals in the trend, not zeros.
+    #[test]
+    fn single_rolled_up_day_trend_matches_summary() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO usage_daily_rollups (
+                    date, app_type, provider_id, model,
+                    request_count, success_count, input_tokens, output_tokens,
+                    cache_read_tokens, cache_creation_tokens, total_cost_usd, avg_latency_ms
+                ) VALUES ('2024-01-02', 'claude', 'p1', 'claude-3', 20, 19, 2000, 1000, 5, 7, '2.50', 120)",
+                [],
+            )?;
+        }
+        let start = local_ts(2024, 1, 2, 0, 0, 0);
+        let end = local_ts(2024, 1, 2, 23, 59, 59);
+
+        let summary = db.get_usage_summary(Some(start), Some(end), None, None, None)?;
+        let trend = db.get_daily_trends(Some(start), Some(end), None, None, None)?;
+
+        assert_eq!(summary.total_requests, 20);
+        let requests: u64 = trend.iter().map(|b| b.request_count).sum();
+        let input: u64 = trend.iter().map(|b| b.total_input_tokens).sum();
+        let output: u64 = trend.iter().map(|b| b.total_output_tokens).sum();
+        let cache_read: u64 = trend.iter().map(|b| b.total_cache_read_tokens).sum();
+        let cache_creation: u64 = trend.iter().map(|b| b.total_cache_creation_tokens).sum();
+        let cost: f64 = trend
+            .iter()
+            .map(|b| b.total_cost.parse::<f64>().unwrap())
+            .sum();
+        assert_eq!(requests, summary.total_requests);
+        assert_eq!(input, summary.total_input_tokens);
+        assert_eq!(output, summary.total_output_tokens);
+        assert_eq!(cache_read, summary.total_cache_read_tokens);
+        assert_eq!(cache_creation, summary.total_cache_creation_tokens);
+        assert_eq!(format!("{cost:.6}"), summary.total_cost);
+        Ok(())
+    }
+
+    /// A Santiago-like zone (UTC-4, switching to UTC-3 at local midnight on
+    /// 2026-09-06, so 00:00-00:59 that day does not exist). Stand-in for
+    /// chrono-tz's America/Santiago without a new dependency.
+    #[derive(Clone, Copy, Debug)]
+    struct SantiagoLike;
+
+    impl SantiagoLike {
+        fn switch_utc() -> chrono::NaiveDateTime {
+            // 2026-09-06 00:00 at UTC-4
+            NaiveDate::from_ymd_opt(2026, 9, 6)
+                .unwrap()
+                .and_hms_opt(4, 0, 0)
+                .unwrap()
+        }
+        fn before() -> chrono::FixedOffset {
+            chrono::FixedOffset::west_opt(4 * 3600).unwrap()
+        }
+        fn after() -> chrono::FixedOffset {
+            chrono::FixedOffset::west_opt(3 * 3600).unwrap()
+        }
+    }
+
+    impl TimeZone for SantiagoLike {
+        type Offset = chrono::FixedOffset;
+
+        fn from_offset(_: &chrono::FixedOffset) -> Self {
+            SantiagoLike
+        }
+
+        fn offset_from_local_date(
+            &self,
+            local: &NaiveDate,
+        ) -> chrono::LocalResult<chrono::FixedOffset> {
+            self.offset_from_local_datetime(&local.and_hms_opt(12, 0, 0).unwrap())
+        }
+
+        fn offset_from_local_datetime(
+            &self,
+            local: &chrono::NaiveDateTime,
+        ) -> chrono::LocalResult<chrono::FixedOffset> {
+            let gap_start = NaiveDate::from_ymd_opt(2026, 9, 6)
+                .unwrap()
+                .and_hms_opt(0, 0, 0)
+                .unwrap();
+            let gap_end = gap_start + chrono::Duration::hours(1);
+            if *local < gap_start {
+                chrono::LocalResult::Single(Self::before())
+            } else if *local < gap_end {
+                chrono::LocalResult::None
+            } else {
+                chrono::LocalResult::Single(Self::after())
+            }
+        }
+
+        fn offset_from_utc_date(&self, utc: &NaiveDate) -> chrono::FixedOffset {
+            self.offset_from_utc_datetime(&utc.and_hms_opt(0, 0, 0).unwrap())
+        }
+
+        fn offset_from_utc_datetime(&self, utc: &chrono::NaiveDateTime) -> chrono::FixedOffset {
+            if *utc < Self::switch_utc() {
+                Self::before()
+            } else {
+                Self::after()
+            }
+        }
+    }
+
+    #[test]
+    fn day_start_on_dst_gap_day_is_first_valid_instant() {
+        let day = NaiveDate::from_ymd_opt(2026, 9, 6).unwrap();
+        assert_eq!(
+            local_day_start_rfc3339_in(&SantiagoLike, day).as_deref(),
+            Some("2026-09-06T01:00:00-03:00"),
+            "bucket starts at 01:00 local, not at the current time"
+        );
+        // Ordinary days keep local midnight.
+        let before = NaiveDate::from_ymd_opt(2026, 9, 5).unwrap();
+        assert_eq!(
+            local_day_start_rfc3339_in(&SantiagoLike, before).as_deref(),
+            Some("2026-09-05T00:00:00-04:00")
+        );
+    }
+
+    #[test]
+    fn rollup_cutoff_and_trend_buckets_share_the_day_start_helper() {
+        let source = include_str!("../database/dao/usage_rollup.rs");
+        assert!(source.contains("usage_stats::local_day_start("));
     }
 
     #[test]

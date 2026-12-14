@@ -6,7 +6,7 @@ use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::services::sql_helpers::{fresh_input_sql, INPUT_TOKEN_SEMANTICS_FRESH};
 use crate::services::usage_stats::effective_usage_log_filter;
-use chrono::{Duration, Local, TimeZone};
+use chrono::{Duration, Local};
 
 /// Compute the rollup/prune cutoff aligned to a local-day boundary.
 ///
@@ -30,27 +30,8 @@ fn compute_local_midnight_cutoff(
     let next_day = target_day
         .succ_opt()
         .ok_or_else(|| AppError::Database("rollup cutoff next-day overflow".to_string()))?;
-    let naive_midnight = next_day
-        .and_hms_opt(0, 0, 0)
-        .ok_or_else(|| AppError::Database("rollup cutoff midnight overflow".to_string()))?;
-
-    let local_dt = match Local.from_local_datetime(&naive_midnight) {
-        chrono::LocalResult::Single(dt) => dt,
-        chrono::LocalResult::Ambiguous(earliest, _) => earliest,
-        chrono::LocalResult::None => {
-            // DST gap: fall back to one hour later, which always exists.
-            let bumped = naive_midnight + Duration::hours(1);
-            match Local.from_local_datetime(&bumped) {
-                chrono::LocalResult::Single(dt) => dt,
-                chrono::LocalResult::Ambiguous(earliest, _) => earliest,
-                chrono::LocalResult::None => {
-                    return Err(AppError::Database(
-                        "rollup cutoff fell into DST gap".to_string(),
-                    ))
-                }
-            }
-        }
-    };
+    let local_dt = crate::services::usage_stats::local_day_start(&now.timezone(), next_day)
+        .ok_or_else(|| AppError::Database("rollup cutoff fell into DST gap".to_string()))?;
 
     Ok(local_dt.timestamp())
 }
