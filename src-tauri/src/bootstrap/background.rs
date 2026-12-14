@@ -186,6 +186,9 @@ pub(crate) fn spawn_startup_tasks(app_handle: tauri::AppHandle) {
         // 检查 settings 表中的代理状态，自动恢复代理服务
         restore_proxy_state_on_startup(&state).await;
 
+        // Bring the OS autostart entry in line with launch_on_startup (CCS-175).
+        tauri::async_runtime::spawn_blocking(crate::auto_launch::reconcile_with_settings);
+
         // Periodic backup check (on startup)
         if let Err(e) = state.db.periodic_backup_if_needed() {
             log::warn!("Periodic backup failed on startup: {e}");

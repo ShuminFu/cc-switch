@@ -398,11 +398,27 @@ pub async fn set_app_config_dir_override(
 /// 设置开机自启
 #[tauri::command]
 pub async fn set_auto_launch(enabled: bool) -> Result<bool, String> {
-    if enabled {
-        crate::auto_launch::enable_auto_launch().map_err(|e| format!("启用开机自启失败: {e}"))?;
+    // The OS entry is the source of truth (CCS-175): change it first and only
+    // then record the setting; the frontend reverts its toggle on error.
+    tauri::async_runtime::spawn_blocking(move || apply_auto_launch(enabled))
+        .await
+        .map_err(|e| format!("设置开机自启失败: {e}"))?
+}
+
+fn apply_auto_launch(enabled: bool) -> Result<bool, String> {
+    let result = if enabled {
+        crate::auto_launch::enable_auto_launch().map_err(|e| format!("启用开机自启失败: {e}"))
     } else {
-        crate::auto_launch::disable_auto_launch().map_err(|e| format!("禁用开机自启失败: {e}"))?;
+        crate::auto_launch::disable_auto_launch().map_err(|e| format!("禁用开机自启失败: {e}"))
+    };
+    if let Err(err) = result {
+        // Keep the setting in line with whatever the OS now has.
+        if let Ok(actual) = crate::auto_launch::is_auto_launch_enabled() {
+            crate::auto_launch::persist_launch_on_startup(actual);
+        }
+        return Err(err);
     }
+    crate::settings::set_launch_on_startup(enabled).map_err(|e| e.to_string())?;
     Ok(true)
 }
 

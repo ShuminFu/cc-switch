@@ -91,6 +91,54 @@ pub(crate) fn on_second_instance(app: &tauri::AppHandle, args: Vec<String>, _cwd
     }
 }
 
+/// Exec line the deep-link plugin writes for this launch.
+#[cfg(target_os = "linux")]
+fn linux_expected_handler_exec(app: &tauri::App) -> Option<(String, String)> {
+    let bin = tauri::utils::platform::current_exe().ok()?;
+    let file_name = format!("{}-handler.desktop", bin.file_name()?.to_string_lossy());
+    let exec = app
+        .env()
+        .appimage
+        .unwrap_or_else(|| bin.into_os_string())
+        .to_string_lossy()
+        .to_string();
+    Some((file_name, format!("\"{exec}\" %u")))
+}
+
+#[cfg(target_os = "linux")]
+fn linux_handler_needs_register(app: &tauri::App) -> bool {
+    let Some((file_name, expected_exec)) = linux_expected_handler_exec(app) else {
+        return true;
+    };
+    let Ok(data_dir) = app.path().data_dir() else {
+        return true;
+    };
+    let path = data_dir.join("applications").join(file_name);
+    let current = std::fs::read_to_string(&path).ok();
+    handler_exec_differs(current.as_deref(), &expected_exec)
+}
+
+/// Whether a handler `.desktop` file (None = missing) launches something other
+/// than `expected_exec`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn handler_exec_differs(contents: Option<&str>, expected_exec: &str) -> bool {
+    let Some(contents) = contents else {
+        return true;
+    };
+    let mut in_entry = false;
+    for line in contents.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+        } else if in_entry {
+            if let Some(exec) = line.strip_prefix("Exec=") {
+                return exec.trim() != expected_exec;
+            }
+        }
+    }
+    true
+}
+
 /// 注册 deep-link URL 处理器（使用正确的 DeepLinkExt API）
 pub(crate) fn register_handlers(app: &tauri::App) {
     log::info!("=== Registering deep-link URL handler ===");
@@ -100,14 +148,12 @@ pub(crate) fn register_handlers(app: &tauri::App) {
     {
         #[cfg(target_os = "linux")]
         {
-            // Use Tauri's path API to get correct path (includes app identifier)
-            // tauri-plugin-deep-link writes to: ~/.local/share/com.ccswitch.desktop/applications/cc-switch-handler.desktop
-            // Only register if .desktop file doesn't exist to avoid overwriting user customizations
-            let should_register = app
-                .path()
-                .data_dir()
-                .map(|d| !d.join("applications/cc-switch-handler.desktop").exists())
-                .unwrap_or(true);
+            // tauri-plugin-deep-link writes ~/.local/share/applications/<bin>-handler.desktop
+            // with Exec="<$APPIMAGE or binary>" %u. Re-register only when that Exec no
+            // longer matches (e.g. the AppImage moved, CCS-175): register_all() also runs
+            // update-desktop-database and `xdg-mime default`, which would override the
+            // user's chosen handler on every launch.
+            let should_register = linux_handler_needs_register(app);
 
             if should_register {
                 if let Err(e) = app.deep_link().register_all() {
@@ -116,7 +162,7 @@ pub(crate) fn register_handlers(app: &tauri::App) {
                     log::info!("✓ Deep link schemes registered (Linux)");
                 }
             } else {
-                log::info!("⊘ Deep link handler already exists, skipping registration");
+                log::info!("⊘ Deep link handler is up to date, skipping registration");
             }
         }
 
@@ -173,5 +219,30 @@ pub(crate) fn take_cold_start_url(app: &tauri::App) {
         }
         Ok(None) => {}
         Err(e) => log::warn!("读取启动深链接失败: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::handler_exec_differs;
+
+    /// CCS-175: a handler written for an AppImage that has since moved is
+    /// re-registered; an up-to-date one is left alone.
+    #[test]
+    fn handler_is_reregistered_only_when_exec_changed() {
+        let file = "[Desktop Entry]\nName=CC Switch\nExec=\"/old/CC Switch.AppImage\" %u\nMimeType=x-scheme-handler/ccswitch;\n";
+        assert!(handler_exec_differs(
+            Some(file),
+            "\"/new/CC Switch.AppImage\" %u"
+        ));
+        assert!(!handler_exec_differs(
+            Some(file),
+            "\"/old/CC Switch.AppImage\" %u"
+        ));
+        assert!(handler_exec_differs(None, "\"/x\" %u"));
+        assert!(handler_exec_differs(
+            Some("[Desktop Entry]\nName=x\n"),
+            "\"/x\" %u"
+        ));
     }
 }

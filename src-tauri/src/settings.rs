@@ -987,6 +987,12 @@ where
     Ok((previous, next))
 }
 
+/// Persist `launch_on_startup`; the OS autostart entry is the source of truth
+/// and callers only record what the OS accepted (CCS-175).
+pub fn set_launch_on_startup(enabled: bool) -> Result<(), AppError> {
+    mutate_settings(|s| s.launch_on_startup = enabled)
+}
+
 fn mutate_settings<F>(mutator: F) -> Result<(), AppError>
 where
     F: FnOnce(&mut AppSettings),

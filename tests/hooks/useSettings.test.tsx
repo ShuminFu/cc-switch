@@ -16,6 +16,8 @@ const getAllMock = vi.fn();
 const getQueryDataMock = vi.fn();
 const toastErrorMock = vi.fn();
 const toastSuccessMock = vi.fn();
+const setAutoLaunchMock = vi.fn();
+const invalidateQueriesMock = vi.fn();
 
 let settingsFormMock: any;
 let directorySettingsMock: any;
@@ -57,6 +59,7 @@ vi.mock("@tanstack/react-query", async () => {
     ...actual,
     useQueryClient: () => ({
       getQueryData: (...args: unknown[]) => getQueryDataMock(...args),
+      invalidateQueries: (...args: unknown[]) => invalidateQueriesMock(...args),
     }),
   };
 });
@@ -73,6 +76,7 @@ vi.mock("@/lib/api", () => ({
       clearClaudeOnboardingSkipMock(...args),
     syncCurrentProvidersLive: (...args: unknown[]) =>
       syncCurrentProvidersLiveMock(...args),
+    setAutoLaunch: (...args: unknown[]) => setAutoLaunchMock(...args),
   },
   providersApi: {
     updateTrayMenu: (...args: unknown[]) => updateTrayMenuMock(...args),
@@ -179,6 +183,10 @@ describe("useSettings hook", () => {
     metadataMock = createMetadataMock();
 
     mutateAsyncMock.mockResolvedValue(true);
+    setAutoLaunchMock.mockReset();
+    setAutoLaunchMock.mockResolvedValue(true);
+    invalidateQueriesMock.mockReset();
+    invalidateQueriesMock.mockResolvedValue(undefined);
     setAppConfigDirOverrideMock.mockResolvedValue(true);
     applyClaudePluginConfigMock.mockResolvedValue(true);
     applyClaudeOnboardingSkipMock.mockResolvedValue(true);
@@ -614,5 +622,33 @@ describe("useSettings hook", () => {
 
     const payload = mutateAsyncMock.mock.calls[0][0] as Settings;
     expect(payload).toHaveProperty("hermesConfigDir", undefined);
+  });
+
+  it("applies launch-on-startup through the OS first and lets the backend persist it (CCS-175)", async () => {
+    const { result } = renderHook(() => useSettings());
+
+    await act(async () => {
+      await result.current.autoSaveSettings({ launchOnStartup: true });
+    });
+
+    expect(setAutoLaunchMock).toHaveBeenCalledWith(true);
+    expect(mutateAsyncMock).not.toHaveBeenCalled();
+    expect(settingsFormMock.updateSettings).not.toHaveBeenCalled();
+    expect(invalidateQueriesMock).toHaveBeenCalled();
+  });
+
+  it("reverts the launch-on-startup toggle when the OS refuses (CCS-175)", async () => {
+    setAutoLaunchMock.mockRejectedValue(new Error("no autostart dir"));
+    const { result } = renderHook(() => useSettings());
+
+    await act(async () => {
+      await result.current.autoSaveSettings({ launchOnStartup: true });
+    });
+
+    expect(settingsFormMock.updateSettings).toHaveBeenCalledWith({
+      launchOnStartup: false,
+    });
+    expect(toastErrorMock).toHaveBeenCalledTimes(1);
+    expect(mutateAsyncMock).not.toHaveBeenCalled();
   });
 });

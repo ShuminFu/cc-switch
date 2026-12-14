@@ -222,6 +222,30 @@ export function useSettings(): UseSettingsResult {
     [t],
   );
 
+  // Launch on startup: the OS entry is the source of truth. Apply it first;
+  // the backend persists launchOnStartup only when the OS accepted the change,
+  // and on failure the toggle reverts (CCS-175).
+  const applyLaunchOnStartup = useCallback(
+    async (next: boolean | undefined): Promise<void> => {
+      const previous = data?.launchOnStartup ?? false;
+      if (next === undefined || next === previous) return;
+      try {
+        await settingsApi.setAutoLaunch(next);
+      } catch (error) {
+        console.error("Failed to update auto-launch:", error);
+        updateSettings({ launchOnStartup: previous });
+        toast.error(
+          t("settings.autoLaunchFailed", {
+            defaultValue: "设置开机自启失败",
+          }),
+        );
+      } finally {
+        await queryClient.invalidateQueries({ queryKey: settingsKeys.all });
+      }
+    },
+    [data?.launchOnStartup, queryClient, t, updateSettings],
+  );
+
   // 即时保存设置（用于 General 标签页的实时更新）
   // 保存基础配置 + 独立的系统 API 调用（开机自启）
   const autoSaveSettings = useCallback(
@@ -240,24 +264,13 @@ export function useSettings(): UseSettingsResult {
           settingsKeys.all,
         )?.enableClaudePluginIntegration;
 
-        // 保存到配置文件
-        await saveMutation.mutateAsync(payload);
+        // 开机自启由系统 API 决定并由后端持久化，不随设置补丁写入
+        const { launchOnStartup, ...settingsPayload } = payload;
+        await applyLaunchOnStartup(launchOnStartup);
 
-        // 如果开机自启状态改变，调用系统 API
-        if (
-          payload.launchOnStartup !== undefined &&
-          payload.launchOnStartup !== data?.launchOnStartup
-        ) {
-          try {
-            await settingsApi.setAutoLaunch(payload.launchOnStartup);
-          } catch (error) {
-            console.error("Failed to update auto-launch:", error);
-            toast.error(
-              t("settings.autoLaunchFailed", {
-                defaultValue: "设置开机自启失败",
-              }),
-            );
-          }
+        // 保存到配置文件
+        if (Object.keys(settingsPayload).length > 0) {
+          await saveMutation.mutateAsync(settingsPayload);
         }
 
         // Claude Code 初次安装确认：开=写入 hasCompletedOnboarding=true；关=删除该字段
@@ -326,7 +339,15 @@ export function useSettings(): UseSettingsResult {
         throw error;
       }
     },
-    [data, queryClient, saveMutation, settings, syncClaudePluginIfChanged, t],
+    [
+      applyLaunchOnStartup,
+      data,
+      queryClient,
+      saveMutation,
+      settings,
+      syncClaudePluginIfChanged,
+      t,
+    ],
   );
 
   // 完整保存设置（用于 Advanced 标签页的手动保存）
@@ -354,26 +375,13 @@ export function useSettings(): UseSettingsResult {
           settingsKeys.all,
         )?.enableClaudePluginIntegration;
 
-        await saveMutation.mutateAsync(payload);
+        // 开机自启由系统 API 决定并由后端持久化（只在状态真正改变时调用）
+        const { launchOnStartup, ...settingsPayload } = payload;
+        await applyLaunchOnStartup(launchOnStartup);
+
+        await saveMutation.mutateAsync(settingsPayload);
 
         await settingsApi.setAppConfigDirOverride(sanitizedAppDir ?? null);
-
-        // 只在开机自启状态真正改变时调用系统 API
-        if (
-          payload.launchOnStartup !== undefined &&
-          payload.launchOnStartup !== data?.launchOnStartup
-        ) {
-          try {
-            await settingsApi.setAutoLaunch(payload.launchOnStartup);
-          } catch (error) {
-            console.error("Failed to update auto-launch:", error);
-            toast.error(
-              t("settings.autoLaunchFailed", {
-                defaultValue: "设置开机自启失败",
-              }),
-            );
-          }
-        }
 
         // Claude Code 初次安装确认：开=写入 hasCompletedOnboarding=true；关=删除该字段
         const prevSkipClaudeOnboarding = data?.skipClaudeOnboarding ?? false;
@@ -462,6 +470,7 @@ export function useSettings(): UseSettingsResult {
     },
     [
       appConfigDir,
+      applyLaunchOnStartup,
       data,
       initialAppConfigDir,
       queryClient,
