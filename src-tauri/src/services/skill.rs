@@ -1161,19 +1161,27 @@ impl SkillService {
                         if matches!(app, AppType::Pi) {
                             continue;
                         }
-                        if let Err(e) = Self::remove_from_app_preserving(
+                        match Self::remove_from_app_preserving(
                             &directory,
                             &app,
                             preserved_pi_path.as_deref(),
+                            skill.content_hash.as_deref(),
                         ) {
-                            let location = Self::get_app_skills_dir(&app)
-                                .map(|dir| dir.join(&directory).display().to_string())
-                                .unwrap_or_else(|_| format!("{}/{}", app.as_str(), directory));
-                            log::warn!(
-                                "Failed to remove skill {} from {location}: {e:#}",
-                                skill.name
-                            );
-                            warnings.push(format!("{location}: {e:#}"));
+                            Ok(None) => {}
+                            Ok(Some(kept)) => warnings.push(format!(
+                                "{}: not managed by CC Switch, left in place",
+                                kept.display()
+                            )),
+                            Err(e) => {
+                                let location = Self::get_app_skills_dir(&app)
+                                    .map(|dir| dir.join(&directory).display().to_string())
+                                    .unwrap_or_else(|_| format!("{}/{}", app.as_str(), directory));
+                                log::warn!(
+                                    "Failed to remove skill {} from {location}: {e:#}",
+                                    skill.name
+                                );
+                                warnings.push(format!("{location}: {e:#}"));
+                            }
                         }
                     }
 
@@ -1882,6 +1890,42 @@ impl SkillService {
             errors: vec![],
         };
 
+        // CCS-064 / B9-08: a different skill already at the destination (for
+        // example one another tool keeps in ~/.agents/skills) would be
+        // adopted as ours once the setting switches. Report every conflict
+        // and change nothing: no move, no setting switch, no app re-sync.
+        let mut conflicts = Vec::new();
+        for skill in skills.values() {
+            let Ok(directory) = Self::require_valid_directory(&skill.directory) else {
+                continue;
+            };
+            let src = old_dir.join(&directory);
+            let dst = new_dir.join(&directory);
+            if !src.exists() || !(dst.exists() || Self::is_symlink(&dst)) {
+                continue;
+            }
+            let same = match (Self::compute_dir_hash(&src), Self::compute_dir_hash(&dst)) {
+                (Ok(a), Ok(b)) => a == b,
+                _ => false,
+            };
+            if !same {
+                conflicts.push(format!(
+                    "{directory}: {} already exists with different content",
+                    dst.display()
+                ));
+            }
+        }
+        if !conflicts.is_empty() {
+            log::warn!(
+                "Skill storage migration aborted: {} conflicting destination(s)",
+                conflicts.len()
+            );
+            return Err(anyhow!(
+                "Skill storage not changed. These skills conflict with existing directories, which were left untouched:\n{}",
+                conflicts.join("\n")
+            ));
+        }
+
         for skill in skills.values() {
             // 下面是 rename 与 remove_dir_all，脏 directory 可把任意目录搬走或删掉。
             // 软失败：本函数已有 errors 收集通道，记一条继续处理其余 skill，
@@ -2141,7 +2185,12 @@ impl SkillService {
         if enabled {
             Self::sync_to_app_dir(&skill.directory, app)?;
         } else {
-            Self::remove_from_app(&skill.directory, app)?;
+            Self::remove_from_app_preserving(
+                &skill.directory,
+                app,
+                None,
+                skill.content_hash.as_deref(),
+            )?;
         }
 
         // Pi follows its native exists=active rule; other apps keep their
@@ -2574,8 +2623,19 @@ impl SkillService {
 
         let dest = app_dir.join(&directory);
 
-        if matches!(app, AppType::Pi) && (dest.exists() || Self::is_symlink(&dest)) {
-            Self::ensure_pi_skill_destination_matches(&source, &dest, &directory)?;
+        if dest.exists() || Self::is_symlink(&dest) {
+            if matches!(app, AppType::Pi) {
+                Self::ensure_pi_skill_destination_matches(&source, &dest, &directory)?;
+            } else if !Self::is_owned_app_entry(&dest, &source, None) {
+                // CCS-064: a same-name entry cc-switch did not create. Move it
+                // aside before linking or copying the managed skill.
+                let backup = Self::backup_conflicting_app_entry(&dest, app, &directory)?;
+                log::warn!(
+                    "Moved {} to {} before syncing managed skill {directory}",
+                    dest.display(),
+                    backup.display()
+                );
+            }
         }
 
         let sync_method = Self::get_sync_method();
@@ -2707,22 +2767,89 @@ impl SkillService {
     }
 
     /// Whether an app skills dir entry named like a managed skill is one
-    /// cc-switch created (and may therefore delete): any symlink, a copy
-    /// carrying the [`MANAGED_COPY_MARKER`], or a copy whose content hash
-    /// equals the managed skill's.
+    /// cc-switch created (and may therefore delete or replace): a symlink into
+    /// a cc-switch skill store, a copy carrying the [`MANAGED_COPY_MARKER`], or
+    /// a legacy copy whose content hash equals the managed skill's.
     fn is_managed_app_entry(path: &Path, skill: &InstalledSkill) -> bool {
-        if Self::is_symlink(path) || !path.is_dir() {
-            return true;
+        let source = Self::get_ssot_dir()
+            .map(|dir| dir.join(&skill.directory))
+            .unwrap_or_default();
+        Self::is_owned_app_entry(path, &source, skill.content_hash.as_deref())
+    }
+
+    /// CCS-064: ownership test shared by uninstall, disable and enable. Anything
+    /// else (a hand-written directory, a plain file, a symlink to somewhere
+    /// else) belongs to the user or another tool and is never deleted.
+    fn is_owned_app_entry(path: &Path, source: &Path, expected_hash: Option<&str>) -> bool {
+        if Self::is_symlink(path) {
+            return Self::skill_store_roots()
+                .iter()
+                .any(|root| Self::is_symlink_to_ssot(path, root));
+        }
+        if !path.is_dir() {
+            return false;
         }
         if path.join(MANAGED_COPY_MARKER).exists() {
             return true;
         }
-        match &skill.content_hash {
-            Some(expected) => Self::compute_dir_hash(path)
-                .map(|hash| &hash == expected)
-                .unwrap_or(false),
-            None => false,
+        let Ok(hash) = Self::compute_dir_hash(path) else {
+            return false;
+        };
+        if expected_hash == Some(hash.as_str()) {
+            return true;
         }
+        source.is_dir() && Self::compute_dir_hash(source).is_ok_and(|source| source == hash)
+    }
+
+    /// Every location a cc-switch skill store can live in: the current SSOT
+    /// and both storage-location candidates, so links made before a storage
+    /// migration still count as ours.
+    fn skill_store_roots() -> Vec<PathBuf> {
+        let mut roots = vec![
+            get_app_config_dir().join("skills"),
+            crate::config::get_home_dir().join(".agents").join("skills"),
+        ];
+        if let Ok(current) = Self::get_ssot_dir() {
+            if !roots.contains(&current) {
+                roots.push(current);
+            }
+        }
+        roots
+    }
+
+    /// CCS-064: move an entry cc-switch does not own out of the way before a
+    /// managed skill takes its name:
+    /// `~/.cc-switch/skill-conflict-backups/<app>-<dir>-<ms>`.
+    fn backup_conflicting_app_entry(
+        dest: &Path,
+        app: &AppType,
+        directory: &str,
+    ) -> Result<PathBuf> {
+        let root = get_app_config_dir().join("skill-conflict-backups");
+        fs::create_dir_all(&root)?;
+        let millis = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let base = format!(
+            "{}-{}-{millis}",
+            app.as_str(),
+            Self::sanitize_backup_segment(directory)
+        );
+        let mut backup = root.join(&base);
+        let mut attempt = 1;
+        while backup.exists() || Self::is_symlink(&backup) {
+            backup = root.join(format!("{base}-{attempt}"));
+            attempt += 1;
+        }
+        fs::rename(dest, &backup).with_context(|| {
+            format!(
+                "{} is not managed by CC Switch and could not be moved to {}; left in place",
+                dest.display(),
+                backup.display()
+            )
+        })?;
+        Ok(backup)
     }
 
     /// 判断路径是否为指向 SSOT 目录内的符号链接。
@@ -2754,16 +2881,20 @@ impl SkillService {
 
     /// 从应用目录删除 Skill（支持 symlink 和真实目录）
     pub fn remove_from_app(directory: &str, app: &AppType) -> Result<()> {
-        Self::remove_from_app_preserving(directory, app, None)
+        Self::remove_from_app_preserving(directory, app, None, None).map(|_| ())
     }
 
+    /// Removes the app's entry for `directory` when cc-switch owns it.
+    /// Returns `Some(path)` when an entry with that name exists but belongs to
+    /// the user or another tool and was left in place (CCS-064).
     fn remove_from_app_preserving(
         directory: &str,
         app: &AppType,
         preserved_path: Option<&Path>,
-    ) -> Result<()> {
+        expected_hash: Option<&str>,
+    ) -> Result<Option<PathBuf>> {
         if matches!(app, AppType::ClaudeDesktop) {
-            return Ok(());
+            return Ok(None);
         }
 
         // directory 可能来自被污染的 DB 行（如同步导入的远端快照），
@@ -2776,19 +2907,25 @@ impl SkillService {
 
         if preserved_path.is_some_and(|path| Self::paths_overlap(&skill_path, path)) {
             log::debug!("Skill {directory} 的 {app:?} 路径与保留的 Pi 副本相同，跳过删除");
-            return Ok(());
+            return Ok(None);
         }
 
         if skill_path.exists() || Self::is_symlink(&skill_path) {
+            let source = ssot_dir.join(&directory);
             if matches!(app, AppType::Pi) {
-                let source = ssot_dir.join(&directory);
                 Self::ensure_pi_skill_destination_matches(&source, &skill_path, &directory)?;
+            } else if !Self::is_owned_app_entry(&skill_path, &source, expected_hash) {
+                log::warn!(
+                    "Leaving {} in place: it is not a cc-switch copy of skill {directory}",
+                    skill_path.display()
+                );
+                return Ok(Some(skill_path));
             }
             Self::remove_path(&skill_path)?;
             log::debug!("Skill {directory} 已从 {app:?} 删除");
         }
 
-        Ok(())
+        Ok(None)
     }
 
     /// 同步所有已启用的 Skills 到指定应用
@@ -2811,6 +2948,11 @@ impl SkillService {
             .values()
             .map(|skill| (skill.directory.to_lowercase(), skill))
             .collect();
+
+        let owns_whole_store = matches!(
+            crate::settings::get_skill_storage_location(),
+            SkillStorageLocation::CcSwitch
+        );
 
         if app_dir.exists() {
             for entry in fs::read_dir(&app_dir)? {
@@ -2841,7 +2983,11 @@ impl SkillService {
                     continue;
                 }
 
-                if Self::is_symlink_to_ssot(&path, &ssot_dir) {
+                // ~/.agents/skills (unified storage) is shared with other
+                // tools, which link their own skills into app dirs; only the
+                // private ~/.cc-switch/skills store makes an unindexed link
+                // an orphan of ours (CCS-064 / B9-08).
+                if owns_whole_store && Self::is_symlink_to_ssot(&path, &ssot_dir) {
                     Self::remove_path(&path)?;
                 }
             }
@@ -6207,6 +6353,71 @@ mod tests {
         assert!(
             !result.errors.is_empty(),
             "the skipped row must be reported through the errors channel"
+        );
+    }
+
+    /// CCS-064 / B9-08: a different `x` already in ~/.agents/skills belongs to
+    /// another tool. Migration reports the conflict and changes nothing.
+    #[test]
+    #[serial_test::serial]
+    fn migrate_storage_reports_a_conflicting_destination_and_changes_nothing() {
+        let temp = tempdir().expect("tempdir");
+        let _guard = TestHomeGuard::set(temp.path());
+        let _location = StorageLocationGuard::set(SkillStorageLocation::CcSwitch);
+
+        let db = std::sync::Arc::new(Database::memory().expect("memory db"));
+        let mut skill = poisoned_skill("local:x", "x");
+        skill.apps = SkillApps::only(&AppType::Claude);
+        db.save_skill(&skill).expect("save skill");
+        let src = SkillService::get_ssot_dir().unwrap().join("x");
+        write_skill(&src, "ours");
+        let foreign = temp.path().join(".agents").join("skills").join("x");
+        write_skill(&foreign, "another tool's x");
+        fs::write(foreign.join("notes.md"), "theirs").expect("write notes");
+
+        let err = SkillService::migrate_storage(&db, SkillStorageLocation::Unified)
+            .expect_err("a conflict must be reported");
+        assert!(err.to_string().contains("x:"), "{err}");
+
+        assert_eq!(
+            fs::read_to_string(foreign.join("notes.md")).expect("foreign notes"),
+            "theirs"
+        );
+        assert!(fs::read_to_string(foreign.join("SKILL.md"))
+            .expect("foreign SKILL.md")
+            .contains("another tool's x"));
+        assert!(src.join("SKILL.md").exists(), "our copy is not moved");
+        assert_eq!(
+            crate::settings::get_skill_storage_location(),
+            SkillStorageLocation::CcSwitch,
+            "the storage setting is not switched"
+        );
+    }
+
+    /// CCS-064 / B9-08: in unified storage, links other tools made from an app
+    /// skills dir into ~/.agents/skills are not cc-switch orphans.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn unified_storage_keeps_links_other_tools_made_into_the_shared_store() {
+        let temp = tempdir().expect("tempdir");
+        let _guard = TestHomeGuard::set(temp.path());
+        let _location = StorageLocationGuard::set(SkillStorageLocation::Unified);
+
+        let shared = SkillService::get_ssot_dir().unwrap();
+        assert!(shared.ends_with(Path::new(".agents").join("skills")));
+        write_skill(&shared.join("their-skill"), "theirs");
+        let claude_dir = SkillService::get_app_skills_dir(&AppType::Claude).unwrap();
+        fs::create_dir_all(&claude_dir).unwrap();
+        std::os::unix::fs::symlink(shared.join("their-skill"), claude_dir.join("their-skill"))
+            .unwrap();
+
+        let db = std::sync::Arc::new(Database::memory().expect("memory db"));
+        SkillService::sync_to_app(&db, &AppType::Claude).expect("sync claude");
+
+        assert!(
+            SkillService::is_symlink(&claude_dir.join("their-skill")),
+            "another tool's link must survive"
         );
     }
 

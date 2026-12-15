@@ -730,3 +730,210 @@ fn restore_from_backup_rejects_traversal_directory_in_metadata() {
         "no row should be written"
     );
 }
+
+// ---------- CCS-064: ownership before delete / replace ----------
+
+fn claude_only_skill(directory: &str, content_hash: Option<String>) -> InstalledSkill {
+    InstalledSkill {
+        apps: SkillApps {
+            claude: true,
+            ..Default::default()
+        },
+        ..codex_only_skill(directory, content_hash)
+    }
+}
+
+fn conflict_backups(home: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let root = home.join(".cc-switch").join("skill-conflict-backups");
+    match fs::read_dir(&root) {
+        Ok(entries) => entries.map(|e| e.expect("entry").path()).collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+#[test]
+fn uninstall_keeps_unmanaged_same_name_dirs_and_reports_them() {
+    let _env = TestEnv::new();
+    let home = ensure_test_home();
+
+    let ssot = home.join(".cc-switch").join("skills").join("pdf");
+    write_skill(&ssot, "Managed pdf");
+    let hash = SkillService::compute_dir_hash(&ssot).expect("hash");
+
+    let claude_skills = home.join(".claude").join("skills");
+    fs::create_dir_all(&claude_skills).expect("claude skills dir");
+    symlink_dir(&ssot, &claude_skills.join("pdf"));
+
+    // Hand-written skills with the same name in Codex and OpenClaw.
+    let codex_pdf = home.join(".codex").join("skills").join("pdf");
+    write_skill(&codex_pdf, "My own pdf");
+    fs::write(codex_pdf.join("notes.md"), "mine").expect("write notes");
+    let openclaw_pdf = home.join(".openclaw").join("skills").join("pdf");
+    write_skill(&openclaw_pdf, "OpenClaw pdf");
+
+    let state = create_test_state().expect("create test state");
+    state
+        .db
+        .save_skill(&claude_only_skill("pdf", Some(hash)))
+        .expect("save skill");
+
+    let result = SkillService::uninstall(&state.db, "local:pdf").expect("uninstall");
+
+    assert!(
+        fs::symlink_metadata(claude_skills.join("pdf")).is_err(),
+        "the managed Claude link is removed"
+    );
+    assert_eq!(
+        fs::read_to_string(codex_pdf.join("notes.md")).expect("codex notes"),
+        "mine",
+        "the user's Codex skill survives uninstall"
+    );
+    assert!(openclaw_pdf.join("SKILL.md").exists());
+    for kept in [&codex_pdf, &openclaw_pdf] {
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|w| w.contains(&kept.display().to_string())),
+            "{} is reported in warnings: {:?}",
+            kept.display(),
+            result.warnings
+        );
+    }
+}
+
+#[test]
+fn uninstall_still_removes_legacy_and_marked_copies() {
+    let _env = TestEnv::new();
+    let home = ensure_test_home();
+
+    let ssot = home.join(".cc-switch").join("skills").join("pdf");
+    write_skill(&ssot, "Managed pdf");
+    let hash = SkillService::compute_dir_hash(&ssot).expect("hash");
+
+    // Codex: a legacy copy without the marker but with identical content.
+    let codex_pdf = home.join(".codex").join("skills").join("pdf");
+    write_skill(&codex_pdf, "Managed pdf");
+    // Claude: an older managed copy, different content, but marked.
+    let claude_pdf = home.join(".claude").join("skills").join("pdf");
+    write_skill(&claude_pdf, "Older managed pdf");
+    fs::write(claude_pdf.join(".cc-switch-managed"), b"").expect("marker");
+
+    let state = create_test_state().expect("create test state");
+    state
+        .db
+        .save_skill(&claude_only_skill("pdf", Some(hash)))
+        .expect("save skill");
+
+    let result = SkillService::uninstall(&state.db, "local:pdf").expect("uninstall");
+
+    assert!(!codex_pdf.exists(), "legacy identical copy is cleaned up");
+    assert!(!claude_pdf.exists(), "marked copy is cleaned up");
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+}
+
+#[test]
+fn enabling_over_an_unmanaged_dir_backs_it_up_first() {
+    let _env = TestEnv::new();
+    let home = ensure_test_home();
+
+    let ssot = home.join(".cc-switch").join("skills").join("pdf");
+    write_skill(&ssot, "Managed pdf");
+    let hash = SkillService::compute_dir_hash(&ssot).expect("hash");
+
+    let state = create_test_state().expect("create test state");
+    state
+        .db
+        .save_skill(&InstalledSkill {
+            apps: SkillApps::default(),
+            ..codex_only_skill("pdf", Some(hash))
+        })
+        .expect("save skill");
+
+    for (app, dir) in [
+        (AppType::Claude, home.join(".claude").join("skills")),
+        (AppType::Codex, home.join(".codex").join("skills")),
+    ] {
+        let user_pdf = dir.join("pdf");
+        write_skill(&user_pdf, "My own pdf");
+        fs::write(user_pdf.join("notes.md"), app.as_str()).expect("write notes");
+
+        SkillService::toggle_app(&state.db, "local:pdf", &app, true).expect("enable");
+
+        let backup = conflict_backups(home)
+            .into_iter()
+            .find(|p| {
+                p.file_name().is_some_and(|n| {
+                    n.to_string_lossy()
+                        .starts_with(&format!("{}-pdf-", app.as_str()))
+                })
+            })
+            .unwrap_or_else(|| panic!("{} dir was backed up", app.as_str()));
+        assert_eq!(
+            fs::read_to_string(backup.join("notes.md")).expect("backed-up notes"),
+            app.as_str(),
+            "the backup holds the user's files"
+        );
+        let synced = fs::read_to_string(user_pdf.join("SKILL.md")).expect("synced SKILL.md");
+        assert!(synced.contains("Managed pdf"), "managed skill now in place");
+    }
+}
+
+#[test]
+fn disabling_keeps_an_unmanaged_same_name_dir() {
+    let _env = TestEnv::new();
+    let home = ensure_test_home();
+
+    let ssot = home.join(".cc-switch").join("skills").join("pdf");
+    write_skill(&ssot, "Managed pdf");
+    let user_pdf = home.join(".codex").join("skills").join("pdf");
+    write_skill(&user_pdf, "My own pdf");
+
+    let state = create_test_state().expect("create test state");
+    state
+        .db
+        .save_skill(&codex_only_skill("pdf", None))
+        .expect("save skill");
+
+    SkillService::toggle_app(&state.db, "local:pdf", &AppType::Codex, false).expect("disable");
+
+    let md = fs::read_to_string(user_pdf.join("SKILL.md")).expect("user SKILL.md");
+    assert!(md.contains("My own pdf"), "disable must not delete it");
+    let row = state
+        .db
+        .get_installed_skill("local:pdf")
+        .expect("query")
+        .expect("row");
+    assert!(!row.apps.codex, "the DB still records the disable");
+}
+
+#[test]
+fn real_openclaw_skill_survives_sync_to_app_for_every_app() {
+    let _env = TestEnv::new();
+    let home = ensure_test_home();
+
+    let ssot = home.join(".cc-switch").join("skills").join("pdf");
+    write_skill(&ssot, "Managed pdf");
+    let hash = SkillService::compute_dir_hash(&ssot).expect("hash");
+    let openclaw_pdf = home.join(".openclaw").join("skills").join("pdf");
+    write_skill(&openclaw_pdf, "OpenClaw's own pdf");
+    fs::write(openclaw_pdf.join("notes.md"), "keep").expect("write notes");
+
+    let state = create_test_state().expect("create test state");
+    state
+        .db
+        .save_skill(&claude_only_skill("pdf", Some(hash)))
+        .expect("save skill");
+
+    for app in AppType::all() {
+        SkillService::sync_to_app(&state.db, &app)
+            .unwrap_or_else(|e| panic!("sync {}: {e:#}", app.as_str()));
+    }
+
+    assert_eq!(
+        fs::read_to_string(openclaw_pdf.join("notes.md")).expect("notes"),
+        "keep"
+    );
+    let md = fs::read_to_string(openclaw_pdf.join("SKILL.md")).expect("SKILL.md");
+    assert!(md.contains("OpenClaw's own pdf"));
+}
