@@ -174,12 +174,14 @@ pub(crate) async fn enable_auto_failover(
             .map_err(|e| e.to_string())?
             .into_iter()
             .filter(|item| {
-                all_providers.get(&item.provider_id).is_some_and(|provider| {
-                    crate::proxy::provider_router::provider_supports_failover(
-                        app_type_str,
-                        provider,
-                    )
-                })
+                all_providers
+                    .get(&item.provider_id)
+                    .is_some_and(|provider| {
+                        crate::proxy::provider_router::provider_supports_failover(
+                            app_type_str,
+                            provider,
+                        )
+                    })
             })
             .collect())
     };

@@ -3010,7 +3010,11 @@
     "signedByUnverified": "「{{publisher}}」を名乗る鍵による署名",
     "signatureKeyId": "鍵 ID {{keyId}}",
     "publisherMismatch": "この名前は既知の発行者のものですが、リンクは別の鍵で署名されています。なりすましの可能性があります。",
-    "publisherNew": "署名は有効ですが、CC Switch はこの鍵を初めて確認しました。"
+    "publisherNew": "署名は有効ですが、CC Switch はこの鍵を初めて確認しました。",
+    "usageScriptContacts": "有効にすると、このスクリプトは次の宛先に接続します: {{hosts}}",
+    "usageScriptNoHosts": "このスクリプトは実行時にリクエスト URL を組み立てます。データの送信先はソースを確認してください。",
+    "usageScriptPrivateHosts": "ローカルまたはプライベートネットワークのアドレスにもアクセスします: {{hosts}}",
+    "usageScriptSendsKeyTo": "有効にすると、このスクリプトは API キーを次の宛先に送信する可能性があります: {{hosts}}"
   },
   "iconPicker": {
     "search": "アイコンを検索",
@@ -3613,5 +3617,43 @@
     "apps": "アプリを切り替え",
     "pages": "ページを開く",
     "shortcuts": "キーボードショートカット"
+  },
+  "deeplinkAction": {
+    "failed": "ディープリンクを処理できませんでした: {{error}}",
+    "profileConfirm": "適用",
+    "profileMessage": "リンクがプロジェクト「{{name}}」を適用するよう要求しています。",
+    "profileNotFound": "「{{name}}」という名前のプロジェクトがありません",
+    "profileTitle": "プロジェクトを適用しますか？",
+    "providerNotFound": "{{app}} にプロバイダー「{{provider}}」がありません",
+    "switchConfirm": "切り替え",
+    "switchMessage": "リンクが {{app}} を「{{provider}}」に切り替えるよう要求しています。",
+    "switchTitle": "プロバイダーを切り替えますか？"
+  },
+  "logRetention": {
+    "confirmMessage": "すべてのリクエストログは、トークンとコストを日次集計に加算した後に削除されます。使用量グラフの集計は残りますが、リクエストの詳細は失われます。",
+    "confirmTitle": "リクエストログを削除しますか？",
+    "days": "{{count}} 日",
+    "dbSize": "データベースサイズ: {{size}}",
+    "deleteNow": "リクエストログを今すぐ削除",
+    "description": "リクエストごとのメタデータ（モデル、トークン、ステータス、セッション ID、エラー）はこの期間保持され、その後日次の使用量集計にまとめられます。リクエストとレスポンスの本文は保存されません。",
+    "pruned": "{{count}} 件のリクエストログを削除しました（使用量の集計は保持されます）",
+    "title": "リクエストログの保持期間"
+  },
+  "policy": {
+    "allowedEndpoints": "許可されたエンドポイント:",
+    "defaultName": "組織",
+    "deniedEndpoints": "拒否されたエンドポイント:",
+    "disabledFeatures": "無効化された機能:",
+    "invalid": "読み込めなかったため、管理ポリシーファイルを無視しました。",
+    "managedBy": "ポリシーによる管理: {{name}}",
+    "signatureInvalid": "署名を検証できなかったため、管理ポリシーファイルを無視しました。",
+    "signed": "署名済み"
+  },
+  "sessionExport": {
+    "export": "エクスポート",
+    "failed": "エクスポートに失敗しました: {{error}}",
+    "json": "JSON (.json)",
+    "markdown": "Markdown (.md)",
+    "saved": "セッションを {{path}} にエクスポートしました"
   }
 }

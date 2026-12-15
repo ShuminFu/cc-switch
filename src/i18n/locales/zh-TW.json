@@ -3010,7 +3010,11 @@
     "signedByUnverified": "由自稱「{{publisher}}」的金鑰簽章",
     "signatureKeyId": "金鑰 ID {{keyId}}",
     "publisherMismatch": "此名稱屬於你已知的發布者，但該連結使用了不同的金鑰簽章，可能是冒充。",
-    "publisherNew": "簽章有效，但 CC Switch 之前未見過此金鑰。"
+    "publisherNew": "簽章有效，但 CC Switch 之前未見過此金鑰。",
+    "usageScriptContacts": "啟用後，此指令碼將連線至：{{hosts}}",
+    "usageScriptNoHosts": "此指令碼在執行時建構請求 URL，請檢查原始碼以確認其傳送資料的目標。",
+    "usageScriptPrivateHosts": "它還會連線至本機或私人網路位址：{{hosts}}",
+    "usageScriptSendsKeyTo": "啟用後，此指令碼可能會將您的 API 金鑰傳送至：{{hosts}}"
   },
   "iconPicker": {
     "search": "搜尋圖示",
@@ -3613,5 +3617,43 @@
     "apps": "切換應用程式",
     "pages": "開啟頁面",
     "shortcuts": "鍵盤快速鍵"
+  },
+  "deeplinkAction": {
+    "failed": "無法處理深層連結：{{error}}",
+    "profileConfirm": "套用",
+    "profileMessage": "某個連結要求套用專案「{{name}}」。",
+    "profileNotFound": "沒有名為「{{name}}」的專案",
+    "profileTitle": "套用專案？",
+    "providerNotFound": "{{app}} 中沒有名為「{{provider}}」的供應商",
+    "switchConfirm": "切換",
+    "switchMessage": "某個連結要求將 {{app}} 切換至「{{provider}}」。",
+    "switchTitle": "切換供應商？"
+  },
+  "logRetention": {
+    "confirmMessage": "所有請求日誌的 Token 與成本計入每日彙總後，這些日誌將被刪除。用量圖表會保留彙總資料，但請求詳細資訊將不再可用。",
+    "confirmTitle": "刪除請求日誌？",
+    "days": "{{count}} 天",
+    "dbSize": "資料庫大小：{{size}}",
+    "deleteNow": "立即刪除請求日誌",
+    "description": "每次請求的中繼資料（模型、Token、狀態、工作階段 ID、錯誤）會保留這麼久，之後併入每日用量彙總。請求與回應內容從不儲存。",
+    "pruned": "已刪除 {{count}} 筆請求日誌，用量彙總已保留",
+    "title": "請求日誌保留期限"
+  },
+  "policy": {
+    "allowedEndpoints": "允許的端點：",
+    "defaultName": "您的組織",
+    "deniedEndpoints": "禁止的端點：",
+    "disabledFeatures": "已停用的功能：",
+    "invalid": "由於無法讀取，已忽略一個受管理的原則檔案。",
+    "managedBy": "由原則管理：{{name}}",
+    "signatureInvalid": "由於無法驗證簽章，已忽略一個受管理的原則檔案。",
+    "signed": "已簽署"
+  },
+  "sessionExport": {
+    "export": "匯出",
+    "failed": "匯出失敗：{{error}}",
+    "json": "JSON (.json)",
+    "markdown": "Markdown (.md)",
+    "saved": "工作階段已匯出至 {{path}}"
   }
 }
