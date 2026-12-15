@@ -3433,27 +3433,7 @@ impl SkillService {
         let skills = resp
             .skills
             .into_iter()
-            .filter_map(|s| {
-                let parts: Vec<&str> = s.source.splitn(2, '/').collect();
-                if parts.len() != 2 {
-                    return None;
-                }
-                let (owner, repo) = (parts[0].to_string(), parts[1].to_string());
-                // 过滤非 GitHub 来源（如 "skills.volces.com"、"mcp-hub.momenta.works"）
-                if owner.contains('.') || repo.contains('.') {
-                    return None;
-                }
-                Some(SkillsShDiscoverableSkill {
-                    key: s.id,
-                    name: s.name,
-                    directory: s.skill_id.clone(),
-                    repo_owner: owner.clone(),
-                    repo_name: repo.clone(),
-                    repo_branch: "main".to_string(),
-                    installs: s.installs,
-                    readme_url: Some(format!("https://github.com/{}/{}", owner, repo)),
-                })
-            })
+            .filter_map(Self::skills_sh_discoverable)
             .collect();
 
         Ok(SkillsShSearchResult {
@@ -3462,6 +3442,38 @@ impl SkillService {
             query: resp.query,
         })
     }
+
+    /// A skills.sh result whose `source` is a GitHub `owner/repo`; `None` for
+    /// other hosts (如 "skills.volces.com"、"mcp-hub.momenta.works").
+    fn skills_sh_discoverable(s: SkillsShApiSkill) -> Option<SkillsShDiscoverableSkill> {
+        let (owner, repo) = skills_sh_github_repo(&s.source)?;
+        Some(SkillsShDiscoverableSkill {
+            key: s.id,
+            name: s.name,
+            directory: s.skill_id,
+            readme_url: Some(format!("https://github.com/{owner}/{repo}")),
+            repo_owner: owner,
+            repo_name: repo,
+            repo_branch: "main".to_string(),
+            installs: s.installs,
+        })
+    }
+}
+
+/// Split a skills.sh `source` into GitHub owner and repo (CCS-248). Owners are
+/// letters, digits and `-`, so a host name ("skills.volces.com/foo") never
+/// passes; repo names may also hold `.` and `_`, the same names installs
+/// accept, and no further `/`.
+fn skills_sh_github_repo(source: &str) -> Option<(String, String)> {
+    let (owner, repo) = source.split_once('/')?;
+    let owner_ok = !owner.is_empty()
+        && owner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    if !owner_ok || skill_archive::validate_repo_segment("name", repo).is_err() {
+        return None;
+    }
+    Some((owner.to_string(), repo.to_string()))
 }
 
 // ========== 迁移支持 ==========
@@ -3667,6 +3679,47 @@ pub fn migrate_skills_to_ssot(db: &Arc<Database>) -> Result<usize> {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    fn skills_sh_result(source: &str) -> SkillsShApiSkill {
+        SkillsShApiSkill {
+            id: format!("{source}/web"),
+            skill_id: "web".to_string(),
+            name: "web".to_string(),
+            installs: 7,
+            source: source.to_string(),
+        }
+    }
+
+    #[test]
+    fn skills_sh_search_keeps_github_repos_with_a_dot_in_the_name() {
+        let skill = SkillService::skills_sh_discoverable(skills_sh_result("owner/next.js"))
+            .expect("a dot in the repo name is kept");
+        assert_eq!(skill.repo_owner, "owner");
+        assert_eq!(skill.repo_name, "next.js");
+        assert_eq!(
+            skill.readme_url.as_deref(),
+            Some("https://github.com/owner/next.js")
+        );
+        assert!(
+            SkillService::skills_sh_discoverable(skills_sh_result("my-org/agent_skills")).is_some()
+        );
+
+        for source in [
+            "skills.volces.com/foo",
+            "mcp-hub.momenta.works/bar",
+            "owner/repo/extra",
+            "owner",
+            "/repo",
+            "owner/",
+            "owner/..",
+            "own_er/repo",
+        ] {
+            assert!(
+                SkillService::skills_sh_discoverable(skills_sh_result(source)).is_none(),
+                "{source}"
+            );
+        }
+    }
 
     fn write_skill(dir: &Path, name: &str) {
         fs::create_dir_all(dir).expect("create skill dir");
