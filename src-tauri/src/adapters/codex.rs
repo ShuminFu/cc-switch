@@ -36,7 +36,9 @@ impl AppAdapter for CodexAdapter {
 
     fn read_live(&self) -> Result<Value, AppError> {
         // repair a switch interrupted between the auth.json and config.toml
-        // writes before the half-applied state is backfilled (CFG-27)
+        // writes before the half-applied state is backfilled (CFG-27).
+        // Recovery takes the Codex live-write lock, so it waits for an
+        // in-progress write instead of rolling it back halfway.
         if let Err(err) = crate::codex_config::recover_codex_live_journal() {
             log::warn!("Codex live journal recovery failed: {err}");
         }
