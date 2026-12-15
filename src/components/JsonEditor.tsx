@@ -3,7 +3,12 @@ import { EditorView, basicSetup } from "codemirror";
 import { json } from "@codemirror/lang-json";
 import { javascript } from "@codemirror/lang-javascript";
 import { oneDark } from "@codemirror/theme-one-dark";
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import {
+  Annotation,
+  Compartment,
+  EditorState,
+  type Extension,
+} from "@codemirror/state";
 import { placeholder } from "@codemirror/view";
 import { linter, Diagnostic } from "@codemirror/lint";
 import { useTranslation } from "react-i18next";
@@ -25,6 +30,10 @@ interface JsonEditorProps {
   language?: "json" | "javascript";
   height?: string | number;
 }
+
+// Marks the transaction that copies a new `value` prop into the editor, so
+// it is not reported back through onChange as if the user had typed it.
+const externalValueSync = Annotation.define<boolean>();
 
 // 边框/选中等样式在 oneDark 之后再声明一次以覆盖其默认值
 const borderOverrides = {
@@ -178,7 +187,10 @@ const JsonEditor: React.FC<JsonEditorProps> = ({
         compartments.theme.of(darkMode ? darkThemeExtension : []),
         compartments.attributes.of(attributesExtension()),
         EditorView.updateListener.of((update) => {
-          if (update.docChanged) {
+          const editedByUser = update.transactions.some(
+            (tr) => tr.docChanged && !tr.annotation(externalValueSync),
+          );
+          if (editedByUser) {
             onChangeRef.current(update.state.doc.toString());
           }
         }),
@@ -244,6 +256,7 @@ const JsonEditor: React.FC<JsonEditorProps> = ({
           to: viewRef.current.state.doc.length,
           insert: value,
         },
+        annotations: externalValueSync.of(true),
       });
       viewRef.current.dispatch(transaction);
     }

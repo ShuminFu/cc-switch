@@ -93,6 +93,12 @@ export function useSaveHermesMemory() {
       content: string;
     }) => hermesApi.setMemory(kind, content),
     onSuccess: async (_data, variables) => {
+      // Show the saved text even if the refetch below fails: the panel drops
+      // its draft once the save resolves.
+      queryClient.setQueryData(
+        hermesKeys.memory(variables.kind),
+        variables.content,
+      );
       await queryClient.invalidateQueries({
         queryKey: hermesKeys.memory(variables.kind),
       });

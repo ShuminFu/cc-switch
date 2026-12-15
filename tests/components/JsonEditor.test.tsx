@@ -1,5 +1,6 @@
 import { act, fireEvent, render } from "@testing-library/react";
 import { EditorView } from "codemirror";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import JsonEditor from "@/components/JsonEditor";
 import MarkdownEditor from "@/components/MarkdownEditor";
@@ -97,6 +98,43 @@ describe("CodeMirror editor wrappers (CCS-176)", () => {
 
     typeAtEnd(getView(container), "!");
     expect(onChange).toHaveBeenCalledWith("# from disk!");
+  });
+
+  it("JsonEditor does not report a new value prop as an edit (CCS-266 follow-up)", () => {
+    const onChange = vi.fn();
+    const { container, rerender } = render(
+      <JsonEditor value="{}" onChange={onChange} />,
+    );
+
+    rerender(<JsonEditor value='{"a":1}' onChange={onChange} />);
+    expect(getView(container).state.doc.toString()).toBe('{"a":1}');
+    expect(onChange).not.toHaveBeenCalled();
+
+    typeAtEnd(getView(container), " ");
+    expect(onChange).toHaveBeenCalledWith('{"a":1} ');
+  });
+
+  it("JsonEditor reports a Format once, not again when the value comes back", () => {
+    const onChange = vi.fn();
+    function Harness() {
+      const [value, setValue] = useState('{"a":1}');
+      return (
+        <JsonEditor
+          value={value}
+          onChange={(next) => {
+            onChange(next);
+            setValue(next);
+          }}
+        />
+      );
+    }
+    const { container, getByRole } = render(<Harness />);
+
+    fireEvent.click(getByRole("button"));
+
+    expect(getView(container).state.doc.toString()).toBe('{\n  "a": 1\n}');
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledWith('{\n  "a": 1\n}');
   });
 
   it("keeps the same EditorView and undo history across a theme toggle", async () => {

@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import HermesMemoryPanel from "@/components/hermes/HermesMemoryPanel";
 import type { HermesMemoryKind } from "@/types";
 import { server } from "../msw/server";
-import { TAURI_ENDPOINT } from "../msw/unhandledInvokes";
+import { TAURI_ENDPOINT, mockInvokeError } from "../msw/unhandledInvokes";
 import { createTestQueryClient } from "../utils/testQueryClient";
 
 vi.mock("sonner", () => ({
@@ -118,6 +118,24 @@ describe("HermesMemoryPanel drafts (CCS-266)", () => {
     expect(agentTab()).toHaveTextContent("hermes.memory.unsavedChanges");
 
     await user.click(agentTab());
+    expect(editor()).toHaveValue("# agent draft");
+  });
+
+  it("shows the saved text when the refetch after a save fails", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+
+    await waitFor(() => expect(editor()).toHaveValue("# agent saved"));
+    await user.clear(editor());
+    await user.type(editor(), "# agent draft");
+    mockInvokeError("get_hermes_memory", "read failed");
+
+    await user.click(screen.getByRole("button", { name: "common.save" }));
+
+    await waitFor(() =>
+      expect(agentTab()).not.toHaveTextContent("hermes.memory.unsavedChanges"),
+    );
+    expect(saves).toEqual([{ kind: "memory", content: "# agent draft" }]);
     expect(editor()).toHaveValue("# agent draft");
   });
 });
