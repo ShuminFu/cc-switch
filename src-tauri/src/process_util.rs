@@ -183,8 +183,8 @@ impl PipeReader {
 }
 
 /// The child and everything it starts, killable together: on Unix the process
-/// group the child leads (`setsid` above), on Windows a job object, or the
-/// process tree `taskkill /T` finds when the child could not join one.
+/// group the child leads (`setsid` above), on Windows a job object and, while
+/// the child runs, the process tree `taskkill /T` finds.
 struct ProcessTree {
     /// The child's PID, which is also its process group ID on Unix.
     pid: u32,
@@ -211,9 +211,12 @@ impl ProcessTree {
         }
         #[cfg(windows)]
         {
-            match &self.job {
-                Some(job) => job.terminate(),
-                None => taskkill_tree(self.pid),
+            // The tree walk also reaches what the child started before it
+            // joined the job (it runs from `spawn` on); the job reaches what
+            // the walk cannot, such as processes whose parent already exited.
+            taskkill_tree(self.pid);
+            if let Some(job) = &self.job {
+                job.terminate();
             }
         }
         let _ = child.kill();
@@ -273,6 +276,16 @@ mod job {
     /// An unnamed job object holding a child process and every process it
     /// starts afterwards (they inherit the job). Closing the handle does not
     /// kill them: only [`Job::terminate`] does.
+    ///
+    /// The job does not allow breakaway (no `JOB_OBJECT_LIMIT_BREAKAWAY_OK`):
+    /// the deadline is there for commands that hang, and nothing they start
+    /// may outlive it. That is stricter than Unix, where a daemon that leaves
+    /// the process group survives. A program asking for
+    /// `CREATE_BREAKAWAY_FROM_JOB` gets `ERROR_ACCESS_DENIED` from
+    /// `CreateProcess`, as under any job that does not allow breakaway, so
+    /// programs do not count on it (Node's libuv leaves the flag out of its
+    /// detached spawns for that reason); the version probes and CLI helpers
+    /// run here have no reason to start anything that lasts.
     pub(super) struct Job(OwnedHandle);
 
     impl Job {
@@ -426,26 +439,73 @@ mod tests {
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;
+    use std::os::windows::process::CommandExt as _;
 
-    /// The Windows side of the test above: `start /B` leaves `ping` running
-    /// with the command's output handles after `cmd` exits. The call returns
-    /// after the short grace rather than at the deadline (the job object then
-    /// kills `ping`; that part is not asserted here).
+    /// Set for the copy of this test binary that [`output_holder`] runs as.
+    const HOLDER: &str = "CC_SWITCH_TEST_OUTPUT_HOLDER";
+
+    /// Not a test of its own: with [`HOLDER`] set, a process that prints its
+    /// PID and keeps the output handles it inherited open. Otherwise it does
+    /// nothing.
+    #[test]
+    fn output_holder() {
+        if std::env::var_os(HOLDER).is_some() {
+            println!("holder-pid={}", std::process::id());
+            thread::sleep(Duration::from_secs(60));
+        }
+    }
+
+    /// Whether `tasklist` lists a process with this PID.
+    fn is_running(pid: u32) -> bool {
+        let out = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .output()
+            .expect("run tasklist");
+        String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+    }
+
+    /// The Windows side of the test above: `start /B` leaves a copy of this
+    /// binary running with the command's output handles after `cmd` exits.
+    /// The call returns after the grace rather than at the deadline, and the
+    /// job object kills that process (CCS-299 follow-up). The grace gives the
+    /// copy time to start and print its PID.
     #[test]
     fn exited_command_returns_after_a_short_grace_despite_a_long_timeout() {
+        assert!(
+            is_running(std::process::id()),
+            "tasklist must list this test"
+        );
+        let exe = std::env::current_exe().expect("test binary path");
+        let grace = Duration::from_secs(10);
         let started = Instant::now();
-        let output = output_with_deadline(
-            Command::new("cmd").args(["/C", "start /B ping -n 30 127.0.0.1 & echo started"]),
-            Duration::from_secs(20),
+        let output = output_with_deadline_and_grace(
+            Command::new("cmd")
+                .raw_arg(format!(
+                    "/D /S /C \"start \"\" /B \"{}\" --exact process_util::windows_tests::output_holder --nocapture & echo started\"",
+                    exe.display()
+                ))
+                .env(HOLDER, "1"),
+            Duration::from_secs(60),
+            grace,
         )
         .expect("cmd itself finished");
         let elapsed = started.elapsed();
 
         assert!(output.status.success(), "{output:?}");
         // The grace plus time for a busy machine, well below the deadline.
+        assert!(elapsed < grace + Duration::from_secs(10), "{elapsed:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let pid = stdout
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("holder-pid=")?.parse::<u32>().ok())
+            .unwrap_or_else(|| panic!("the holder printed no PID: {stdout:?}"));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while is_running(pid) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(100));
+        }
         assert!(
-            elapsed < OUTPUT_GRACE_AFTER_EXIT + Duration::from_secs(10),
-            "{elapsed:?}"
+            !is_running(pid),
+            "the process left holding the output must be killed"
         );
     }
 }
