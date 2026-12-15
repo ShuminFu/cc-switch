@@ -2458,6 +2458,44 @@ requires_openai_auth = true
         });
     }
 
+    /// CCS-082 (review B20): the frontend sends get_all_providers' meta back
+    /// on save. A known key holding a value this build cannot read (parked in
+    /// `extra`) must deserialize through the command's `Provider` parameter
+    /// and save, keeping the newer value.
+    #[test]
+    #[serial]
+    fn frontend_round_trip_of_an_unreadable_meta_value_still_saves() {
+        with_test_home(|state, _| {
+            state
+                .db
+                .save_provider("claude", &claude_provider("a", "sk-a"))
+                .unwrap();
+            let newer = r#"{"claudeDesktopMode":"future","authBinding":{"source":"future_source"},"commonConfigEnabled":true}"#;
+            {
+                let conn = state.db.conn.lock().unwrap();
+                conn.execute(
+                    "UPDATE providers SET meta = ?1 WHERE id = 'a' AND app_type = 'claude'",
+                    rusqlite::params![newer],
+                )
+                .unwrap();
+            }
+            let listed = state.db.get_all_providers("claude").unwrap();
+            // What the IPC layer sends to the UI and gets back on save.
+            let mut wire = serde_json::to_value(&listed["a"]).unwrap();
+            wire["name"] = json!("renamed");
+            let provider: Provider =
+                serde_json::from_value(wire).expect("lenient meta on the IPC path");
+            ProviderService::update(state, AppType::Claude, None, provider).unwrap();
+
+            let stored = state.db.get_provider_by_id("a", "claude").unwrap().unwrap();
+            assert_eq!(stored.name, "renamed");
+            let raw: Value = serde_json::from_str(&raw_meta(state, "claude", "a")).unwrap();
+            assert_eq!(raw["claudeDesktopMode"], "future");
+            assert_eq!(raw["authBinding"], json!({"source": "future_source"}));
+            assert_eq!(raw["commonConfigEnabled"], true);
+        });
+    }
+
     /// CCS-082 / B7a-21: an OpenCode payload without npm and options fails
     /// validation and creates no DB row; same for OpenClaw.
     #[test]

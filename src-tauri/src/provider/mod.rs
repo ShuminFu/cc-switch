@@ -28,7 +28,13 @@ pub struct Provider {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
     /// 供应商元数据（不写入 live 配置，仅存于 ~/.cc-switch/config.json）
-    #[serde(skip_serializing_if = "Option::is_none")]
+    // Parsed leniently on every path (CCS-082), so a meta value written by a
+    // newer build that round-trips through the frontend still deserializes.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_meta_lenient"
+    )]
     pub meta: Option<ProviderMeta>,
     /// 图标名称（如 "openai", "anthropic"）
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -596,6 +602,25 @@ pub struct ProviderMeta {
     #[serde(flatten, default)]
     #[specta(skip)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// `deserialize_with` helper for `meta: Option<ProviderMeta>` fields: reads
+/// the raw JSON and parses it with [`ProviderMeta::from_json_lenient`], so a
+/// value this build cannot read is parked in `extra` instead of failing the
+/// whole request (CCS-082, review B20).
+pub(crate) fn deserialize_meta_lenient<'de, D>(
+    deserializer: D,
+) -> Result<Option<ProviderMeta>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    match value {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(value) => ProviderMeta::from_json_lenient(value)
+            .map(Some)
+            .map_err(serde::de::Error::custom),
+    }
 }
 
 impl ProviderMeta {

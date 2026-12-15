@@ -107,7 +107,12 @@ pub struct UniversalProvider {
     #[serde(rename = "iconColor")]
     pub icon_color: Option<String>,
     /// 元数据
-    #[serde(skip_serializing_if = "Option::is_none")]
+    // Lenient on every path (CCS-082).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::deserialize_meta_lenient"
+    )]
     pub meta: Option<ProviderMeta>,
     /// 创建时间戳
     #[serde(skip_serializing_if = "Option::is_none")]
