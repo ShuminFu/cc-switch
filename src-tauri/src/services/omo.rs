@@ -1,5 +1,6 @@
-use crate::config::{atomic_write, write_json_file};
+use crate::config::atomic_write;
 use crate::error::AppError;
+use crate::jsonc_document::JsoncDocument;
 use crate::opencode_config::get_opencode_dir;
 use crate::provider::Provider;
 use crate::store::AppState;
@@ -92,15 +93,10 @@ impl OmoService {
         Self::find_existing_config_path(v, &get_opencode_dir()).ok_or(AppError::OmoConfigNotFound)
     }
 
+    /// Parse with the JSONC parser the other config files use, which accepts
+    /// comments and trailing commas (CCS-249).
     fn read_jsonc_object(path: &Path) -> Result<Map<String, Value>, AppError> {
-        let content = std::fs::read_to_string(path).map_err(|e| AppError::io(path, e))?;
-        let cleaned = Self::strip_jsonc_comments(&content);
-        let parsed: Value = serde_json::from_str(&cleaned)
-            .map_err(|e| AppError::Config(format!("Failed to parse oh-my-opencode config: {e}")))?;
-        parsed
-            .as_object()
-            .cloned()
-            .ok_or_else(|| AppError::Config("Expected JSON object".to_string()))
+        Ok(JsoncDocument::load(path)?.root().clone())
     }
 
     // ── Field extraction ───────────────────────────────────
@@ -178,8 +174,25 @@ impl OmoService {
             std::fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
         }
 
+        // Edit the file in place, so its comments and the order of the keys
+        // the profile leaves alone survive (CCS-249). The profile defines the
+        // whole file, so one that does not parse is rewritten, as before.
+        let mut doc = JsoncDocument::load(&config_path).or_else(|err| {
+            log::warn!(
+                "{} config {} is not valid JSONC, rewriting it: {err}",
+                v.label,
+                config_path.display()
+            );
+            JsoncDocument::from_source(&config_path, None, "{}")
+        })?;
+        let merged = match merged {
+            Value::Object(map) => map,
+            _ => Map::new(),
+        };
+        doc.replace_root(&merged)?;
+
         let previous_contents = Self::snapshot_config_file(&config_path)?;
-        write_json_file(&config_path, &merged)?;
+        doc.save()?;
         if let Err(err) = crate::opencode_config::add_plugin(v.plugin_name) {
             if let Err(rollback_err) =
                 Self::restore_config_file(&config_path, previous_contents.as_deref())
@@ -341,82 +354,11 @@ impl OmoService {
             last_modified,
         }
     }
-
-    fn strip_jsonc_comments(input: &str) -> String {
-        let mut result = String::with_capacity(input.len());
-        let mut chars = input.chars().peekable();
-        let mut in_string = false;
-        let mut escape = false;
-
-        while let Some(&c) = chars.peek() {
-            if in_string {
-                result.push(c);
-                chars.next();
-                if escape {
-                    escape = false;
-                } else if c == '\\' {
-                    escape = true;
-                } else if c == '"' {
-                    in_string = false;
-                }
-            } else if c == '"' {
-                in_string = true;
-                result.push(c);
-                chars.next();
-            } else if c == '/' {
-                chars.next();
-                match chars.peek() {
-                    Some('/') => {
-                        chars.next();
-                        while let Some(&nc) = chars.peek() {
-                            if nc == '\n' {
-                                break;
-                            }
-                            chars.next();
-                        }
-                    }
-                    Some('*') => {
-                        chars.next();
-                        while let Some(nc) = chars.next() {
-                            if nc == '*' {
-                                if let Some(&'/') = chars.peek() {
-                                    chars.next();
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    _ => {
-                        result.push('/');
-                    }
-                }
-            } else {
-                result.push(c);
-                chars.next();
-            }
-        }
-        result
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_strip_jsonc_comments() {
-        let input = r#"{
-  // This is a comment
-  "key": "value", // inline comment
-  /* multi
-     line */
-  "key2": "val//ue"
-}"#;
-        let result = OmoService::strip_jsonc_comments(input);
-        let parsed: Value = serde_json::from_str(&result).unwrap();
-        assert_eq!(parsed["key"], "value");
-        assert_eq!(parsed["key2"], "val//ue");
-    }
 
     #[test]
     fn test_build_config_empty() {
@@ -556,5 +498,85 @@ mod tests {
             old_path,
             "When only the old config file exists, it should still be found"
         );
+    }
+
+    /// A hand-edited config: comments, keys in no particular order, and
+    /// trailing commas.
+    const HAND_EDITED: &str = r#"{
+  // schema for editor completion
+  "$schema": "https://example.com/omo.schema.json",
+  "zeta_setting": true,
+  /* agents tuned by hand */
+  "agents": {
+    "sisyphus": { "model": "old-model" },
+  },
+  "alpha_setting": 1,
+}
+"#;
+
+    fn hand_edited_config() -> (crate::test_support::TestHome, PathBuf) {
+        let home = crate::test_support::TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let path = get_opencode_dir().join(STANDARD.preferred_filename);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, HAND_EDITED).unwrap();
+        (home, path)
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn applying_a_profile_keeps_comments_and_the_order_of_untouched_keys() {
+        let (_home, path) = hand_edited_config();
+        let provider = Provider::with_id(
+            "omo-1".to_string(),
+            "OMO".to_string(),
+            serde_json::json!({
+                "agents": { "sisyphus": { "model": "new-model" } },
+                "otherFields": {
+                    "$schema": "https://example.com/omo.schema.json",
+                    "zeta_setting": true,
+                    "alpha_setting": 1
+                }
+            }),
+            None,
+        );
+
+        OmoService::write_provider_config_to_file(&provider, &STANDARD).expect("apply profile");
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("// schema for editor completion"), "{text}");
+        assert!(text.contains("/* agents tuned by hand */"), "{text}");
+        assert!(
+            text.contains("new-model") && !text.contains("old-model"),
+            "{text}"
+        );
+        let at = |key: &str| text.find(&format!("\"{key}\"")).unwrap();
+        assert!(
+            at("$schema") < at("zeta_setting")
+                && at("zeta_setting") < at("agents")
+                && at("agents") < at("alpha_setting"),
+            "{text}"
+        );
+        let root = OmoService::read_jsonc_object(&path).unwrap();
+        assert_eq!(root["agents"]["sisyphus"]["model"], "new-model");
+        assert_eq!(root["alpha_setting"], 1);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn import_from_local_accepts_trailing_commas() {
+        let (_home, path) = hand_edited_config();
+        let state = AppState::new(std::sync::Arc::new(
+            crate::database::Database::memory().unwrap(),
+        ));
+
+        let provider = OmoService::import_from_local(&state, &STANDARD).expect("import");
+
+        let settings = &provider.settings_config;
+        assert_eq!(settings["agents"]["sisyphus"]["model"], "old-model");
+        assert_eq!(settings["otherFields"]["zeta_setting"], true);
+        assert_eq!(settings["otherFields"]["alpha_setting"], 1);
+        // Writing the imported profile back changes nothing in the file.
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), HAND_EDITED);
     }
 }
