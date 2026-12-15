@@ -241,7 +241,7 @@ fn repo_check_failures(
 }
 
 /// Settings key of the in-flight storage migration marker (CCS-141).
-const STORAGE_MIGRATION_MARKER_KEY: &str = "skill_storage_migration_marker";
+pub(crate) const STORAGE_MIGRATION_MARKER_KEY: &str = "skill_storage_migration_marker";
 
 /// Persisted before a storage migration moves anything into the new root.
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1985,4 +1985,70 @@ mod tests {
         );
         Ok(())
     }
+
+    /// Append `settings` rows before the final COMMIT, as an export from an older
+    /// client that did not strip them would carry them.
+    fn with_settings_rows(sql: &str, rows: &[(&str, &str)]) -> String {
+        let commit = sql.rfind("COMMIT;").expect("commit");
+        let mut crafted = sql[..commit].to_string();
+        for (key, value) in rows {
+            crafted.push_str(&format!(
+                "INSERT OR REPLACE INTO \"settings\" (\"key\", \"value\") VALUES ('{key}', '{value}');\n"
+            ));
+        }
+        crafted.push_str(&sql[commit..]);
+        crafted
+    }
+
+    /// CCS-202: the in-flight skill migration marker and the Claude Desktop
+    /// gateway token describe this device. No export carries them, and every
+    /// import keeps this device's values, even when the file has them.
+    #[test]
+    #[serial]
+    fn device_specific_settings_never_travel_between_devices() -> Result<(), AppError> {
+        use crate::claude_desktop_config::GATEWAY_TOKEN_SETTING_KEY;
+        use crate::services::skill::{SkillService, STORAGE_MIGRATION_MARKER_KEY};
+
+        let _home = crate::test_support::TestHome::new();
+        let marker = r#"{"from":"cc_switch","to":"unified","created":["demo"],"moved":["demo"]}"#;
+        let remote = Database::memory()?;
+        save_provider(&remote, "remote-provider");
+        remote.set_setting(GATEWAY_TOKEN_SETTING_KEY, "ccs-remote-token")?;
+        remote.set_setting(STORAGE_MIGRATION_MARKER_KEY, marker)?;
+
+        let sync_sql = remote.export_sql_string_for_sync()?;
+        let backup_sql = remote.export_sql_string()?;
+        for sql in [&sync_sql, &backup_sql] {
+            assert!(!sql.contains(GATEWAY_TOKEN_SETTING_KEY));
+            assert!(!sql.contains("ccs-remote-token"));
+            assert!(!sql.contains(STORAGE_MIGRATION_MARKER_KEY));
+        }
+
+        let rows = [
+            (GATEWAY_TOKEN_SETTING_KEY, "ccs-remote-token"),
+            (STORAGE_MIGRATION_MARKER_KEY, marker),
+        ];
+        let local = std::sync::Arc::new(Database::memory()?);
+        local.set_setting(GATEWAY_TOKEN_SETTING_KEY, "ccs-local-token")?;
+
+        local.import_sql_string_for_sync(&with_settings_rows(&sync_sql, &rows))?;
+        assert_eq!(
+            local.get_setting(GATEWAY_TOKEN_SETTING_KEY)?.as_deref(),
+            Some("ccs-local-token")
+        );
+        assert_eq!(local.get_setting(STORAGE_MIGRATION_MARKER_KEY)?, None);
+        assert!(
+            !SkillService::recover_interrupted_storage_migration(&local).expect("recover"),
+            "an imported marker would roll back a migration that never ran here"
+        );
+
+        local.import_sql_string(&with_settings_rows(&backup_sql, &rows))?;
+        assert_eq!(
+            local.get_setting(GATEWAY_TOKEN_SETTING_KEY)?.as_deref(),
+            Some("ccs-local-token")
+        );
+        assert_eq!(local.get_setting(STORAGE_MIGRATION_MARKER_KEY)?, None);
+        assert!(!SkillService::recover_interrupted_storage_migration(&local).expect("recover"));
+        Ok(())
+    }
 }

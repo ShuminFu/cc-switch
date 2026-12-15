@@ -96,6 +96,12 @@ pub(crate) enum SettingSync {
 const DEVICE_SECRET_SETTING_KEYS: &[&str] = &[
     // 每安装唯一的代理调用方 token（CCS-023）
     "proxy_caller_token",
+    // 每安装唯一的 Claude Desktop 网关 token：写进本机 Claude Desktop 配置，
+    // 每次网关请求都会校验；换成别的设备的值会让网关请求 401（CCS-202）
+    "claude_desktop_gateway_token",
+    // 进行中的 Skill 存储迁移标记，描述的是本机文件系统状态；被别的设备导入后，
+    // 启动恢复会回滚或完成一次本机从未开始的迁移（CCS-202）
+    "skill_storage_migration_marker",
 ];
 
 /// 本机状态类 settings 键（精确匹配）
@@ -221,5 +227,20 @@ mod tests {
             "current_profile_id_claude",
             TransferKind::Sync
         ));
+    }
+
+    /// CCS-202: per-device keys owned by other modules must stay classified
+    /// even if their constants are renamed.
+    #[test]
+    fn device_specific_keys_of_other_modules_are_device_secrets() {
+        for key in [
+            crate::claude_desktop_config::GATEWAY_TOKEN_SETTING_KEY,
+            crate::services::skill::STORAGE_MIGRATION_MARKER_KEY,
+        ] {
+            assert_eq!(setting_policy(key), SettingSync::DeviceSecret, "{key}");
+            for kind in [TransferKind::Backup, TransferKind::Sync] {
+                assert!(is_device_local_setting(key, kind), "{key} {kind:?}");
+            }
+        }
     }
 }
