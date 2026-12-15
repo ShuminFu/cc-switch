@@ -2550,6 +2550,15 @@ fn initialize_common_config_snippets(state: &store::AppState) {
     // This must run before proxy takeover is restored on startup, otherwise we'd read
     // proxy-placeholder configs instead of the user's actual live settings.
     for app_type in app_registry::all_app_types() {
+        // CCS-063: no snippet for apps without common config (OpenCode,
+        // OpenClaw, Hermes, ...): their live file holds every credential.
+        if adapters::adapter_for(&app_type)
+            .capabilities()
+            .common_config
+            == adapters::CommonConfigShape::None
+        {
+            continue;
+        }
         if !state
             .db
             .should_auto_extract_config_snippet(app_type.as_str())
@@ -3061,6 +3070,34 @@ mod tests {
         assert!(!state.proxy_service.is_running().await);
         assert!(db.get_live_backup("claude").await.unwrap().is_none());
         drop(busy);
+    }
+
+    /// CCS-063: a fresh start with credentials in opencode.json / openclaw.json
+    /// creates no snippet row for those apps.
+    #[test]
+    fn ccs063_startup_extracts_no_snippet_for_apps_without_common_config() {
+        let _home = crate::test_support::isolated_home();
+        let opencode = crate::opencode_config::get_opencode_config_path();
+        std::fs::create_dir_all(opencode.parent().unwrap()).unwrap();
+        std::fs::write(
+            &opencode,
+            r#"{"provider":{"x":{"npm":"@ai-sdk/openai-compatible","options":{"apiKey":"sk-leak","baseURL":"https://x.example"}}},"theme":"dark"}"#,
+        )
+        .unwrap();
+        let openclaw = crate::openclaw_config::get_openclaw_config_path();
+        std::fs::create_dir_all(openclaw.parent().unwrap()).unwrap();
+        std::fs::write(
+            &openclaw,
+            r#"{"models":{"providers":{"x":{"apiKey":"sk-leak","baseUrl":"https://x.example"}}}}"#,
+        )
+        .unwrap();
+        let db = std::sync::Arc::new(crate::database::Database::memory().unwrap());
+        let state = crate::store::AppState::new(db.clone());
+
+        super::initialize_common_config_snippets(&state);
+
+        assert_eq!(db.get_config_snippet("opencode").unwrap(), None);
+        assert_eq!(db.get_config_snippet("openclaw").unwrap(), None);
     }
 
     #[test]

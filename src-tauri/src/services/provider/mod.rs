@@ -971,6 +971,35 @@ mod tests {
         );
     }
 
+    /// CCS-063 / B7a-05: model and Google Cloud project select the
+    /// provider's account; they are not shared.
+    #[test]
+    fn ccs063_gemini_extraction_keeps_only_shareable_keys() {
+        let settings = json!({
+            "env": {
+                "GEMINI_MODEL": "gemini-2.5-pro",
+                "GOOGLE_API_KEY": "g-key",
+                "GOOGLE_CLOUD_PROJECT": "my-project",
+                "CUSTOM_FLAG": "1"
+            }
+        });
+        let snippet = ProviderService::extract_gemini_common_config(&settings).unwrap();
+        let value: Value = serde_json::from_str(&snippet).unwrap();
+        assert_eq!(value, json!({"CUSTOM_FLAG": "1"}));
+    }
+
+    /// CCS-063: apps without common config never get a snippet.
+    #[test]
+    fn ccs063_no_snippet_for_apps_without_common_config() {
+        let live = json!({"provider": {"x": {"options": {"apiKey": "sk-leak"}}}});
+        for app in [AppType::OpenCode, AppType::OpenClaw, AppType::Hermes] {
+            assert_eq!(
+                ProviderService::extract_common_config_snippet_from_settings(app, &live).unwrap(),
+                "{}"
+            );
+        }
+    }
+
     /// 造一个「已被污染」的现场：片段里带 A 账号的凭据 + 一个合法可共享键。
     #[test]
     fn sensitive_key_matcher_covers_common_credential_namings() {
@@ -6121,6 +6150,28 @@ impl ProviderService {
         if current.as_deref() == Some(new_snippet.as_str()) {
             return;
         }
+        // CCS-063 / B7a-03: keys the user put into the snippet that the
+        // extractor strips (e.g. an MCP token in env) are not dropped while
+        // live still carries them unchanged.
+        let new_snippet = if *app_type == AppType::Claude {
+            match current.as_deref().and_then(|old| {
+                Self::keep_user_authored_snippet_keys(old, live_config, &new_snippet)
+            }) {
+                Some(kept) => {
+                    if current
+                        .as_deref()
+                        .and_then(|old| serde_json::from_str::<Value>(old).ok())
+                        == serde_json::from_str::<Value>(&kept).ok()
+                    {
+                        return;
+                    }
+                    kept
+                }
+                None => new_snippet,
+            }
+        } else {
+            new_snippet
+        };
 
         if let Err(err) = state
             .db
@@ -6135,6 +6186,55 @@ impl ProviderService {
                 .warnings
                 .push(format!("common_config_sync_failed:{}", provider.id));
         }
+    }
+
+    /// Re-add to `new_snippet` the keys of the old (JSON) snippet that the
+    /// Claude extractor strips, where live still holds the same value.
+    /// `None` when a snippet is not a JSON object.
+    fn keep_user_authored_snippet_keys(
+        old_snippet: &str,
+        live: &Value,
+        new_snippet: &str,
+    ) -> Option<String> {
+        fn keep(old: &Value, extracted: Option<&Value>, live: Option<&Value>, out: &mut Value) {
+            let (Value::Object(old), Some(Value::Object(live))) = (old, live) else {
+                return;
+            };
+            let Value::Object(out_map) = out else {
+                return;
+            };
+            for (key, old_value) in old {
+                let extracted_value = extracted.and_then(|e| e.get(key));
+                if old_value.is_object() && live.get(key).is_some_and(Value::is_object) {
+                    // Descend: the extractor may strip only some nested keys.
+                    let mut nested = out_map
+                        .get(key)
+                        .cloned()
+                        .unwrap_or_else(|| Value::Object(Default::default()));
+                    keep(old_value, extracted_value, live.get(key), &mut nested);
+                    if nested.as_object().is_some_and(|m| !m.is_empty()) {
+                        out_map.insert(key.clone(), nested);
+                    }
+                } else if extracted_value.is_none()
+                    && live.get(key) == Some(old_value)
+                    && !out_map.contains_key(key)
+                {
+                    out_map.insert(key.clone(), old_value.clone());
+                }
+            }
+        }
+        let old: Value = serde_json::from_str(old_snippet).ok()?;
+        if !old.is_object() {
+            return None;
+        }
+        let extracted: Value =
+            serde_json::from_str(&Self::extract_claude_common_config(&old).ok()?).ok()?;
+        let mut out: Value = serde_json::from_str(new_snippet).ok()?;
+        if !out.is_object() {
+            return None;
+        }
+        keep(&old, Some(&extracted), Some(live), &mut out);
+        serde_json::to_string_pretty(&out).ok()
     }
 
     /// Extract common config snippet from current provider
@@ -6174,6 +6274,16 @@ impl ProviderService {
         app_type: AppType,
         settings_config: &Value,
     ) -> Result<String, AppError> {
+        // CCS-063: apps without a common-config snippet (OpenCode, OpenClaw,
+        // Hermes, ...) never extract one: their live file is the whole
+        // provider set, credentials included, and the snippet is never used.
+        if crate::adapters::adapter_for(&app_type)
+            .capabilities()
+            .common_config
+            == crate::adapters::CommonConfigShape::None
+        {
+            return Ok("{}".to_string());
+        }
         match app_type {
             AppType::Claude => Self::extract_claude_common_config(settings_config),
             AppType::ClaudeDesktop => Ok(String::new()),
@@ -6435,7 +6545,19 @@ impl ProviderService {
                 // （provider.rs 认可的一等 Gemini 凭据），而共享片段会被 deep-merge
                 // 回其它 Gemini 供应商，漏剥即等于把 A 账号的密钥写进 B 供应商并
                 // 发往 B 的 base_url。`GEMINI_API_KEY` 不必单列：`_KEY` 后缀已覆盖。
-                if key == "GOOGLE_GEMINI_BASE_URL" || Self::is_sensitive_config_key(key) {
+                // CCS-063 / B7a-05: model and Google Cloud project/location
+                // select this provider's account and model; not shareable.
+                const GEMINI_PROVIDER_SPECIFIC: &[&str] = &[
+                    "GOOGLE_GEMINI_BASE_URL",
+                    "GEMINI_MODEL",
+                    "GOOGLE_CLOUD_PROJECT",
+                    "GOOGLE_CLOUD_PROJECT_ID",
+                    "GOOGLE_CLOUD_LOCATION",
+                    "GOOGLE_GENAI_USE_VERTEXAI",
+                ];
+                if GEMINI_PROVIDER_SPECIFIC.contains(&key.as_str())
+                    || Self::is_sensitive_config_key(key)
+                {
                     continue;
                 }
                 let Value::String(v) = value else {

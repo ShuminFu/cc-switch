@@ -2732,6 +2732,81 @@ fn switch_claude_syncs_new_shared_keys_from_live_into_common_config() {
     );
 }
 
+/// CCS-063 / B7a-03: a user-authored snippet key the extractor strips (an
+/// MCP token in env) survives switches A -> B -> C when live was not edited,
+/// and every provider's live config gets both keys.
+#[test]
+fn switch_claude_keeps_user_authored_snippet_keys_across_switches() {
+    let _env = TestEnv::new();
+    let _home = ensure_test_home();
+
+    let settings_path = get_claude_settings_path();
+    if let Some(parent) = settings_path.parent() {
+        std::fs::create_dir_all(parent).expect("create claude settings dir");
+    }
+    let snippet = json!({"env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "x", "FOO": "1"}});
+    // A's live = A's settings + the snippet (what the last switch wrote).
+    let live = json!({
+        "env": {"ANTHROPIC_API_KEY": "a-key", "GITHUB_PERSONAL_ACCESS_TOKEN": "x", "FOO": "1"}
+    });
+    std::fs::write(
+        &settings_path,
+        serde_json::to_string_pretty(&live).expect("serialize live"),
+    )
+    .expect("seed claude live config");
+
+    let mut config = MultiAppConfig::default();
+    {
+        let manager = config
+            .get_manager_mut(&AppType::Claude)
+            .expect("claude manager");
+        manager.current = "a".to_string();
+        for id in ["a", "b", "c"] {
+            let mut provider = Provider::with_id(
+                id.to_string(),
+                id.to_uppercase(),
+                json!({ "env": { "ANTHROPIC_API_KEY": format!("{id}-key") } }),
+                None,
+            );
+            provider.meta = Some(ProviderMeta {
+                common_config_enabled: Some(true),
+                ..Default::default()
+            });
+            manager.providers.insert(id.to_string(), provider);
+        }
+    }
+
+    let state = create_test_state_with_config(&config).expect("create test state");
+    state
+        .db
+        .set_config_snippet(AppType::Claude.as_str(), Some(snippet.to_string()))
+        .expect("seed common config snippet");
+
+    for (target, key) in [("b", "b-key"), ("c", "c-key")] {
+        ProviderService::switch(&state, AppType::Claude, target).expect("switch should succeed");
+
+        let stored: serde_json::Value = serde_json::from_str(
+            &state
+                .db
+                .get_config_snippet(AppType::Claude.as_str())
+                .expect("read snippet")
+                .expect("snippet present"),
+        )
+        .expect("snippet is valid JSON");
+        assert_eq!(
+            stored, snippet,
+            "snippet unchanged after switching to {target}"
+        );
+
+        let live_after: serde_json::Value =
+            read_json_file(&settings_path).expect("read live after switch");
+        let env = live_after.get("env").expect("env");
+        assert_eq!(env.get("GITHUB_PERSONAL_ACCESS_TOKEN"), Some(&json!("x")));
+        assert_eq!(env.get("FOO"), Some(&json!("1")));
+        assert_eq!(env.get("ANTHROPIC_API_KEY"), Some(&json!(key)));
+    }
+}
+
 /// 用户在应用内删掉一个已共享的键后，切换应把删除同步进通用配置，
 /// 且不会在切到下一个供应商时被重新注入（否则会"删不掉"）。
 #[test]

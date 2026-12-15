@@ -148,12 +148,38 @@ impl Migration for CodexOfficialUnify {
     }
 }
 
+/// CCS-063: delete the common-config snippets that older builds extracted
+/// for apps without common config (OpenCode/OpenClaw `common_config_*` rows
+/// copied the whole live file, credentials included). Not gated by a flag:
+/// it is idempotent and cheap, and a sync download from a device running an
+/// older build can bring the rows back.
+struct PurgeUnusedCommonConfigSnippets;
+
+impl Migration for PurgeUnusedCommonConfigSnippets {
+    fn id(&self) -> &'static str {
+        "purge-unused-common-config-snippets"
+    }
+    fn introduced_in(&self) -> &'static str {
+        "3.20.3"
+    }
+    fn touches_codex_sessions(&self) -> bool {
+        false
+    }
+    fn run(&self, ctx: &MigrationContext<'_>) -> Result<MigrationOutcome, AppError> {
+        Ok(match ctx.db.purge_unused_config_snippets()? {
+            0 => MigrationOutcome::Skipped("no_rows".to_string()),
+            n => MigrationOutcome::Applied(format!("rows={n}")),
+        })
+    }
+}
+
 /// Every startup migration, in run order.
 pub fn registry() -> &'static [&'static dyn Migration] {
     &[
         &CodexThirdPartyBucket,
         &CodexTemplateBucket,
         &CodexOfficialUnify,
+        &PurgeUnusedCommonConfigSnippets,
     ]
 }
 

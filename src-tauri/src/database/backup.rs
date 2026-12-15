@@ -273,6 +273,21 @@ fn device_secret_settings_predicate() -> String {
     format!("key IN ({keys})")
 }
 
+/// SQL predicate (on column `key`) selecting the snippet rows of apps without
+/// common config: never exported, they may hold credentials (CCS-063).
+fn unused_config_snippet_predicate() -> String {
+    let keys = Database::unused_config_snippet_keys()
+        .iter()
+        .map(|k| format!("'{}'", k.replace('\'', "''")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if keys.is_empty() {
+        "0".to_string()
+    } else {
+        format!("key IN ({keys})")
+    }
+}
+
 /// SQL predicate (on column `key`) selecting device-local settings keys.
 fn device_settings_predicate() -> String {
     let keys = super::setting_keys::device_keys()
@@ -367,6 +382,7 @@ impl Database {
     fn export_sql_to(&self, out: &mut dyn std::io::Write) -> Result<(), AppError> {
         let snapshot = self.snapshot_to_memory()?;
         Self::delete_settings_matching(&snapshot, &device_secret_settings_predicate())?;
+        Self::delete_settings_matching(&snapshot, &unused_config_snippet_predicate())?;
         let (placeholders, blanked) = Self::prepare_export_secrets(&snapshot)?;
         let warning = Self::vault_warning(placeholders, blanked);
         Self::dump_sql_to(&snapshot, &[], warning.as_deref(), out)
@@ -395,6 +411,7 @@ impl Database {
         // Device-local settings (outbound proxy URL, profile pointers, one-shot
         // migration state, proxy access token) never leave this device.
         Self::delete_settings_matching(&snapshot, &device_settings_predicate())?;
+        Self::delete_settings_matching(&snapshot, &unused_config_snippet_predicate())?;
         let (placeholders, blanked) = Self::prepare_export_secrets(&snapshot)?;
         let warning = Self::vault_warning(placeholders, blanked);
         let mut out = Vec::new();
@@ -5540,6 +5557,49 @@ mod tests {
             .unwrap()
             .starts_with(provider_vault::PLACEHOLDER_PREFIX));
         provider_vault::set_enabled_for_test(None);
+        Ok(())
+    }
+
+    /// CCS-063: snippet rows of apps without common config (they may hold a
+    /// copy of opencode.json / openclaw.json with credentials) are removed by
+    /// the startup migration and never exported.
+    #[test]
+    fn ccs063_unused_snippet_rows_are_purged_and_never_exported() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        db.set_config_snippet(
+            "opencode",
+            Some(r#"{"provider":{"x":{"options":{"apiKey":"sk-opencode-leak"}}}}"#.to_string()),
+        )?;
+        db.set_config_snippet(
+            "openclaw",
+            Some(r#"{"apiKey":"sk-openclaw-leak"}"#.to_string()),
+        )?;
+        db.set_config_snippet_cleared("openclaw", true)?;
+        db.set_config_snippet("claude", Some(r#"{"theme":"dark"}"#.to_string()))?;
+
+        // Even before the migration ran, exports skip the rows.
+        for sql in [db.export_sql_string_for_sync()?, db.export_sql_string()?] {
+            assert!(!sql.contains("sk-opencode-leak"));
+            assert!(!sql.contains("sk-openclaw-leak"));
+            assert!(!sql.contains("common_config_openclaw_cleared"));
+            assert!(sql.contains("common_config_claude"));
+        }
+
+        let ctx = crate::migrations::MigrationContext {
+            db: &db,
+            codex_active: false,
+        };
+        let reports = crate::migrations::run_migrations(crate::migrations::registry(), &ctx);
+        assert!(reports
+            .iter()
+            .any(|(id, _)| *id == "purge-unused-common-config-snippets"));
+        assert_eq!(db.get_config_snippet("opencode")?, None);
+        assert_eq!(db.get_config_snippet("openclaw")?, None);
+        assert!(!db.is_config_snippet_cleared("openclaw")?);
+        assert!(db.get_config_snippet("claude")?.is_some());
+        let sql = db.export_sql_string_for_sync()?;
+        assert!(!sql.contains("common_config_opencode"));
+        assert!(!sql.contains("common_config_openclaw"));
         Ok(())
     }
 }

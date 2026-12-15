@@ -137,6 +137,40 @@ impl Database {
         }
     }
 
+    /// Setting keys of the common-config snippets of apps that have no
+    /// common config (`CommonConfigShape::None`: OpenCode, OpenClaw, Hermes,
+    /// ...), plus their `_cleared` markers. Such rows were auto-extracted by
+    /// older builds from the whole live file, credentials included (CCS-063).
+    pub(crate) fn unused_config_snippet_keys() -> Vec<String> {
+        crate::app_registry::all_app_types()
+            .filter(|app| {
+                crate::adapters::adapter_for(app)
+                    .capabilities()
+                    .common_config
+                    == crate::adapters::CommonConfigShape::None
+            })
+            .flat_map(|app| {
+                [
+                    format!("common_config_{}", app.as_str()),
+                    Self::config_snippet_cleared_key(app.as_str()),
+                ]
+            })
+            .collect()
+    }
+
+    /// Delete the unused snippet rows (see [`Self::unused_config_snippet_keys`]).
+    /// Returns how many rows were removed.
+    pub fn purge_unused_config_snippets(&self) -> Result<usize, AppError> {
+        let conn = lock_conn!(self.conn);
+        let mut removed = 0;
+        for key in Self::unused_config_snippet_keys() {
+            removed += conn
+                .execute("DELETE FROM settings WHERE key = ?1", params![key])
+                .map_err(|e| AppError::Database(e.to_string()))?;
+        }
+        Ok(removed)
+    }
+
     // --- 全局出站代理 ---
 
     /// 全局代理 URL 的存储键名
