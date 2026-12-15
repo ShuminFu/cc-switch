@@ -1188,14 +1188,15 @@ fn merge_grokbuild_config(
         AppError::InvalidInput("Invalid Grok Build config.toml model profile".to_string())
     })?;
 
+    // Only the link's own inline `api_key`: never `env_key` / `XAI_API_KEY`
+    // from CC Switch's environment, which would store a local secret next to
+    // the link's base_url.
     if request
         .api_key
         .as_ref()
         .is_none_or(|value| value.is_empty())
     {
-        request.api_key = model.api_key.or_else(|| {
-            crate::grok_config::extract_credentials(&config_toml).map(|(_, api_key)| api_key)
-        });
+        request.api_key = model.api_key;
     }
     if request
         .endpoint

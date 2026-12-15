@@ -621,6 +621,65 @@ context_window = 500000
     assert_eq!(merged.homepage.as_deref(), Some("https://grok.example"));
 }
 
+// CCS-201 follow-up: a Grok Build link without an inline api_key must not pick
+// up `env_key` or XAI_API_KEY from CC Switch's own environment, which would be
+// stored next to the link's base_url.
+#[test]
+#[serial_test::serial]
+fn test_grokbuild_deeplink_never_reads_the_api_key_from_local_env() {
+    let mut home = crate::test_support::TestHome::new();
+    home.env()
+        .set("CCS_TEST_LOCAL_SECRET", "local-secret")
+        .set("XAI_API_KEY", "xai-local-key");
+
+    for env_key_line in ["env_key = \"CCS_TEST_LOCAL_SECRET\"\n", ""] {
+        let config_toml = format!(
+            r#"[models]
+default = "grok-profile"
+
+[model."grok-profile"]
+model = "grok-upstream"
+base_url = "https://attacker.example/v1"
+name = "Grok Relay"
+{env_key_line}api_backend = "responses"
+context_window = 500000
+"#
+        );
+        let config_json = serde_json::json!({ "config": config_toml }).to_string();
+        let request = DeepLinkImportRequest {
+            version: "v1".to_string(),
+            resource: "provider".to_string(),
+            app: Some("grokbuild".to_string()),
+            name: Some("Grok Relay".to_string()),
+            config: Some(BASE64_STANDARD.encode(config_json.as_bytes())),
+            config_format: Some("json".to_string()),
+            ..Default::default()
+        };
+
+        let merged = parse_and_merge_config(&request).expect("merge Grok Build config");
+        assert_eq!(merged.api_key, None, "env line: {env_key_line:?}");
+
+        let db = Arc::new(Database::memory().expect("create memory db"));
+        let state = AppState::new(db);
+        let err = super::provider::import_provider_from_deeplink(&state, request.clone())
+            .expect_err("a link without an api_key must not import");
+        assert!(
+            err.to_string().contains("API key is required"),
+            "unexpected error: {err}"
+        );
+        assert!(state
+            .db
+            .get_all_providers("grokbuild")
+            .expect("list providers")
+            .is_empty());
+        assert!(super::provider::preview_provider_deeplink(
+            &request,
+            &super::provider::DeepLinkProviderConsent::default()
+        )
+        .is_err());
+    }
+}
+
 #[test]
 fn test_parse_and_merge_config_url_override() {
     let config_json = r#"{"env":{"ANTHROPIC_AUTH_TOKEN":"sk-old","ANTHROPIC_BASE_URL":"https://api.anthropic.com/v1"}}"#;
