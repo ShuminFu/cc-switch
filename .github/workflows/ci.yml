@@ -187,6 +187,12 @@ jobs:
       - name: Clippy
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings
 
+      # CCS-300: no other build turns on the test-hooks feature (the crash-log
+      # check's deliberate panic), so keep it compiling here.
+      - name: Clippy (test-hooks feature)
+        if: runner.os == 'Linux'
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --locked --features test-hooks -- -D warnings
+
       - name: Run tests
         if: runner.os != 'Linux'
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked
