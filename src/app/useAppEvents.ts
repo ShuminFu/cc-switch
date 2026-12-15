@@ -24,6 +24,9 @@ export function useAppEvents() {
     await queryClient.invalidateQueries({
       queryKey: queryKeys.providers.byApp(event.appType),
     });
+    // CCS-061: the switch moved a current-provider pointer in settings; a
+    // settings page holding the old copy must not save it back.
+    await queryClient.invalidateQueries({ queryKey: queryKeys.settings.all });
     if (event.appType === "pi") {
       await invalidatePiProviderCaches(queryClient);
     }

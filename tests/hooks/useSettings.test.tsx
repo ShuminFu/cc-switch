@@ -586,6 +586,52 @@ describe("useSettings hook", () => {
     expect(syncCurrentProvidersLiveMock).not.toHaveBeenCalled();
   });
 
+  it("applies two back-to-back autosaves in order without reverting the first (CCS-061)", async () => {
+    const log: string[] = [];
+    const resolvers: Array<() => void> = [];
+    mutateAsyncMock.mockImplementation((payload: Settings) => {
+      log.push(`start:${payload.language}:${payload.showInTray}`);
+      return new Promise<void>((resolve) => {
+        resolvers.push(() => {
+          log.push(`end:${payload.language}:${payload.showInTray}`);
+          resolve();
+        });
+      });
+    });
+
+    const { result } = renderHook(() => useSettings());
+    // Both calls use the same (stale) render: the second form does not
+    // contain the first update yet.
+    const autoSave = result.current.autoSaveSettings;
+    let first!: Promise<unknown>;
+    let second!: Promise<unknown>;
+    act(() => {
+      first = autoSave({ language: "en" });
+      second = autoSave({ showInTray: false });
+    });
+
+    await vi.waitFor(() => expect(resolvers).toHaveLength(1));
+    // The second save waits for the first one to finish.
+    await Promise.resolve();
+    expect(mutateAsyncMock).toHaveBeenCalledTimes(1);
+    resolvers[0]();
+    await vi.waitFor(() => expect(resolvers).toHaveLength(2));
+    resolvers[1]();
+    await act(async () => {
+      await Promise.all([first, second]);
+    });
+
+    expect(log).toEqual([
+      "start:en:true",
+      "end:en:true",
+      "start:en:false",
+      "end:en:false",
+    ]);
+    const last = mutateAsyncMock.mock.calls[1][0] as Settings;
+    expect(last.language).toBe("en");
+    expect(last.showInTray).toBe(false);
+  });
+
   it("explicit save still persists the directory draft and syncs live config", async () => {
     settingsFormMock = createSettingsFormMock({
       settings: {

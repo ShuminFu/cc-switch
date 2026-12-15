@@ -517,10 +517,10 @@ pub struct AppSettings {
 
     // ===== Skill 同步设置 =====
     /// Skill 同步方式：auto（默认，优先 symlink）、symlink、copy
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_or_default")]
     pub skill_sync_method: SyncMethod,
     /// Skill 存储位置：cc_switch（默认）或 unified（~/.agents/skills/）
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_or_default")]
     pub skill_storage_location: SkillStorageLocation,
 
     // ===== WebDAV 同步设置 =====
@@ -576,6 +576,20 @@ pub struct AppSettings {
     /// another fork). Kept so a load/save round trip never drops them (CCS-013).
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// B6-04: an enum value this build does not know (written by a newer build or
+/// another fork) falls back to the default instead of failing the whole file.
+fn lenient_or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value.clone()).unwrap_or_else(|err| {
+        log::warn!("Unknown settings value {value}, using the default: {err}");
+        T::default()
+    }))
 }
 
 fn default_show_in_tray() -> bool {
@@ -781,7 +795,9 @@ impl AppSettings {
                 return Self::default();
             }
         };
-        match serde_json::from_str::<AppSettings>(&content) {
+        match serde_json::from_str::<AppSettings>(&content)
+            .or_else(|err| Self::salvage_fields(path, &content).ok_or(err))
+        {
             Ok(mut settings) => {
                 settings.normalize_paths();
                 // CMD-04: resolve keychain-held sync credentials. Plaintext
@@ -821,8 +837,53 @@ impl AppSettings {
     }
 }
 
-/// 把无法解析的设置文件改名为 `<name>.corrupt-<timestamp>`，返回备份路径。
-fn backup_corrupt_settings_file(path: &Path) -> std::io::Result<PathBuf> {
+impl AppSettings {
+    /// B6-04: `content` is valid JSON but some field has a value of the wrong
+    /// type. Keep every other field instead of resetting all settings: drop
+    /// only the fields that do not parse on their own. The original file is
+    /// copied to `*.corrupt-*` first (it stays in place, so a restart before
+    /// the next save still reads the same file).
+    fn salvage_fields(path: &Path, content: &str) -> Option<Self> {
+        let serde_json::Value::Object(mut fields) = serde_json::from_str(content).ok()? else {
+            return None;
+        };
+        let bad: Vec<String> = fields
+            .iter()
+            .filter(|(key, value)| {
+                let mut single = serde_json::Map::new();
+                single.insert((*key).clone(), (*value).clone());
+                serde_json::from_value::<AppSettings>(serde_json::Value::Object(single)).is_err()
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        if bad.is_empty() {
+            return None;
+        }
+        for key in &bad {
+            fields.remove(key);
+        }
+        let settings: AppSettings =
+            serde_json::from_value(serde_json::Value::Object(fields)).ok()?;
+        let backup = copy_corrupt_settings_file(path);
+        log::error!(
+            "Settings fields with invalid values were reset to their defaults: {}; original kept at {}",
+            bad.join(", "),
+            backup
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|e| format!("<backup failed: {e}>"))
+        );
+        crate::init_status::push_startup_warning(crate::init_status::StartupWarning {
+            kind: "settings_corrupt".to_string(),
+            app_type: None,
+            path: backup.ok().map(|p| p.display().to_string()),
+            message: format!("invalid settings fields reset: {}", bad.join(", ")),
+        });
+        Some(settings)
+    }
+}
+
+fn corrupt_backup_path(path: &Path) -> PathBuf {
     let file_name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -834,6 +895,19 @@ fn backup_corrupt_settings_file(path: &Path) -> std::io::Result<PathBuf> {
         backup = path.with_file_name(format!("{file_name}.corrupt-{ts}-{n}"));
         n += 1;
     }
+    backup
+}
+
+/// Copy (not move) the settings file to `<name>.corrupt-<timestamp>`.
+fn copy_corrupt_settings_file(path: &Path) -> std::io::Result<PathBuf> {
+    let backup = corrupt_backup_path(path);
+    fs::copy(path, &backup)?;
+    Ok(backup)
+}
+
+/// 把无法解析的设置文件改名为 `<name>.corrupt-<timestamp>`，返回备份路径。
+fn backup_corrupt_settings_file(path: &Path) -> std::io::Result<PathBuf> {
+    let backup = corrupt_backup_path(path);
     fs::rename(path, &backup)?;
     Ok(backup)
 }
@@ -1855,6 +1929,149 @@ mod tests {
         // 之后的保存不会覆盖备份
         save_settings_to_path_with(test_store(), &loaded, &path).expect("save defaults");
         assert_eq!(fs::read_to_string(&backups[0]).unwrap(), corrupt);
+    }
+
+    fn corrupt_backups_in(dir: &Path) -> Vec<PathBuf> {
+        fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("settings.json.corrupt-")
+            })
+            .collect()
+    }
+
+    /// B6-04 / CCS-061: an enum value this build does not know resets only
+    /// that field, not every setting.
+    #[test]
+    fn ccs061_unknown_enum_values_keep_the_other_settings() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        fs::write(
+            &path,
+            r#"{"language":"ja","showInTray":false,"skillSyncMethod":"hardlink","skillStorageLocation":"cloud"}"#,
+        )
+        .unwrap();
+
+        let loaded = AppSettings::load_from_path_with(test_store(), &path);
+        assert_eq!(loaded.language.as_deref(), Some("ja"));
+        assert!(!loaded.show_in_tray);
+        assert_eq!(loaded.skill_sync_method, SyncMethod::Auto);
+        assert_eq!(
+            loaded.skill_storage_location,
+            SkillStorageLocation::CcSwitch
+        );
+        assert!(path.exists());
+        assert!(corrupt_backups_in(dir.path()).is_empty());
+    }
+
+    /// B6-04 / CCS-061: a field with a value of the wrong type is reset on
+    /// its own; the other fields survive and the original bytes are kept in
+    /// a `*.corrupt-*` copy (the file itself stays in place).
+    #[test]
+    fn ccs061_wrongly_typed_field_resets_only_that_field() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        let original = r#"{"language":"ja","showInTray":"yes","backupRetainCount":7}"#;
+        fs::write(&path, original).unwrap();
+
+        let loaded = AppSettings::load_from_path_with(test_store(), &path);
+        assert_eq!(loaded.language.as_deref(), Some("ja"));
+        assert_eq!(loaded.backup_retain_count, Some(7));
+        assert!(loaded.show_in_tray, "falls back to the default");
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        let backups = corrupt_backups_in(dir.path());
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read_to_string(&backups[0]).unwrap(), original);
+    }
+
+    /// CCS-061: a truncated settings.json is moved to `*.corrupt-*`, and its
+    /// bytes survive the settings writes startup performs afterwards.
+    #[test]
+    #[serial_test::serial]
+    fn ccs061_truncated_settings_survive_startup_writes() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let original_test_home = std::env::var("CC_SWITCH_TEST_HOME").ok();
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        let dir = home.path().join(".cc-switch");
+        fs::create_dir_all(&dir).unwrap();
+        let truncated = "{\"language\": \"ja\", \"currentProviderClaude\": \"a";
+        fs::write(dir.join("settings.json"), truncated).unwrap();
+
+        reload_settings().expect("reload settings");
+        // What startup migrations do next: pointer, marker and full writes.
+        set_current_provider(&AppType::Claude, Some("p1")).expect("set current");
+        mark_codex_provider_template_migrated(CodexProviderTemplateMigration {
+            completed_at: "now".to_string(),
+            migrated_provider_ids: Vec::new(),
+        })
+        .expect("mark migrated");
+        update_settings(get_settings()).expect("update settings");
+        reload_settings().expect("reload settings");
+
+        let backups = corrupt_backups_in(&dir);
+        assert_eq!(backups.len(), 1, "exactly one corrupt backup");
+        assert_eq!(fs::read_to_string(&backups[0]).unwrap(), truncated);
+        assert_eq!(
+            get_settings().current_provider_claude.as_deref(),
+            Some("p1")
+        );
+
+        match original_test_home {
+            Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
+        reload_settings().expect("reload settings");
+    }
+
+    /// CCS-061: concurrent full replaces (update_settings) and pointer writes
+    /// (set_current_provider) leave settings.json and memory identical.
+    #[test]
+    #[serial_test::serial]
+    fn ccs061_concurrent_update_and_switch_keep_file_and_memory_identical() {
+        use std::sync::{Arc, Barrier};
+        let home = tempfile::tempdir().expect("tempdir");
+        let original_test_home = std::env::var("CC_SWITCH_TEST_HOME").ok();
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        reload_settings().expect("reload settings");
+
+        let barrier = Arc::new(Barrier::new(2));
+        let b1 = barrier.clone();
+        let saver = std::thread::spawn(move || {
+            b1.wait();
+            for i in 0..50 {
+                let next = AppSettings {
+                    backup_retain_count: Some(i + 1),
+                    ..get_settings()
+                };
+                update_settings(next).expect("update settings");
+            }
+        });
+        let b2 = barrier.clone();
+        let switcher = std::thread::spawn(move || {
+            b2.wait();
+            for i in 0..50 {
+                set_current_provider(&AppType::Claude, Some(&format!("p{i}")))
+                    .expect("switch provider");
+            }
+        });
+        saver.join().unwrap();
+        switcher.join().unwrap();
+
+        let in_memory = serde_json::to_value(get_settings()).unwrap();
+        reload_settings().expect("reload settings");
+        let on_disk = serde_json::to_value(get_settings()).unwrap();
+        assert_eq!(in_memory, on_disk);
+
+        match original_test_home {
+            Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
+        reload_settings().expect("reload settings");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { useQueryClient } from "@tanstack/react-query";
@@ -36,18 +36,33 @@ export function useSaveSettings() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const saveMutation = useSaveSettingsMutation();
+  // F3-15 / CCS-061: saves run one at a time, in call order. A save fired
+  // before React re-rendered carries a stale form; the updates of the saves
+  // queued in the same burst are replayed on top of it so a later save
+  // cannot revert an earlier one. The overlay is dropped once the queue
+  // drains (every caller has a fresh form by then).
+  const queueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const pendingRef = useRef(0);
+  const overlayRef = useRef<Partial<SettingsFormState>>({});
+  const lastPayloadRef = useRef<Settings | null>(null);
 
-  const save = useCallback(
-    async (request: SaveSettingsRequest): Promise<SaveResult | null> => {
+  const runSave = useCallback(
+    async (
+      request: SaveSettingsRequest,
+      updates: Partial<SettingsFormState>,
+    ): Promise<SaveResult | null> => {
       const { scope, data } = request;
-      const updates = request.updates ?? {};
-      const form = request.form ? { ...request.form, ...updates } : null;
+      const form = request.form
+        ? { ...request.form, ...overlayRef.current, ...updates }
+        : null;
       if (!form) return null;
 
       try {
-        // Capture the persisted state from the live cache before mutating:
-        // the closure's `data` can lag behind quick successive toggles.
+        // Capture the persisted state before mutating: the payload of the
+        // previous save in this burst, else the live cache (the closure's
+        // `data` can lag behind quick successive toggles).
         const prev =
+          lastPayloadRef.current ??
           queryClient.getQueryData<Settings>(queryKeys.settings.all) ??
           data ??
           null;
@@ -60,6 +75,8 @@ export function useSaveSettings() {
         const appConfigDir = sanitizeDir(request.appConfigDir);
 
         await saveMutation.mutateAsync(payload);
+        lastPayloadRef.current = payload;
+        overlayRef.current = { ...overlayRef.current, ...updates };
         await runSettingsSideEffects({
           scope,
           next: payload,
@@ -101,6 +118,26 @@ export function useSaveSettings() {
       }
     },
     [queryClient, saveMutation, t],
+  );
+
+  const save = useCallback(
+    (request: SaveSettingsRequest): Promise<SaveResult | null> => {
+      const updates = request.updates ?? {};
+      pendingRef.current += 1;
+      const run = queueRef.current
+        .catch(() => undefined)
+        .then(() => runSave(request, updates))
+        .finally(() => {
+          pendingRef.current -= 1;
+          if (pendingRef.current === 0) {
+            overlayRef.current = {};
+            lastPayloadRef.current = null;
+          }
+        });
+      queueRef.current = run;
+      return run;
+    },
+    [runSave],
   );
 
   return { save, isSaving: saveMutation.isPending };
