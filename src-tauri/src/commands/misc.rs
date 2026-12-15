@@ -37,7 +37,10 @@ enum ProbeRunError {
 
 /// Run `cmd` like `Command::output()`, but give up after `timeout`: the
 /// process (and, on Unix, its whole process group, so a shell's children go
-/// too) is killed and [`ProbeRunError::TimedOut`] is returned.
+/// too) is killed and [`ProbeRunError::TimedOut`] is returned. Output is read
+/// only until the deadline as well: when the process exits but something it
+/// left running in the background keeps the pipes open, that process group is
+/// killed at the deadline and the output read so far is returned.
 fn output_with_timeout(
     cmd: &mut std::process::Command,
     timeout: std::time::Duration,
@@ -70,22 +73,13 @@ fn output_with_timeout(
         .spawn()
         .map_err(ProbeRunError::Io)?;
 
-    let read_pipe = |pipe: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut buf);
-            }
-            buf
-        })
-    };
-    let stdout = read_pipe(
+    let stdout = PipeReader::spawn(
         child
             .stdout
             .take()
             .map(|p| Box::new(p) as Box<dyn Read + Send>),
     );
-    let stderr = read_pipe(
+    let stderr = PipeReader::spawn(
         child
             .stderr
             .take()
@@ -110,11 +104,68 @@ fn output_with_timeout(
             }
         }
     };
+    // A background process the child started can hold the pipes open after
+    // the child exited, and the caller may hold `TOOL_LIFECYCLE_LOCK`: read
+    // until the deadline, then kill what is left of the process group.
+    if !(stdout.wait_for_eof(deadline) && stderr.wait_for_eof(deadline)) {
+        log::warn!("a process left running by a probe kept its output open; killing it");
+        kill_process_tree(&mut child);
+        let grace = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        stdout.wait_for_eof(grace);
+        stderr.wait_for_eof(grace);
+    }
     Ok(std::process::Output {
         status,
-        stdout: stdout.join().unwrap_or_default(),
-        stderr: stderr.join().unwrap_or_default(),
+        stdout: stdout.take(),
+        stderr: stderr.take(),
     })
+}
+
+/// Reads a child's pipe on its own thread. The bytes read so far can be taken
+/// at any time, so a pipe that never closes cannot block the caller.
+struct PipeReader {
+    buf: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    eof: std::sync::mpsc::Receiver<()>,
+}
+
+impl PipeReader {
+    fn spawn(pipe: Option<Box<dyn std::io::Read + Send>>) -> Self {
+        use std::io::Read as _;
+        let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (eof_tx, eof) = std::sync::mpsc::channel();
+        let shared = buf.clone();
+        std::thread::spawn(move || {
+            if let Some(mut pipe) = pipe {
+                let mut chunk = [0u8; 8192];
+                loop {
+                    match pipe.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => shared
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .extend_from_slice(&chunk[..n]),
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(_) => break,
+                    }
+                }
+            }
+            let _ = eof_tx.send(());
+        });
+        Self { buf, eof }
+    }
+
+    /// Wait until the pipe is closed or `deadline` passes; `true` when closed.
+    fn wait_for_eof(&self, deadline: std::time::Instant) -> bool {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        !matches!(
+            self.eof.recv_timeout(remaining),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        )
+    }
+
+    fn take(&self) -> Vec<u8> {
+        std::mem::take(&mut *self.buf.lock().unwrap_or_else(|e| e.into_inner()))
+    }
 }
 
 fn kill_process_tree(child: &mut std::process::Child) {
@@ -4120,20 +4171,33 @@ mod tests {
             .unwrap()
             .trim()
             .to_string();
-        let mut alive = true;
-        for _ in 0..40 {
-            let status = std::process::Command::new("kill")
-                .args(["-0", &pid])
-                .stderr(std::process::Stdio::null())
-                .status()
-                .unwrap();
-            if !status.success() {
-                alive = false;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        assert!(!alive, "the shell's sleeping child must be killed");
+        assert!(
+            wait_until_gone(&pid),
+            "the shell's sleeping child must be killed"
+        );
+    }
+
+    /// CCS-261 follow-up: a probe that exits while a process it started in
+    /// the background still holds its stdout returns at the deadline with its
+    /// output, and that process is killed, so `TOOL_LIFECYCLE_LOCK` is freed.
+    #[cfg(unix)]
+    #[test]
+    fn background_process_holding_the_output_is_killed_at_the_deadline() {
+        let started = std::time::Instant::now();
+        let output = output_with_timeout(
+            std::process::Command::new("sh")
+                .arg("-c")
+                .arg("sleep 60 & echo $!"),
+            std::time::Duration::from_millis(500),
+        )
+        .expect("the probe itself finished");
+        let elapsed = started.elapsed();
+
+        assert!(output.status.success(), "{output:?}");
+        assert!(elapsed < std::time::Duration::from_secs(5), "{elapsed:?}");
+        let pid = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        assert!(pid.parse::<u32>().is_ok(), "{output:?}");
+        assert!(wait_until_gone(&pid), "the background sleep must be killed");
     }
 
     /// CCS-261 follow-up: when the app has a controlling terminal (`tauri dev`,
