@@ -397,10 +397,13 @@ impl Drop for CodexAuthFileTransaction {
 }
 
 #[cfg(test)]
+pub(super) type BeforeServerStoredHook = Box<dyn Fn(&Database)>;
+
+#[cfg(test)]
 thread_local! {
     /// Test hook run by [`ProxyService::start`] after the listener is bound and
     /// before the server is stored (review B10: the access-settings window).
-    pub(super) static BEFORE_SERVER_STORED: std::cell::RefCell<Option<Box<dyn Fn(&Database)>>> =
+    pub(super) static BEFORE_SERVER_STORED: std::cell::RefCell<Option<BeforeServerStoredHook>> =
         const { std::cell::RefCell::new(None) };
 }
 
