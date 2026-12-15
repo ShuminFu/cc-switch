@@ -270,8 +270,13 @@ pub struct ProviderManager {
 /// 用量查询脚本配置
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct UsageScript {
+    // CCS-082: defaults so a script written by another build degrades
+    // instead of failing the provider's whole meta.
+    #[serde(default)]
     pub enabled: bool,
+    #[serde(default)]
     pub language: String,
+    #[serde(default)]
     pub code: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout: Option<u64>,
@@ -453,6 +458,12 @@ pub struct ApiKeyPoolEntry {
 }
 
 /// 供应商元数据
+///
+/// Forward-compatible (CCS-082 / B7a-06): keys this build does not know, and
+/// known keys whose value it cannot parse (an enum variant or shape written
+/// by a newer build), are kept in [`ProviderMeta::extra`] and written back
+/// unchanged, so a full-row save never truncates a newer device's meta and
+/// one bad value never hides the provider.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, specta::Type)]
 pub struct ProviderMeta {
     /// Extra API keys the proxy rotates through on 429/401 before failing over
@@ -580,6 +591,56 @@ pub struct ProviderMeta {
     /// 用于多账号支持，关联到特定的 GitHub 账号
     #[serde(rename = "githubAccountId", skip_serializing_if = "Option::is_none")]
     pub github_account_id: Option<String>,
+    /// Keys preserved for newer builds (see the type docs). Not exposed to
+    /// the frontend bindings.
+    #[serde(flatten, default)]
+    #[specta(skip)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl ProviderMeta {
+    /// Parse a stored meta column leniently (CCS-082): a key whose value this
+    /// build cannot parse (a newer enum variant or shape) is kept raw in
+    /// [`ProviderMeta::extra`] instead of failing the whole meta. Every field
+    /// is optional, so a key parses on its own iff its value is valid.
+    pub fn from_json_lenient(value: serde_json::Value) -> Result<Self, serde_json::Error> {
+        let serde_json::Value::Object(map) = value else {
+            return serde_json::from_value(value);
+        };
+        let mut valid = serde_json::Map::new();
+        let mut parked = serde_json::Map::new();
+        for (key, value) in map {
+            let single = serde_json::Value::Object(serde_json::Map::from_iter([(
+                key.clone(),
+                value.clone(),
+            )]));
+            if serde_json::from_value::<ProviderMeta>(single).is_ok() {
+                valid.insert(key, value);
+            } else {
+                parked.insert(key, value);
+            }
+        }
+        let mut meta: ProviderMeta = serde_json::from_value(serde_json::Value::Object(valid))?;
+        meta.extra.extend(parked);
+        Ok(meta)
+    }
+
+    /// Drop parked raw keys that a typed field of this build now sets, so the
+    /// serialized meta never carries a key twice.
+    pub fn drop_shadowed_extra(&mut self) {
+        if self.extra.is_empty() {
+            return;
+        }
+        let extra = std::mem::take(&mut self.extra);
+        let typed_keys: Vec<String> = match serde_json::to_value(&*self) {
+            Ok(serde_json::Value::Object(map)) => map.keys().cloned().collect(),
+            _ => Vec::new(),
+        };
+        self.extra = extra
+            .into_iter()
+            .filter(|(key, _)| !typed_keys.contains(key))
+            .collect();
+    }
 }
 
 /// 解析 Provider 级自定义 User-Agent 字符串（单一真理来源）。

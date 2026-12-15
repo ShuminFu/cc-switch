@@ -2400,6 +2400,170 @@ requires_openai_auth = true
         });
     }
 
+    fn raw_meta(state: &AppState, app: &str, id: &str) -> String {
+        let conn = state.db.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT meta FROM providers WHERE id = ?1 AND app_type = ?2",
+            rusqlite::params![id, app],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    fn claude_provider(id: &str, key: &str) -> Provider {
+        Provider::with_id(
+            id.into(),
+            id.into(),
+            json!({ "env": { "ANTHROPIC_AUTH_TOKEN": key, "ANTHROPIC_BASE_URL": "https://api.anthropic.com" } }),
+            None,
+        )
+    }
+
+    /// CCS-082: the switch-away backfill rewrites the whole row; a meta
+    /// written by a newer build stays byte-for-byte as it was.
+    #[test]
+    #[serial]
+    fn backfill_leaves_a_newer_meta_column_unchanged() {
+        with_test_home(|state, _| {
+            let a = claude_provider("a", "sk-a");
+            for p in [&a, &claude_provider("b", "sk-b")] {
+                state.db.save_provider("claude", p).unwrap();
+            }
+            let newer = r#"{"futureField":{"x":[1,2]},"claudeDesktopMode":"future","commonConfigEnabled":false}"#;
+            {
+                let conn = state.db.conn.lock().unwrap();
+                conn.execute(
+                    "UPDATE providers SET meta = ?1 WHERE id = 'a' AND app_type = 'claude'",
+                    rusqlite::params![newer],
+                )
+                .unwrap();
+            }
+            state.db.set_current_provider("claude", "a").unwrap();
+            crate::settings::set_current_provider(&AppType::Claude, Some("a")).unwrap();
+            write_live_with_common_config_for_state(state, &AppType::Claude, &a).unwrap();
+            // A hand edit, so the backfill really rewrites a's row.
+            let mut live: Value = read_json_file(&get_claude_settings_path()).unwrap();
+            live["env"]["EXTRA"] = json!("1");
+            fs::write(
+                get_claude_settings_path(),
+                serde_json::to_string(&live).unwrap(),
+            )
+            .unwrap();
+
+            ProviderService::switch(state, AppType::Claude, "b").unwrap();
+
+            let stored = state.db.get_provider_by_id("a", "claude").unwrap().unwrap();
+            assert_eq!(stored.settings_config["env"]["EXTRA"], "1", "backfilled");
+            assert_eq!(raw_meta(state, "claude", "a"), newer);
+        });
+    }
+
+    /// CCS-082 / B7a-21: an OpenCode payload without npm and options fails
+    /// validation and creates no DB row; same for OpenClaw.
+    #[test]
+    #[serial]
+    fn add_rejects_structurally_invalid_additive_payloads_without_a_db_row() {
+        with_test_home(|state, _| {
+            let bad = Provider::with_id(
+                "bad".into(),
+                "bad".into(),
+                json!({ "models": { "m": {} } }),
+                None,
+            );
+            let err = ProviderService::add(state, AppType::OpenCode, bad.clone(), true)
+                .expect_err("invalid structure");
+            assert!(
+                matches!(&err, AppError::Localized { key, .. } if *key == "provider.opencode.settings.invalid_structure"),
+                "{err:?}"
+            );
+            assert!(state
+                .db
+                .get_provider_by_id("bad", "opencode")
+                .unwrap()
+                .is_none());
+
+            let bad_claw =
+                Provider::with_id("bad".into(), "bad".into(), json!({ "apiKey": 3 }), None);
+            ProviderService::add(state, AppType::OpenClaw, bad_claw, true)
+                .expect_err("invalid structure");
+            assert!(state
+                .db
+                .get_provider_by_id("bad", "openclaw")
+                .unwrap()
+                .is_none());
+
+            // OMO profiles are not provider fragments and stay valid.
+            let mut omo =
+                Provider::with_id("omo-x".into(), "omo".into(), json!({ "agents": {} }), None);
+            omo.category = Some("omo".into());
+            ProviderService::add(state, AppType::OpenCode, omo, false).unwrap();
+        });
+    }
+
+    /// CCS-082 / I3-08: a refused live write leaves the DB unchanged, for an
+    /// additive add, an additive update and an update of the current Claude
+    /// provider.
+    #[test]
+    #[serial]
+    fn failed_live_write_leaves_the_db_unchanged() {
+        with_test_home(|state, _| {
+            // Additive add: opencode.json does not parse.
+            let path = crate::opencode_config::get_opencode_config_path();
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "{ \"provider\": ").unwrap();
+            ProviderService::add(state, AppType::OpenCode, opencode_provider("oc"), true)
+                .expect_err("live write fails");
+            assert!(state
+                .db
+                .get_provider_by_id("oc", "opencode")
+                .unwrap()
+                .is_none());
+
+            // Additive update of a provider that is in live.
+            fs::remove_file(&path).unwrap();
+            ProviderService::add(state, AppType::OpenCode, opencode_provider("oc"), true).unwrap();
+            let before = state
+                .db
+                .get_provider_by_id("oc", "opencode")
+                .unwrap()
+                .unwrap();
+            let mut edited = before.clone();
+            edited.name = "Edited".into();
+            // The live write layer refuses an unresolved vault placeholder.
+            edited.settings_config["options"]["apiKey"] = json!(format!(
+                "{}x",
+                crate::secrets::provider_vault::PLACEHOLDER_PREFIX
+            ));
+            ProviderService::update(state, AppType::OpenCode, None, edited)
+                .expect_err("live write refused");
+            let after = state
+                .db
+                .get_provider_by_id("oc", "opencode")
+                .unwrap()
+                .unwrap();
+            assert_eq!(after.name, before.name);
+
+            // Update of the current Claude provider.
+            let a = claude_provider("a", "sk-a");
+            state.db.save_provider("claude", &a).unwrap();
+            state.db.set_current_provider("claude", "a").unwrap();
+            crate::settings::set_current_provider(&AppType::Claude, Some("a")).unwrap();
+            write_live_with_common_config_for_state(state, &AppType::Claude, &a).unwrap();
+            let settings = get_claude_settings_path();
+            fs::remove_file(&settings).unwrap();
+            fs::create_dir_all(&settings).unwrap();
+            let mut edited = a.clone();
+            edited.settings_config["env"]["ANTHROPIC_AUTH_TOKEN"] = json!("sk-new");
+            ProviderService::update(state, AppType::Claude, None, edited)
+                .expect_err("live write fails");
+            let stored = state.db.get_provider_by_id("a", "claude").unwrap().unwrap();
+            assert_eq!(
+                stored.settings_config["env"]["ANTHROPIC_AUTH_TOKEN"],
+                "sk-a"
+            );
+        });
+    }
+
     /// CCS-081: the startup import is read-only. With both variant files and
     /// a pinned legacy plugin spec, opencode.json and both .jsonc files stay
     /// byte-identical and the variant opencode.json lists becomes current.
@@ -5093,25 +5257,45 @@ impl ProviderService {
             return Ok(true);
         }
 
-        // Save to database
-        state.db.save_provider(app_type.as_str(), &provider)?;
-
         // Additive mode apps (OpenCode, OpenClaw): optionally write to live config.
         if app_type.is_additive_mode() {
             // OMO / OMO Slim providers use exclusive mode and write to dedicated config file.
-            if matches!(app_type, AppType::OpenCode)
-                && matches!(provider.category.as_deref(), Some("omo") | Some("omo-slim"))
-            {
-                // Do not auto-enable newly added OMO / OMO Slim providers.
-                // Users must explicitly switch/apply an OMO provider to activate it.
+            // Do not auto-enable newly added OMO / OMO Slim providers.
+            // Users must explicitly switch/apply an OMO provider to activate it.
+            let is_omo = matches!(app_type, AppType::OpenCode)
+                && matches!(provider.category.as_deref(), Some("omo") | Some("omo-slim"));
+            if is_omo || !add_to_live {
+                state.db.save_provider(app_type.as_str(), &provider)?;
                 return Ok(true);
             }
-            if !add_to_live {
-                return Ok(true);
-            }
+            // CCS-082 / B7a-21: live first, so a refused live write leaves
+            // no DB row behind; a failed DB save undoes the live write.
+            let previous = state
+                .db
+                .get_provider_by_id(&provider.id, app_type.as_str())?;
+            let was_in_live = Self::check_live_config_exists(&app_type, &provider.id, Some(false))?;
             write_live_with_common_config_for_state(state, &app_type, &provider)?;
+            if let Err(err) = state.db.save_provider(app_type.as_str(), &provider) {
+                let rollback = match previous.as_ref() {
+                    Some(previous) if was_in_live => {
+                        write_live_with_common_config_for_state(state, &app_type, previous)
+                    }
+                    _ if !was_in_live => remove_provider_from_live(&app_type, &provider.id),
+                    _ => Ok(()),
+                };
+                if let Err(rollback_err) = rollback {
+                    log::warn!(
+                        "Failed to undo the live write of '{}' after a DB error: {rollback_err}",
+                        provider.id
+                    );
+                }
+                return Err(err);
+            }
             return Ok(true);
         }
+
+        // Save to database
+        state.db.save_provider(app_type.as_str(), &provider)?;
 
         // For other apps: Check if sync is needed (if this is current provider, or no current provider)
         let current = state.db.get_current_provider(app_type.as_str())?;
@@ -5291,14 +5475,27 @@ impl ProviderService {
             )?;
             Self::set_provider_live_config_managed(&mut provider, live_config_managed);
 
-            // Save to database after live-config presence is resolved so parse errors
-            // do not report failure after already mutating DB state.
-            state.db.save_provider(app_type.as_str(), &provider)?;
-
             if !live_config_managed {
+                state.db.save_provider(app_type.as_str(), &provider)?;
                 return Ok(true);
             }
+            // CCS-082 / I3-08: write live before the DB, so a refused live
+            // write leaves the stored provider unchanged; a failed DB save
+            // puts the previous live entry back.
             write_live_with_common_config_for_state(state, &app_type, &provider)?;
+            if let Err(err) = state.db.save_provider(app_type.as_str(), &provider) {
+                if let Some(previous) = existing_provider.as_ref() {
+                    if let Err(rollback_err) =
+                        write_live_with_common_config_for_state(state, &app_type, previous)
+                    {
+                        log::warn!(
+                            "Failed to restore the live entry of '{}' after a DB error: {rollback_err}",
+                            provider.id
+                        );
+                    }
+                }
+                return Err(err);
+            }
             return Ok(true);
         }
 
@@ -5452,12 +5649,27 @@ impl ProviderService {
 
         drop(codex_update_switch_guard);
 
-        // Save to database
-        state.db.save_provider(app_type.as_str(), &provider)?;
-
-        if is_current {
+        if !is_current {
+            state.db.save_provider(app_type.as_str(), &provider)?;
+        } else {
+            // CCS-082 / I3-08: live first; a refused live write leaves the
+            // stored provider unchanged. A failed DB save puts the previous
+            // provider's live config back.
             let outcome =
                 live::sync_live_for_provider_respecting_takeover(state, &app_type, &provider)?;
+            if let Err(err) = state.db.save_provider(app_type.as_str(), &provider) {
+                if let Some(previous) = existing_provider.as_ref() {
+                    if let Err(rollback_err) =
+                        live::sync_live_for_provider_respecting_takeover(state, &app_type, previous)
+                    {
+                        log::warn!(
+                            "Failed to restore live config of '{}' after a DB error: {rollback_err}",
+                            provider.id
+                        );
+                    }
+                }
+                return Err(err);
+            }
             if outcome == LiveSyncOutcome::WroteLive {
                 // MCP is stored in the database and projected after a successful
                 // live write. Keep the failure best-effort so the provider save
@@ -7240,6 +7452,25 @@ impl ProviderService {
                         "OpenCode configuration must be a JSON object",
                     ));
                 }
+                // CCS-082 / B7a-21: the same structure check the live write
+                // makes, so an invalid payload is refused before any DB row
+                // exists. OMO profiles carry agents, not a provider fragment.
+                let is_omo = matches!(provider.category.as_deref(), Some("omo") | Some("omo-slim"));
+                let settings = &provider.settings_config;
+                if !is_omo
+                    && serde_json::from_value::<crate::provider::OpenCodeProviderConfig>(
+                        settings.clone(),
+                    )
+                    .is_err()
+                    && settings.get("npm").is_none()
+                    && settings.get("options").is_none()
+                {
+                    return Err(AppError::localized(
+                        "provider.opencode.settings.invalid_structure",
+                        "OpenCode 供应商配置必须包含 'npm' 或 'options'",
+                        "OpenCode provider configuration must contain 'npm' or 'options'",
+                    ));
+                }
             }
             AppType::OpenClaw => {
                 // OpenClaw uses config structure: { baseUrl, apiKey, api, models }
@@ -7249,6 +7480,22 @@ impl ProviderService {
                         "provider.openclaw.settings.not_object",
                         "OpenClaw 配置必须是 JSON 对象",
                         "OpenClaw configuration must be a JSON object",
+                    ));
+                }
+                // CCS-082 / B7a-21: mirror the live write's structure check.
+                let settings = &provider.settings_config;
+                if serde_json::from_value::<crate::openclaw_config::OpenClawProviderConfig>(
+                    settings.clone(),
+                )
+                .is_err()
+                    && settings.get("baseUrl").is_none()
+                    && settings.get("api").is_none()
+                    && settings.get("models").is_none()
+                {
+                    return Err(AppError::localized(
+                        "provider.openclaw.settings.invalid_structure",
+                        "OpenClaw 供应商配置必须包含 'baseUrl'、'api' 或 'models'",
+                        "OpenClaw provider configuration must contain 'baseUrl', 'api' or 'models'",
                     ));
                 }
             }

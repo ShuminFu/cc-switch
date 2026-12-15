@@ -28,7 +28,12 @@ pub struct CorruptProviderRow {
 }
 
 /// Parse a provider row's `settings_config` and `meta` JSON strictly.
+///
+/// The meta column is parsed leniently (CCS-082): unknown keys and values
+/// this build cannot read are kept in `ProviderMeta::extra` (a warning names
+/// the provider) instead of hiding the whole row. Only invalid JSON fails.
 fn parse_provider_json(
+    id: &str,
     settings_config: &str,
     meta: &str,
 ) -> Result<(serde_json::Value, ProviderMeta), (&'static str, String)> {
@@ -41,9 +46,34 @@ fn parse_provider_json(
     let meta = if meta.trim().is_empty() {
         ProviderMeta::default()
     } else {
-        serde_json::from_str(meta).map_err(|e| ("meta", e.to_string()))?
+        let value: serde_json::Value =
+            serde_json::from_str(meta).map_err(|e| ("meta", e.to_string()))?;
+        let meta = ProviderMeta::from_json_lenient(value).map_err(|e| ("meta", e.to_string()))?;
+        let unreadable: Vec<&String> = meta
+            .extra
+            .keys()
+            .filter(|key| is_known_meta_key(key))
+            .collect();
+        if !unreadable.is_empty() {
+            log::warn!(
+                "[DB] Provider '{id}': meta fields {unreadable:?} hold values this version cannot read; they are kept unchanged"
+            );
+        }
+        meta
     };
     Ok((settings_config, meta))
+}
+
+/// Whether `key` is a field this build's `ProviderMeta` knows (as opposed
+/// to a field only a newer build writes).
+fn is_known_meta_key(key: &str) -> bool {
+    // Ask serde: a known key with an implausible value fails to deserialize
+    // (or is consumed by its field); an unknown key lands in `extra`.
+    let single = serde_json::json!({ key: { "\u{0}probe": [] } });
+    match serde_json::from_value::<ProviderMeta>(single) {
+        Ok(meta) => !meta.extra.contains_key(key),
+        Err(_) => true,
+    }
 }
 
 impl Database {
@@ -94,7 +124,7 @@ impl Database {
                 let meta_str: String = row.get(10)?;
                 let in_failover_queue: bool = row.get(11)?;
 
-                let parsed = parse_provider_json(&settings_config_str, &meta_str).map(
+                let parsed = parse_provider_json(&id, &settings_config_str, &meta_str).map(
                     |(settings_config, meta)| Provider {
                         id: id.clone(),
                         name,
@@ -230,7 +260,7 @@ impl Database {
 
                 // DB-24: a corrupt row is an error, never a provider with a
                 // `null` config that a later save would persist.
-                let (settings_config, meta) = parse_provider_json(&settings_config_str, &meta_str)
+                let (settings_config, meta) = parse_provider_json(id, &settings_config_str, &meta_str)
                     .map_err(|(column, error)| {
                         rusqlite::Error::FromSqlConversionFailure(
                             1,
@@ -295,6 +325,21 @@ impl Database {
 
         let mut meta_clone = provider.meta.clone().unwrap_or_default();
         let endpoints = std::mem::take(&mut meta_clone.custom_endpoints);
+        meta_clone.drop_shadowed_extra();
+        let meta_json = serde_json::to_string(&meta_clone)
+            .map_err(|e| AppError::Database(format!("Failed to serialize meta: {e}")))?;
+        // CCS-082: an unchanged meta keeps its stored bytes (key order of a
+        // newer build included), so a full-row save such as the switch
+        // backfill leaves the column exactly as it was.
+        let meta_json = match Self::raw_meta(&tx, app_type, &provider.id) {
+            Some(raw)
+                if serde_json::from_str::<serde_json::Value>(&raw).ok()
+                    == serde_json::from_str::<serde_json::Value>(&meta_json).ok() =>
+            {
+                raw
+            }
+            _ => meta_json,
+        };
 
         let existing: Option<(bool, bool)> = tx
             .query_row(
@@ -346,9 +391,7 @@ impl Database {
                     provider.notes,
                     provider.icon,
                     provider.icon_color,
-                    serde_json::to_string(&meta_clone).map_err(|e| AppError::Database(format!(
-                        "Failed to serialize meta: {e}"
-                    )))?,
+                    meta_json,
                     is_current,
                     in_failover_queue,
                     provider.id,
@@ -374,8 +417,7 @@ impl Database {
                     provider.notes,
                     provider.icon,
                     provider.icon_color,
-                    serde_json::to_string(&meta_clone)
-                        .map_err(|e| AppError::Database(format!("Failed to serialize meta: {e}")))?,
+                    meta_json,
                     is_current,
                     in_failover_queue,
                 ],
@@ -520,6 +562,7 @@ impl Database {
             .map_err(|e| AppError::Database(format!("Failed to serialize settings_config: {e}")))?;
         let mut meta = provider.meta.clone().unwrap_or_default();
         meta.custom_endpoints.clear();
+        meta.drop_shadowed_extra();
         tx.execute(
             "INSERT INTO providers (
                 id, app_type, name, settings_config, website_url, category,
@@ -578,7 +621,17 @@ impl Database {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .ok()?;
-        parse_provider_json(&settings_config, &meta).err()
+        parse_provider_json(id, &settings_config, &meta).err()
+    }
+
+    /// The stored `meta` column of one row.
+    fn raw_meta(conn: &rusqlite::Connection, app_type: &str, id: &str) -> Option<String> {
+        conn.query_row(
+            "SELECT meta FROM providers WHERE id = ?1 AND app_type = ?2",
+            params![id, app_type],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
     }
 
     /// The stored (unresolved) `settings_config` of one row.
@@ -1177,6 +1230,68 @@ mod row_integrity_tests {
             |row| row.get(0),
         )?;
         assert_eq!(stored, "{broken", "original bytes are kept");
+        Ok(())
+    }
+
+    fn raw_meta_of(db: &Database, id: &str) -> Result<String, AppError> {
+        let conn = lock_conn!(db.conn);
+        Ok(conn.query_row(
+            "SELECT meta FROM providers WHERE id = ?1",
+            rusqlite::params![id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// CCS-082: a meta written by a newer build (an unknown key, an unknown
+    /// claudeDesktopMode, a usage script missing a now-required field) keeps
+    /// the provider listed and round-trips byte-for-byte through a save.
+    #[test]
+    fn newer_meta_round_trips_byte_for_byte() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let meta = r#"{"futureField":1,"claudeDesktopMode":"future","commonConfigEnabled":true,"authBinding":{"source":"future_source"}}"#;
+        let older_script = r#"{"usage_script":{"enabled":true,"language":"javascript"}}"#;
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO providers (id, app_type, name, settings_config, meta)
+                 VALUES ('p', 'claude', 'p', '{}', ?1), ('q', 'claude', 'q', '{}', ?2)",
+                rusqlite::params![meta, older_script],
+            )?;
+        }
+
+        let providers = db.get_all_providers("claude")?;
+        let provider = providers.get("p").expect("provider still listed");
+        let parsed = provider.meta.as_ref().expect("meta");
+        assert_eq!(parsed.common_config_enabled, Some(true));
+        assert!(parsed.claude_desktop_mode.is_none());
+        assert_eq!(parsed.extra.get("futureField"), Some(&json!(1)));
+        assert_eq!(
+            parsed.extra.get("claudeDesktopMode"),
+            Some(&json!("future"))
+        );
+        // A usage script missing a field this build requires degrades
+        // instead of hiding the provider.
+        let script = providers["q"].meta.as_ref().unwrap().usage_script.as_ref();
+        let script = script.expect("usage script degrades");
+        assert!(script.enabled && script.code.is_empty());
+
+        db.save_provider("claude", provider)?;
+        assert_eq!(raw_meta_of(&db, "p")?, meta, "byte-for-byte");
+
+        // A change made by this build keeps the newer fields, and a typed
+        // value set now replaces the parked raw one (no duplicate key).
+        let mut edited = provider.clone();
+        let edited_meta = edited.meta.as_mut().unwrap();
+        edited_meta.cost_multiplier = Some("2".into());
+        edited_meta.claude_desktop_mode = Some(crate::provider::ClaudeDesktopMode::Direct);
+        db.save_provider("claude", &edited)?;
+        let stored = raw_meta_of(&db, "p")?;
+        assert_eq!(stored.matches("claudeDesktopMode").count(), 1, "{stored}");
+        let stored: serde_json::Value = serde_json::from_str(&stored).unwrap();
+        assert_eq!(stored["claudeDesktopMode"], "direct");
+        assert_eq!(stored["futureField"], 1);
+        assert_eq!(stored["costMultiplier"], "2");
+        assert_eq!(stored["authBinding"], json!({"source": "future_source"}));
         Ok(())
     }
 

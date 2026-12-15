@@ -2295,6 +2295,12 @@ iconColor?: string | null;
 inFailoverQueue?: boolean }
 /**
  * 供应商元数据
+ * 
+ * Forward-compatible (CCS-082 / B7a-06): keys this build does not know, and
+ * known keys whose value it cannot parse (an enum variant or shape written
+ * by a newer build), are kept in [`ProviderMeta::extra`] and written back
+ * unchanged, so a full-row save never truncates a newer device's meta and
+ * one bad value never hides the provider.
  */
 export type ProviderMeta = { 
 /**
@@ -2513,7 +2519,7 @@ export type UsageResult = { success: boolean; data?: UsageData[] | null; error?:
 /**
  * 用量查询脚本配置
  */
-export type UsageScript = { enabled: boolean; language: string; code: string; timeout?: number | null; 
+export type UsageScript = { enabled?: boolean; language?: string; code?: string; timeout?: number | null; 
 /**
  * 用量查询专用的 API Key（通用模板使用）
  */
