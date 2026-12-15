@@ -105,6 +105,8 @@ impl LiveConfigLock {
     /// to another thread, as `run_db_blocking` does.
     pub(crate) fn acquire(state: &AppState, app_type: &AppType) -> Self {
         use tokio::runtime::{Handle, RuntimeFlavor};
+        #[cfg(test)]
+        live_lock_test_hook::reached();
         let lock = state.proxy_service.lock_switch_for_app(app_type.as_str());
         let guard = match Handle::try_current() {
             Ok(handle) if handle.runtime_flavor() == RuntimeFlavor::MultiThread => {
@@ -120,6 +122,30 @@ impl LiveConfigLock {
 
     pub(crate) fn ownership(&self, state: &AppState) -> LiveOwnership {
         LiveOwnership::read(state, &self.app_type)
+    }
+}
+
+/// Lets a test know when the thread it watches is about to take the switch
+/// lock, instead of guessing with a sleep.
+#[cfg(test)]
+pub(crate) mod live_lock_test_hook {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static REACHED: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+    }
+
+    /// Call `callback` each time this thread is about to take a switch lock.
+    pub(crate) fn on_this_thread(callback: impl Fn() + 'static) {
+        REACHED.with(|hook| *hook.borrow_mut() = Some(Box::new(callback)));
+    }
+
+    pub(super) fn reached() {
+        REACHED.with(|hook| {
+            if let Some(callback) = hook.borrow().as_ref() {
+                callback();
+            }
+        });
     }
 }
 
@@ -2216,47 +2242,159 @@ requires_openai_auth = true
             .clone()
     }
 
-    /// CCS-253 follow-up: editing a provider that is not current only saves
-    /// its row, so it does not wait while a switch holds the app's lock
-    /// (update_provider runs on the main thread).
+    /// Make p1 or p2 current and write Claude's live config from `provider`,
+    /// as a switch does with the row it read.
+    fn switch_claude_to(db: &Database, provider: &Provider) {
+        db.set_current_provider("claude", &provider.id)
+            .expect("set current provider");
+        crate::settings::set_current_provider(&AppType::Claude, Some(&provider.id))
+            .expect("set local current provider");
+        write_json_file(&get_claude_settings_path(), &provider.settings_config)
+            .expect("write live");
+    }
+
+    /// Edit `provider` on another thread while this thread holds the Claude
+    /// switch lock, as a running switch does. `during_switch` runs once the
+    /// edit is about to take the lock (or has ended without taking it); then
+    /// the lock is released and the edit's result returned.
+    fn edit_during_a_claude_switch(
+        state: &AppState,
+        provider: Provider,
+        during_switch: impl FnOnce(),
+    ) -> Result<bool, String> {
+        enum Event {
+            AtLock,
+            Done(Result<bool, String>),
+        }
+        let timeout = std::time::Duration::from_secs(10);
+        let guard = futures::executor::block_on(state.proxy_service.lock_switch_for_app("claude"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn({
+            let state = state.clone();
+            move || {
+                let at_lock = tx.clone();
+                live_lock_test_hook::on_this_thread(move || {
+                    let _ = at_lock.send(Event::AtLock);
+                });
+                let result = ProviderService::update(&state, AppType::Claude, None, provider)
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(Event::Done(result));
+            }
+        });
+        let ended_early = match rx.recv_timeout(timeout).expect("the edit runs") {
+            Event::AtLock => None,
+            Event::Done(result) => Some(result),
+        };
+        during_switch();
+        drop(guard);
+        ended_early.unwrap_or_else(|| match rx.recv_timeout(timeout).expect("the edit ends") {
+            Event::Done(result) => result,
+            Event::AtLock => panic!("the edit took the switch lock twice"),
+        })
+    }
+
+    fn saved_claude_base_url(db: &Database, id: &str) -> Value {
+        db.get_provider_by_id(id, "claude")
+            .unwrap()
+            .unwrap()
+            .settings_config["env"]["ANTHROPIC_BASE_URL"]
+            .clone()
+    }
+
+    /// CCS-253 follow-up: a switch to p2 that read p2's old row runs while p2
+    /// is edited. The edit waits for it and then writes live as well, so the
+    /// switch cannot leave live on the config from before the edit.
     #[test]
     #[serial]
-    fn editing_a_provider_that_is_not_current_does_not_wait_for_the_switch_lock() {
+    fn an_edit_during_a_switch_to_that_provider_reaches_live() {
+        let _home = TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("init db"));
+        let state = AppState::new(db.clone());
+        let claude = seed_two_claude_providers(&db);
+        let p2_as_read = claude("p2", "https://p2.example");
+
+        edit_during_a_claude_switch(&state, claude("p2", "https://p2-edited.example"), || {
+            switch_claude_to(&db, &p2_as_read)
+        })
+        .expect("update p2");
+
+        assert_eq!(live_claude_base_url(), json!("https://p2-edited.example"));
+        assert_eq!(
+            saved_claude_base_url(&db, "p2"),
+            json!("https://p2-edited.example")
+        );
+    }
+
+    /// CCS-253 follow-up: the same under takeover, where a switch writes the
+    /// restore backup. A backup left on the old config would undo the edit at
+    /// the next restore.
+    #[test]
+    #[serial]
+    fn under_takeover_an_edit_during_a_switch_to_that_provider_reaches_the_backup() {
+        let _home = TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("init db"));
+        let state = AppState::new(db.clone());
+        let claude = seed_two_claude_providers(&db);
+        let backup_of = |provider: &Provider| provider.settings_config.to_string();
+        futures::executor::block_on(
+            db.save_live_backup("claude", &backup_of(&claude("p1", "https://p1.example"))),
+        )
+        .expect("seed backup");
+        let p2_as_read = claude("p2", "https://p2.example");
+
+        edit_during_a_claude_switch(&state, claude("p2", "https://p2-edited.example"), || {
+            db.set_current_provider("claude", "p2")
+                .expect("set current provider");
+            crate::settings::set_current_provider(&AppType::Claude, Some("p2"))
+                .expect("set local current provider");
+            futures::executor::block_on(db.save_live_backup("claude", &backup_of(&p2_as_read)))
+                .expect("write backup");
+        })
+        .expect("update p2");
+
+        let backup = futures::executor::block_on(db.get_live_backup("claude"))
+            .unwrap()
+            .expect("backup kept");
+        let backup: Value = serde_json::from_str(&backup.original_config).unwrap();
+        assert_eq!(
+            backup["env"]["ANTHROPIC_BASE_URL"],
+            json!("https://p2-edited.example")
+        );
+        assert_eq!(
+            saved_claude_base_url(&db, "p2"),
+            json!("https://p2-edited.example")
+        );
+    }
+
+    /// CCS-253 follow-up: an edit of a provider that is not current waits for
+    /// a running switch and then only saves the row; live is the switch's.
+    #[test]
+    #[serial]
+    fn an_edit_of_another_provider_during_a_switch_saves_only_its_row() {
         let _home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
         let db = Arc::new(Database::memory().expect("init db"));
         let state = AppState::new(db.clone());
         let claude = seed_two_claude_providers(&db);
 
-        let _guard = futures::executor::block_on(state.proxy_service.lock_switch_for_app("claude"));
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn({
-            let state = state.clone();
-            move || {
-                let result = ProviderService::update(
-                    &state,
-                    AppType::Claude,
-                    None,
-                    claude("p2", "https://p2-edited.example"),
-                );
-                let _ = tx.send(result.map_err(|e| e.to_string()));
-            }
-        });
+        edit_during_a_claude_switch(&state, claude("p2", "https://p2-edited.example"), || {
+            // A re-applying switch to p1, the current provider.
+            switch_claude_to(&db, &claude("p1", "https://p1.example"))
+        })
+        .expect("update p2");
 
-        rx.recv_timeout(std::time::Duration::from_secs(2))
-            .expect("the edit must not wait for the switch lock")
-            .expect("update p2");
-        let saved = db.get_provider_by_id("p2", "claude").unwrap().unwrap();
+        assert_eq!(live_claude_base_url(), json!("https://p1.example"));
         assert_eq!(
-            saved.settings_config["env"]["ANTHROPIC_BASE_URL"],
+            saved_claude_base_url(&db, "p2"),
             json!("https://p2-edited.example")
         );
-        assert_eq!(live_claude_base_url(), json!("https://p1.example"));
     }
 
-    /// CCS-253 follow-up: an edit of the current provider that waited for the
-    /// lock checks again once it has it; if a switch made another provider
-    /// current meanwhile, it only saves the row and leaves live alone.
+    /// CCS-253 follow-up: an edit of the current provider decides under the
+    /// lock; if the switch it waited for made another provider current, it
+    /// only saves the row and leaves live alone.
     #[test]
     #[serial]
     fn an_edit_that_waited_while_its_provider_was_switched_away_leaves_live_alone() {
@@ -2266,46 +2404,14 @@ requires_openai_auth = true
         let state = AppState::new(db.clone());
         let claude = seed_two_claude_providers(&db);
 
-        let guard = futures::executor::block_on(state.proxy_service.lock_switch_for_app("claude"));
-        let (done_tx, done_rx) = std::sync::mpsc::channel();
-        let editor = std::thread::spawn({
-            let state = state.clone();
-            let claude = claude.clone();
-            move || {
-                let result = ProviderService::update(
-                    &state,
-                    AppType::Claude,
-                    None,
-                    claude("p1", "https://p1-edited.example"),
-                );
-                let _ = done_tx.send(());
-                result
-            }
-        });
-        assert!(
-            done_rx
-                .recv_timeout(std::time::Duration::from_millis(300))
-                .is_err(),
-            "the edit of the current provider waits for the lock"
-        );
+        edit_during_a_claude_switch(&state, claude("p1", "https://p1-edited.example"), || {
+            switch_claude_to(&db, &claude("p2", "https://p2.example"))
+        })
+        .expect("update p1");
 
-        // The switch holding the lock makes p2 current and writes its live.
-        db.set_current_provider("claude", "p2")
-            .expect("set current provider");
-        crate::settings::set_current_provider(&AppType::Claude, Some("p2"))
-            .expect("set local current provider");
-        write_json_file(
-            &get_claude_settings_path(),
-            &claude("p2", "https://p2.example").settings_config,
-        )
-        .expect("write p2 live");
-        drop(guard);
-
-        editor.join().expect("join editor").expect("update p1");
         assert_eq!(live_claude_base_url(), json!("https://p2.example"));
-        let saved = db.get_provider_by_id("p1", "claude").unwrap().unwrap();
         assert_eq!(
-            saved.settings_config["env"]["ANTHROPIC_BASE_URL"],
+            saved_claude_base_url(&db, "p1"),
             json!("https://p1-edited.example")
         );
     }
@@ -3497,25 +3603,22 @@ impl ProviderService {
             return Ok(true);
         }
 
-        // For other apps: Check if this is current provider (use effective current, not just DB)
-        let is_current = || -> Result<bool, AppError> {
-            let effective_current =
-                crate::settings::get_effective_current_provider(&state.db, &app_type)?;
-            Ok(effective_current.as_deref() == Some(provider.id.as_str()))
-        };
-        // Only an edit of the current provider writes live. It holds the lock
-        // until the edit is written, like switch() and the takeover toggle, so
-        // neither the current provider nor the live owner changes under it.
-        // Other edits only save the row and never wait (CCS-253 follow-up).
-        let live_lock = if is_current()? {
-            let lock = LiveConfigLock::acquire(state, &app_type);
-            // A switch that held the lock may have made another provider current.
-            is_current()?.then_some(lock)
-        } else {
-            None
-        };
+        // Every other edit takes the switch lock, as switch() and the takeover
+        // toggle do. It is free unless one of them is running, so the common
+        // case does not wait. A running switch is waited for even when this
+        // provider is not current: it may be switching to this provider from
+        // its old row, and the edit must then reach live and the backup too.
+        // Under the lock the current provider cannot change, so an edit of the
+        // current provider is written to live before the lock is released, and
+        // any other edit is saved before the next switch reads the row
+        // (CCS-253 follow-ups).
+        let live_lock = LiveConfigLock::acquire(state, &app_type);
+        // Effective current, not just the DB's.
+        let is_current = crate::settings::get_effective_current_provider(&state.db, &app_type)?
+            .as_deref()
+            == Some(provider.id.as_str());
 
-        if let Some(live_lock) = live_lock {
+        if is_current {
             // 如果 Claude 代理接管处于激活状态，并且代理服务正在运行：
             // - 不直接走普通 Live 写入逻辑
             // - 改为更新 Live 备份，并在 Claude 下同步代理安全的 Live 配置
