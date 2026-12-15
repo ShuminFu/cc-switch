@@ -22,8 +22,11 @@
 //! 安全约束：
 //! - 只写绑定目录内部的固定相对路径；路径上任何一级是符号链接都拒绝写入，
 //!   写入前再次校验目标的规范路径仍位于绑定目录内。
-//! - 修改已存在的项目文件前必须先在同目录生成备份（`<file>.ccswitch-backup-<时间戳>`），
-//!   备份失败则拒绝写入；内容未变化时不写也不备份。
+//! - 修改已存在的项目文件前必须先备份到 `~/.cc-switch/backups/project-bindings/`
+//!   （不在项目目录内，每个文件最多保留 5 份），备份失败则拒绝写入；内容未变化时
+//!   不写也不备份。旧版本留在项目里的 `<file>.ccswitch-backup-*` 会被移出（CCS-050）。
+//! - 项目文件含 API 密钥：在 git 仓库内必须被 git 忽略（`git check-ignore`），
+//!   否则加入仓库本地的 `info/exclude` 后再校验，仍未忽略（已被跟踪）则拒绝写入。
 //! - 只增删 cc-switch 自己写入过的键（记录在绑定的 `managed` 中），文件里的其它
 //!   内容原样保留；无法解析的现有文件拒绝改写。
 
@@ -233,21 +236,179 @@ fn ensure_parent_inside(root: &Path, target: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
-/// 在目标同目录生成带时间戳的备份；失败即返回错误（调用方据此拒绝写入）
-fn backup_existing(target: &Path) -> Result<PathBuf, AppError> {
-    let file_name = target
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "config".to_string());
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    let mut backup = target.with_file_name(format!("{file_name}.ccswitch-backup-{stamp}"));
-    let mut n = 1;
-    while backup.exists() {
-        backup = target.with_file_name(format!("{file_name}.ccswitch-backup-{stamp}-{n}"));
-        n += 1;
+/// Backups of project files: at most this many per file (CCS-050).
+const PROJECT_BACKUP_RETAIN: usize = 5;
+
+/// Marker of the old in-repo backups (`<file>.ccswitch-backup-<stamp>`).
+const LEGACY_BACKUP_MARKER: &str = ".ccswitch-backup-";
+
+/// Where backups of `<root>/<relative>` live: under the app's private
+/// backups directory, never inside the bound directory (CCS-050), so a
+/// backup holding the previous provider's key cannot be committed.
+fn project_backup_dir(root: &Path, relative: &str) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(display_path(root).as_bytes());
+    let hash: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let file = relative.replace(['/', '\\'], "_");
+    crate::config::get_app_config_dir()
+        .join("backups")
+        .join("project-bindings")
+        .join(hash)
+        .join(file.trim_start_matches('.'))
+}
+
+/// Back up `target` (= `<root>/<relative>`) into [`project_backup_dir`],
+/// keeping the newest [`PROJECT_BACKUP_RETAIN`]; an error makes the caller
+/// refuse the write.
+fn backup_existing(root: &Path, relative: &str, target: &Path) -> Result<PathBuf, AppError> {
+    let dir = project_backup_dir(root, relative);
+    if let Some(base) = dir.parent().and_then(Path::parent) {
+        crate::config::ensure_private_dir(base)?;
     }
-    fs::copy(target, &backup).map_err(|e| AppError::io(&backup, e))?;
-    Ok(backup)
+    crate::config::ensure_private_dir(&dir)?;
+    crate::config::backup_file_into_dir(target, &dir, PROJECT_BACKUP_RETAIN)?
+        .ok_or_else(|| AppError::Message(format!("{} could not be backed up", target.display())))
+}
+
+/// Move backups an older version left next to the project file
+/// (`<file>.ccswitch-backup-*`, each may hold an API key) into the private
+/// backup directory. Returns how many were moved.
+fn evict_legacy_backups(root: &Path, relative: &str, target: &Path) -> usize {
+    let (Some(parent), Some(name)) = (target.parent(), target.file_name()) else {
+        return 0;
+    };
+    let prefix = format!("{}{LEGACY_BACKUP_MARKER}", name.to_string_lossy());
+    let Ok(entries) = fs::read_dir(parent) else {
+        return 0;
+    };
+    let dir = project_backup_dir(root, relative).join("legacy");
+    let mut moved = 0;
+    for entry in entries.flatten() {
+        let file_name = entry.file_name().to_string_lossy().to_string();
+        let path = entry.path();
+        if !file_name.starts_with(&prefix) || !path.is_file() {
+            continue;
+        }
+        let result = crate::config::ensure_private_dir(&dir).and_then(|()| {
+            let bytes = fs::read(&path).map_err(|e| AppError::io(&path, e))?;
+            crate::config::atomic_write_secret(&dir.join(&file_name), &bytes)?;
+            fs::remove_file(&path).map_err(|e| AppError::io(&path, e))
+        });
+        match result {
+            Ok(()) => moved += 1,
+            Err(e) => log::warn!("could not move old project backup {}: {e}", path.display()),
+        }
+    }
+    moved
+}
+
+/// The outcome of [`ensure_git_ignored`].
+#[derive(Debug, PartialEq, Eq)]
+enum GitIgnore {
+    /// Not inside a git work tree: nothing can commit the file.
+    NoRepository,
+    /// `git check-ignore` reports the file as ignored.
+    Ignored,
+    /// Added to `.git/info/exclude` (local, never committed) and verified.
+    Excluded,
+}
+
+fn git_command(root: &Path) -> std::process::Command {
+    let mut cmd = std::process::Command::new("git");
+    cmd.arg("-C").arg(root);
+    cmd.stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
+
+/// `git check-ignore -q <relative>`: `Some(true)` ignored, `Some(false)` not
+/// ignored (or tracked), `None` when git cannot answer.
+fn git_check_ignore(root: &Path, relative: &str) -> Option<bool> {
+    let status = git_command(root)
+        .args(["check-ignore", "-q", "--", relative])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .ok()?;
+    match status.code() {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    }
+}
+
+/// Make sure the project file cannot be committed (CCS-050): inside a git
+/// repository it must be ignored, else it is added to the repository's local
+/// `info/exclude` and checked again. A file git still does not ignore (it is
+/// tracked, or git is unavailable) is refused.
+fn ensure_git_ignored(root: &Path, relative: &str) -> Result<GitIgnore, AppError> {
+    if find_git_root(root).is_none() {
+        return Ok(GitIgnore::NoRepository);
+    }
+    let refuse = |why: &str| {
+        AppError::localized(
+            "projectBinding.notGitIgnored",
+            format!(
+                "未写入 {relative}：该文件会保存 API 密钥，但 git 未忽略它（{why}）。请将其加入 .gitignore，或从版本控制中移除后重试。"
+            ),
+            format!(
+                "{relative} was not written: it would hold an API key but git does not ignore it ({why}). Add it to .gitignore, or untrack it, and try again."
+            ),
+        )
+    };
+    // A `.git` git itself does not recognise (no work tree) cannot commit
+    // anything either; a missing git binary is refused below.
+    match git_command(root)
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+    {
+        Ok(status) if !status.success() => return Ok(GitIgnore::NoRepository),
+        Ok(_) => {}
+        Err(_) => return Err(refuse("git is not available")),
+    }
+    match git_check_ignore(root, relative) {
+        Some(true) => return Ok(GitIgnore::Ignored),
+        Some(false) => {}
+        None => return Err(refuse("git is not available")),
+    }
+    let exclude = git_command(root)
+        .args(["rev-parse", "--git-path", "info/exclude"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let p = PathBuf::from(p);
+            if p.is_absolute() {
+                p
+            } else {
+                root.join(p)
+            }
+        })
+        .ok_or_else(|| refuse("git is not available"))?;
+    let mut text = fs::read_to_string(&exclude).unwrap_or_default();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(&format!(
+        "# added by cc-switch: holds API keys\n/{}\n",
+        relative.replace('\\', "/")
+    ));
+    if let Some(parent) = exclude.parent() {
+        fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
+    }
+    crate::config::atomic_write(&exclude, text.as_bytes())?;
+    match git_check_ignore(root, relative) {
+        Some(true) => Ok(GitIgnore::Excluded),
+        _ => Err(refuse("the file is tracked")),
+    }
 }
 
 // ─────────────────────────── 存储 ───────────────────────────
@@ -315,7 +476,7 @@ pub fn bind(
     Ok(binding)
 }
 
-/// 删除绑定（只删记录，不改动项目目录里的文件）；返回是否删除了记录
+/// 删除绑定（只删记录与旧版本留在项目里的备份，不改动项目配置文件）；返回是否删除了记录
 pub fn unbind(db: &Database, path: &str) -> Result<bool, AppError> {
     let mut bindings = load_bindings(db)?;
     let before = bindings.len();
@@ -323,6 +484,19 @@ pub fn unbind(db: &Database, path: &str) -> Result<bool, AppError> {
     let normalized = normalize_project_dir(Path::new(path))
         .map(|p| display_path(&p))
         .ok();
+    // CCS-050: move key-bearing backups an older version left inside the
+    // project out of it.
+    for binding in bindings
+        .iter()
+        .filter(|b| b.path == path || Some(&b.path) == normalized.as_ref())
+    {
+        let root = PathBuf::from(&binding.path);
+        for m in &binding.managed {
+            if let Ok(target) = resolve_inside(&root, &m.relative_path) {
+                evict_legacy_backups(&root, &m.relative_path, &target);
+            }
+        }
+    }
     bindings.retain(|b| b.path != path && Some(&b.path) != normalized.as_ref());
     let removed = bindings.len() != before;
     if removed {
@@ -556,8 +730,16 @@ fn write_project_level_scope(
 
     if let Some(content) = merged {
         ensure_parent_inside(root, &target)?;
+        // CCS-050: the file holds an API key; git must ignore it.
+        if ensure_git_ignored(root, relative)? == GitIgnore::Excluded {
+            report.warnings.push(format!(
+                "[{}] {relative} was added to the repository's local git exclude list",
+                scope.as_str()
+            ));
+        }
+        evict_legacy_backups(root, relative, &target);
         if existing.is_some() {
-            let backup = backup_existing(&target).map_err(|e| {
+            let backup = backup_existing(root, relative, &target).map_err(|e| {
                 AppError::Message(format!(
                     "refusing to overwrite {} because its backup failed: {e}",
                     target.display()
@@ -578,11 +760,6 @@ fn write_project_level_scope(
             relative_path: relative.to_string(),
             keys: env.keys().cloned().collect(),
         });
-    }
-    if matches!(scope, ProfileScope::Gemini) {
-        report.warnings.push(format!(
-            "[gemini] {relative} contains your API key; make sure it is listed in .gitignore"
-        ));
     }
     Ok(())
 }
@@ -806,16 +983,167 @@ mod tests {
         .is_none());
     }
 
+    /// CCS-050: backups go to the private backup directory, never into the
+    /// project, and are pruned to a fixed count per file.
     #[test]
-    fn backup_is_created_next_to_the_file() {
+    fn backups_are_kept_outside_the_project_and_pruned() {
+        let _home = crate::test_support::isolated_home();
         let tmp = tempfile::tempdir().unwrap();
-        let file = tmp.path().join("settings.local.json");
+        let root = tmp.path();
+        let file = root.join(".claude/settings.local.json");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        for i in 0..(PROJECT_BACKUP_RETAIN + 3) {
+            fs::write(&file, format!("{{\"v\": {i}}}")).unwrap();
+            let backup = backup_existing(root, ".claude/settings.local.json", &file).unwrap();
+            assert!(!backup.starts_with(root), "{}", backup.display());
+            assert!(backup.starts_with(crate::config::get_app_config_dir()));
+        }
+        let dir = project_backup_dir(root, ".claude/settings.local.json");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), PROJECT_BACKUP_RETAIN);
+        assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn legacy_in_project_backups_are_moved_out() {
+        let _home = crate::test_support::isolated_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let file = root.join(".claude/settings.local.json");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(&file, "{}").unwrap();
-        let b1 = backup_existing(&file).unwrap();
-        let b2 = backup_existing(&file).unwrap();
-        assert_ne!(b1, b2, "backups never overwrite each other");
-        assert_eq!(b1.parent(), file.parent());
-        assert_eq!(fs::read_to_string(b1).unwrap(), "{}");
+        let legacy = root.join(".claude/settings.local.json.ccswitch-backup-20250101-000000");
+        fs::write(&legacy, "{\"env\":{\"ANTHROPIC_AUTH_TOKEN\":\"sk-old\"}}").unwrap();
+        assert_eq!(
+            evict_legacy_backups(root, ".claude/settings.local.json", &file),
+            1
+        );
+        assert!(!legacy.exists());
+        let moved = project_backup_dir(root, ".claude/settings.local.json")
+            .join("legacy")
+            .join("settings.local.json.ccswitch-backup-20250101-000000");
+        assert!(fs::read_to_string(moved).unwrap().contains("sk-old"));
+        assert!(file.exists());
+    }
+
+    fn git(root: &Path, args: &[&str]) {
+        let status = git_command(root)
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("git must be installed to run this test");
+        assert!(status.success(), "git {args:?}");
+    }
+
+    /// CCS-050: inside a repository the project file is git-ignored (added
+    /// to the local exclude list when needed); a tracked file is refused.
+    #[test]
+    fn project_files_must_be_git_ignored() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(
+            ensure_git_ignored(tmp.path(), ".gemini/.env").unwrap(),
+            GitIgnore::NoRepository
+        );
+
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        assert_eq!(
+            ensure_git_ignored(&repo, ".gemini/.env").unwrap(),
+            GitIgnore::Excluded
+        );
+        assert_eq!(git_check_ignore(&repo, ".gemini/.env"), Some(true));
+        assert_eq!(
+            ensure_git_ignored(&repo, ".gemini/.env").unwrap(),
+            GitIgnore::Ignored
+        );
+        // .gitignore must not be touched: the exclude list is local.
+        assert!(!repo.join(".gitignore").exists());
+
+        fs::create_dir_all(repo.join(".claude")).unwrap();
+        fs::write(repo.join(".claude/settings.local.json"), "{}").unwrap();
+        git(&repo, &["add", "-f", ".claude/settings.local.json"]);
+        let err = ensure_git_ignored(&repo, ".claude/settings.local.json").unwrap_err();
+        assert!(
+            matches!(err, AppError::Localized { key, .. } if key == "projectBinding.notGitIgnored"),
+            "{err:?}"
+        );
+    }
+
+    /// CCS-050: switching the bound project twice leaves only the target
+    /// file in the repository and nothing git would publish.
+    #[test]
+    #[serial_test::serial]
+    fn switching_a_bound_project_leaves_no_key_in_the_repository() {
+        let _home = crate::test_support::isolated_home();
+        let state = AppState::new(std::sync::Arc::new(Database::memory().unwrap()));
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        for (id, key) in [("a", "sk-key-a"), ("b", "sk-key-b"), ("c", "sk-key-c")] {
+            let provider = crate::provider::Provider::with_id(
+                id.into(),
+                id.into(),
+                serde_json::json!({ "env": { "ANTHROPIC_AUTH_TOKEN": key } }),
+                None,
+            );
+            state.db.save_provider("claude", &provider).unwrap();
+        }
+        for id in ["a", "b", "c"] {
+            let mut payload = ProfilePayload::default();
+            payload.providers.claude = Some(id.to_string());
+            state
+                .db
+                .save_profile(&crate::database::Profile {
+                    id: id.into(),
+                    name: id.into(),
+                    payload: serde_json::to_string(&payload).unwrap(),
+                    sort_order: None,
+                    created_at: None,
+                    updated_at: None,
+                })
+                .unwrap();
+            bind(&state.db, &repo, id, vec![ProfileScope::Claude], true).unwrap();
+            let report = apply_for_directory(&state, &repo).unwrap().unwrap();
+            assert_eq!(report.project_level_scopes, vec![ProfileScope::Claude]);
+        }
+        let mut in_repo: Vec<String> = Vec::new();
+        for entry in walk(&repo) {
+            let rel = entry
+                .strip_prefix(&repo)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if !rel.starts_with(".git/") {
+                in_repo.push(rel);
+            }
+        }
+        assert_eq!(in_repo, vec![".claude/settings.local.json".to_string()]);
+        let untracked = git_command(&repo)
+            .args(["status", "--porcelain", "--untracked-files=all"])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&untracked.stdout), "");
+        let backups = project_backup_dir(
+            &PathBuf::from(&load_bindings(&state.db).unwrap()[0].path),
+            ".claude/settings.local.json",
+        );
+        assert_eq!(fs::read_dir(backups).unwrap().count(), 2);
+    }
+
+    fn walk(dir: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for entry in fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                out.extend(walk(&path));
+            } else {
+                out.push(path);
+            }
+        }
+        out.sort();
+        out
     }
 
     #[test]

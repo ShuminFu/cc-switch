@@ -306,7 +306,9 @@ fn project_level_binding_writes_only_inside_the_bound_directory() {
     assert_eq!(report.written_files.len(), 1);
     assert_eq!(report.backups.len(), 1, "existing file is backed up first");
     let backup = Path::new(&report.backups[0]);
-    assert!(backup.starts_with(fs::canonicalize(&repo).unwrap()));
+    // CCS-050: the backup holds a key, so it is kept outside the repository.
+    assert!(!backup.starts_with(fs::canonicalize(&repo).unwrap()));
+    assert!(backup.starts_with(env.home().join(".cc-switch/backups/project-bindings")));
     assert!(fs::read_to_string(backup).unwrap().contains("MY_VAR"));
 
     let written: Value = serde_json::from_str(&fs::read_to_string(&local).unwrap()).unwrap();

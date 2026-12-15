@@ -24,6 +24,8 @@ draft, then move it under the new version heading when releasing (see
 
 ### Fixed
 
+- **Project bindings keep API keys out of git** (CCS-050): backups of `.claude/settings.local.json` and `.gemini/.env` are now stored under `~/.cc-switch/backups/project-bindings/` (5 per file) instead of next to the file in the repository, and older `*.ccswitch-backup-*` files are moved out of the project. Inside a git repository the project file must be git-ignored: cc-switch adds it to the repository's local `.git/info/exclude` when needed and refuses to write a file git tracks.
+- **Proxy restore no longer writes vault placeholders** (CCS-037): stopping the proxy refuses to restore a backup that still holds a locked-vault placeholder instead of writing it into `~/.claude/settings.json` or Codex's files, backs up the file it replaces, and recreates a deleted settings file owner-only.
 - **settings.json keeps keys this build does not know**, so switching between fork, upstream and newer builds no longer drops settings.
 
 ## [3.20.3] - 2026-09-11
