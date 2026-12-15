@@ -356,6 +356,47 @@ fn canonical_delta(payload: Option<&Value>) -> Value {
     if let Some(reasoning) = extract_reasoning_field_text(&payload_value) {
         delta.insert("reasoning_content".to_string(), Value::String(reasoning));
     }
+    // Tool-call fields in a non-standard type (a string index, object
+    // arguments) would make a typed reader drop the whole chunk.
+    if let Some(calls) = delta.get_mut("tool_calls").and_then(Value::as_array_mut) {
+        for call in calls.iter_mut().filter_map(Value::as_object_mut) {
+            match call.get("index") {
+                Some(Value::String(text)) => match text.trim().parse::<u64>() {
+                    Ok(index) => {
+                        call.insert("index".to_string(), index.into());
+                    }
+                    Err(_) => {
+                        call.remove("index");
+                    }
+                },
+                Some(value) if !value.is_u64() && !value.is_null() => {
+                    call.remove("index");
+                }
+                _ => {}
+            }
+            if call
+                .get("id")
+                .is_some_and(|id| !id.is_string() && !id.is_null())
+            {
+                call.remove("id");
+            }
+            if let Some(function) = call.get_mut("function").and_then(Value::as_object_mut) {
+                if let Some(arguments) = function
+                    .get("arguments")
+                    .filter(|value| !value.is_string() && !value.is_null())
+                {
+                    let text = arguments.to_string();
+                    function.insert("arguments".to_string(), Value::String(text));
+                }
+                if function
+                    .get("name")
+                    .is_some_and(|name| !name.is_string() && !name.is_null())
+                {
+                    function.remove("name");
+                }
+            }
+        }
+    }
     if delta.get("tool_calls").is_none_or(Value::is_null) {
         if let Some(function_call) = payload.get("function_call").filter(|f| f.is_object()) {
             let mut call = serde_json::json!({
@@ -586,6 +627,14 @@ mod tests {
         assert_eq!(
             legacy["choices"][0]["delta"]["tool_calls"],
             json!([{"index": 0, "type": "function", "function": {"name": "f", "arguments": "{}"}}])
+        );
+
+        let odd_tool_call = chat_chunk(&json!({"choices": [{"delta": {"tool_calls": [
+            {"index": "1", "id": 7, "function": {"name": "f", "arguments": {"a": 1}}}
+        ]}}]}));
+        assert_eq!(
+            odd_tool_call["choices"][0]["delta"]["tool_calls"],
+            json!([{"index": 1, "function": {"name": "f", "arguments": "{\"a\":1}"}}])
         );
 
         let object_reasoning = chat_chunk(&json!({"choices": [{"delta": {
