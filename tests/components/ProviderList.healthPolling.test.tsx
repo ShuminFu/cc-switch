@@ -92,8 +92,10 @@ const waitTenSeconds = () =>
 
 describe("ProviderList health polling (CCS-292)", () => {
   it("makes no health calls over 10 s while the proxy is stopped", async () => {
+    // Takeover and the queue would let p1 and p2 poll; only the stopped
+    // proxy holds them back.
     failoverQueue = [{ providerId: "p1" }, { providerId: "p2" }];
-    renderList({ running: false, takeover: false });
+    renderList({ running: false, takeover: true });
 
     await waitTenSeconds();
 

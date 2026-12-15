@@ -219,6 +219,46 @@ describe("useDragSort", () => {
     expect(toastErrorMock).toHaveBeenCalledTimes(1);
   });
 
+  it("reloads the saved order after the save fails (CCS-292 follow-up)", async () => {
+    const { wrapper, queryClient } = createWrapper();
+    const listKey = providerKeys.list("claude");
+    let saved: ProvidersQueryData = {
+      providers: mockProviders,
+      currentProviderId: "a",
+    };
+    queryClient.setQueryData(listKey, saved);
+    updateSortOrderMock.mockRejectedValue(new Error("disk full"));
+
+    const { result } = renderHook(
+      () => {
+        const { data } = useQuery({
+          queryKey: listKey,
+          queryFn: async () => saved,
+          staleTime: Infinity,
+        });
+        return useDragSort(data?.providers ?? {}, "claude");
+      },
+      { wrapper },
+    );
+    const order = () => result.current.sortedProviders.map((item) => item.id);
+    expect(order()).toEqual(["b", "a", "c"]);
+
+    // Another change, saved while this drag was in flight, moved c first.
+    saved = {
+      ...saved,
+      providers: { ...mockProviders, c: { ...mockProviders.c, sortIndex: -1 } },
+    };
+    await act(async () => {
+      await result.current.handleDragEnd({
+        active: { id: "b" },
+        over: { id: "a" },
+      } as any);
+    });
+
+    await waitFor(() => expect(order()).toEqual(["c", "b", "a"]));
+    expect(toastErrorMock).toHaveBeenCalledTimes(1);
+  });
+
   it("should not trigger API call when there is no valid target", async () => {
     const { wrapper } = createWrapper();
 

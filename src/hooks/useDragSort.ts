@@ -128,6 +128,8 @@ export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
         if (previous) {
           queryClient.setQueryData<ProvidersQueryData>(listKey, previous);
         }
+        // Another change may have been saved meanwhile: reload what is saved.
+        void queryClient.invalidateQueries({ queryKey: listKey });
         toast.error(
           t("provider.sortUpdateFailed", {
             defaultValue: "排序更新失败",
