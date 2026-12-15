@@ -541,10 +541,13 @@ fn backup_generation_matches_dir(generation: &Path, codex_dir_key: &str) -> bool
 }
 
 fn collect_official_session_ids_from_backup(path: &Path, session_ids: &mut HashSet<String>) {
-    let Ok(content) = fs::read_to_string(path) else {
+    let Ok(bytes) = fs::read(path) else {
         log::debug!("Failed to read unify backup file {}", path.display());
         return;
     };
+    // Tolerate non-UTF-8 fragments (CCS-023): a bad line only loses itself,
+    // never the whole restore ledger.
+    let content = String::from_utf8_lossy(&bytes);
     for line in content.lines() {
         if !line.contains("\"session_meta\"") || !line.contains("\"model_provider\"") {
             continue;
@@ -1188,27 +1191,13 @@ fn rewrite_codex_session_file_lines(
     let metadata_before = fs::metadata(path).map_err(|e| AppError::io(path, e))?;
     let modified_before = metadata_before.modified().ok();
     let len_before = metadata_before.len();
-    let content = fs::read_to_string(path).map_err(|e| AppError::io(path, e))?;
-
-    let mut rewritten = String::with_capacity(content.len());
-    let mut changed = false;
-    for segment in content.split_inclusive('\n') {
-        let (line, newline) = segment
-            .strip_suffix('\n')
-            .map(|line| (line, "\n"))
-            .unwrap_or((segment, ""));
-        if let Some(next_line) = rewrite_line(line) {
-            rewritten.push_str(&next_line);
-            changed = true;
-        } else {
-            rewritten.push_str(line);
-        }
-        rewritten.push_str(newline);
-    }
-
-    if !changed {
+    // Read bytes (CCS-023, from cray d8a66489b): a session file can hold
+    // non-UTF-8 bytes (Codex killed mid-write inside a multi-byte character),
+    // and read_to_string then failed the file on every startup.
+    let content = fs::read(path).map_err(|e| AppError::io(path, e))?;
+    let Some(rewritten) = rewrite_jsonl_bytes(&content, rewrite_line) else {
         return Ok(SessionRewrite::Unchanged);
-    }
+    };
 
     if !quiet_window.is_zero() {
         let recently_active = modified_before
@@ -1228,8 +1217,33 @@ fn rewrite_codex_session_file_lines(
     if !codex_session_file_unchanged(path, modified_before, len_before)? {
         return Ok(SessionRewrite::Deferred);
     }
-    atomic_write(path, rewritten.as_bytes())?;
+    atomic_write(path, &rewritten)?;
     Ok(SessionRewrite::Rewritten)
+}
+
+/// Rewrite jsonl content line by line; lines that are not valid UTF-8 are kept
+/// byte for byte. `None` when no line changed.
+fn rewrite_jsonl_bytes(
+    content: &[u8],
+    rewrite_line: impl Fn(&str) -> Option<String>,
+) -> Option<Vec<u8>> {
+    let mut rewritten = Vec::with_capacity(content.len());
+    let mut changed = false;
+    for segment in content.split_inclusive(|byte| *byte == b'\n') {
+        let (line, newline): (&[u8], &[u8]) = match segment.strip_suffix(b"\n") {
+            Some(line) => (line, b"\n"),
+            None => (segment, b""),
+        };
+        match std::str::from_utf8(line).ok().and_then(&rewrite_line) {
+            Some(next_line) => {
+                rewritten.extend_from_slice(next_line.as_bytes());
+                changed = true;
+            }
+            None => rewritten.extend_from_slice(line),
+        }
+        rewritten.extend_from_slice(newline);
+    }
+    changed.then_some(rewritten)
 }
 
 fn codex_session_file_unchanged(
@@ -2215,11 +2229,13 @@ base_url = "https://proxy.example/v1"
         let broken = session_dir.join("broken.jsonl");
         fs::write(&live, line).unwrap();
         fs::write(&old, line).unwrap();
-        fs::write(
-            &broken,
-            b"{\"type\":\"session_meta\",\"model_provider\":\"\xFF\"}\n",
-        )
-        .unwrap();
+        // A file that fails on its own: its backup target is a non-empty
+        // directory. (Non-UTF-8 bytes no longer fail a file, CCS-023; see
+        // migrates_session_files_with_non_utf8_bytes.)
+        fs::write(&broken, line).unwrap();
+        let blocked = backup_root.join("jsonl/sessions/2026/05/20/broken.jsonl");
+        fs::create_dir_all(&blocked).unwrap();
+        fs::write(blocked.join("keep"), b"x").unwrap();
         age_file(&old, Duration::from_secs(3600));
         age_file(&broken, Duration::from_secs(3600));
 
@@ -2317,6 +2333,54 @@ base_url = "https://proxy.example/v1"
         assert!(backup_root
             .join("jsonl/sessions/2026/05/20/rollout-test.jsonl")
             .exists());
+    }
+
+    /// CCS-023 (cray d8a66489b): a session file whose last line is cut inside
+    /// a multi-byte character is still migrated; the broken bytes are kept
+    /// verbatim. read_to_string failed the whole file on every startup.
+    #[test]
+    fn migrates_session_files_with_non_utf8_bytes() {
+        let dir = tempdir().expect("tempdir");
+        let codex_dir = dir.path().join(".codex");
+        let backup_root = dir.path().join("backup");
+        let session_dir = codex_dir.join("sessions/2026/05/20");
+        fs::create_dir_all(&session_dir).expect("create session dir");
+        let path = session_dir.join("rollout-truncated.jsonl");
+        let truncated: &[u8] = b"{\"type\":\"response_item\",\"text\":\"\xE4\xB8";
+        let mut content =
+            b"{\"type\":\"session_meta\",\"payload\":{\"id\":\"s1\",\"model_provider\":\"rightcode\"}}\n"
+                .to_vec();
+        content.extend_from_slice(truncated);
+        fs::write(&path, &content).expect("write session");
+
+        let changed = rewrite_codex_session_file_for_provider_bucket(
+            &path,
+            &codex_dir,
+            &HashSet::from(["rightcode".to_string()]),
+            &backup_root,
+        )
+        .expect("non-UTF-8 bytes must not fail the rewrite");
+
+        assert!(changed);
+        let next = fs::read(&path).expect("read rewritten");
+        let newline = next.iter().position(|b| *b == b'\n').expect("newline kept");
+        let first: Value = serde_json::from_slice(&next[..newline]).expect("first line json");
+        assert_eq!(
+            first["payload"]["model_provider"],
+            CC_SWITCH_CODEX_MODEL_PROVIDER_ID
+        );
+        assert_eq!(&next[newline + 1..], truncated);
+    }
+
+    #[test]
+    fn rewrite_jsonl_bytes_returns_none_when_nothing_changes() {
+        let sources = HashSet::from(["rightcode".to_string()]);
+        assert!(
+            rewrite_jsonl_bytes(b"\xFF\xFE\n{\"type\":\"x\"}\n", |line| {
+                rewrite_codex_session_meta_line(line, &sources)
+            })
+            .is_none()
+        );
     }
 
     #[test]
