@@ -390,6 +390,8 @@ impl StatusRecorder<'_> {
                     Ok(false) => {}
                     Err(e) => log::warn!("[{at}] 故障转移切换到 {pid} 失败: {e}"),
                 }
+                #[cfg(test)]
+                fm.attempt_settled();
             });
         }
         recompute_success_rate(&mut status);

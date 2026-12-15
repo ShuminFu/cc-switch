@@ -23,6 +23,9 @@ pub struct FailoverSwitchManager {
     /// The proxy service to switch through when there is no app handle.
     #[cfg(test)]
     test_proxy_service: Option<crate::services::ProxyService>,
+    /// Switch attempts the forwarder has finished handling, counting included.
+    #[cfg(test)]
+    settled_attempts: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl FailoverSwitchManager {
@@ -32,7 +35,23 @@ impl FailoverSwitchManager {
             db,
             #[cfg(test)]
             test_proxy_service: None,
+            #[cfg(test)]
+            settled_attempts: Arc::default(),
         }
+    }
+
+    /// Marks one forwarder switch attempt as fully handled.
+    #[cfg(test)]
+    pub(crate) fn attempt_settled(&self) {
+        self.settled_attempts
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// How many forwarder switch attempts are fully handled.
+    #[cfg(test)]
+    pub(crate) fn settled_attempts(&self) -> usize {
+        self.settled_attempts
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// A manager that switches through `proxy_service` without an app handle.

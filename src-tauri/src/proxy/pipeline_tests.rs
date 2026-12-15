@@ -186,7 +186,7 @@ async fn burst_after_a_failover_counts_one_switch() {
         Duration::from_secs(30),
         Duration::from_secs(30),
     )
-    .with_failover_manager(manager, "old");
+    .with_failover_manager(manager.clone(), "old");
 
     let failover = forward(
         &forwarder,
@@ -209,15 +209,19 @@ async fn burst_after_a_failover_counts_one_switch() {
         assert_eq!(result.served("burst request").provider.id, "new");
     }
 
-    let status = forwarder.status_handle();
+    // Each of the 11 requests served by the new provider spawned a switch
+    // attempt: wait until all of them are handled, counting included. The
+    // burst's attempts find the target already current.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while status.read().await.failover_count == 0 {
-        assert!(tokio::time::Instant::now() < deadline, "no switch counted");
+    while manager.settled_attempts() < 11 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "switch attempts still pending: {} settled",
+            manager.settled_attempts()
+        );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    // The burst's switch attempts find the target already current.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let status = status.read().await.clone();
+    let status = forwarder.status_handle().read().await.clone();
     assert_eq!(status.success_requests, 11);
     assert_eq!(status.failover_count, 1);
     assert_eq!(
