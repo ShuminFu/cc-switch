@@ -32,6 +32,7 @@
     "back": "戻る",
     "refresh": "更新",
     "refreshing": "更新中...",
+    "retry": "再試行",
     "import": "インポート",
     "all": "すべて",
     "search": "検索",
@@ -2040,6 +2041,7 @@
     "saveSuccess": "保存しました",
     "saveFailed": "保存に失敗しました",
     "loadFailed": "読み込みに失敗しました",
+    "loadFailedHint": "{{filename}} を読み込めませんでした。読み込みに成功するまで保存できません。",
     "openDirectory": "ファイルマネージャーで開く",
     "dailyMemory": {
       "title": "デイリーメモリー",

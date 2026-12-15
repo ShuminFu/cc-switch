@@ -32,6 +32,7 @@
     "back": "返回",
     "refresh": "重新整理",
     "refreshing": "重新整理中...",
+    "retry": "重試",
     "import": "匯入",
     "all": "全部",
     "search": "搜尋",
@@ -2040,6 +2041,7 @@
     "saveSuccess": "儲存成功",
     "saveFailed": "儲存失敗",
     "loadFailed": "讀取失敗",
+    "loadFailedHint": "無法讀取 {{filename}}。檔案載入成功之前無法儲存。",
     "openDirectory": "在檔案管理員中開啟",
     "dailyMemory": {
       "title": "每日記憶",

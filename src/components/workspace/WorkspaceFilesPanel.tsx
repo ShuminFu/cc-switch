@@ -54,6 +54,9 @@ const WORKSPACE_FILES: WorkspaceFile[] = [
 const WorkspaceFilesPanel: React.FC = () => {
   const { t } = useTranslation();
   const [editingFile, setEditingFile] = useState<string | null>(null);
+  // Bumped on every open so each file gets a fresh editor instance and no
+  // text or load state carries over from the previously opened file.
+  const [editorKey, setEditorKey] = useState(0);
   const [fileExists, setFileExists] = useState<Record<string, boolean>>({});
   const [showDailyMemory, setShowDailyMemory] = useState(false);
 
@@ -75,6 +78,11 @@ const WorkspaceFilesPanel: React.FC = () => {
   useEffect(() => {
     void checkFileExistence();
   }, []);
+
+  const openEditor = (filename: string) => {
+    setEditorKey((key) => key + 1);
+    setEditingFile(filename);
+  };
 
   const handleEditorClose = () => {
     setEditingFile(null);
@@ -101,7 +109,7 @@ const WorkspaceFilesPanel: React.FC = () => {
           return (
             <button
               key={file.filename}
-              onClick={() => setEditingFile(file.filename)}
+              onClick={() => openEditor(file.filename)}
               className="flex items-start gap-3 p-4 rounded-xl border border-border bg-card hover:bg-accent/50 transition-colors text-left group"
             >
               <div className="mt-0.5 text-muted-foreground group-hover:text-foreground transition-colors">
@@ -149,6 +157,7 @@ const WorkspaceFilesPanel: React.FC = () => {
       </div>
 
       <WorkspaceFileEditor
+        key={editorKey}
         filename={editingFile ?? ""}
         isOpen={!!editingFile}
         onClose={handleEditorClose}
