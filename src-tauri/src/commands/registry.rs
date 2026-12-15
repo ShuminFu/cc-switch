@@ -296,6 +296,7 @@ pub(crate) fn invoke_handler(
         // Workspace files (OpenClaw)
         crate::commands::get_openclaw_workspace_dir,
         crate::commands::read_workspace_file,
+        crate::commands::workspace_file_status,
         crate::commands::write_workspace_file,
         // Daily memory files (OpenClaw workspace)
         crate::commands::list_daily_memory_files,

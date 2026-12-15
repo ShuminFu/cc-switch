@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import {
   FileCode,
@@ -12,11 +12,13 @@ import {
   Power,
   CheckCircle2,
   Circle,
+  AlertTriangle,
   Calendar,
   ChevronRight,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { workspaceApi } from "@/lib/api/workspace";
+import { workspaceApi, type WorkspaceFileStatus } from "@/lib/api/workspace";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import { useOpenClawWorkspaceDirs } from "@/hooks/useOpenClawWorkspaceDirs";
 import WorkspaceFileEditor from "./WorkspaceFileEditor";
 import DailyMemoryPanel from "./DailyMemoryPanel";
@@ -58,28 +60,49 @@ const WorkspaceFilesPanel: React.FC = () => {
   // Bumped on every open so each file gets a fresh editor instance and no
   // text or load state carries over from the previously opened file.
   const [editorKey, setEditorKey] = useState(0);
-  const [fileExists, setFileExists] = useState<Record<string, boolean>>({});
+  const [fileStatus, setFileStatus] = useState<
+    Record<string, WorkspaceFileStatus>
+  >({});
+  // Latest status request per file, so a slow answer never replaces a newer one.
+  const latestRequest = useRef<Record<string, number>>({});
+  const requestCount = useRef(0);
   const [showDailyMemory, setShowDailyMemory] = useState(false);
   const workspaceDirs = useOpenClawWorkspaceDirs();
 
-  const checkFileExistence = async () => {
-    const results: Record<string, boolean> = {};
-    await Promise.all(
-      WORKSPACE_FILES.map(async (f) => {
-        try {
-          const content = await workspaceApi.readFile(f.filename);
-          results[f.filename] = content !== null;
-        } catch {
-          results[f.filename] = false;
+  // Metadata only (CCS-291): no file content goes over IPC for the dots.
+  const refreshStatus = useCallback(async (filenames: string[]) => {
+    const request = ++requestCount.current;
+    for (const filename of filenames) {
+      latestRequest.current[filename] = request;
+    }
+    let statuses: WorkspaceFileStatus[];
+    try {
+      statuses = await workspaceApi.getFileStatus(filenames);
+    } catch (err) {
+      console.error("Failed to check workspace files:", err);
+      const error = extractErrorMessage(err) || String(err);
+      statuses = filenames.map((filename) => ({
+        filename,
+        exists: false,
+        sizeBytes: null,
+        modifiedAt: null,
+        error,
+      }));
+    }
+    setFileStatus((prev) => {
+      const next = { ...prev };
+      for (const status of statuses) {
+        if (latestRequest.current[status.filename] === request) {
+          next[status.filename] = status;
         }
-      }),
-    );
-    setFileExists(results);
-  };
+      }
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
-    void checkFileExistence();
-  }, []);
+    void refreshStatus(WORKSPACE_FILES.map((f) => f.filename));
+  }, [refreshStatus]);
 
   const openEditor = (filename: string) => {
     setEditorKey((key) => key + 1);
@@ -87,9 +110,10 @@ const WorkspaceFilesPanel: React.FC = () => {
   };
 
   const handleEditorClose = () => {
+    const closedFile = editingFile;
     setEditingFile(null);
-    // Re-check file existence after closing editor (file may have been created)
-    void checkFileExistence();
+    // Only the edited file can have changed (it may have been created).
+    if (closedFile) void refreshStatus([closedFile]);
   };
 
   return (
@@ -103,7 +127,15 @@ const WorkspaceFilesPanel: React.FC = () => {
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         {WORKSPACE_FILES.map((file) => {
           const Icon = file.icon;
-          const exists = fileExists[file.filename];
+          const status = fileStatus[file.filename];
+          // A read error is shown apart from "missing" (CCS-291).
+          const statusLabel = !status
+            ? undefined
+            : status.error
+              ? t("workspace.fileStatus.unreadable", { error: status.error })
+              : status.exists
+                ? t("workspace.fileStatus.exists")
+                : t("workspace.fileStatus.missing");
 
           return (
             <button
@@ -119,11 +151,20 @@ const WorkspaceFilesPanel: React.FC = () => {
                   <span className="font-medium text-sm text-foreground">
                     {file.filename}
                   </span>
-                  {exists ? (
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 flex-shrink-0" />
-                  ) : (
-                    <Circle className="w-3.5 h-3.5 text-muted-foreground/40 flex-shrink-0" />
-                  )}
+                  <span
+                    role={statusLabel ? "img" : undefined}
+                    aria-label={statusLabel}
+                    title={statusLabel}
+                    className="inline-flex flex-shrink-0"
+                  >
+                    {status?.error ? (
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
+                    ) : status?.exists ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                    ) : (
+                      <Circle className="w-3.5 h-3.5 text-muted-foreground/40" />
+                    )}
+                  </span>
                 </div>
                 <p className="text-xs text-muted-foreground mt-0.5">
                   {t(file.descKey)}

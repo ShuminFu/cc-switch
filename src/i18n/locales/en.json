@@ -2117,6 +2117,11 @@
     "saveFailed": "Failed to save",
     "loadFailed": "Failed to load",
     "loadFailedHint": "Could not read {{filename}}. Saving is disabled until the file loads.",
+    "fileStatus": {
+      "exists": "File exists",
+      "missing": "Not created yet",
+      "unreadable": "Can't read this file: {{error}}"
+    },
     "openDirectory": "Open in file manager",
     "openDirectoryFailed": "Could not open the folder",
     "dailyMemory": {

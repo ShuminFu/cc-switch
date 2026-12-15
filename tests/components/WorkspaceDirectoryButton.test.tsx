@@ -29,8 +29,22 @@ const useWorkspaceHandlers = () => {
         memory: CUSTOM_MEMORY_DIR,
       }),
     ),
-    http.post(`${TAURI_ENDPOINT}/read_workspace_file`, () =>
-      HttpResponse.json(null),
+    http.post(
+      `${TAURI_ENDPOINT}/workspace_file_status`,
+      async ({ request }) => {
+        const { filenames } = (await request.json()) as {
+          filenames: string[];
+        };
+        return HttpResponse.json(
+          filenames.map((filename) => ({
+            filename,
+            exists: false,
+            sizeBytes: null,
+            modifiedAt: null,
+            error: null,
+          })),
+        );
+      },
     ),
     http.post(`${TAURI_ENDPOINT}/list_daily_memory_files`, () =>
       HttpResponse.json([]),

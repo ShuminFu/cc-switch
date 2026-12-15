@@ -41,6 +41,15 @@ vi.mock("@/lib/api/workspace", () => ({
     readFile: (filename: string) => readFile(filename),
     writeFile: (filename: string, content: string) =>
       writeFile(filename, content),
+    getFileStatus: vi.fn(async (filenames: string[]) =>
+      filenames.map((filename) => ({
+        filename,
+        exists: false,
+        sizeBytes: null,
+        modifiedAt: null,
+        error: null,
+      })),
+    ),
     openDirectory: vi.fn(async () => {}),
     listDailyMemoryFiles: vi.fn(async () => []),
     getDirectories: vi.fn(async () => ({
@@ -82,20 +91,18 @@ describe("WorkspaceFileEditor (CCS-263)", () => {
   it("open A, close, open B, resolve A then B: shows only B's content", async () => {
     render(<WorkspaceFilesPanel />);
 
-    // The panel's existence check reads every file once on mount.
-    await act(async () => {
-      takeReads().forEach(({ d }) => d.resolve(null));
-    });
+    // The panel's status dots come from metadata (CCS-291): no reads on mount.
+    await act(async () => {});
+    expect(takeReads()).toEqual([]);
 
     fireEvent.click(screen.getByText("AGENTS.md"));
     const [readA] = takeReads();
     expect(readA.filename).toBe("AGENTS.md");
 
     fireEvent.click(screen.getByRole("button", { name: "common.back" }));
-    // Closing the editor re-runs the existence check.
-    await act(async () => {
-      takeReads().forEach(({ d }) => d.resolve(null));
-    });
+    // Closing the editor refreshes that file's status without reading it.
+    await act(async () => {});
+    expect(takeReads()).toEqual([]);
 
     fireEvent.click(screen.getByText("SOUL.md"));
     const [readB] = takeReads();

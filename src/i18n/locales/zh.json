@@ -2090,6 +2090,11 @@
     "saveFailed": "保存失败",
     "loadFailed": "读取失败",
     "loadFailedHint": "无法读取 {{filename}}。文件加载成功之前无法保存。",
+    "fileStatus": {
+      "exists": "文件已存在",
+      "missing": "尚未创建",
+      "unreadable": "无法读取此文件：{{error}}"
+    },
     "openDirectory": "在文件管理器中打开",
     "openDirectoryFailed": "无法打开文件夹",
     "dailyMemory": {

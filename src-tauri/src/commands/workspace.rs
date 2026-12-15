@@ -1,5 +1,5 @@
 use regex::Regex;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
@@ -339,6 +339,70 @@ pub async fn read_workspace_file(filename: String) -> Result<Option<String>, Str
         .map_err(|e| format!("Failed to read workspace file {filename}: {e}"))
 }
 
+/// What the workspace panel needs to know about a file without reading it
+/// (CCS-291).
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceFileStatus {
+    pub filename: String,
+    pub exists: bool,
+    pub size_bytes: Option<u64>,
+    /// Last modification, in seconds since the Unix epoch.
+    pub modified_at: Option<u64>,
+    /// Why the file can't be read. `None` for readable and for missing files,
+    /// so a read failure is never reported as "missing".
+    pub error: Option<String>,
+}
+
+fn workspace_file_status_in(dir: &Path, filename: &str) -> WorkspaceFileStatus {
+    let path = dir.join(filename);
+    let mut status = WorkspaceFileStatus {
+        filename: filename.to_string(),
+        exists: false,
+        size_bytes: None,
+        modified_at: None,
+        error: None,
+    };
+    let meta = match std::fs::metadata(&path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return status,
+        Err(e) => {
+            status.error = Some(e.to_string());
+            return status;
+        }
+    };
+    status.exists = true;
+    status.size_bytes = Some(meta.len());
+    status.modified_at = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs());
+    if !meta.is_file() {
+        status.error = Some("not a regular file".to_string());
+    } else if let Err(e) = std::fs::File::open(&path) {
+        // Opening checks read access without reading the content.
+        status.error = Some(e.to_string());
+    }
+    status
+}
+
+/// Existence, size and modification time of workspace files, from metadata
+/// only, so the panel does not read every file in full (CCS-291).
+#[tauri::command]
+pub async fn workspace_file_status(
+    filenames: Vec<String>,
+) -> Result<Vec<WorkspaceFileStatus>, String> {
+    for filename in &filenames {
+        validate_filename(filename)?;
+    }
+    let dir = workspace_dir()?;
+    Ok(filenames
+        .iter()
+        .map(|filename| workspace_file_status_in(&dir, filename))
+        .collect())
+}
+
 /// Write content to an OpenClaw workspace file (atomic write).
 /// Creates the workspace directory if it does not exist.
 #[tauri::command]
@@ -458,5 +522,78 @@ mod tests {
         // An unreadable config is reported instead of guessing a directory.
         write_openclaw_config(&home, "{ agents: ");
         assert!(run(read_workspace_file("AGENTS.md".into())).is_err());
+    }
+
+    #[test]
+    #[serial]
+    fn file_status_comes_from_metadata_and_keeps_read_errors_apart_from_missing() {
+        let home = crate::test_support::TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let ws = home.path().join(".openclaw/workspace");
+        fs::create_dir_all(ws.join("SOUL.md")).unwrap();
+        fs::write(ws.join("AGENTS.md"), "agents").unwrap();
+
+        let statuses = run(workspace_file_status(vec![
+            "AGENTS.md".into(),
+            "USER.md".into(),
+            "SOUL.md".into(),
+        ]))
+        .unwrap();
+        let names: Vec<_> = statuses.iter().map(|s| s.filename.as_str()).collect();
+        assert_eq!(names, ["AGENTS.md", "USER.md", "SOUL.md"]);
+
+        let agents = &statuses[0];
+        assert!(agents.exists);
+        assert_eq!(agents.size_bytes, Some(6));
+        assert!(agents.modified_at.is_some_and(|secs| secs > 0));
+        assert_eq!(agents.error, None);
+
+        let user = &statuses[1];
+        assert!(!user.exists);
+        assert_eq!(user.error, None, "a missing file is not an error");
+
+        // Something that is there but can't be read as a file is not "missing".
+        let soul = &statuses[2];
+        assert!(soul.exists);
+        assert!(soul.error.is_some());
+
+        // A workspace path that is a file makes every lookup fail; that is an
+        // error, not nine missing files.
+        write_openclaw_config(
+            &home,
+            "{ agents: { defaults: { workspace: '~/not-a-dir' } } }",
+        );
+        fs::write(home.path().join("not-a-dir"), "").unwrap();
+        let statuses = run(workspace_file_status(vec!["AGENTS.md".into()])).unwrap();
+        assert!(!statuses[0].exists);
+        assert!(statuses[0].error.is_some());
+
+        assert!(run(workspace_file_status(vec!["../AGENTS.md".into()])).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn a_file_without_read_permission_is_reported_as_unreadable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = crate::test_support::TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let ws = home.path().join(".openclaw/workspace");
+        fs::create_dir_all(&ws).unwrap();
+        let path = ws.join("MEMORY.md");
+        fs::write(&path, "secret").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::File::open(&path).is_ok() {
+            // Running with a read override (root); nothing to observe.
+            return;
+        }
+
+        let status = run(workspace_file_status(vec!["MEMORY.md".into()]))
+            .unwrap()
+            .remove(0);
+        assert!(status.exists);
+        assert_eq!(status.size_bytes, Some(6));
+        assert!(status.error.is_some());
     }
 }

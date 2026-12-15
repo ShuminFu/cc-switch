@@ -2090,6 +2090,11 @@
     "saveFailed": "保存に失敗しました",
     "loadFailed": "読み込みに失敗しました",
     "loadFailedHint": "{{filename}} を読み込めませんでした。読み込みに成功するまで保存できません。",
+    "fileStatus": {
+      "exists": "ファイルがあります",
+      "missing": "まだ作成されていません",
+      "unreadable": "このファイルを読み込めません：{{error}}"
+    },
     "openDirectory": "ファイルマネージャーで開く",
     "openDirectoryFailed": "フォルダーを開けませんでした",
     "dailyMemory": {

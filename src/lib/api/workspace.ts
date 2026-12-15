@@ -17,6 +17,17 @@ export interface DailyMemorySearchResult {
   matchCount: number;
 }
 
+/** Metadata-only status of a workspace file (no content is read). */
+export interface WorkspaceFileStatus {
+  filename: string;
+  exists: boolean;
+  sizeBytes: number | null;
+  /** Seconds since the Unix epoch. */
+  modifiedAt: number | null;
+  /** Why the file can't be read; null for readable and for missing files. */
+  error: string | null;
+}
+
 /** Workspace directories as resolved from openclaw.json. */
 export interface OpenClawWorkspaceDirs {
   workspace: string;
@@ -34,6 +45,12 @@ export const workspaceApi = {
 
   async writeFile(filename: string, content: string): Promise<void> {
     return invoke<void>("write_workspace_file", { filename, content });
+  },
+
+  async getFileStatus(filenames: string[]): Promise<WorkspaceFileStatus[]> {
+    return invoke<WorkspaceFileStatus[]>("workspace_file_status", {
+      filenames,
+    });
   },
 
   async listDailyMemoryFiles(): Promise<DailyMemoryFileInfo[]> {
