@@ -4091,7 +4091,7 @@ mod tests {
     fn interactive_shell_probe_finishes_under_a_controlling_terminal() {
         use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
         use std::os::unix::process::CommandExt as _;
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
         const CHILD: &str = "CC_SWITCH_TEST_PTY_PROBE_CHILD";
 
         if std::env::var_os(CHILD).is_some() {
@@ -4100,19 +4100,19 @@ mod tests {
                 "the child must have a controlling terminal"
             );
             let home = tempfile::tempdir().unwrap();
-            let started = Instant::now();
+            // A shell stopped by SIGTTIN runs into the deadline. The deadline
+            // gives a busy machine time to start a login shell.
             let output = output_with_deadline(
                 std::process::Command::new("bash")
                     .args(["-lic", "echo probe-ok"])
                     .env("HOME", home.path()),
-                Duration::from_secs(10),
+                Duration::from_secs(30),
             )
             .expect("the probe finishes before its deadline");
             assert!(
                 String::from_utf8_lossy(&output.stdout).contains("probe-ok"),
                 "{output:?}"
             );
-            assert!(started.elapsed() < Duration::from_secs(5));
             return;
         }
         if std::process::Command::new("bash")
@@ -4164,7 +4164,7 @@ mod tests {
             let _ = tx.send(child.wait_with_output());
         });
         let output = rx
-            .recv_timeout(Duration::from_secs(60))
+            .recv_timeout(Duration::from_secs(120))
             .expect("the pty run finishes")
             .expect("pty run output");
         assert!(
@@ -4214,41 +4214,47 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn timed_out_lifecycle_run_is_killed_and_releases_the_lock() {
+        use crate::test_support::{wait_until_gone, SHELL_START_DEADLINE};
+        use std::time::{Duration, Instant};
+
         let dir = tempfile::tempdir().unwrap();
         let group_file = dir.path().join("pgid");
-        // `$$` is the script's shell, which leads the run's process group.
+        // `$$` is the script's shell, which leads the run's process group. The
+        // deadline gives a busy machine time to start the shell, so the file is
+        // written before the run is killed.
         let script = format!("echo $$ > '{}'; sleep 60 & wait", group_file.display());
 
-        let started = std::time::Instant::now();
-        let err = run_tool_lifecycle_serialized(
-            || Ok(script),
-            "tool_update",
-            std::time::Duration::from_millis(500),
-        )
-        .expect_err("the run times out");
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(5),
-            "{:?}",
-            started.elapsed()
-        );
+        let started = Instant::now();
+        let err = run_tool_lifecycle_serialized(|| Ok(script), "tool_update", SHELL_START_DEADLINE)
+            .expect_err("the run times out");
+        // Killed at the deadline, long before the 60 s sleep would end.
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
         let err = CommandError::from_app_error(err, "en");
         assert_eq!(err.key, Some("settings.toolActionTimedOut"));
         assert_eq!(err.params.get("minutes"), Some(&serde_json::json!("1")));
 
-        let pgid = std::fs::read_to_string(&group_file).unwrap();
+        let pgid = std::fs::read_to_string(&group_file).unwrap_or_else(|e| {
+            panic!(
+                "the script's shell did not write its process group ID within the \
+                 {SHELL_START_DEADLINE:?} deadline ({e}); is the machine overloaded?"
+            )
+        });
         assert!(
-            crate::test_support::wait_until_gone(&format!("-{}", pgid.trim())),
+            wait_until_gone(&format!("-{}", pgid.trim())),
             "the run's process group must be killed"
         );
 
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         run_tool_lifecycle_serialized(
             || Ok("true".to_string()),
             "tool_update",
             TOOL_LIFECYCLE_TIMEOUT,
         )
         .expect("the next run starts and succeeds");
-        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        // Far below TOOL_LIFECYCLE_TIMEOUT: the lock was released.
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
     }
 
     #[cfg(unix)]

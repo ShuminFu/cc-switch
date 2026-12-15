@@ -168,23 +168,52 @@ mod tests {
     }
 }
 
-/// Polls `kill -0 <target>` (a pid, or `-<pgid>` for a process group) until it
-/// fails (the target is gone) or ~2 s pass; `true` when the target is gone.
+/// Deadline for a test command that has to reach a line (write a file, exit)
+/// before the deadline kills it. On a CI machine busy with parallel builds a
+/// shell can take well over 500 ms to start (CCS-261 follow-up).
+#[cfg(unix)]
+pub(crate) const SHELL_START_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Calls `probe` every 20 ms until it returns `Some` or `timeout` passes. Meant
+/// for waits on other processes, which a busy machine can delay by seconds;
+/// the wait ends as soon as `probe` succeeds.
+#[cfg(unix)]
+pub(crate) fn poll_until<T>(
+    timeout: std::time::Duration,
+    mut probe: impl FnMut() -> Option<T>,
+) -> Option<T> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if let Some(found) = probe() {
+            return Some(found);
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// Waits up to 10 s until `target` (a pid, or `-<pgid>` for a process group)
+/// no longer exists; `true` when it is gone. A zombie exists until it is
+/// reaped. A target that is not a pid fails the test instead of counting as
+/// gone.
 #[cfg(unix)]
 pub(crate) fn wait_until_gone(target: &str) -> bool {
-    for _ in 0..40 {
-        let alive = std::process::Command::new("kill")
-            .args(["-0", "--", target])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .unwrap()
-            .success();
-        if !alive {
-            return true;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    false
+    let id: libc::pid_t = target
+        .parse()
+        .unwrap_or_else(|_| panic!("not a pid or -pgid: {target:?}"));
+    assert!(
+        id.unsigned_abs() > 1,
+        "not one process or group: {target:?}"
+    );
+    poll_until(std::time::Duration::from_secs(10), || {
+        // SAFETY: kill(2) with signal 0 sends nothing; it only looks the target up.
+        let gone = unsafe { libc::kill(id, 0) } == -1
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        gone.then_some(())
+    })
+    .is_some()
 }
 
 /// Loopback HTTP helpers for transport-contract tests of the quota / balance
