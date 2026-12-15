@@ -91,6 +91,9 @@ export const managedAuthKeys = {
 export const settingsKeys = {
   all: ["settings"] as const,
   loadFailure: ["settings", "loadFailure"] as const,
+  rectifier: ["settings", "rectifier"] as const,
+  optimizer: ["settings", "optimizer"] as const,
+  logConfig: ["settings", "logConfig"] as const,
 };
 
 export const profileKeys = {

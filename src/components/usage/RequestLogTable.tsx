@@ -18,6 +18,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useRequestLogs } from "@/lib/query/usage";
+import { QueryErrorState } from "@/components/common/QueryErrorState";
 import {
   getFreshInputTokens,
   isUnpricedUsage,
@@ -68,7 +69,14 @@ export function RequestLogTable({
     statusCode,
   };
 
-  const { data: result, isLoading } = useRequestLogs({
+  const {
+    data: result,
+    isLoading,
+    isError,
+    error,
+    isFetching,
+    refetch,
+  } = useRequestLogs({
     filters: effectiveFilters,
     range,
     page,
@@ -144,7 +152,14 @@ export function RequestLogTable({
       </div>
 
       {isLoading ? (
-        <div className="h-[400px] animate-pulse rounded bg-gray-100" />
+        <div className="h-[400px] animate-pulse rounded bg-muted" />
+      ) : isError && !result ? (
+        <QueryErrorState
+          title={t("usage.loadFailed")}
+          error={error}
+          retrying={isFetching}
+          onRetry={() => void refetch()}
+        />
       ) : (
         <>
           <div className="rounded-lg border border-border/50 bg-card/40 backdrop-blur-sm overflow-x-auto">

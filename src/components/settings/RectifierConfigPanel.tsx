@@ -1,70 +1,93 @@
-import { useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
+import { QueryErrorState } from "@/components/common/QueryErrorState";
 import {
   settingsApi,
   type RectifierConfig,
   type OptimizerConfig,
 } from "@/lib/api/settings";
+import { settingsKeys } from "@/lib/query/keys";
+import {
+  useOptimizerConfigQuery,
+  useRectifierConfigQuery,
+} from "@/lib/query/queries";
+
+// Shown, disabled, until the saved config loads. Never written.
+const PLACEHOLDER_RECTIFIER_CONFIG: RectifierConfig = {
+  enabled: true,
+  requestThinkingSignature: true,
+  requestThinkingBudget: true,
+  requestMediaFallback: true,
+  requestMediaHeuristic: true,
+};
+const PLACEHOLDER_OPTIMIZER_CONFIG: OptimizerConfig = {
+  enabled: false,
+  thinkingOptimizer: true,
+  cacheInjection: true,
+};
 
 export function RectifierConfigPanel() {
   const { t } = useTranslation();
-  const [config, setConfig] = useState<RectifierConfig>({
-    enabled: true,
-    requestThinkingSignature: true,
-    requestThinkingBudget: true,
-    requestMediaFallback: true,
-    requestMediaHeuristic: true,
-  });
-  const [optimizerConfig, setOptimizerConfig] = useState<OptimizerConfig>({
-    enabled: false,
-    thinkingOptimizer: true,
-    cacheInjection: true,
-  });
-  const [isLoading, setIsLoading] = useState(true);
-
-  useEffect(() => {
-    settingsApi
-      .getRectifierConfig()
-      .then(setConfig)
-      .catch((e) => console.error("Failed to load rectifier config:", e))
-      .finally(() => setIsLoading(false));
-    settingsApi
-      .getOptimizerConfig()
-      .then(setOptimizerConfig)
-      .catch((e) => console.error("Failed to load optimizer config:", e));
-  }, []);
+  const queryClient = useQueryClient();
+  const rectifierQuery = useRectifierConfigQuery();
+  const optimizerQuery = useOptimizerConfigQuery();
+  // Switches stay disabled until their config has loaded, so a failed load
+  // can never write the placeholders over the saved settings (CCS-288).
+  const rectifierLoaded = rectifierQuery.data !== undefined;
+  const optimizerLoaded = optimizerQuery.data !== undefined;
+  const config = rectifierQuery.data ?? PLACEHOLDER_RECTIFIER_CONFIG;
+  const optimizerConfig = optimizerQuery.data ?? PLACEHOLDER_OPTIMIZER_CONFIG;
 
   const handleChange = async (updates: Partial<RectifierConfig>) => {
-    const newConfig = { ...config, ...updates };
-    setConfig(newConfig);
+    await queryClient.cancelQueries({ queryKey: settingsKeys.rectifier });
+    const previous = queryClient.getQueryData<RectifierConfig>(
+      settingsKeys.rectifier,
+    );
+    if (!previous) return;
+    const newConfig = { ...previous, ...updates };
+    queryClient.setQueryData(settingsKeys.rectifier, newConfig);
     try {
       await settingsApi.setRectifierConfig(newConfig);
     } catch (e) {
       console.error("Failed to save rectifier config:", e);
       toast.error(String(e));
-      setConfig(config);
+      queryClient.setQueryData(settingsKeys.rectifier, previous);
     }
   };
 
   const handleOptimizerChange = async (updates: Partial<OptimizerConfig>) => {
-    const newConfig = { ...optimizerConfig, ...updates };
-    setOptimizerConfig(newConfig);
+    await queryClient.cancelQueries({ queryKey: settingsKeys.optimizer });
+    const previous = queryClient.getQueryData<OptimizerConfig>(
+      settingsKeys.optimizer,
+    );
+    if (!previous) return;
+    const newConfig = { ...previous, ...updates };
+    queryClient.setQueryData(settingsKeys.optimizer, newConfig);
     try {
       await settingsApi.setOptimizerConfig(newConfig);
     } catch (e) {
       console.error("Failed to save optimizer config:", e);
       toast.error(String(e));
-      setOptimizerConfig(optimizerConfig);
+      queryClient.setQueryData(settingsKeys.optimizer, previous);
     }
   };
 
-  if (isLoading) return null;
+  // Nothing until both loads have finished once; a retry keeps the panel.
+  if (!rectifierQuery.isFetched || !optimizerQuery.isFetched) return null;
 
   return (
     <div className="space-y-6">
+      {rectifierQuery.isError && !rectifierLoaded && (
+        <QueryErrorState
+          title={t("settings.advanced.rectifier.loadFailed")}
+          error={rectifierQuery.error}
+          retrying={rectifierQuery.isFetching}
+          onRetry={() => void rectifierQuery.refetch()}
+        />
+      )}
       <div className="flex items-center justify-between">
         <div className="space-y-0.5">
           <Label>{t("settings.advanced.rectifier.enabled")}</Label>
@@ -74,6 +97,7 @@ export function RectifierConfigPanel() {
         </div>
         <Switch
           checked={config.enabled}
+          disabled={!rectifierLoaded}
           onCheckedChange={(checked) => handleChange({ enabled: checked })}
         />
       </div>
@@ -91,7 +115,7 @@ export function RectifierConfigPanel() {
           </div>
           <Switch
             checked={config.requestThinkingSignature}
-            disabled={!config.enabled}
+            disabled={!rectifierLoaded || !config.enabled}
             onCheckedChange={(checked) =>
               handleChange({ requestThinkingSignature: checked })
             }
@@ -106,7 +130,7 @@ export function RectifierConfigPanel() {
           </div>
           <Switch
             checked={config.requestThinkingBudget}
-            disabled={!config.enabled}
+            disabled={!rectifierLoaded || !config.enabled}
             onCheckedChange={(checked) =>
               handleChange({ requestThinkingBudget: checked })
             }
@@ -121,7 +145,7 @@ export function RectifierConfigPanel() {
           </div>
           <Switch
             checked={config.requestMediaFallback}
-            disabled={!config.enabled}
+            disabled={!rectifierLoaded || !config.enabled}
             onCheckedChange={(checked) =>
               handleChange({ requestMediaFallback: checked })
             }
@@ -136,7 +160,11 @@ export function RectifierConfigPanel() {
           </div>
           <Switch
             checked={config.requestMediaHeuristic}
-            disabled={!config.enabled || !config.requestMediaFallback}
+            disabled={
+              !rectifierLoaded ||
+              !config.enabled ||
+              !config.requestMediaFallback
+            }
             onCheckedChange={(checked) =>
               handleChange({ requestMediaHeuristic: checked })
             }
@@ -153,6 +181,15 @@ export function RectifierConfigPanel() {
             {t("settings.advanced.optimizer.description")}
           </p>
         </div>
+        {optimizerQuery.isError && !optimizerLoaded && (
+          <QueryErrorState
+            title={t("settings.advanced.optimizer.loadFailed")}
+            error={optimizerQuery.error}
+            retrying={optimizerQuery.isFetching}
+            onRetry={() => void optimizerQuery.refetch()}
+            className="mb-4"
+          />
+        )}
 
         <div className="space-y-4">
           <div className="flex items-center justify-between">
@@ -161,6 +198,7 @@ export function RectifierConfigPanel() {
             </div>
             <Switch
               checked={optimizerConfig.enabled}
+              disabled={!optimizerLoaded}
               onCheckedChange={(checked) =>
                 handleOptimizerChange({ enabled: checked })
               }
@@ -181,7 +219,7 @@ export function RectifierConfigPanel() {
               </div>
               <Switch
                 checked={optimizerConfig.thinkingOptimizer}
-                disabled={!optimizerConfig.enabled}
+                disabled={!optimizerLoaded || !optimizerConfig.enabled}
                 onCheckedChange={(checked) =>
                   handleOptimizerChange({ thinkingOptimizer: checked })
                 }
@@ -197,7 +235,7 @@ export function RectifierConfigPanel() {
               </div>
               <Switch
                 checked={optimizerConfig.cacheInjection}
-                disabled={!optimizerConfig.enabled}
+                disabled={!optimizerLoaded || !optimizerConfig.enabled}
                 onCheckedChange={(checked) =>
                   handleOptimizerChange({ cacheInjection: checked })
                 }

@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { motion } from "framer-motion";
 import { Card, CardContent } from "@/components/ui/card";
 import { useUsageSummaryByApp } from "@/lib/query/usage";
+import { QueryErrorState } from "@/components/common/QueryErrorState";
 import { cn } from "@/lib/utils";
 import { APP_ICON_MAP } from "@/config/appConfig";
 import type { AppId } from "@/lib/api/types";
@@ -172,13 +173,14 @@ export function UsageHero({
   const { t, i18n } = useTranslation();
   const lang = getResolvedLang(i18n);
 
-  const { data, isLoading } = useUsageSummaryByApp(
-    range,
-    { providerName, model },
-    {
-      refetchInterval: refreshIntervalMs > 0 ? refreshIntervalMs : false,
-    },
-  );
+  const { data, isLoading, isError, error, isFetching, refetch } =
+    useUsageSummaryByApp(
+      range,
+      { providerName, model },
+      {
+        refetchInterval: refreshIntervalMs > 0 ? refreshIntervalMs : false,
+      },
+    );
 
   // No client-side filtering: Hero's totals must match the Trend/Logs/Stats
   // below, which all go through the backend's full set of app_types. The
@@ -231,6 +233,18 @@ export function UsageHero({
           <Loader2 className="h-6 w-6 animate-spin text-muted-foreground/50" />
         </CardContent>
       </Card>
+    );
+  }
+
+  if (isError && !data) {
+    return (
+      <QueryErrorState
+        title={t("usage.loadFailed")}
+        error={error}
+        retrying={isFetching}
+        onRetry={() => void refetch()}
+        className="min-h-[200px]"
+      />
     );
   }
 

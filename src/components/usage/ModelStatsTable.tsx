@@ -8,6 +8,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useModelStats } from "@/lib/query/usage";
+import { QueryErrorState } from "@/components/common/QueryErrorState";
 import { fmtUsd } from "./format";
 import type { UsageRangeSelection } from "@/types/usage";
 
@@ -27,7 +28,14 @@ export function ModelStatsTable({
   refreshIntervalMs,
 }: ModelStatsTableProps) {
   const { t } = useTranslation();
-  const { data: stats, isLoading } = useModelStats(
+  const {
+    data: stats,
+    isLoading,
+    isError,
+    error,
+    isFetching,
+    refetch,
+  } = useModelStats(
     range,
     { appType, providerName, model },
     {
@@ -36,7 +44,18 @@ export function ModelStatsTable({
   );
 
   if (isLoading) {
-    return <div className="h-[400px] animate-pulse rounded bg-gray-100" />;
+    return <div className="h-[400px] animate-pulse rounded bg-muted" />;
+  }
+
+  if (isError && !stats) {
+    return (
+      <QueryErrorState
+        title={t("usage.loadFailed")}
+        error={error}
+        retrying={isFetching}
+        onRetry={() => void refetch()}
+      />
+    );
   }
 
   return (

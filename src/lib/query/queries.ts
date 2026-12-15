@@ -109,6 +109,24 @@ export const useSettingsQuery = (): UseQueryResult<Settings> => {
   });
 };
 
+export const useRectifierConfigQuery = () =>
+  useQuery({
+    queryKey: settingsKeys.rectifier,
+    queryFn: () => settingsApi.getRectifierConfig(),
+  });
+
+export const useOptimizerConfigQuery = () =>
+  useQuery({
+    queryKey: settingsKeys.optimizer,
+    queryFn: () => settingsApi.getOptimizerConfig(),
+  });
+
+export const useLogConfigQuery = () =>
+  useQuery({
+    queryKey: settingsKeys.logConfig,
+    queryFn: () => settingsApi.getLogConfig(),
+  });
+
 export interface UseUsageQueryOptions {
   enabled?: boolean;
   autoQueryInterval?: number; // 自动查询间隔（分钟），0 表示禁用

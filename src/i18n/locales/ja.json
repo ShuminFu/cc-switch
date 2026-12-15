@@ -397,6 +397,7 @@
       "rectifier": {
         "title": "整流器",
         "description": "API リクエストの互換性問題を自動修正",
+        "loadFailed": "整流器の設定の読み込みに失敗しました。読み込みが完了するまで変更できません。",
         "enabled": "整流器を有効化",
         "enabledDescription": "マスタースイッチ、オフにするとすべての整流機能が無効になります",
         "requestGroup": "リクエスト整流",
@@ -413,6 +414,7 @@
       "optimizer": {
         "title": "Bedrock リクエストオプティマイザー",
         "description": "リクエスト送信前に Thinking と Cache の設定を自動最適化（Bedrock プロバイダーのみ有効）",
+        "loadFailed": "オプティマイザーの設定の読み込みに失敗しました。読み込みが完了するまで変更できません。",
         "enabled": "オプティマイザーを有効化",
         "thinkingOptimizer": "Thinking 最適化",
         "thinkingOptimizerDescription": "Opus/Sonnet に Adaptive Thinking を自動的に有効化し、レガシーモデルに Extended Thinking を注入",
@@ -422,6 +424,7 @@
       "logConfig": {
         "title": "ログ管理",
         "description": "ログ出力レベルを制御",
+        "loadFailed": "ログ設定の読み込みに失敗しました。読み込みが完了するまで変更できません。",
         "enabled": "ログを有効化",
         "enabledDescription": "マスタースイッチ、オフにするとすべてのログが無効になります",
         "level": "ログレベル",
@@ -1543,6 +1546,7 @@
     "requestModel": "リクエストモデル",
     "responseModel": "レスポンスモデル",
     "noData": "データなし",
+    "loadFailed": "利用データの読み込みに失敗しました",
     "unknownProvider": "不明なプロバイダー",
     "stream": "ストリーム",
     "nonStream": "非ストリーム",

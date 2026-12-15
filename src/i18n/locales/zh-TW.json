@@ -397,6 +397,7 @@
       "rectifier": {
         "title": "整流器",
         "description": "自動修復 API 請求中的相容性問題",
+        "loadFailed": "載入整流器設定失敗，載入成功前無法修改。",
         "enabled": "啟用整流器",
         "enabledDescription": "總開關，關閉後所有整流功能將被停用",
         "requestGroup": "請求整流",
@@ -413,6 +414,7 @@
       "optimizer": {
         "title": "Bedrock 請求最佳化工具",
         "description": "在請求發送前自動最佳化 Thinking 和 Cache 設定（僅 Bedrock 供應商生效）",
+        "loadFailed": "載入最佳化工具設定失敗，載入成功前無法修改。",
         "enabled": "啟用最佳化工具",
         "thinkingOptimizer": "Thinking 最佳化",
         "thinkingOptimizerDescription": "自動為 Opus/Sonnet 啟用 Adaptive Thinking，為舊模型注入 Extended Thinking",
@@ -422,6 +424,7 @@
       "logConfig": {
         "title": "日誌管理",
         "description": "控制日誌輸出層級",
+        "loadFailed": "載入日誌設定失敗，載入成功前無法修改。",
         "enabled": "啟用日誌",
         "enabledDescription": "總開關，關閉後所有日誌將被停用",
         "level": "日誌層級",
@@ -1543,6 +1546,7 @@
     "requestModel": "請求模型",
     "responseModel": "回傳模型",
     "noData": "暫無資料",
+    "loadFailed": "載入使用資料失敗",
     "unknownProvider": "未知供應商",
     "stream": "串流",
     "nonStream": "非串流",

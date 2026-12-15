@@ -10,6 +10,7 @@ import {
   Legend,
 } from "recharts";
 import { useUsageTrends } from "@/lib/query/usage";
+import { QueryErrorState } from "@/components/common/QueryErrorState";
 import { Loader2 } from "lucide-react";
 import { fmtInt, fmtUsd, parseFiniteNumber } from "./format";
 import { resolveUsageRange } from "@/lib/usageRange";
@@ -35,7 +36,14 @@ export function UsageTrendChart({
 }: UsageTrendChartProps) {
   const { t, i18n } = useTranslation();
   const { startDate, endDate } = resolveUsageRange(range);
-  const { data: trends, isLoading } = useUsageTrends(
+  const {
+    data: trends,
+    isLoading,
+    isError,
+    error,
+    isFetching,
+    refetch,
+  } = useUsageTrends(
     range,
     { appType, providerName, model },
     {
@@ -48,6 +56,18 @@ export function UsageTrendChart({
       <div className="flex h-[350px] items-center justify-center rounded-xl bg-card/40 border border-border/50">
         <Loader2 className="h-8 w-8 animate-spin text-muted-foreground/30" />
       </div>
+    );
+  }
+
+  if (isError && !trends) {
+    return (
+      <QueryErrorState
+        title={t("usage.loadFailed")}
+        error={error}
+        retrying={isFetching}
+        onRetry={() => void refetch()}
+        className="h-[350px]"
+      />
     );
   }
 

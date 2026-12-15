@@ -397,6 +397,7 @@
       "rectifier": {
         "title": "Rectifier",
         "description": "Automatically fix API request compatibility issues",
+        "loadFailed": "Failed to load the rectifier settings. They can't be changed until they load.",
         "enabled": "Enable Rectifier",
         "enabledDescription": "Master switch, all rectification features will be disabled when turned off",
         "requestGroup": "Request Rectification",
@@ -413,6 +414,7 @@
       "optimizer": {
         "title": "Bedrock Request Optimizer",
         "description": "Automatically optimize Thinking and Cache configuration before sending requests (only applies to Bedrock providers)",
+        "loadFailed": "Failed to load the optimizer settings. They can't be changed until they load.",
         "enabled": "Enable Optimizer",
         "thinkingOptimizer": "Thinking Optimization",
         "thinkingOptimizerDescription": "Automatically enable Adaptive Thinking for Opus/Sonnet, and inject Extended Thinking for legacy models",
@@ -422,6 +424,7 @@
       "logConfig": {
         "title": "Log Management",
         "description": "Control log output level",
+        "loadFailed": "Failed to load the log settings. They can't be changed until they load.",
         "enabled": "Enable Logging",
         "enabledDescription": "Master switch, all logging will be disabled when turned off",
         "level": "Log Level",
@@ -1556,6 +1559,7 @@
     "requestModel": "Request Model",
     "responseModel": "Response Model",
     "noData": "No data",
+    "loadFailed": "Failed to load usage data",
     "unknownProvider": "Unknown Provider",
     "stream": "Stream",
     "nonStream": "Non-stream",

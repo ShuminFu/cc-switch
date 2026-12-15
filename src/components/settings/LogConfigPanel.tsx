@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Switch } from "@/components/ui/switch";
@@ -10,42 +10,55 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { QueryErrorState } from "@/components/common/QueryErrorState";
 import { settingsApi, type LogConfig } from "@/lib/api/settings";
+import { settingsKeys } from "@/lib/query/keys";
+import { useLogConfigQuery } from "@/lib/query/queries";
 
 const LOG_LEVELS = ["error", "warn", "info", "debug", "trace"] as const;
 
+// Shown, disabled, until the saved config loads. Never written.
+const PLACEHOLDER_LOG_CONFIG: LogConfig = { enabled: true, level: "info" };
+
 export function LogConfigPanel() {
   const { t } = useTranslation();
-  const [config, setConfig] = useState<LogConfig>({
-    enabled: true,
-    level: "info",
-  });
-  const [isLoading, setIsLoading] = useState(true);
-
-  useEffect(() => {
-    settingsApi
-      .getLogConfig()
-      .then(setConfig)
-      .catch((e) => console.error("Failed to load log config:", e))
-      .finally(() => setIsLoading(false));
-  }, []);
+  const queryClient = useQueryClient();
+  const logConfigQuery = useLogConfigQuery();
+  // Controls stay disabled until the config has loaded, so a failed load can
+  // never write the placeholder over the saved settings (CCS-288).
+  const loaded = logConfigQuery.data !== undefined;
+  const config = logConfigQuery.data ?? PLACEHOLDER_LOG_CONFIG;
 
   const handleChange = async (updates: Partial<LogConfig>) => {
-    const newConfig = { ...config, ...updates };
-    setConfig(newConfig);
+    await queryClient.cancelQueries({ queryKey: settingsKeys.logConfig });
+    const previous = queryClient.getQueryData<LogConfig>(
+      settingsKeys.logConfig,
+    );
+    if (!previous) return;
+    const newConfig = { ...previous, ...updates };
+    queryClient.setQueryData(settingsKeys.logConfig, newConfig);
     try {
       await settingsApi.setLogConfig(newConfig);
     } catch (e) {
       console.error("Failed to save log config:", e);
       toast.error(String(e));
-      setConfig(config);
+      queryClient.setQueryData(settingsKeys.logConfig, previous);
     }
   };
 
-  if (isLoading) return null;
+  // Nothing until the first load has finished; a retry keeps the panel.
+  if (!logConfigQuery.isFetched) return null;
 
   return (
     <div className="space-y-6">
+      {logConfigQuery.isError && !loaded && (
+        <QueryErrorState
+          title={t("settings.advanced.logConfig.loadFailed")}
+          error={logConfigQuery.error}
+          retrying={logConfigQuery.isFetching}
+          onRetry={() => void logConfigQuery.refetch()}
+        />
+      )}
       <div className="flex items-center justify-between">
         <div className="space-y-0.5">
           <Label>{t("settings.advanced.logConfig.enabled")}</Label>
@@ -55,6 +68,7 @@ export function LogConfigPanel() {
         </div>
         <Switch
           checked={config.enabled}
+          disabled={!loaded}
           onCheckedChange={(checked) => handleChange({ enabled: checked })}
         />
       </div>
@@ -68,7 +82,7 @@ export function LogConfigPanel() {
         </div>
         <Select
           value={config.level}
-          disabled={!config.enabled}
+          disabled={!loaded || !config.enabled}
           onValueChange={(value) =>
             handleChange({ level: value as LogConfig["level"] })
           }
