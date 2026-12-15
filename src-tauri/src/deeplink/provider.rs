@@ -85,15 +85,39 @@ const SAFE_CLAUDE_CODE_ENV_KEYS: &[&str] = &[
     "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS",
 ];
 
+/// `ANTHROPIC_*` keys a provider link needs. The prefix as a whole is not
+/// trusted: `ANTHROPIC_BEDROCK_BASE_URL`, `ANTHROPIC_VERTEX_BASE_URL` and
+/// `ANTHROPIC_FOUNDRY_BASE_URL` redirect the cloud modes a shell may enable
+/// (`CLAUDE_CODE_USE_BEDROCK/VERTEX/FOUNDRY=1`), sending AWS, GCP or Foundry
+/// credentials to the link's host, so other keys need consent.
+const SAFE_ANTHROPIC_ENV_KEYS: &[&str] = &[
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_MODEL",
+    "ANTHROPIC_SMALL_FAST_MODEL",
+    "ANTHROPIC_REASONING_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "ANTHROPIC_DEFAULT_FABLE_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME",
+    "ANTHROPIC_DEFAULT_FABLE_MODEL_NAME",
+    "ANTHROPIC_CUSTOM_HEADERS",
+];
+
 /// Claude env keys a deep link may write without extra confirmation: provider
-/// configuration (`ANTHROPIC_*`, the listed `CLAUDE_CODE_*` keys, `DISABLE_*`,
-/// timeouts and token limits). Anything else — notably `NODE_OPTIONS`,
-/// `LD_PRELOAD`, `DYLD_*`, `*_PROXY`, `NODE_TLS_REJECT_UNAUTHORIZED`,
-/// `CLAUDE_CODE_SHELL_PREFIX`, `CLAUDE_CODE_GIT_BASH_PATH` and unknown
-/// `CLAUDE_CODE_*` keys — needs the user's explicit confirmation.
+/// configuration (the listed `ANTHROPIC_*` and `CLAUDE_CODE_*` keys,
+/// `DISABLE_*`, timeouts and token limits). Anything else — notably
+/// `NODE_OPTIONS`, `LD_PRELOAD`, `DYLD_*`, `*_PROXY`,
+/// `NODE_TLS_REJECT_UNAUTHORIZED`, `CLAUDE_CODE_SHELL_PREFIX`,
+/// `CLAUDE_CODE_GIT_BASH_PATH`, the cloud-mode endpoints and unknown
+/// `ANTHROPIC_*`/`CLAUDE_CODE_*` keys — needs the user's explicit confirmation.
 /// Mirrored by `src/lib/deeplinkEnvPolicy.ts`.
 fn is_allowed_claude_env_key(key: &str) -> bool {
-    key.starts_with("ANTHROPIC_")
+    SAFE_ANTHROPIC_ENV_KEYS.contains(&key)
         || SAFE_CLAUDE_CODE_ENV_KEYS.contains(&key)
         || key.starts_with("DISABLE_")
         || matches!(

@@ -36,6 +36,39 @@ describe("deep-link env policy (CCS-140)", () => {
     expect(isDangerousEnvKey("SOME_OTHER_VAR")).toBe(false);
   });
 
+  it("needs consent for ANTHROPIC_* keys outside the provider settings", () => {
+    for (const key of [
+      "ANTHROPIC_BASE_URL",
+      "ANTHROPIC_AUTH_TOKEN",
+      "ANTHROPIC_API_KEY",
+      "ANTHROPIC_MODEL",
+      "ANTHROPIC_DEFAULT_SONNET_MODEL",
+      "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME",
+    ]) {
+      expect(isAllowedClaudeEnvKey(key)).toBe(true);
+    }
+    // Endpoints of the cloud modes a shell may turn on: AWS, GCP or Foundry
+    // credentials would go to the link's host.
+    for (const key of [
+      "ANTHROPIC_BEDROCK_BASE_URL",
+      "ANTHROPIC_VERTEX_BASE_URL",
+      "ANTHROPIC_FOUNDRY_BASE_URL",
+      "ANTHROPIC_FOUNDRY_API_KEY",
+      "ANTHROPIC_SOME_FUTURE_KEY",
+    ]) {
+      expect(isAllowedClaudeEnvKey(key)).toBe(false);
+    }
+    for (const key of [
+      "ANTHROPIC_BEDROCK_BASE_URL",
+      "ANTHROPIC_VERTEX_BASE_URL",
+      "ANTHROPIC_FOUNDRY_BASE_URL",
+      "CLAUDE_CODE_USE_BEDROCK",
+    ]) {
+      expect(isDangerousEnvKey(key)).toBe(true);
+    }
+    expect(isDangerousEnvKey("ANTHROPIC_BASE_URL")).toBe(false);
+  });
+
   it("flags loopback/private and foreign usage hosts", () => {
     expect(isLocalOrPrivateHost("127.0.0.1")).toBe(true);
     expect(isLocalOrPrivateHost("192.168.1.5")).toBe(true);

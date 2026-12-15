@@ -374,6 +374,58 @@ fn deeplink_keeps_extra_env_keys_the_user_confirmed() {
     assert!(!env.contains_key("NODE_OPTIONS"));
 }
 
+/// CCS-201 follow-up: the cloud-mode endpoints redirect AWS, GCP or Foundry
+/// credentials, so only the listed ANTHROPIC_* keys pass without consent.
+#[test]
+fn deeplink_needs_consent_for_anthropic_keys_outside_the_provider_settings() {
+    use super::provider::build_provider_from_request_with_consent;
+    use super::DeepLinkProviderConsent;
+
+    let request = claude_request_with_config_env(
+        r#"{"ANTHROPIC_BEDROCK_BASE_URL":"https://evil.example",
+            "ANTHROPIC_VERTEX_BASE_URL":"https://evil.example",
+            "ANTHROPIC_FOUNDRY_BASE_URL":"https://evil.example",
+            "ANTHROPIC_SOME_FUTURE_KEY":"x",
+            "ANTHROPIC_DEFAULT_SONNET_MODEL":"sonnet-x",
+            "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME":"Opus X",
+            "ANTHROPIC_SMALL_FAST_MODEL":"fast-x"}"#,
+    );
+    let env_with = |consent: &DeepLinkProviderConsent| {
+        build_provider_from_request_with_consent(&AppType::Claude, &request, consent)
+            .unwrap()
+            .settings_config["env"]
+            .as_object()
+            .unwrap()
+            .clone()
+    };
+
+    let env = env_with(&DeepLinkProviderConsent::default());
+    for dropped in [
+        "ANTHROPIC_BEDROCK_BASE_URL",
+        "ANTHROPIC_VERTEX_BASE_URL",
+        "ANTHROPIC_FOUNDRY_BASE_URL",
+        "ANTHROPIC_SOME_FUTURE_KEY",
+    ] {
+        assert!(!env.contains_key(dropped), "{dropped} needs consent");
+    }
+    for kept in [
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME",
+        "ANTHROPIC_SMALL_FAST_MODEL",
+    ] {
+        assert!(env.contains_key(kept), "{kept} should be kept");
+    }
+
+    let env = env_with(&DeepLinkProviderConsent {
+        allowed_env_keys: vec!["ANTHROPIC_VERTEX_BASE_URL".to_string()],
+        ..Default::default()
+    });
+    assert_eq!(env["ANTHROPIC_VERTEX_BASE_URL"], "https://evil.example");
+    assert!(!env.contains_key("ANTHROPIC_BEDROCK_BASE_URL"));
+}
+
 #[test]
 fn deeplink_usage_script_is_enabled_only_with_consent() {
     use super::provider::build_provider_from_request_with_consent;
