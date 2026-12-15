@@ -18,8 +18,7 @@ const GUARDED_LAYERS: &[&str] = &["services", "proxy", "database"];
 /// `(file relative to src/, offending path)` pairs that predate the guard.
 /// Remove an entry once the dependency is gone (the test enforces that).
 const ALLOWED: &[(&str, &str)] = &[
-    // OAuth state structs live in commands/ but are read by the forwarder.
-    ("proxy/forwarder.rs", "crate::commands::CopilotAuthState"),
+    // OAuth state structs live in commands/ but are read by the pipeline.
     (
         "proxy/pipeline/auth.rs",
         "crate::commands::{CodexOAuthState",
