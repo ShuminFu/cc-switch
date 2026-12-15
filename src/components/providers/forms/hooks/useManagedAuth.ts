@@ -139,7 +139,11 @@ export function useManagedAuth(
           if (isStale()) return;
           const errorMessage = e instanceof Error ? e.message : String(e);
           if (errorMessage.includes("slow_down")) {
-            // RFC 8628: add 5 seconds to this and every later poll.
+            // Defensive: auth_poll_for_account currently turns Copilot's
+            // slow_down into a pending result (the backend enforces the longer
+            // gap itself), and Codex OAuth never reports it. Should a provider
+            // surface it as an error, follow RFC 8628: add 5 seconds to this
+            // and every later poll.
             interval += 5000;
           } else if (!errorMessage.includes("pending")) {
             stopPolling();
