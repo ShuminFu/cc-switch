@@ -9,16 +9,16 @@ describe("startup env-conflict scan (PERF-33)", () => {
     const api = mockInvoke({ check_env_conflicts: [] });
     const { rerender } = render(<EnvConflictBanner activeApp="claude" />);
 
-    // claude / codex / gemini from the startup scan, nothing more.
+    // claude / codex / gemini / grokbuild from the startup scan, nothing more.
     await waitFor(() =>
-      expect(api.callsTo("check_env_conflicts")).toHaveLength(3),
+      expect(api.callsTo("check_env_conflicts")).toHaveLength(4),
     );
 
     rerender(<EnvConflictBanner activeApp="codex" />);
     await waitFor(() =>
-      expect(api.callsTo("check_env_conflicts")).toHaveLength(4),
+      expect(api.callsTo("check_env_conflicts")).toHaveLength(5),
     );
-    expect(api.callsTo("check_env_conflicts")[3].args).toEqual({
+    expect(api.callsTo("check_env_conflicts")[4].args).toEqual({
       app: "codex",
     });
   });
@@ -27,7 +27,7 @@ describe("startup env-conflict scan (PERF-33)", () => {
     const api = mockInvoke({ check_env_conflicts: [] });
     render(<EnvConflictBanner activeApp="opencode" />);
     await waitFor(() =>
-      expect(api.callsTo("check_env_conflicts")).toHaveLength(4),
+      expect(api.callsTo("check_env_conflicts")).toHaveLength(5),
     );
   });
 });

@@ -519,7 +519,9 @@
         "premigrationHint": "在資料庫升級或重建前自動建立",
         "safety": "安全備份",
         "safetyHint": "在匯入、還原或同步下載取代資料庫前自動建立"
-      }
+      },
+      "openFolderFailed": "無法開啟備份資料夾",
+      "showInFolder": "在資料夾中顯示"
     },
     "webdavSync": {
       "title": "WebDAV 雲端同步",
@@ -753,7 +755,9 @@
       "confirmTitle": "遷移技能儲存位置",
       "confirmMessage": "將移動 {{count}} 個技能至新位置，是否繼續？",
       "migrationSuccess": "已成功遷移 {{count}} 個技能",
-      "migrationPartial": "遷移了 {{migrated}} 個技能，{{errors}} 個失敗，請查看日誌"
+      "migrationPartial": "遷移了 {{migrated}} 個技能，{{errors}} 個失敗，請查看日誌",
+      "migrationErrorsTitle": "以下技能仍保留在原位置，需要手動移動：",
+      "migrationMoreErrors": "…以及另外 {{count}} 項"
     },
     "skillSync": {
       "title": "Skills 同步方式",
@@ -918,7 +922,12 @@
       "pricingSaveFailed": "儲存計費設定失敗：{{error}}",
       "pricingLoadFailed": "載入計費設定失敗：{{error}}",
       "defaultCostMultiplierRequired": "預設倍率不能為空",
-      "defaultCostMultiplierInvalid": "預設倍率格式不正確"
+      "defaultCostMultiplierInvalid": "預設倍率格式不正確",
+      "appFieldError": "{{app}}：{{message}}",
+      "hidePassword": "隱藏密碼",
+      "pricingSaveFailedBadge": "（未儲存）",
+      "showPassword": "顯示密碼",
+      "urlLabel": "代理伺服器 URL"
     },
     "saveFailedGeneric": "儲存失敗，請重試",
     "cloudSync": {
@@ -979,7 +988,18 @@
       "pendingIn": "仍有 {{count}} 個金鑰存放在資料庫中。",
       "pendingOut": "仍有部分金鑰留在鑰匙圈中。",
       "retry": "重試"
-    }
+    },
+    "configLoadFailed": "無法載入目前設定，已停用編輯。{{detail}}",
+    "discardChanges": "捨棄",
+    "importConfirmMessage": "匯入 {{file}} 將取代所有供應商、MCP 伺服器、提示詞與設定，並重寫生效中的 CLI 設定檔。匯入前會先建立安全備份，以便復原匯入。",
+    "importConfirmTitle": "取代所有目前資料？",
+    "installScriptSourcesHint": "部分指令會下載並執行以下安裝指令碼，執行前請先檢查：",
+    "revertImport": "復原匯入",
+    "revertImportConfirmMessage": "還原匯入前建立的備份 {{backupId}}？匯入後所做的變更將遺失。",
+    "revertImportConfirmTitle": "復原此次匯入？",
+    "revertImportFailed": "復原匯入失敗：{{message}}",
+    "revertImportSuccess": "已復原匯入",
+    "unsavedChanges": "有未儲存的變更"
   },
   "apps": {
     "claude": "Claude",
@@ -2021,8 +2041,20 @@
       "thisMonth": "本月",
       "title": "預算上限",
       "today": "今日",
-      "todayLabel": "今日"
-    }
+      "todayLabel": "今日",
+      "exceededBadge": "已超出",
+      "exceededToast": "{{provider}} 已達到{{period}}預算上限"
+    },
+    "customRangeMaxHint": "支援日期與時間，最多 {{days}} 天",
+    "export": "匯出",
+    "exportCsv": "請求日誌（CSV）",
+    "exportFailed": "匯出失敗：{{message}}",
+    "exportJson": "請求日誌（JSON）",
+    "exportSuccess": "已將 {{count}} 筆請求匯出至 {{path}}",
+    "modelIdDuplicate": "{{id}} 的定價已存在。",
+    "modelIdNormalizedHint": "將儲存為 {{id}}",
+    "rangeTooLong": "時間範圍最多為 {{days}} 天。",
+    "statusErrors": "錯誤（≥400）"
   },
   "usageScript": {
     "title": "設定用量查詢",
@@ -2350,7 +2382,9 @@
     "confirm": {
       "deleteTitle": "確認刪除",
       "deleteMessage": "確定要刪除提示詞 \"{{name}}\" 嗎？"
-    }
+    },
+    "importLiveChanges": "匯入外部修改",
+    "liveFileDiffers": "目前生效的提示詞檔案已在 CC Switch 之外被修改，與已啟用的提示詞不一致。重新啟用或編輯該提示詞將覆寫這些修改。"
   },
   "profiles": {
     "switcherAriaLabel": "專案：{{name}}",
@@ -3155,7 +3189,13 @@
       "removeFailed": "移除失敗",
       "reorderSuccess": "佇列順序已更新",
       "reorderFailed": "更新順序失敗",
-      "toggleFailed": "狀態更新失敗"
+      "toggleFailed": "狀態更新失敗",
+      "circuitReset": "熔斷器已重設",
+      "lastFailure": "最近失敗 {{time}}：{{error}}",
+      "moveDown": "下移",
+      "moveUp": "上移",
+      "resetCircuit": "重設熔斷器",
+      "test": "測試連線"
     },
     "autoFailover": {
       "info": "當故障轉移佇列中設定了多個供應商時，系統會在請求失敗時按優先順序依次嘗試。當某個供應商連續失敗達到閾值時，斷路器會打開並在一段時間內跳過該供應商。",
@@ -3220,7 +3260,8 @@
     "timeout": "逾時時間（秒）",
     "maxRetries": "最大重試次數",
     "degradedThreshold": "緩慢閾值（毫秒）",
-    "error": "{{providerName}} 檢查出錯：{{error}}"
+    "error": "{{providerName}} 檢查出錯：{{error}}",
+    "rangeError": "請輸入 {{min}} 到 {{max}} 之間的整數。"
   },
   "proxyConfig": {
     "proxyEnabled": "路由總開關",

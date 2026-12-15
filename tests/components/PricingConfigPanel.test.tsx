@@ -19,6 +19,7 @@ const multipliers: Record<string, string> = {
   gemini: "1",
   grokbuild: "0.5",
   opencode: "2",
+  pi: "1",
 };
 
 const baseResponders = {
@@ -66,10 +67,12 @@ describe("PricingConfigPanel", () => {
         "1",
         "0.5",
         "2",
+        "1",
       ]),
     );
-    // OpenCode is priced too (FE-UI-29).
+    // OpenCode is priced too (FE-UI-29), and so is upstream's Pi (CCS-021).
     expect(screen.getByTestId("pricing-app-opencode")).toBeInTheDocument();
+    expect(screen.getByTestId("pricing-app-pi")).toBeInTheDocument();
     // Nothing changed yet, so there is nothing to save.
     expect(screen.getByRole("button", { name: "common.save" })).toBeDisabled();
   });

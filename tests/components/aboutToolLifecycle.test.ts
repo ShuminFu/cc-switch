@@ -94,7 +94,12 @@ describe("summarizeRun", () => {
 
     const notRunnable = summarizeRun(
       [
-        { toolName: "codex", detail: "x", soft: true, kind: "versionUnchanged" },
+        {
+          toolName: "codex",
+          detail: "x",
+          soft: true,
+          kind: "versionUnchanged",
+        },
         { toolName: "openclaw", detail: "y", soft: true, kind: "notRunnable" },
       ],
       0,
@@ -125,8 +130,9 @@ describe("summarizeRun", () => {
     });
   });
 
-  it("covers all seven tools", () => {
-    expect(TOOL_NAMES).toHaveLength(7);
+  it("covers all eight tools (incl. upstream's Pi)", () => {
+    expect(TOOL_NAMES).toHaveLength(8);
+    expect(TOOL_NAMES).toContain("pi");
   });
 });
 

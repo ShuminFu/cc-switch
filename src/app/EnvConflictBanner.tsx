@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import type { AppId } from "@/lib/api";
 import type { EnvConflict } from "@/types/env";
-import { checkAllEnvConflicts, checkEnvConflicts } from "@/lib/api/env";
+import {
+  checkAllEnvConflicts,
+  checkEnvConflicts,
+  ENV_SCAN_APPS,
+} from "@/lib/api/env";
 import { EnvWarningBanner } from "@/components/env/EnvWarningBanner";
 
 const DISMISSED_KEY = "env_banner_dismissed";
@@ -17,7 +21,7 @@ const isDismissed = () => {
 const conflictKey = (c: EnvConflict) => `${c.varName}:${c.sourcePath}`;
 
 /** Apps covered by the startup `checkAllEnvConflicts` scan. */
-const ALL_APPS_SCAN: readonly string[] = ["claude", "codex", "gemini"];
+const ALL_APPS_SCAN = ENV_SCAN_APPS;
 
 /**
  * Environment-variable conflict banner: checks all apps at startup and the

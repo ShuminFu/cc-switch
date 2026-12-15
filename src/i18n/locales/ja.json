@@ -519,7 +519,9 @@
         "premigrationHint": "データベースのアップグレードまたは再構築の前に自動作成",
         "safety": "安全",
         "safetyHint": "インポート、復元、または同期ダウンロードでデータベースが置き換えられる前に自動作成"
-      }
+      },
+      "openFolderFailed": "バックアップフォルダーを開けませんでした",
+      "showInFolder": "フォルダーで表示"
     },
     "webdavSync": {
       "title": "WebDAV クラウド同期",
@@ -753,7 +755,9 @@
       "confirmTitle": "スキル保存場所の移行",
       "confirmMessage": "{{count}} 個のスキルを新しい場所に移動します。続行しますか？",
       "migrationSuccess": "{{count}} 個のスキルを移行しました",
-      "migrationPartial": "{{migrated}} 個のスキルを移行、{{errors}} 個のエラー。詳細はログを確認してください。"
+      "migrationPartial": "{{migrated}} 個のスキルを移行、{{errors}} 個のエラー。詳細はログを確認してください。",
+      "migrationErrorsTitle": "次のスキルは以前の場所に残っているため、手動で移動する必要があります:",
+      "migrationMoreErrors": "…ほか {{count}} 件"
     },
     "skillSync": {
       "title": "スキル同期方式",
@@ -918,7 +922,12 @@
       "pricingSaveFailed": "課金設定の保存に失敗しました: {{error}}",
       "pricingLoadFailed": "課金設定の読み込みに失敗しました: {{error}}",
       "defaultCostMultiplierRequired": "デフォルト倍率は必須です",
-      "defaultCostMultiplierInvalid": "デフォルト倍率の形式が正しくありません"
+      "defaultCostMultiplierInvalid": "デフォルト倍率の形式が正しくありません",
+      "appFieldError": "{{app}}: {{message}}",
+      "hidePassword": "パスワードを隠す",
+      "pricingSaveFailedBadge": "（未保存）",
+      "showPassword": "パスワードを表示",
+      "urlLabel": "プロキシ URL"
     },
     "saveFailedGeneric": "保存に失敗しました。もう一度お試しください",
     "cloudSync": {
@@ -979,7 +988,18 @@
       "pendingIn": "{{count}} 件のキーがまだデータベースに保存されています。",
       "pendingOut": "一部のキーがまだキーチェーンに残っています。",
       "retry": "再試行"
-    }
+    },
+    "configLoadFailed": "現在の設定を読み込めなかったため、編集は無効になっています。{{detail}}",
+    "discardChanges": "破棄",
+    "importConfirmMessage": "{{file}} をインポートすると、すべてのプロバイダー、MCP サーバー、プロンプト、設定が置き換えられ、適用中の CLI 設定ファイルが書き換えられます。インポートを元に戻せるよう、事前に安全バックアップが作成されます。",
+    "importConfirmTitle": "現在のデータをすべて置き換えますか？",
+    "installScriptSourcesHint": "一部のコマンドは次のインストールスクリプトをダウンロードして実行します。実行前に確認してください:",
+    "revertImport": "インポートを元に戻す",
+    "revertImportConfirmMessage": "インポート直前に作成されたバックアップ {{backupId}} を復元しますか？インポート後の変更は失われます。",
+    "revertImportConfirmTitle": "インポートを元に戻しますか？",
+    "revertImportFailed": "インポートを元に戻せませんでした: {{message}}",
+    "revertImportSuccess": "インポートを元に戻しました",
+    "unsavedChanges": "未保存の変更があります"
   },
   "apps": {
     "claude": "Claude",
@@ -2021,8 +2041,20 @@
       "thisMonth": "今月",
       "title": "予算上限",
       "today": "今日",
-      "todayLabel": "今日"
-    }
+      "todayLabel": "今日",
+      "exceededBadge": "超過",
+      "exceededToast": "{{provider}} が{{period}}予算の上限に達しました"
+    },
+    "customRangeMaxHint": "日付と時刻に対応、最大 {{days}} 日",
+    "export": "エクスポート",
+    "exportCsv": "リクエストログ（CSV）",
+    "exportFailed": "エクスポートに失敗しました: {{message}}",
+    "exportJson": "リクエストログ（JSON）",
+    "exportSuccess": "{{count}} 件のリクエストを {{path}} にエクスポートしました",
+    "modelIdDuplicate": "{{id}} の料金設定は既に存在します。",
+    "modelIdNormalizedHint": "{{id}} として保存されます",
+    "rangeTooLong": "期間は最大 {{days}} 日までです。",
+    "statusErrors": "エラー（≥400）"
   },
   "usageScript": {
     "title": "利用状況を設定",
@@ -2350,7 +2382,9 @@
     "confirm": {
       "deleteTitle": "削除の確認",
       "deleteMessage": "プロンプト「{{name}}」を削除してもよろしいですか？"
-    }
+    },
+    "importLiveChanges": "外部の変更をインポート",
+    "liveFileDiffers": "現在のプロンプトファイルが CC Switch の外部で編集され、有効なプロンプトと異なっています。プロンプトを再度有効にするか編集すると、それらの変更は上書きされます。"
   },
   "profiles": {
     "switcherAriaLabel": "プロジェクト：{{name}}",
@@ -3155,7 +3189,13 @@
       "removeFailed": "削除に失敗しました",
       "reorderSuccess": "キュー順序を更新しました",
       "reorderFailed": "順序の更新に失敗しました",
-      "toggleFailed": "状態の更新に失敗しました"
+      "toggleFailed": "状態の更新に失敗しました",
+      "circuitReset": "サーキットブレーカーをリセットしました",
+      "lastFailure": "最終失敗 {{time}}: {{error}}",
+      "moveDown": "下へ移動",
+      "moveUp": "上へ移動",
+      "resetCircuit": "サーキットブレーカーをリセット",
+      "test": "接続テスト"
     },
     "autoFailover": {
       "info": "フェイルオーバーキューに複数のプロバイダーが設定されている場合、リクエストが失敗すると優先度順に試行します。プロバイダーが連続失敗のしきい値に達すると、サーキットブレーカーが開き、一時的にスキップされます。",
@@ -3220,7 +3260,8 @@
     "timeout": "タイムアウト（秒）",
     "maxRetries": "最大リトライ回数",
     "degradedThreshold": "低速判定しきい値（ミリ秒）",
-    "error": "{{providerName}} のチェックでエラーが発生しました: {{error}}"
+    "error": "{{providerName}} のチェックでエラーが発生しました: {{error}}",
+    "rangeError": "{{min}} から {{max}} までの整数を入力してください。"
   },
   "proxyConfig": {
     "proxyEnabled": "ルーティング総スイッチ",
