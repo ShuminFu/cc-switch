@@ -7,12 +7,24 @@ import en from "@/i18n/locales/en.json";
 import { server } from "./msw/server";
 import { resetProviderState } from "./msw/state";
 import "./msw/tauriMocks";
+import { unknownDomPropName } from "./unknownDomProps";
 
 // Every invoke that reaches MSW without a handler fails the test that made it
 // (TEST-40). With `"warn"` the invoke merely rejected and components rendered
 // their error branch while assertions still passed. Add a handler in
 // tests/msw/handlers.ts, or a per-test override via tests/msw/invokeRecorder.ts.
 const unhandledInvokes: string[] = [];
+
+// A component prop forwarded to a DOM element (React's "does not recognize
+// the `x` prop on a DOM element" warning) fails the test that rendered it
+// (CCS-028), so such warnings cannot pile up in the output again.
+const unknownDomProps: string[] = [];
+const originalConsoleError = console.error;
+console.error = (...args: unknown[]) => {
+  const prop = unknownDomPropName(args);
+  if (prop !== null) unknownDomProps.push(prop);
+  originalConsoleError(...args);
+};
 
 beforeAll(async () => {
   server.listen({
@@ -43,6 +55,13 @@ afterEach(() => {
   resetProviderState();
   server.resetHandlers();
   vi.clearAllMocks();
+  const unknownProps = unknownDomProps.splice(0);
+  if (unknownProps.length > 0) {
+    throw new Error(
+      `Unknown DOM prop(s) forwarded to an element: ${[...new Set(unknownProps)].join(", ")}. ` +
+        "Destructure them out before spreading props onto a DOM element.",
+    );
+  }
   const unhandled = unhandledInvokes.splice(0);
   if (unhandled.length > 0) {
     throw new Error(
