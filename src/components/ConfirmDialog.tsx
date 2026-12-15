@@ -23,11 +23,12 @@ interface ConfirmDialogProps {
   /** 可选勾选项：提供 label 即显示，勾选状态经 onConfirm 参数回传 */
   checkboxLabel?: string;
   checkboxDefaultChecked?: boolean;
-  /** Disables the confirm button while the confirmed action is running. */
+  /** Disables the buttons while the confirmed action is running. */
   pending?: boolean;
   /**
    * If this returns a promise, the confirm button stays disabled and further
-   * clicks are ignored until the promise settles.
+   * clicks are ignored until the promise settles. The dialog cannot be
+   * cancelled meanwhile.
    */
   onConfirm: (checkboxChecked: boolean) => void | Promise<unknown>;
   onCancel: () => void;
@@ -68,10 +69,20 @@ export function ConfirmDialog({
     if (!(result instanceof Promise)) return;
     confirmingRef.current = true;
     setConfirming(true);
-    void result.finally(() => {
+    const settle = () => {
       confirmingRef.current = false;
       setConfirming(false);
-    });
+    };
+    // Both handlers, so a rejected action is not an unhandled rejection.
+    result.then(settle, settle);
+  };
+
+  // Cancel, Escape and outside clicks wait for a running action: closing
+  // would unmount some callers' dialogs (dropping the guard above) and let
+  // the late result close whichever confirm is open by then.
+  const handleCancel = () => {
+    if (pending || confirmingRef.current) return;
+    onCancel();
   };
 
   const IconComponent = variant === "info" ? Info : AlertTriangle;
@@ -83,7 +94,7 @@ export function ConfirmDialog({
       open={isOpen}
       onOpenChange={(open) => {
         if (!open) {
-          onCancel();
+          handleCancel();
         }
       }}
     >
@@ -108,7 +119,11 @@ export function ConfirmDialog({
           </label>
         ) : null}
         <DialogFooter className="flex gap-2 border-t-0 bg-transparent pt-2 sm:justify-end">
-          <Button variant="outline" onClick={onCancel}>
+          <Button
+            variant="outline"
+            disabled={pending || confirming}
+            onClick={handleCancel}
+          >
             {cancelText || t("common.cancel")}
           </Button>
           <Button

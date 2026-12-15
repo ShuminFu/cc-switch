@@ -258,7 +258,8 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
     try {
       await workspaceApi.deleteDailyMemoryFile(deletingFile);
       toast.success(t("workspace.dailyMemory.deleteSuccess"));
-      setDeletingFile(null);
+      // Close this confirm only, not one opened since.
+      setDeletingFile((current) => (current === deletingFile ? null : current));
       // If we were editing this file, go back to list
       if (editingFile === deletingFile) {
         setEditingFile(null);

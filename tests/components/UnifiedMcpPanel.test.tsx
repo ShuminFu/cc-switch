@@ -89,6 +89,35 @@ describe("UnifiedMcpPanel delete confirm (CCS-278)", () => {
     expect(toast.success).toHaveBeenCalledTimes(1);
   });
 
+  it("cannot be cancelled while the delete runs, so it cannot be confirmed twice", async () => {
+    const request = deferred();
+    deleteServerMock.mockReturnValue(request.promise);
+    const { dialog, confirm } = openDeleteConfirm();
+
+    fireEvent.click(confirm);
+    const cancel = within(dialog).getByRole("button", {
+      name: "common.cancel",
+    });
+    expect(cancel).toBeDisabled();
+    fireEvent.click(cancel);
+    fireEvent.keyDown(dialog, { key: "Escape" });
+
+    // Still the same dialog (not remounted), so the guard still holds.
+    expect(screen.getByRole("dialog", { name: DELETE_TITLE })).toBe(dialog);
+    fireEvent.click(confirm);
+    expect(deleteServerMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      request.resolve();
+    });
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: DELETE_TITLE }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(deleteServerMock).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the dialog open with the button enabled after a failure", async () => {
     deleteServerMock.mockRejectedValue(new Error("server busy"));
     const { dialog, confirm } = openDeleteConfirm();

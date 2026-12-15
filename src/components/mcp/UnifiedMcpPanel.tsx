@@ -154,20 +154,22 @@ const UnifiedMcpPanel = React.forwardRef<
   }));
 
   const handleDelete = (id: string) => {
-    setConfirmDialog({
+    const dialog = {
       isOpen: true,
       title: t("mcp.unifiedPanel.deleteServer"),
       message: t("mcp.unifiedPanel.deleteConfirm", { id }),
       onConfirm: async () => {
         try {
           await deleteServerMutation.mutateAsync(id);
-          setConfirmDialog(null);
+          // Close this confirm only, not one opened since.
+          setConfirmDialog((current) => (current === dialog ? null : current));
           toast.success(t("common.success"), { closeButton: true });
         } catch (error) {
           toast.error(t("common.error"), { description: String(error) });
         }
       },
-    });
+    };
+    setConfirmDialog(dialog);
   };
 
   const handleCloseForm = () => {

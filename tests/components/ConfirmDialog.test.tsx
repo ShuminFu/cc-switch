@@ -62,4 +62,84 @@ describe("ConfirmDialog with a running action (CCS-278)", () => {
     expect(onConfirm).toHaveBeenCalledTimes(2);
     expect(confirm).toBeEnabled();
   });
+
+  it("ignores Cancel, Escape and outside clicks until the action settles", async () => {
+    const request = deferred();
+    const onCancel = vi.fn();
+    render(
+      <ConfirmDialog
+        isOpen
+        title="Delete item"
+        message="This cannot be undone."
+        confirmText="Delete"
+        onConfirm={() => request.promise}
+        onCancel={onCancel}
+      />,
+    );
+    const dialog = screen.getByRole("dialog", { name: "Delete item" });
+    const cancel = screen.getByRole("button", { name: "common.cancel" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(cancel).toBeDisabled();
+    fireEvent.click(cancel);
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    fireEvent.pointerDown(document.body);
+    expect(onCancel).not.toHaveBeenCalled();
+
+    await act(async () => {
+      request.resolve();
+    });
+    expect(cancel).toBeEnabled();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("cannot be cancelled while the caller reports the action as pending", () => {
+    const onCancel = vi.fn();
+    render(
+      <ConfirmDialog
+        isOpen
+        pending
+        title="Rotate token"
+        message="Clients must be updated."
+        onConfirm={vi.fn()}
+        onCancel={onCancel}
+      />,
+    );
+
+    expect(
+      screen.getByRole("button", { name: "common.cancel" }),
+    ).toBeDisabled();
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    expect(onCancel).not.toHaveBeenCalled();
+  });
+
+  it("re-enables the buttons after a rejected action without an unhandled rejection", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      let reject!: (reason: unknown) => void;
+      const request = new Promise((_, rej) => {
+        reject = rej;
+      });
+      // The caller handles its own failure (toast); the dialog only waits.
+      request.catch(() => undefined);
+      const confirm = renderDialog(() => request);
+
+      fireEvent.click(confirm);
+      expect(confirm).toBeDisabled();
+      await act(async () => {
+        reject(new Error("delete failed"));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+
+      expect(confirm).toBeEnabled();
+      expect(
+        screen.getByRole("button", { name: "common.cancel" }),
+      ).toBeEnabled();
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
 });

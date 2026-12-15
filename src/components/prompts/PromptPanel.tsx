@@ -80,7 +80,7 @@ const PromptPanel = React.forwardRef<PromptPanelHandle, PromptPanelProps>(
 
     const handleDelete = (id: string) => {
       const prompt = prompts[id];
-      setConfirmDialog({
+      const dialog = {
         isOpen: true,
         titleKey: "prompts.confirm.deleteTitle",
         messageKey: "prompts.confirm.deleteMessage",
@@ -88,12 +88,16 @@ const PromptPanel = React.forwardRef<PromptPanelHandle, PromptPanelProps>(
         onConfirm: async () => {
           try {
             await deletePrompt(id);
-            setConfirmDialog(null);
+            // Close this confirm only, not one opened since.
+            setConfirmDialog((current) =>
+              current === dialog ? null : current,
+            );
           } catch (e) {
             // Error handled by hook
           }
         },
-      });
+      };
+      setConfirmDialog(dialog);
     };
 
     const promptEntries = useMemo(() => Object.entries(prompts), [prompts]);

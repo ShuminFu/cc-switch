@@ -57,6 +57,15 @@ export interface UnifiedSkillsPanelHandle {
   checkUpdates: () => void;
 }
 
+interface ConfirmDialogState {
+  isOpen: boolean;
+  title: string;
+  message: string;
+  confirmText?: string;
+  variant?: "destructive" | "info";
+  onConfirm: () => Promise<void>;
+}
+
 function formatSkillBackupDate(unixSeconds: number): string {
   const date = new Date(unixSeconds * 1000);
   return Number.isNaN(date.getTime())
@@ -69,14 +78,9 @@ const UnifiedSkillsPanel = React.forwardRef<
   UnifiedSkillsPanelProps
 >(({ onOpenDiscovery, currentApp }, ref) => {
   const { t } = useTranslation();
-  const [confirmDialog, setConfirmDialog] = useState<{
-    isOpen: boolean;
-    title: string;
-    message: string;
-    confirmText?: string;
-    variant?: "destructive" | "info";
-    onConfirm: () => Promise<void>;
-  } | null>(null);
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(
+    null,
+  );
   const [importDialogOpen, setImportDialogOpen] = useState(false);
   const [restoreDialogOpen, setRestoreDialogOpen] = useState(false);
 
@@ -161,7 +165,7 @@ const UnifiedSkillsPanel = React.forwardRef<
   };
 
   const handleUninstall = (skill: InstalledSkill) => {
-    setConfirmDialog({
+    const dialog: ConfirmDialogState = {
       isOpen: true,
       title: t("skills.uninstall"),
       message: t("skills.uninstallConfirm", { name: skill.name }),
@@ -177,7 +181,8 @@ const UnifiedSkillsPanel = React.forwardRef<
             id: skill.id,
             skillKey,
           });
-          setConfirmDialog(null);
+          // Close this confirm only, not one opened since.
+          setConfirmDialog((current) => (current === dialog ? null : current));
           toast.success(t("skills.uninstallSuccess", { name: skill.name }), {
             description: result.backupPath
               ? t("skills.backup.location", { path: result.backupPath })
@@ -188,7 +193,8 @@ const UnifiedSkillsPanel = React.forwardRef<
           toast.error(t("common.error"), { description: String(error) });
         }
       },
-    });
+    };
+    setConfirmDialog(dialog);
   };
 
   const handleOpenImport = async () => {
@@ -344,7 +350,7 @@ const UnifiedSkillsPanel = React.forwardRef<
   };
 
   const handleDeleteBackup = (backup: SkillBackupEntry) => {
-    setConfirmDialog({
+    const dialog: ConfirmDialogState = {
       isOpen: true,
       title: t("skills.restoreFromBackup.deleteConfirmTitle"),
       message: t("skills.restoreFromBackup.deleteConfirmMessage", {
@@ -356,7 +362,8 @@ const UnifiedSkillsPanel = React.forwardRef<
         try {
           await deleteBackupMutation.mutateAsync(backup.backupId);
           await refetchSkillBackups();
-          setConfirmDialog(null);
+          // Close this confirm only, not one opened since.
+          setConfirmDialog((current) => (current === dialog ? null : current));
           toast.success(
             t("skills.restoreFromBackup.deleteSuccess", {
               name: backup.skill.name,
@@ -371,7 +378,8 @@ const UnifiedSkillsPanel = React.forwardRef<
           });
         }
       },
-    });
+    };
+    setConfirmDialog(dialog);
   };
 
   React.useImperativeHandle(ref, () => ({
