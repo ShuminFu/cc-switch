@@ -23,62 +23,11 @@ all-features = true
 unmaintained = "all"
 unsound = "all"
 yanked = "warn"
-# Every advisory the lockfile matched when CCS-296 added this check
-# (advisory-db of 2026-12-14). Remove an entry once it no longer matches:
-# cargo-deny then warns that it is unused.
+# Every advisory the lockfile still matches (advisory-db of 2026-12-15),
+# after the CCS-296 follow-up refreshed the crates whose fix was a
+# semver-compatible `cargo update`. Remove an entry once it no longer
+# matches: cargo-deny then warns that it is unused.
 ignore = [
-    # Fixed by a semver-compatible `cargo update`. CCS-296 changed only the
-    # dependencies it pruned, so the lockfile refresh is a change of its own.
-    { id = "RUSTSEC-2026-0190", reason = "anyhow 1.0.102: unsound `Error::downcast_mut`; fixed in 1.0.103 (`cargo update -p anyhow`)" },
-    { id = "RUSTSEC-2026-0044", reason = "aws-lc-sys 0.36 (via aws-lc-rs 1.15, the rustls provider): X.509/PKCS7/CRL checks and AES-CCM timing; fixed in 0.39 (`cargo update -p aws-lc-rs`)" },
-    { id = "RUSTSEC-2026-0045", reason = "aws-lc-sys 0.36 (via aws-lc-rs 1.15, the rustls provider): X.509/PKCS7/CRL checks and AES-CCM timing; fixed in 0.39 (`cargo update -p aws-lc-rs`)" },
-    { id = "RUSTSEC-2026-0046", reason = "aws-lc-sys 0.36 (via aws-lc-rs 1.15, the rustls provider): X.509/PKCS7/CRL checks and AES-CCM timing; fixed in 0.39 (`cargo update -p aws-lc-rs`)" },
-    { id = "RUSTSEC-2026-0047", reason = "aws-lc-sys 0.36 (via aws-lc-rs 1.15, the rustls provider): X.509/PKCS7/CRL checks and AES-CCM timing; fixed in 0.39 (`cargo update -p aws-lc-rs`)" },
-    { id = "RUSTSEC-2026-0048", reason = "aws-lc-sys 0.36 (via aws-lc-rs 1.15, the rustls provider): X.509/PKCS7/CRL checks and AES-CCM timing; fixed in 0.39 (`cargo update -p aws-lc-rs`)" },
-    { id = "RUSTSEC-2026-0594", reason = "cookie 0.18.1: private cookie nonces can repeat after fork; fixed in 0.18.3 (`cargo update -p cookie`)" },
-    { id = "RUSTSEC-2026-0221", reason = "event-listener 5.4.1 (via zbus, Linux D-Bus): `!Send` tags can cross threads; fixed in 5.4.2 (`cargo update -p event-listener`)" },
-    { id = "RUSTSEC-2026-0258", reason = "h2 0.4.13: unbounded empty DATA frames; fixed in 0.4.16 (`cargo update -p h2`)" },
-    { id = "RUSTSEC-2026-0463", reason = "openssl 0.10.75: memory-safety bugs in key wrap, derive, digest and callbacks; fixed in 0.10.80 (`cargo update -p openssl`)" },
-    { id = "RUSTSEC-2026-0473", reason = "openssl 0.10.75: memory-safety bugs in key wrap, derive, digest and callbacks; fixed in 0.10.80 (`cargo update -p openssl`)" },
-    { id = "RUSTSEC-2026-0474", reason = "openssl 0.10.75: memory-safety bugs in key wrap, derive, digest and callbacks; fixed in 0.10.80 (`cargo update -p openssl`)" },
-    { id = "RUSTSEC-2026-0475", reason = "openssl 0.10.75: memory-safety bugs in key wrap, derive, digest and callbacks; fixed in 0.10.80 (`cargo update -p openssl`)" },
-    { id = "RUSTSEC-2026-0476", reason = "openssl 0.10.75: memory-safety bugs in key wrap, derive, digest and callbacks; fixed in 0.10.80 (`cargo update -p openssl`)" },
-    { id = "RUSTSEC-2026-0477", reason = "openssl 0.10.75: memory-safety bugs in key wrap, derive, digest and callbacks; fixed in 0.10.80 (`cargo update -p openssl`)" },
-    { id = "RUSTSEC-2026-0478", reason = "openssl 0.10.75: memory-safety bugs in key wrap, derive, digest and callbacks; fixed in 0.10.80 (`cargo update -p openssl`)" },
-    { id = "RUSTSEC-2026-0479", reason = "openssl 0.10.75: memory-safety bugs in key wrap, derive, digest and callbacks; fixed in 0.10.80 (`cargo update -p openssl`)" },
-    { id = "RUSTSEC-2026-0194", reason = "quick-xml 0.38 (via plist 1.8, from tauri): quadratic attribute check, unbounded namespace allocation; fixed in 0.41 (`cargo update -p plist`)" },
-    { id = "RUSTSEC-2026-0195", reason = "quick-xml 0.38 (via plist 1.8, from tauri): quadratic attribute check, unbounded namespace allocation; fixed in 0.41 (`cargo update -p plist`)" },
-    { id = "RUSTSEC-2026-0486", reason = "rustix 1.1.4: xattr calls with a zero-length buffer mark unwritten bytes initialized; fixed in 1.1.6 (`cargo update -p rustix`)" },
-    { id = "RUSTSEC-2026-0049", reason = "rustls-webpki 0.103.9: CRL scope, name constraints, CRL parsing panic, distrusted intermediates; fixed in 0.103.16 (`cargo update -p rustls-webpki`)" },
-    { id = "RUSTSEC-2026-0098", reason = "rustls-webpki 0.103.9: CRL scope, name constraints, CRL parsing panic, distrusted intermediates; fixed in 0.103.16 (`cargo update -p rustls-webpki`)" },
-    { id = "RUSTSEC-2026-0099", reason = "rustls-webpki 0.103.9: CRL scope, name constraints, CRL parsing panic, distrusted intermediates; fixed in 0.103.16 (`cargo update -p rustls-webpki`)" },
-    { id = "RUSTSEC-2026-0104", reason = "rustls-webpki 0.103.9: CRL scope, name constraints, CRL parsing panic, distrusted intermediates; fixed in 0.103.16 (`cargo update -p rustls-webpki`)" },
-    { id = "RUSTSEC-2026-0382", reason = "rustls-webpki 0.103.9: CRL scope, name constraints, CRL parsing panic, distrusted intermediates; fixed in 0.103.16 (`cargo update -p rustls-webpki`)" },
-    { id = "RUSTSEC-2026-0285", reason = "rustls 0.23.37: TLS 1.3 handshake, Debug leaks, cert decompression, ServerHello downgrade; fixed in 0.23.46 (`cargo update -p rustls`)" },
-    { id = "RUSTSEC-2026-0346", reason = "rustls 0.23.37: TLS 1.3 handshake, Debug leaks, cert decompression, ServerHello downgrade; fixed in 0.23.46 (`cargo update -p rustls`)" },
-    { id = "RUSTSEC-2026-0348", reason = "rustls 0.23.37: TLS 1.3 handshake, Debug leaks, cert decompression, ServerHello downgrade; fixed in 0.23.46 (`cargo update -p rustls`)" },
-    { id = "RUSTSEC-2026-0349", reason = "rustls 0.23.37: TLS 1.3 handshake, Debug leaks, cert decompression, ServerHello downgrade; fixed in 0.23.46 (`cargo update -p rustls`)" },
-    { id = "RUSTSEC-2026-0649", reason = "serde_json 1.0.149: RawValue validation, stack overflow, non-UTF-8 error; fixed in 1.0.157 (`cargo update -p serde_json`)" },
-    { id = "RUSTSEC-2026-0650", reason = "serde_json 1.0.149: RawValue validation, stack overflow, non-UTF-8 error; fixed in 1.0.157 (`cargo update -p serde_json`)" },
-    { id = "RUSTSEC-2026-0659", reason = "serde_json 1.0.149: RawValue validation, stack overflow, non-UTF-8 error; fixed in 1.0.157 (`cargo update -p serde_json`)" },
-    { id = "RUSTSEC-2026-0067", reason = "tar 0.4.44: unpack_in chmod via symlink, PAX size header; fixed in 0.4.45 (`cargo update -p tar`)" },
-    { id = "RUSTSEC-2026-0068", reason = "tar 0.4.44: unpack_in chmod via symlink, PAX size header; fixed in 0.4.45 (`cargo update -p tar`)" },
-    { id = "RUSTSEC-2026-0386", reason = "tokio 1.50: unsound `AsyncFd::new`; fixed in 1.53.3 (`cargo update -p tokio`)" },
-    { id = "RUSTSEC-2026-0592", reason = "url 2.5.8: stack overflow in `Url::origin()`; fixed in 2.5.9 (`cargo update -p url`)" },
-    { id = "RUSTSEC-2026-0391", reason = "zstd 0.13.3: stream data leaks into a reused context; fixed in 0.13.4 (`cargo update -p zstd`)" },
-    { id = "RUSTSEC-2026-0395", reason = "zstd-safe 7.2.4: unsound dictionary, multithreaded, seekable and experimental-API paths; fixed in 7.4.0 (`cargo update -p zstd-safe`)" },
-    { id = "RUSTSEC-2026-0396", reason = "zstd-safe 7.2.4: unsound dictionary, multithreaded, seekable and experimental-API paths; fixed in 7.4.0 (`cargo update -p zstd-safe`)" },
-    { id = "RUSTSEC-2026-0397", reason = "zstd-safe 7.2.4: unsound dictionary, multithreaded, seekable and experimental-API paths; fixed in 7.4.0 (`cargo update -p zstd-safe`)" },
-    { id = "RUSTSEC-2026-0398", reason = "zstd-safe 7.2.4: Vec length past capacity, uninitialized memory; fixed in 7.4.0 (`cargo update -p zstd-safe`)" },
-    { id = "RUSTSEC-2026-0399", reason = "zstd-safe 7.2.4: unsound dictionary, multithreaded, seekable and experimental-API paths; fixed in 7.4.0 (`cargo update -p zstd-safe`)" },
-    { id = "RUSTSEC-2026-0400", reason = "zstd-safe 7.2.4: unsound dictionary, multithreaded, seekable and experimental-API paths; fixed in 7.4.0 (`cargo update -p zstd-safe`)" },
-    { id = "RUSTSEC-2026-0401", reason = "zstd-safe 7.2.4: unsound dictionary, multithreaded, seekable and experimental-API paths; fixed in 7.4.0 (`cargo update -p zstd-safe`)" },
-    { id = "RUSTSEC-2026-0402", reason = "zstd-safe 7.2.4: unsound dictionary, multithreaded, seekable and experimental-API paths; fixed in 7.4.0 (`cargo update -p zstd-safe`)" },
-    { id = "RUSTSEC-2026-0403", reason = "zstd-safe 7.2.4: Vec length past capacity, uninitialized memory; fixed in 7.4.0 (`cargo update -p zstd-safe`)" },
-    { id = "RUSTSEC-2026-0404", reason = "zstd-safe 7.2.4: unsound dictionary, multithreaded, seekable and experimental-API paths; fixed in 7.4.0 (`cargo update -p zstd-safe`)" },
-    { id = "RUSTSEC-2026-0405", reason = "zstd-safe 7.2.4: unsound dictionary, multithreaded, seekable and experimental-API paths; fixed in 7.4.0 (`cargo update -p zstd-safe`)" },
-    { id = "RUSTSEC-2026-0406", reason = "zstd-safe 7.2.4: unsound dictionary, multithreaded, seekable and experimental-API paths; fixed in 7.4.0 (`cargo update -p zstd-safe`)" },
-    { id = "RUSTSEC-2026-0410", reason = "zstd-sys 2.0.16: WebAssembly allocator shim (not a shipped target); fixed in 2.1.2 (`cargo update -p zstd-sys`)" },
     # Need a larger upgrade.
     { id = "RUSTSEC-2026-0459", reason = "libsqlite3-sys 0.28 (bundled SQLite, via rusqlite 0.31): the fix needs libsqlite3-sys 0.39, i.e. a rusqlite major upgrade" },
     { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; no maintained drop-in replacement to move to yet" },
@@ -126,11 +75,6 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.8
-exceptions = [
-    # AWS-LC bundles OpenSSL-licensed code; reached through rustls'
-    # aws-lc-rs provider.
-    { allow = ["OpenSSL"], crate = "aws-lc-sys" },
-]
 
 [bans]
 multiple-versions = "warn"
