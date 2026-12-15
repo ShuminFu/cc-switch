@@ -78,12 +78,40 @@ impl LiveOwnership {
     pub fn taken_over(self) -> bool {
         self.has_live_backup || self.live_taken_over
     }
+
+    /// Read without the lock: the answer can be out of date by the time it is
+    /// used, unless the caller holds [`LiveConfigLock`].
+    fn read(state: &AppState, app_type: &AppType) -> Self {
+        LiveOwnership {
+            has_live_backup: futures::executor::block_on(
+                state.db.get_live_backup(app_type.as_str()),
+            )
+            .ok()
+            .flatten()
+            .is_some(),
+            live_taken_over: state
+                .proxy_service
+                .detect_takeover_in_live_config_for_app(app_type),
+        }
+    }
 }
 
 impl LiveConfigLock {
+    /// Wait for the app's switch lock. Async commands reach this through the
+    /// sync provider service, so it may run on a Tokio worker. Blocking that
+    /// worker outright can hang it for good: the task the lock is handed to
+    /// next may be queued on this very worker (CCS-253 follow-up). On a
+    /// multi-thread runtime, `block_in_place` first moves the worker's queue
+    /// to another thread, as `run_db_blocking` does.
     pub(crate) fn acquire(state: &AppState, app_type: &AppType) -> Self {
-        let guard =
-            futures::executor::block_on(state.proxy_service.lock_switch_for_app(app_type.as_str()));
+        use tokio::runtime::{Handle, RuntimeFlavor};
+        let lock = state.proxy_service.lock_switch_for_app(app_type.as_str());
+        let guard = match Handle::try_current() {
+            Ok(handle) if handle.runtime_flavor() == RuntimeFlavor::MultiThread => {
+                tokio::task::block_in_place(|| futures::executor::block_on(lock))
+            }
+            _ => futures::executor::block_on(lock),
+        };
         Self {
             app_type: app_type.clone(),
             _guard: guard,
@@ -91,29 +119,20 @@ impl LiveConfigLock {
     }
 
     pub(crate) fn ownership(&self, state: &AppState) -> LiveOwnership {
-        LiveOwnership {
-            has_live_backup: futures::executor::block_on(
-                state.db.get_live_backup(self.app_type.as_str()),
-            )
-            .ok()
-            .flatten()
-            .is_some(),
-            live_taken_over: state
-                .proxy_service
-                .detect_takeover_in_live_config_for_app(&self.app_type),
-        }
+        LiveOwnership::read(state, &self.app_type)
     }
 }
 
 /// Whether the app's live config is owned by proxy takeover: a restore backup
 /// exists or the live file holds takeover placeholders. Holds even while the
-/// proxy server is stopped, so it is the one check shared by `switch()` and the
-/// tray (CCS-164). Takes the app's [`LiveConfigLock`]; code that already holds
-/// it uses [`LiveConfigLock::ownership`].
+/// proxy server is stopped (CCS-164).
+///
+/// A hint for the tray: it takes no lock, so building the menu never waits
+/// behind a switch, from the main thread or from an async task (CCS-253
+/// follow-up). Code that acts on the answer, like `switch()`, holds
+/// [`LiveConfigLock`] and reads [`LiveConfigLock::ownership`].
 pub fn is_app_taken_over(state: &AppState, app_type: &AppType) -> bool {
-    LiveConfigLock::acquire(state, app_type)
-        .ownership(state)
-        .taken_over()
+    LiveOwnership::read(state, app_type).taken_over()
 }
 
 /// Whether selecting `provider` is refused because the app is under takeover:
@@ -2159,6 +2178,79 @@ requires_openai_auth = true
             .expect("join editor")
             .expect("update current provider");
         assert_eq!(live_base_url(), json!("https://b.example"));
+    }
+
+    /// CCS-253 follow-up: the tray reads the takeover hint for every app it
+    /// lists, from the main thread and from async tasks; it must not wait
+    /// while a switch holds the app's lock.
+    #[test]
+    #[serial]
+    fn the_takeover_hint_does_not_wait_for_the_switch_lock() {
+        let _home = TestHome::new();
+        let db = Arc::new(Database::memory().expect("init db"));
+        let state = AppState::new(db.clone());
+        futures::executor::block_on(db.save_live_backup("claude", "{}")).expect("seed backup");
+
+        let _guard = futures::executor::block_on(state.proxy_service.lock_switch_for_app("claude"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn({
+            let state = state.clone();
+            move || {
+                let _ = tx.send(is_app_taken_over(&state, &AppType::Claude));
+            }
+        });
+
+        let taken_over = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("the hint must not wait for the switch lock");
+        assert!(taken_over);
+    }
+
+    /// CCS-253 follow-up: an async command that calls the sync provider
+    /// service waits for the live lock on a Tokio worker. With one worker,
+    /// blocking it outright hangs for good: the lock holder can only run on
+    /// that worker.
+    #[test]
+    #[serial]
+    fn the_live_lock_can_be_awaited_on_a_tokio_worker() {
+        let _home = TestHome::new();
+        let db = Arc::new(Database::memory().expect("init db"));
+        let state = AppState::new(db);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_time()
+                .build()
+                .expect("runtime");
+            runtime.block_on(async move {
+                let (held_tx, held_rx) = tokio::sync::oneshot::channel();
+                let holder = tokio::spawn({
+                    let state = state.clone();
+                    async move {
+                        let guard = state.proxy_service.lock_switch_for_app("claude").await;
+                        let _ = held_tx.send(());
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                        drop(guard);
+                    }
+                });
+                held_rx.await.expect("the holder took the lock");
+                // Like save_settings calling reapply_current_codex_official_live.
+                let waiter = tokio::spawn(async move {
+                    let _lock = LiveConfigLock::acquire(&state, &AppType::Claude);
+                });
+                waiter.await.expect("waiter");
+                holder.await.expect("holder");
+            });
+            let _ = done_tx.send(());
+        });
+
+        assert!(
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .is_ok(),
+            "the Tokio worker hung waiting for the live lock"
+        );
     }
 
     #[cfg(any(target_os = "macos", windows))]
