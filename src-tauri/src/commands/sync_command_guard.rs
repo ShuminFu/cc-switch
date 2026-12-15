@@ -63,7 +63,6 @@ const SYNC_COMMAND_ALLOWLIST: &[&str] = &[
     "restore_env_backup",
     "save_stream_check_config",
     "scan_openclaw_config_health",
-    "set_global_proxy_url",
     "set_hermes_memory",
     "set_hermes_memory_enabled",
     "set_openclaw_agents_defaults",
