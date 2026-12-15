@@ -51,6 +51,7 @@ fn assert_no_takeover_state(text: &str) {
 
 #[tokio::test]
 #[serial]
+#[allow(clippy::disallowed_methods)] // CCS-037: the test plays Claude Code editing its live file
 async fn claude_plugins_and_hooks_added_during_takeover_survive_hot_switch_and_stop() {
     let _home = TempHome::new();
     crate::settings::reload_settings().expect("reload settings");
