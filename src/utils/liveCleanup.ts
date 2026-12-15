@@ -28,29 +28,60 @@ export function describeLiveCleanup(
     );
   }
   if (report.backups.length > 0) {
-    lines.push(
-      t("settings.liveCleanup.backups", { paths: report.backups.join(", ") }),
-    );
+    lines.push(backupsLine(t, report.backups));
   }
   return lines;
 }
 
+function backupsLine(t: TFunction, backups: string[]): string {
+  return t("settings.liveCleanup.backups", { paths: backups.join(", ") });
+}
+
+function removedAnything(report: LiveCleanupReport | undefined): boolean {
+  return (
+    !!report &&
+    (report.mcpServers.length > 0 ||
+      Object.values(report.providers).some((ids) => ids.length > 0))
+  );
+}
+
 /**
  * Tell the user which live-config entries were removed, if any. Backups alone
- * mean every removal failed; that is reported as a warning instead.
+ * mean every removal failed; `notifyLiveSyncWarning` lists them with the
+ * reason instead.
  */
 export function notifyLiveCleanup(
   t: TFunction,
   report: LiveCleanupReport | undefined,
 ): void {
-  const removedAny =
-    !!report &&
-    (report.mcpServers.length > 0 ||
-      Object.values(report.providers).some((ids) => ids.length > 0));
-  if (!removedAny) return;
+  if (!removedAnything(report)) return;
   const lines = describeLiveCleanup(t, report);
   toast.info(t("settings.liveCleanup.title"), {
     description: lines.join("\n"),
+    classNames: { description: "whitespace-pre-line break-all" },
+    duration: 12000,
+    closeButton: true,
+  });
+}
+
+/**
+ * Warn that a restore, import or cloud download went through but updating
+ * the live app configs did not: `warning` is the reason the backend returned
+ * (CCS-205 follow-up). When no removal succeeded, the backups taken for them
+ * are listed here, as no other toast shows them then.
+ */
+export function notifyLiveSyncWarning(
+  t: TFunction,
+  title: string,
+  warning: string | undefined,
+  report: LiveCleanupReport | undefined,
+): void {
+  const lines = warning ? [warning] : [];
+  if (report && report.backups.length > 0 && !removedAnything(report)) {
+    lines.push(backupsLine(t, report.backups));
+  }
+  toast.warning(title, {
+    description: lines.length > 0 ? lines.join("\n") : undefined,
     classNames: { description: "whitespace-pre-line break-all" },
     duration: 12000,
     closeButton: true,

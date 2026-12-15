@@ -23,7 +23,7 @@ import { Label } from "@/components/ui/label";
 import { useBackupManager } from "@/hooks/useBackupManager";
 import { extractErrorMessage, translateCommandError } from "@/utils/errorUtils";
 import { isSubmitEnter } from "@/utils/domUtils";
-import { notifyLiveCleanup } from "@/utils/liveCleanup";
+import { notifyLiveCleanup, notifyLiveSyncWarning } from "@/utils/liveCleanup";
 
 interface BackupListSectionProps {
   backupIntervalHours?: number;
@@ -94,12 +94,14 @@ export function BackupListSection({
       setConfirmFilename(null);
       notifyLiveCleanup(t, result?.liveCleanup);
       if (result?.warning) {
-        toast.warning(
+        notifyLiveSyncWarning(
+          t,
           t("settings.backupManager.restorePartialSuccess", {
             defaultValue:
               "Database restored, but syncing live app configs failed. Re-select the current provider to retry.",
           }),
-          { description: result.warning, duration: 8000, closeButton: true },
+          result.warning,
+          result.liveCleanup,
         );
         return;
       }

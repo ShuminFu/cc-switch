@@ -113,6 +113,56 @@ describe("useImportExport Hook", () => {
     expect(onImportSuccess).toHaveBeenCalledTimes(1);
   });
 
+  // CCS-205 follow-up: the import's own live re-sync and cleanup failed.
+  it("warns with the backend's reason and the backups when the cleanup failed", async () => {
+    openFileDialogMock.mockResolvedValue("/config.sql");
+    importConfigMock.mockResolvedValue({
+      success: true,
+      backupId: "backup-123",
+      warning: "Post-operation synchronization failed: MCP fetch: denied",
+      liveCleanup: {
+        mcpServers: [],
+        providers: {},
+        backups: ["/home/u/.cc-switch/backups/claude/claude_1.json"],
+      },
+    });
+
+    const { result } = renderHook(() => useImportExport());
+    await act(async () => {
+      await result.current.selectImportFile();
+    });
+    await act(async () => {
+      await result.current.importConfig();
+    });
+
+    expect(result.current.status).toBe("partial-success");
+    expect(result.current.backupId).toBe("backup-123");
+    expect(toastSuccessMock).not.toHaveBeenCalled();
+    expect(toastWarningMock).toHaveBeenCalledTimes(1);
+    const description = toastWarningMock.mock.calls[0][1].description as string;
+    expect(description).toContain("MCP fetch: denied");
+    expect(description).toContain("settings.liveCleanup.backups");
+  });
+
+  it("warns without details when only the live sync after the import fails", async () => {
+    openFileDialogMock.mockResolvedValue("/config.sql");
+    importConfigMock.mockResolvedValue({ success: true, backupId: "b" });
+    syncCurrentProvidersLiveMock.mockRejectedValue(new Error("sync failed"));
+
+    const { result } = renderHook(() => useImportExport());
+    await act(async () => {
+      await result.current.selectImportFile();
+    });
+    await act(async () => {
+      await result.current.importConfig();
+    });
+
+    expect(result.current.status).toBe("partial-success");
+    expect(toastSuccessMock).not.toHaveBeenCalled();
+    expect(toastWarningMock).toHaveBeenCalledTimes(1);
+    expect(toastWarningMock.mock.calls[0][1].description).toBeUndefined();
+  });
+
   it("should show error message and keep selected file when import result fails", async () => {
     openFileDialogMock.mockResolvedValue("/config.json");
     importConfigMock.mockResolvedValue({

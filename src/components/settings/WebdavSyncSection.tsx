@@ -39,7 +39,7 @@ import {
   SYNC_PROTOCOL_VERSION,
   SYNC_REMOTE_VERSION_PATH,
 } from "@/lib/utils/syncProtocol";
-import { notifyLiveCleanup } from "@/utils/liveCleanup";
+import { notifyLiveCleanup, notifyLiveSyncWarning } from "@/utils/liveCleanup";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import type { SettingsFormState } from "@/hooks/useSettings";
 import type {
@@ -796,7 +796,16 @@ export function WebdavSyncSection({
     setActionState("downloading");
     try {
       const result = await settingsApi.webdavSyncDownload();
-      toast.success(t("settings.webdavSync.downloadSuccess"));
+      if (result?.warning) {
+        notifyLiveSyncWarning(
+          t,
+          t("settings.webdavSync.downloadPartialSuccess"),
+          result.warning,
+          result.liveCleanup,
+        );
+      } else {
+        toast.success(t("settings.webdavSync.downloadSuccess"));
+      }
       notifyLiveCleanup(t, result?.liveCleanup);
       await queryClient.invalidateQueries();
     } catch (error) {
@@ -1019,7 +1028,16 @@ export function WebdavSyncSection({
     setS3ActionState("downloading");
     try {
       const result = await settingsApi.s3SyncDownload();
-      toast.success(t("settings.s3Sync.downloadSuccess"));
+      if (result?.warning) {
+        notifyLiveSyncWarning(
+          t,
+          t("settings.s3Sync.downloadPartialSuccess"),
+          result.warning,
+          result.liveCleanup,
+        );
+      } else {
+        toast.success(t("settings.s3Sync.downloadSuccess"));
+      }
       notifyLiveCleanup(t, result?.liveCleanup);
       await queryClient.invalidateQueries();
     } catch (error) {

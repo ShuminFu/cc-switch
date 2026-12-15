@@ -54,21 +54,19 @@ pub(crate) enum LiveCleanup {
     /// servers, or no providers for an app) counts as not included and is
     /// left alone.
     IncludedCategories,
-    /// Cloud download: as [`Self::IncludedCategories`], and only entries the
-    /// snapshot this device last synced had. The others never came from the
-    /// remote (e.g. servers this device imported from its own live configs).
-    /// `None`, before the first sync with this remote, removes nothing.
-    ///
-    /// Known limit: a snapshot with no MCP servers, or no providers for an
-    /// app, looks like one that does not include that category, so deleting
-    /// the last MCP server (or an app's last provider) on another device is
-    /// not applied to this device's live configs. A warning lists what stays.
+    /// Cloud download: only entries the snapshot this device last synced had.
+    /// The others never came from the remote (e.g. servers this device
+    /// imported from its own live configs). `None`, before the first sync with
+    /// this remote, removes nothing. Unlike an import, a snapshot is the
+    /// remote's whole state: a category it has no rows for was emptied on
+    /// another device, so deleting the last MCP server (or an app's last
+    /// provider) there removes it here too (CCS-205 follow-up).
     SyncedBefore(Option<SyncedLiveIds>),
 }
 
 impl LiveCleanup {
     fn skips_empty_categories(&self) -> bool {
-        !matches!(self, Self::AllDropped)
+        matches!(self, Self::IncludedCategories)
     }
 
     fn allows_mcp(&self, id: &str) -> bool {
@@ -254,10 +252,9 @@ pub(crate) fn run_post_restore_sync(
         Err(err) => failures.push(err),
     }
     if !kept_category_missing.is_empty() {
-        // See `LiveCleanup::SyncedBefore`: on a download this is how deleting
-        // the last entry of a category on another device shows up.
-        log::warn!(
-            "[Restore] the restored data has no entries of their category, so these stay in the live configs: {}",
+        // Only an SQL import (`LiveCleanup::IncludedCategories`) gets here.
+        log::info!(
+            "[Restore] the imported data has no entries of their category, so these stay in the live configs: {}",
             kept_category_missing.join(", ")
         );
     }
@@ -908,6 +905,65 @@ mod restore_cleanup_tests {
             live_opencode_provider_ids(),
             vec![NEXT_PROVIDER, OWN_PROVIDER]
         );
+    }
+
+    /// CCS-205 follow-up: a snapshot without MCP servers or OpenCode providers
+    /// comes from a device that deleted its last one, so a download removes
+    /// the synced ones here too, and still keeps what this device never synced.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn download_applies_deleting_the_last_entry_of_a_category_elsewhere() {
+        const OWN_MCP: &str = "own-mcp";
+        const OWN_PROVIDER: &str = "own-oc";
+
+        let home = TestHome::new();
+        let _no_proxy = loopback::ensure_no_proxy_for_loopback();
+        let store = Arc::new(Mutex::new(fake_object_store::State::default()));
+        let (base_url, server) =
+            fake_object_store::spawn(fake_object_store::Conditional::Supported, store).await;
+        let mut settings = webdav_settings(base_url);
+        let state = new_state(&home);
+
+        add_entries(&state, DROPPED_MCP, DROPPED_PROVIDER);
+        crate::services::webdav_sync::upload(&state.db, &mut settings)
+            .await
+            .expect("upload");
+        add_entries(&state, OWN_MCP, OWN_PROVIDER);
+        // Another device deletes its last MCP server and OpenCode provider. It
+        // keeps a Claude provider: an import needs a provider or an MCP server.
+        let other = Arc::new(crate::Database::memory().expect("db"));
+        let claude = Provider::with_id(
+            "claude-1".to_string(),
+            "Claude".to_string(),
+            json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "k" } }),
+            None,
+        );
+        other
+            .save_provider("claude", &claude)
+            .expect("save provider");
+        crate::services::webdav_sync::upload(&other, &mut settings.clone())
+            .await
+            .expect("other device uploads");
+
+        let result = crate::commands::webdav_sync::download_and_resync(&state, &mut settings)
+            .await
+            .expect("download");
+        server.abort();
+        assert!(result.get("warning").is_none(), "{result}");
+        assert_eq!(
+            result["liveCleanup"]["mcpServers"],
+            json!([DROPPED_MCP]),
+            "{result}"
+        );
+        assert_eq!(
+            result["liveCleanup"]["providers"],
+            json!({ "opencode": [DROPPED_PROVIDER] }),
+            "{result}"
+        );
+        assert_backup_holds(&result, "claude", DROPPED_MCP);
+        assert_backup_holds(&result, "opencode", DROPPED_PROVIDER);
+        assert_eq!(live_claude_mcp_ids(), vec![OWN_MCP]);
+        assert_eq!(live_opencode_provider_ids(), vec![OWN_PROVIDER]);
     }
 
     #[tokio::test]

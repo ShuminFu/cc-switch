@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { settingsApi } from "@/lib/api";
 import { syncCurrentProvidersLiveSafe } from "@/utils/postChangeSync";
-import { notifyLiveCleanup } from "@/utils/liveCleanup";
+import { notifyLiveCleanup, notifyLiveSyncWarning } from "@/utils/liveCleanup";
 
 export type ImportStatus =
   | "idle"
@@ -104,7 +104,14 @@ export function useImportExport(
       void onImportSuccess?.();
 
       const syncResult = await syncCurrentProvidersLiveSafe();
-      if (syncResult.ok) {
+      if (!syncResult.ok) {
+        console.error(
+          "[useImportExport] Failed to sync live config",
+          syncResult.error,
+        );
+      }
+      // `result.warning`: the import's own live re-sync and cleanup failed.
+      if (syncResult.ok && !result.warning) {
         setStatus("success");
         toast.success(
           t("settings.importSuccess", {
@@ -113,16 +120,15 @@ export function useImportExport(
           { closeButton: true },
         );
       } else {
-        console.error(
-          "[useImportExport] Failed to sync live config",
-          syncResult.error,
-        );
         setStatus("partial-success");
-        toast.warning(
+        notifyLiveSyncWarning(
+          t,
           t("settings.importPartialSuccess", {
             defaultValue:
               "配置已导入，但同步到当前供应商失败。请手动重新选择一次供应商。",
           }),
+          result.warning,
+          result.liveCleanup,
         );
       }
     } catch (error) {

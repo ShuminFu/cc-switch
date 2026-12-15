@@ -892,6 +892,110 @@ describe("WebdavSyncSection", () => {
   });
 });
 
+describe("WebdavSyncSection download live cleanup (CCS-205)", () => {
+  const BACKUP = "/home/u/.cc-switch/backups/claude/claude_1.json";
+  const REMOTE: RemoteSnapshotInfo = {
+    deviceName: "Other Machine",
+    createdAt: "2026-12-01T00:00:00Z",
+    snapshotId: "snapshot-2",
+    version: SYNC_PROTOCOL_VERSION,
+    protocolVersion: SYNC_PROTOCOL_VERSION,
+    dbCompatVersion: SYNC_DB_COMPAT_VERSION,
+    compatible: true,
+    artifacts: ["db.sql"],
+    layout: "current",
+    remotePath: `/cc-switch-sync/v${SYNC_REMOTE_LAYOUT_VERSION}/db-v${SYNC_DB_COMPAT_VERSION}/default`,
+  };
+  const SECTIONS = [
+    {
+      section: "webdavSync",
+      open: () => renderSection(baseConfig),
+      fetchRemoteInfo: settingsApiMock.webdavSyncFetchRemoteInfo,
+      download: settingsApiMock.webdavSyncDownload,
+    },
+    {
+      section: "s3Sync",
+      open: () => renderSection(undefined, { s3Config: baseS3Config }),
+      fetchRemoteInfo: settingsApiMock.s3SyncFetchRemoteInfo,
+      download: settingsApiMock.s3SyncDownload,
+    },
+  ];
+
+  beforeEach(() => {
+    translateCalls.length = 0;
+    toastSuccessMock.mockReset();
+    toastWarningMock.mockReset();
+    toastInfoMock.mockReset();
+    for (const { fetchRemoteInfo, download } of SECTIONS) {
+      fetchRemoteInfo.mockReset();
+      fetchRemoteInfo.mockResolvedValue(REMOTE);
+      download.mockReset();
+    }
+  });
+
+  async function confirmDownload(section: string) {
+    fireEvent.click(
+      screen.getByRole("button", { name: `settings.${section}.download` }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: `settings.${section}.confirmDownload.confirm`,
+      }),
+    );
+  }
+
+  // Every removal failed: the backend returns the reason as `warning` and a
+  // report with backups only, which must not read as a plain success.
+  it.each(SECTIONS)(
+    "$section warns with the reason and the backups when the cleanup failed",
+    async ({ section, open, download }) => {
+      download.mockResolvedValueOnce({
+        status: "downloaded",
+        warning: "Post-operation synchronization failed: MCP fetch: denied",
+        liveCleanup: { mcpServers: [], providers: {}, backups: [BACKUP] },
+      });
+      open();
+      await confirmDownload(section);
+
+      await waitFor(() => expect(toastWarningMock).toHaveBeenCalledTimes(1));
+      const [title, options] = toastWarningMock.mock.calls[0];
+      expect(title).toBe(`settings.${section}.downloadPartialSuccess`);
+      expect(options.description).toContain("MCP fetch: denied");
+      expect(options.description).toContain("settings.liveCleanup.backups");
+      expect(translateCalls).toContainEqual([
+        "settings.liveCleanup.backups",
+        { paths: BACKUP },
+      ]);
+      expect(toastSuccessMock).not.toHaveBeenCalled();
+      expect(toastInfoMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(SECTIONS)(
+    "$section reports success and the removals without a warning",
+    async ({ section, open, download }) => {
+      download.mockResolvedValueOnce({
+        status: "downloaded",
+        liveCleanup: {
+          mcpServers: ["fetch"],
+          providers: {},
+          backups: [BACKUP],
+        },
+      });
+      open();
+      await confirmDownload(section);
+
+      await waitFor(() =>
+        expect(toastSuccessMock).toHaveBeenCalledWith(
+          `settings.${section}.downloadSuccess`,
+        ),
+      );
+      expect(toastInfoMock).toHaveBeenCalledTimes(1);
+      expect(toastWarningMock).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe("WebdavSyncSection sync version strings (CCS-283)", () => {
   const LOCALES = { en, zh, "zh-TW": zhTW, ja };
   const NEWER_REMOTE: RemoteSnapshotInfo = {

@@ -74,6 +74,29 @@ describe("BackupListSection restore toasts", () => {
     expect(toastErrorMock).not.toHaveBeenCalled();
   });
 
+  // CCS-205 follow-up: backups without removals mean every removal failed;
+  // only the warning can tell the user where the previous files went.
+  it("lists the backups in the warning when every removal failed", async () => {
+    restoreMock.mockResolvedValue({
+      success: true,
+      safetyBackupId: "db_backup_x",
+      warning: "Post-operation synchronization failed: MCP fetch: denied",
+      liveCleanup: {
+        mcpServers: [],
+        providers: {},
+        backups: ["/home/u/.cc-switch/backups/claude/claude_1.json"],
+      },
+    });
+    await confirmRestore();
+
+    await waitFor(() => expect(toastWarningMock).toHaveBeenCalledTimes(1));
+    const description = toastWarningMock.mock.calls[0][1].description as string;
+    expect(description).toContain("MCP fetch: denied");
+    expect(description).toContain("settings.liveCleanup.backups");
+    expect(toastInfoMock).not.toHaveBeenCalled();
+    expect(toastSuccessMock).not.toHaveBeenCalled();
+  });
+
   it("shows a success toast with the safety backup id otherwise", async () => {
     restoreMock.mockResolvedValue({
       success: true,
