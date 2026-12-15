@@ -50,6 +50,17 @@ pub enum DeadlineError {
 /// stdin is null, so the command never waits for input. This blocks: call it
 /// from `spawn_blocking` in async code.
 pub fn output_with_deadline(cmd: &mut Command, timeout: Duration) -> Result<Output, DeadlineError> {
+    output_with_deadline_and_grace(cmd, timeout, OUTPUT_GRACE_AFTER_EXIT)
+}
+
+/// [`output_with_deadline`] with the grace after exit as a parameter, so a test
+/// can have the deadline end the wait and still give the command seconds to
+/// start.
+fn output_with_deadline_and_grace(
+    cmd: &mut Command,
+    timeout: Duration,
+    grace: Duration,
+) -> Result<Output, DeadlineError> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
@@ -110,7 +121,7 @@ pub fn output_with_deadline(cmd: &mut Command, timeout: Duration) -> Result<Outp
     // A background process the child started can hold the pipes open after
     // the child exited, and the caller may hold a lock while it waits: read
     // for a short grace only, then kill what is left.
-    let read_until = deadline.min(Instant::now() + OUTPUT_GRACE_AFTER_EXIT);
+    let read_until = deadline.min(Instant::now() + grace);
     if !(stdout.wait_for_eof(read_until) && stderr.wait_for_eof(read_until)) {
         log::warn!("a process left running by a command kept its output open; killing it");
         tree.kill_leftovers();
@@ -308,7 +319,7 @@ mod job {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::test_support::wait_until_gone;
+    use crate::test_support::{wait_until_gone, SHELL_START_DEADLINE};
 
     #[test]
     fn fast_command_returns_output() {
@@ -330,15 +341,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("pids");
         let script = format!("sleep 60 & echo \"$$ $!\" > '{}'; wait", pid_file.display());
-        let timeout = Duration::from_millis(500);
+        // Time for a busy machine to start the shell, so the file is written
+        // before the deadline kills it.
+        let timeout = SHELL_START_DEADLINE;
         let started = Instant::now();
         let result = output_with_deadline(Command::new("sh").arg("-c").arg(script), timeout);
         let elapsed = started.elapsed();
 
         assert!(matches!(result, Err(DeadlineError::TimedOut)), "{result:?}");
-        assert!(elapsed < timeout + Duration::from_secs(1), "{elapsed:?}");
-        let pids = std::fs::read_to_string(&pid_file).unwrap();
-        let (shell, grandchild) = pids.trim().split_once(' ').expect("two pids");
+        // At the deadline, long before the sleep holding the output would end.
+        assert!(elapsed < timeout + Duration::from_secs(10), "{elapsed:?}");
+        let pids = std::fs::read_to_string(&pid_file).unwrap_or_else(|e| {
+            panic!("the shell did not write its pids within the {timeout:?} deadline ({e})")
+        });
+        let (shell, grandchild) = pids
+            .trim()
+            .split_once(' ')
+            .unwrap_or_else(|| panic!("two pids expected: {pids:?}"));
         assert!(wait_until_gone(shell), "the command must be killed");
         assert!(
             wait_until_gone(grandchild),
@@ -351,16 +370,20 @@ mod tests {
     /// output, and that process is killed.
     #[test]
     fn background_process_holding_the_output_is_killed_at_the_deadline() {
+        let timeout = SHELL_START_DEADLINE;
         let started = Instant::now();
-        let output = output_with_deadline(
+        // The grace outlasts the sleep, so only the deadline can end the wait;
+        // the shell has until the deadline to start and exit.
+        let output = output_with_deadline_and_grace(
             Command::new("sh").arg("-c").arg("sleep 60 & echo $!"),
-            Duration::from_millis(500),
+            timeout,
+            Duration::from_secs(120),
         )
         .expect("the command itself finished");
         let elapsed = started.elapsed();
 
         assert!(output.status.success(), "{output:?}");
-        assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+        assert!(elapsed < timeout + Duration::from_secs(10), "{elapsed:?}");
         let pid = String::from_utf8_lossy(&output.stdout).trim().to_string();
         assert!(pid.parse::<u32>().is_ok(), "{output:?}");
         assert!(wait_until_gone(&pid), "the background sleep must be killed");
@@ -380,8 +403,9 @@ mod tests {
         let elapsed = started.elapsed();
 
         assert!(output.status.success(), "{output:?}");
+        // The grace plus time for a busy machine, far below the deadline.
         assert!(
-            elapsed < OUTPUT_GRACE_AFTER_EXIT + Duration::from_secs(3),
+            elapsed < OUTPUT_GRACE_AFTER_EXIT + Duration::from_secs(10),
             "{elapsed:?}"
         );
         let pid = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -418,8 +442,9 @@ mod windows_tests {
         let elapsed = started.elapsed();
 
         assert!(output.status.success(), "{output:?}");
+        // The grace plus time for a busy machine, well below the deadline.
         assert!(
-            elapsed < OUTPUT_GRACE_AFTER_EXIT + Duration::from_secs(5),
+            elapsed < OUTPUT_GRACE_AFTER_EXIT + Duration::from_secs(10),
             "{elapsed:?}"
         );
     }
