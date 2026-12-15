@@ -395,6 +395,14 @@ impl Drop for CodexAuthFileTransaction {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test hook run by [`ProxyService::start`] after the listener is bound and
+    /// before the server is stored (review B10: the access-settings window).
+    pub(super) static BEFORE_SERVER_STORED: std::cell::RefCell<Option<Box<dyn Fn(&Database)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 #[derive(Clone)]
 pub struct ProxyService {
     db: Arc<Database>,
@@ -531,11 +539,38 @@ impl ProxyService {
             return Err(e);
         }
 
+        #[cfg(test)]
+        BEFORE_SERVER_STORED.with(|hook| {
+            if let Some(hook) = hook.borrow().as_ref() {
+                hook(&self.db);
+            }
+        });
+
         // 5. 保存服务器实例
-        *self.server.write().await = Some(server);
+        let mut slot = self.server.write().await;
+        *slot = Some(server);
+        if let Some(server) = slot.as_ref() {
+            self.apply_access_settings_from_db(server);
+        }
+        drop(slot);
 
         log::info!("代理服务器已启动: {}:{}", info.address, info.port);
         Ok(info)
+    }
+
+    /// Review B10 (CCS-048): `ProxyServer::start` reads the access token and
+    /// strict mode before the server is stored in `self.server`. A Regenerate
+    /// or strict-mode toggle in that window only reaches the DB, so re-apply
+    /// both from the DB once the server is visible to those calls.
+    fn apply_access_settings_from_db(&self, server: &ProxyServer) {
+        match self.db.get_or_create_proxy_access_token() {
+            Ok(token) => server.access_guard().set_token(token),
+            Err(e) => log::warn!("重新加载代理访问令牌失败: {e}"),
+        }
+        match self.db.get_proxy_require_local_token() {
+            Ok(required) => server.access_guard().set_require_local_token(required),
+            Err(e) => log::warn!("重新加载代理严格模式失败: {e}"),
+        }
     }
 
     async fn persist_ephemeral_listen_port_if_needed(
@@ -801,6 +836,9 @@ impl ProxyService {
             }
 
             *server_guard = Some(new_server);
+            if let Some(server) = server_guard.as_ref() {
+                self.apply_access_settings_from_db(server);
+            }
             log::info!("代理配置已更新，服务器已自动重启应用最新配置");
 
             // 如果当前存在任意 app 的 Live 接管，需要同步更新 Live 中的代理地址（否则客户端仍指向旧端口）。

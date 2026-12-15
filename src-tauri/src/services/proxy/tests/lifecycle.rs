@@ -1168,3 +1168,37 @@ async fn switch_proxy_target_refuses_provider_denied_by_policy() {
     );
     drop(home);
 }
+
+/// Review B10 (CCS-048): a Regenerate or strict-mode toggle that lands while
+/// `start()` is binding (server not yet stored) must still reach the running
+/// listener.
+#[tokio::test]
+#[serial]
+async fn access_settings_changed_during_start_reach_the_running_listener() {
+    let _home = TempHome::new();
+    crate::settings::reload_settings().expect("reload settings");
+    let db = Arc::new(Database::memory().expect("init db"));
+    use_ephemeral_proxy_port(&db).await;
+    let service = ProxyService::new(db.clone());
+    let initial = db.get_or_create_proxy_access_token().unwrap();
+
+    super::super::BEFORE_SERVER_STORED.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(|db: &Database| {
+            db.regenerate_proxy_access_token().unwrap();
+            db.set_proxy_require_local_token(true).unwrap();
+        }));
+    });
+    let started = service.start().await;
+    super::super::BEFORE_SERVER_STORED.with(|hook| *hook.borrow_mut() = None);
+    started.expect("start proxy");
+
+    let stored = db.get_or_create_proxy_access_token().unwrap();
+    assert_ne!(stored, initial);
+    {
+        let guard = service.server.read().await;
+        let server = guard.as_ref().expect("server stored");
+        assert_eq!(server.access_guard().current_token(), stored);
+        assert!(server.access_guard().require_local_token());
+    }
+    service.stop().await.expect("stop proxy");
+}

@@ -115,6 +115,14 @@ impl AccessGuard {
             .store(required, Ordering::SeqCst);
     }
 
+    #[cfg(test)]
+    pub(crate) fn current_token(&self) -> String {
+        match self.inner.token.read() {
+            Ok(token) => token.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
     pub fn require_local_token(&self) -> bool {
         self.inner.require_local_token.load(Ordering::SeqCst)
     }
