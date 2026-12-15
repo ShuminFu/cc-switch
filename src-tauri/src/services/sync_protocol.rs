@@ -398,6 +398,9 @@ pub(crate) fn apply_snapshot(
             format!("SQL is not valid UTF-8: {e}"),
         )
     })?;
+    // The skills root and the skill rows are replaced together: no other skill
+    // mutation may run until both are in place (CCS-230).
+    let _skills_lock = crate::services::skill::SkillService::lock_mutations();
     let skills_backup = backup_current_skills()?;
 
     // Replace skills first, then import database; roll back skills on DB failure.

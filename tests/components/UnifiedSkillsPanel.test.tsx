@@ -1,11 +1,18 @@
 import { createRef } from "react";
-import { render, screen, waitFor, act } from "@testing-library/react";
+import {
+  render,
+  screen,
+  waitFor,
+  act,
+  fireEvent,
+} from "@testing-library/react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { toast } from "sonner";
 
 import UnifiedSkillsPanel, {
   type UnifiedSkillsPanelHandle,
 } from "@/components/skills/UnifiedSkillsPanel";
+import type { InstalledSkill } from "@/hooks/useSkills";
 
 const scanUnmanagedMock = vi.fn();
 const toggleSkillAppMock = vi.fn();
@@ -15,6 +22,7 @@ const installFromZipMock = vi.fn();
 const deleteSkillBackupMock = vi.fn();
 const restoreSkillBackupMock = vi.fn();
 const checkUpdatesMock = vi.fn();
+let mockInstalledSkills: InstalledSkill[] = [];
 
 vi.mock("sonner", () => ({
   toast: {
@@ -27,7 +35,7 @@ vi.mock("sonner", () => ({
 
 vi.mock("@/hooks/useSkills", () => ({
   useInstalledSkills: () => ({
-    data: [],
+    data: mockInstalledSkills,
     isLoading: false,
   }),
   useSkillBackups: () => ({
@@ -98,6 +106,7 @@ describe("UnifiedSkillsPanel", () => {
     deleteSkillBackupMock.mockReset();
     restoreSkillBackupMock.mockReset();
     checkUpdatesMock.mockReset();
+    mockInstalledSkills = [];
     vi.mocked(toast.success).mockReset();
     vi.mocked(toast.error).mockReset();
     vi.mocked(toast.info).mockReset();
@@ -235,5 +244,59 @@ describe("UnifiedSkillsPanel", () => {
         },
       ]);
     });
+  });
+
+  it("disables a skill's app toggles until its pending toggle finishes", async () => {
+    mockInstalledSkills = [
+      {
+        id: "owner/repo:demo",
+        name: "Demo",
+        directory: "demo",
+        repoOwner: "owner",
+        repoName: "repo",
+        apps: {
+          claude: true,
+          codex: false,
+          gemini: false,
+          grokbuild: false,
+          opencode: false,
+          openclaw: false,
+          hermes: false,
+        },
+        installedAt: 1,
+        updatedAt: 0,
+      },
+    ];
+    let finishToggle: () => void = () => {};
+    toggleSkillAppMock.mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finishToggle = () => resolve(true);
+        }),
+    );
+
+    render(
+      <UnifiedSkillsPanel onOpenDiscovery={() => {}} currentApp="claude" />,
+    );
+    const codex = screen.getByRole("button", { name: "Codex" });
+    const claude = screen.getByRole("button", { name: "Claude" });
+    expect(codex).toBeEnabled();
+
+    fireEvent.click(codex);
+    await waitFor(() => expect(codex).toBeDisabled());
+    expect(claude).toBeDisabled();
+    fireEvent.click(claude);
+    expect(toggleSkillAppMock).toHaveBeenCalledTimes(1);
+    expect(toggleSkillAppMock).toHaveBeenCalledWith({
+      id: "owner/repo:demo",
+      app: "codex",
+      enabled: true,
+    });
+
+    await act(async () => {
+      finishToggle();
+    });
+    await waitFor(() => expect(codex).toBeEnabled());
+    expect(claude).toBeEnabled();
   });
 });

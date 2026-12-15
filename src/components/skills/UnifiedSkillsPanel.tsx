@@ -103,6 +103,10 @@ const UnifiedSkillsPanel = React.forwardRef<
   const skillUpdates = skillUpdateCheck?.updates;
   const updateSkillMutation = useUpdateSkill();
   const [isUpdatingAll, setIsUpdatingAll] = useState(false);
+  // Skills with an app toggle still running: their toggles stay disabled.
+  const [togglingSkillIds, setTogglingSkillIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
 
   const updatesMap = useMemo(() => {
     const map: Record<string, SkillUpdateInfo> = {};
@@ -135,10 +139,18 @@ const UnifiedSkillsPanel = React.forwardRef<
   }, [skills]);
 
   const handleToggleApp = async (id: string, app: AppId, enabled: boolean) => {
+    if (togglingSkillIds.has(id)) return;
+    setTogglingSkillIds((prev) => new Set(prev).add(id));
     try {
       await toggleAppMutation.mutateAsync({ id, app, enabled });
     } catch (error) {
       toast.error(t("common.error"), { description: String(error) });
+    } finally {
+      setTogglingSkillIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
     }
   };
 
@@ -449,6 +461,7 @@ const UnifiedSkillsPanel = React.forwardRef<
                     updateSkillMutation.isPending &&
                     updateSkillMutation.variables === skill.id
                   }
+                  isToggling={togglingSkillIds.has(skill.id)}
                   onToggleApp={handleToggleApp}
                   onUninstall={() => handleUninstall(skill)}
                   onUpdate={() => handleUpdateSkill(skill)}
@@ -502,6 +515,7 @@ interface InstalledSkillListItemProps {
   skill: InstalledSkill;
   hasUpdate?: boolean;
   isUpdating?: boolean;
+  isToggling?: boolean;
   onToggleApp: (id: string, app: AppId, enabled: boolean) => void;
   onUninstall: () => void;
   onUpdate?: () => void;
@@ -512,6 +526,7 @@ const InstalledSkillListItem: React.FC<InstalledSkillListItemProps> = ({
   skill,
   hasUpdate,
   isUpdating,
+  isToggling,
   onToggleApp,
   onUninstall,
   onUpdate,
@@ -577,6 +592,7 @@ const InstalledSkillListItem: React.FC<InstalledSkillListItemProps> = ({
         apps={skill.apps}
         onToggle={(app, enabled) => onToggleApp(skill.id, app, enabled)}
         appIds={SKILLS_APP_IDS}
+        disabled={isToggling}
       />
 
       <div

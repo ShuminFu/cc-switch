@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::time::timeout;
 
 use crate::app_config::{AppType, InstalledSkill, SkillApps, UnmanagedSkill};
@@ -515,6 +515,16 @@ fn parse_agents_lock() -> HashMap<String, LockRepoInfo> {
 
 pub struct SkillService;
 
+/// Process-wide lock that serializes skill mutations (CCS-230). See
+/// [`SkillService::lock_mutations`].
+static SKILL_MUTATION_LOCK: Mutex<()> = Mutex::new(());
+
+/// Proof that the skill mutation lock is held; dropping it releases the lock.
+#[must_use = "the skill mutation lock is released when the guard is dropped"]
+pub struct SkillMutationGuard {
+    _guard: MutexGuard<'static, ()>,
+}
+
 /// 在阻塞线程上运行同步文件操作（目录复制、ZIP 解压、哈希），
 /// 避免在 async 方法里直接阻塞 tokio 工作线程。
 async fn run_blocking<T, F>(f: F) -> Result<T>
@@ -536,6 +546,29 @@ impl Default for SkillService {
 impl SkillService {
     pub fn new() -> Self {
         Self
+    }
+
+    /// Take the process-wide skill mutation lock (CCS-230).
+    ///
+    /// Everything that changes the skills root (SSOT), the app skill
+    /// directories or the installed-skill rows holds it while it does so:
+    /// install and update (after their download), toggle, uninstall, restore
+    /// from backup, import, ZIP install, storage migration and its startup
+    /// recovery, [`Self::sync_to_app`], and the cloud-sync snapshot restore.
+    /// Code outside this service that replaces the skills root or the skill
+    /// rows must hold it too.
+    ///
+    /// Blocks until the running mutation is done: call it from a blocking
+    /// thread, never across network I/O or an `.await` (the guard is not
+    /// `Send`). It is not re-entrant: while holding it, do not call any of the
+    /// public mutation functions listed above. A panic in a previous holder
+    /// does not poison it.
+    pub fn lock_mutations() -> SkillMutationGuard {
+        SkillMutationGuard {
+            _guard: SKILL_MUTATION_LOCK
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        }
     }
 
     /// 构建 Skill 文档 URL（指向仓库中的 SKILL.md 文件）
@@ -662,8 +695,6 @@ impl SkillService {
         skill: &DiscoverableSkill,
         current_app: &AppType,
     ) -> Result<InstalledSkill> {
-        let ssot_dir = Self::get_ssot_dir()?;
-
         // 允许多级目录（如 a/b/c），但必须是安全的相对路径。
         let source_rel = Self::sanitize_skill_source_path(&skill.directory).ok_or_else(|| {
             anyhow!(format_skill_error(
@@ -684,56 +715,21 @@ impl SkillService {
                 ))
             })?;
 
-        // 检查数据库中是否已有同名 directory 的 skill（来自其他仓库）
-        let existing_skills = db.get_all_installed_skills()?;
-        for existing in existing_skills.values() {
-            if existing.directory.eq_ignore_ascii_case(&install_name) {
-                // 检查是否来自同一仓库
-                let same_repo = existing.repo_owner.as_deref() == Some(&skill.repo_owner)
-                    && existing.repo_name.as_deref() == Some(&skill.repo_name);
-                if same_repo {
-                    // 同一仓库的同名 skill，返回现有记录（可能需要更新启用状态）
-                    let mut updated = existing.clone();
-                    updated.apps.set_enabled_for(current_app, true);
-                    let db = db.clone();
-                    let current_app = current_app.clone();
-                    return run_blocking(move || {
-                        db.save_skill(&updated)?;
-                        Self::sync_to_app_dir(&updated.directory, &current_app)?;
-                        log::info!(
-                            "Skill {} 已存在，更新 {:?} 启用状态",
-                            updated.name,
-                            current_app
-                        );
-                        Ok(updated)
-                    })
-                    .await;
-                } else {
-                    // 不同仓库的同名 skill，报错
-                    return Err(anyhow!(format_skill_error(
-                        "SKILL_DIRECTORY_CONFLICT",
-                        &[
-                            ("directory", &install_name),
-                            (
-                                "existing_repo",
-                                &format!(
-                                    "{}/{}",
-                                    existing.repo_owner.as_deref().unwrap_or("unknown"),
-                                    existing.repo_name.as_deref().unwrap_or("unknown")
-                                )
-                            ),
-                            (
-                                "new_repo",
-                                &format!("{}/{}", skill.repo_owner, skill.repo_name)
-                            ),
-                        ],
-                        Some("uninstallFirst"),
-                    )));
-                }
-            }
+        // 已安装同名 directory：同一仓库只更新启用状态，其他仓库报冲突（无需下载）
+        let existing = {
+            let db = db.clone();
+            let skill = skill.clone();
+            let install_name = install_name.clone();
+            let current_app = current_app.clone();
+            run_blocking(move || {
+                let _lock = Self::lock_mutations();
+                Self::enable_existing_install(&db, &skill, &install_name, &current_app)
+            })
+            .await?
+        };
+        if let Some(existing) = existing {
+            return Ok(existing);
         }
-
-        let dest = ssot_dir.join(&install_name);
 
         // 始终下载：SSOT 中已存在的同名目录可能来自其他来源，不能未经校验直接认领
         let (temp_dir, repo_branch) = {
@@ -768,7 +764,7 @@ impl SkillService {
         let skill = skill.clone();
         let current_app = current_app.clone();
         run_blocking(move || {
-            Self::finish_install(
+            Self::install_downloaded(
                 &db,
                 &skill,
                 &current_app,
@@ -776,10 +772,99 @@ impl SkillService {
                 repo_branch,
                 &source_rel,
                 &install_name,
-                &dest,
             )
         })
         .await
+    }
+
+    /// The part of [`Self::install`] after the download, under the skill
+    /// mutation lock (CCS-230). The download ran without the lock, so the
+    /// installed rows and the storage root are looked at again here: another
+    /// install of the same directory may have finished, or the storage may
+    /// have moved, in the meantime.
+    fn install_downloaded(
+        db: &Arc<Database>,
+        skill: &DiscoverableSkill,
+        current_app: &AppType,
+        temp_dir: PathBuf,
+        repo_branch: String,
+        source_rel: &Path,
+        install_name: &str,
+    ) -> Result<InstalledSkill> {
+        // Removes the download on every path, including the early returns.
+        let _temp_cleanup = RemoveDirOnDrop(temp_dir.clone());
+        let _lock = Self::lock_mutations();
+        if let Some(existing) = Self::enable_existing_install(db, skill, install_name, current_app)?
+        {
+            return Ok(existing);
+        }
+        let dest = Self::get_ssot_dir()?.join(install_name);
+        Self::finish_install(
+            db,
+            skill,
+            current_app,
+            temp_dir,
+            repo_branch,
+            source_rel,
+            install_name,
+            &dest,
+        )
+    }
+
+    /// Handle an install whose directory name is already taken by an
+    /// installed skill. Same repository: enable it for `current_app` and
+    /// return the updated row. Another repository: `SKILL_DIRECTORY_CONFLICT`.
+    /// `Ok(None)` when the name is free. The caller holds the skill mutation
+    /// lock, so the row read here is current.
+    fn enable_existing_install(
+        db: &Arc<Database>,
+        skill: &DiscoverableSkill,
+        install_name: &str,
+        current_app: &AppType,
+    ) -> Result<Option<InstalledSkill>> {
+        let existing_skills = db.get_all_installed_skills()?;
+        let Some(existing) = existing_skills
+            .values()
+            .find(|existing| existing.directory.eq_ignore_ascii_case(install_name))
+        else {
+            return Ok(None);
+        };
+
+        let same_repo = existing.repo_owner.as_deref() == Some(&skill.repo_owner)
+            && existing.repo_name.as_deref() == Some(&skill.repo_name);
+        if !same_repo {
+            return Err(anyhow!(format_skill_error(
+                "SKILL_DIRECTORY_CONFLICT",
+                &[
+                    ("directory", install_name),
+                    (
+                        "existing_repo",
+                        &format!(
+                            "{}/{}",
+                            existing.repo_owner.as_deref().unwrap_or("unknown"),
+                            existing.repo_name.as_deref().unwrap_or("unknown")
+                        )
+                    ),
+                    (
+                        "new_repo",
+                        &format!("{}/{}", skill.repo_owner, skill.repo_name)
+                    ),
+                ],
+                Some("uninstallFirst"),
+            )));
+        }
+
+        // 同一仓库的同名 skill，返回现有记录（更新启用状态）
+        let mut updated = existing.clone();
+        updated.apps.set_enabled_for(current_app, true);
+        db.save_skill(&updated)?;
+        Self::sync_to_app_dir(&updated.directory, current_app)?;
+        log::info!(
+            "Skill {} 已存在，更新 {:?} 启用状态",
+            updated.name,
+            current_app
+        );
+        Ok(Some(updated))
     }
 
     /// 安装的同步部分：从解压的仓库复制到 SSOT、计算哈希、写数据库并同步到应用目录。
@@ -922,6 +1007,7 @@ impl SkillService {
     /// 2. 从 SSOT 删除
     /// 3. 从数据库删除
     pub fn uninstall(db: &Arc<Database>, id: &str) -> Result<SkillUninstallResult> {
+        let _lock = Self::lock_mutations();
         // 获取 skill 信息
         let skill = db
             .get_installed_skill(id)?
@@ -1190,8 +1276,6 @@ impl SkillService {
             enabled: true,
         };
 
-        let ssot_dir = Self::get_ssot_dir()?;
-
         // 下载仓库
         let (temp_dir, used_branch) = timeout(
             std::time::Duration::from_secs(60),
@@ -1210,41 +1294,65 @@ impl SkillService {
         let db = db.clone();
         run_blocking(move || {
             let _temp_cleanup = RemoveDirOnDrop(temp_dir.clone());
-            // 在解压的仓库中查找 Skill 源目录
-            let mut remote_skills: Vec<DiscoverableSkill> = Vec::new();
-            let _ =
-                SkillService.scan_dir_recursive(&temp_dir, &temp_dir, &repo, &mut remote_skills);
-
-            let remote_match = remote_skills
-                .iter()
-                .find(|rs| {
-                    let remote_install_name =
-                        rs.directory.rsplit('/').next().unwrap_or(&rs.directory);
-                    remote_install_name.eq_ignore_ascii_case(&skill.directory)
-                })
-                .ok_or_else(|| {
-                    let _ = fs::remove_dir_all(&temp_dir);
-                    anyhow!(format_skill_error(
-                        "SKILL_DIR_NOT_FOUND",
-                        &[("path", &skill.directory)],
-                        Some("checkRepoUrl"),
-                    ))
-                })?;
-
-            let source = Self::resolve_skill_source_dir(&temp_dir, &remote_match.directory)
-                .ok_or_else(|| {
-                    let missing = temp_dir.join(&remote_match.directory).display().to_string();
-                    let _ = fs::remove_dir_all(&temp_dir);
-                    anyhow!(format_skill_error(
-                        "SKILL_DIR_NOT_FOUND",
-                        &[("path", &missing)],
-                        Some("checkRepoUrl"),
-                    ))
-                })?;
-
-            Self::apply_update(&db, &ssot_dir, &skill, &source, &owner, &name, used_branch)
+            Self::update_downloaded(&db, &skill, &temp_dir, &repo, used_branch)
         })
         .await
+    }
+
+    /// The part of [`Self::update_skill`] after the download. `read_before`
+    /// is the row as it was when the download started; only its id and
+    /// directory are used. The row itself is read again under the skill
+    /// mutation lock (CCS-230), so an app toggled during the download stays
+    /// toggled and a skill uninstalled meanwhile is not brought back.
+    fn update_downloaded(
+        db: &Arc<Database>,
+        read_before: &InstalledSkill,
+        temp_dir: &Path,
+        repo: &SkillRepo,
+        used_branch: String,
+    ) -> Result<InstalledSkill> {
+        // 在解压的仓库中查找 Skill 源目录
+        let mut remote_skills: Vec<DiscoverableSkill> = Vec::new();
+        let _ = SkillService.scan_dir_recursive(temp_dir, temp_dir, repo, &mut remote_skills);
+
+        let remote_match = remote_skills
+            .iter()
+            .find(|rs| {
+                let remote_install_name = rs.directory.rsplit('/').next().unwrap_or(&rs.directory);
+                remote_install_name.eq_ignore_ascii_case(&read_before.directory)
+            })
+            .ok_or_else(|| {
+                anyhow!(format_skill_error(
+                    "SKILL_DIR_NOT_FOUND",
+                    &[("path", &read_before.directory)],
+                    Some("checkRepoUrl"),
+                ))
+            })?;
+
+        let source =
+            Self::resolve_skill_source_dir(temp_dir, &remote_match.directory).ok_or_else(|| {
+                let missing = temp_dir.join(&remote_match.directory).display().to_string();
+                anyhow!(format_skill_error(
+                    "SKILL_DIR_NOT_FOUND",
+                    &[("path", &missing)],
+                    Some("checkRepoUrl"),
+                ))
+            })?;
+
+        let _lock = Self::lock_mutations();
+        let skill = db
+            .get_installed_skill(&read_before.id)?
+            .ok_or_else(|| anyhow!("Skill not found: {}", read_before.id))?;
+        let ssot_dir = Self::get_ssot_dir()?;
+        Self::apply_update(
+            db,
+            &ssot_dir,
+            &skill,
+            &source,
+            &repo.owner,
+            &repo.name,
+            used_branch,
+        )
     }
 
     /// Replace an installed skill's SSOT content with `source` (CCS-147).
@@ -1252,6 +1360,7 @@ impl SkillService {
     /// The new content is staged first; the backup must succeed before anything
     /// is replaced; the swap is undone if the database write fails. A failure
     /// at any step leaves the previous SSOT directory and row unchanged.
+    /// The caller holds the skill mutation lock and passes the stored row.
     fn apply_update(
         db: &Arc<Database>,
         ssot_dir: &Path,
@@ -1386,6 +1495,7 @@ impl SkillService {
         db: &Arc<Database>,
         target: SkillStorageLocation,
     ) -> Result<MigrationResult> {
+        let _lock = Self::lock_mutations();
         let current = crate::settings::get_skill_storage_location();
         if current == target {
             return Ok(MigrationResult {
@@ -1406,7 +1516,7 @@ impl SkillService {
         if Self::same_dir(&old_dir, &new_dir) {
             crate::settings::set_skill_storage_location(target)?;
             for app in AppType::all() {
-                let _ = Self::sync_to_app(db, &app);
+                let _ = Self::sync_to_app_inner(db, &app);
             }
             return Ok(MigrationResult {
                 migrated_count: 0,
@@ -1549,7 +1659,7 @@ impl SkillService {
     ) -> Vec<String> {
         let mut errors = Vec::new();
         for app in AppType::all() {
-            if let Err(e) = Self::sync_to_app(db, &app) {
+            if let Err(e) = Self::sync_to_app_inner(db, &app) {
                 errors.push(format!("{}: {e:#}", app.as_str()));
             }
         }
@@ -1584,6 +1694,7 @@ impl SkillService {
     /// Leftover staging directories are swept from both roots. Returns `true`
     /// when a marker was found and handled.
     pub fn recover_interrupted_storage_migration(db: &Arc<Database>) -> Result<bool> {
+        let _lock = Self::lock_mutations();
         let Some(raw) = db.get_setting(STORAGE_MIGRATION_MARKER_KEY)? else {
             return Ok(false);
         };
@@ -1686,6 +1797,7 @@ impl SkillService {
         backup_id: &str,
         current_app: &AppType,
     ) -> Result<InstalledSkill> {
+        let _lock = Self::lock_mutations();
         let backup_path = Self::backup_path_for_id(backup_id)?;
         let metadata = Self::read_backup_metadata(&backup_path)?;
         let backup_skill_dir = backup_path.join("skill");
@@ -1753,6 +1865,8 @@ impl SkillService {
     /// 启用：复制到应用目录
     /// 禁用：从应用目录删除
     pub fn toggle_app(db: &Arc<Database>, id: &str, app: &AppType, enabled: bool) -> Result<()> {
+        // 读改写全程持锁：并发切换同一 skill 的不同应用时不会丢失标志（CCS-230）
+        let _lock = Self::lock_mutations();
         // 获取当前 skill
         let mut skill = db
             .get_installed_skill(id)?
@@ -1846,6 +1960,7 @@ impl SkillService {
         db: &Arc<Database>,
         imports: Vec<ImportSkillSelection>,
     ) -> Result<Vec<InstalledSkill>> {
+        let _lock = Self::lock_mutations();
         let ssot_dir = Self::get_ssot_dir()?;
         let agents_lock = parse_agents_lock();
         let mut imported = Vec::new();
@@ -2128,6 +2243,13 @@ impl SkillService {
 
     /// 同步所有已启用的 Skills 到指定应用
     pub fn sync_to_app(db: &Arc<Database>, app: &AppType) -> Result<()> {
+        let _lock = Self::lock_mutations();
+        Self::sync_to_app_inner(db, app)
+    }
+
+    /// [`Self::sync_to_app`] for a caller that already holds the skill
+    /// mutation lock.
+    fn sync_to_app_inner(db: &Arc<Database>, app: &AppType) -> Result<()> {
         if matches!(app, AppType::ClaudeDesktop) {
             return Ok(());
         }
@@ -3053,6 +3175,7 @@ impl SkillService {
             )));
         }
 
+        let _lock = Self::lock_mutations();
         let ssot_dir = Self::get_ssot_dir()?;
         let mut installed = Vec::new();
         let existing_skills = db.get_all_installed_skills()?;
@@ -3402,6 +3525,7 @@ fn save_repos_from_lock(
 
 /// 首次启动迁移：扫描应用目录，重建数据库
 pub fn migrate_skills_to_ssot(db: &Arc<Database>) -> Result<usize> {
+    let _lock = SkillService::lock_mutations();
     let ssot_dir = SkillService::get_ssot_dir()?;
     let agents_lock = parse_agents_lock();
     let snapshot: Vec<LegacySkillMigrationRow> =
@@ -4001,7 +4125,7 @@ mod tests {
 mod staged_write_tests {
     use super::*;
 
-    fn write_skill_md(dir: &Path, body: &str) {
+    pub(super) fn write_skill_md(dir: &Path, body: &str) {
         fs::create_dir_all(dir).unwrap();
         fs::write(
             dir.join("SKILL.md"),
@@ -4011,7 +4135,7 @@ mod staged_write_tests {
         fs::write(dir.join("extra.txt"), body).unwrap();
     }
 
-    fn skill_row(dir: &str) -> InstalledSkill {
+    pub(super) fn skill_row(dir: &str) -> InstalledSkill {
         InstalledSkill {
             id: format!("owner/repo:{dir}"),
             name: dir.to_string(),
@@ -4047,7 +4171,7 @@ mod staged_write_tests {
             .unwrap();
     }
 
-    fn setup() -> (crate::test_support::TestHome, Arc<Database>) {
+    pub(super) fn setup() -> (crate::test_support::TestHome, Arc<Database>) {
         let home = crate::test_support::TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
         (home, Arc::new(Database::memory().unwrap()))
@@ -4440,5 +4564,359 @@ mod staged_write_tests {
             .get_setting(STORAGE_MIGRATION_MARKER_KEY)
             .unwrap()
             .is_none());
+    }
+}
+
+/// CCS-230: one lock serializes every skill mutation.
+#[cfg(test)]
+mod mutation_lock_tests {
+    use super::staged_write_tests::{setup, skill_row, write_skill_md};
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    fn app_link(app: &AppType, directory: &str) -> PathBuf {
+        SkillService::get_app_skills_dir(app)
+            .unwrap()
+            .join(directory)
+    }
+
+    fn repo() -> SkillRepo {
+        SkillRepo {
+            owner: "owner".into(),
+            name: "repo".into(),
+            branch: "main".into(),
+            enabled: true,
+        }
+    }
+
+    fn discoverable(dir: &str) -> DiscoverableSkill {
+        DiscoverableSkill {
+            key: format!("owner/repo:{dir}"),
+            name: dir.to_string(),
+            description: String::new(),
+            directory: dir.to_string(),
+            readme_url: None,
+            repo_owner: "owner".into(),
+            repo_name: "repo".into(),
+            repo_branch: "main".into(),
+        }
+    }
+
+    /// A downloaded repository holding one skill directory.
+    fn download_with(dir: &str, body: &str) -> PathBuf {
+        let download = tempfile::tempdir().unwrap().keep();
+        write_skill_md(&download.join(dir), body);
+        download
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn concurrent_toggles_of_one_skill_keep_both_apps() {
+        let (_home, db) = setup();
+        let ssot = SkillService::get_ssot_dir().unwrap();
+        write_skill_md(&ssot.join("race"), "race");
+        let row = skill_row("race");
+        db.save_skill(&row).unwrap();
+        let apps = [AppType::Claude, AppType::Codex];
+
+        for round in 0..20 {
+            db.update_skill_apps(&row.id, &SkillApps::default())
+                .unwrap();
+            for app in &apps {
+                SkillService::remove_from_app("race", app).unwrap();
+            }
+
+            let start = Arc::new(std::sync::Barrier::new(apps.len()));
+            let handles: Vec<_> = apps
+                .iter()
+                .cloned()
+                .map(|app| {
+                    let (db, start, id) = (db.clone(), start.clone(), row.id.clone());
+                    std::thread::spawn(move || {
+                        start.wait();
+                        SkillService::toggle_app(&db, &id, &app, true)
+                    })
+                })
+                .collect();
+            for handle in handles {
+                handle.join().unwrap().unwrap();
+            }
+
+            let stored = db.get_installed_skill(&row.id).unwrap().unwrap();
+            for app in &apps {
+                assert!(
+                    stored.apps.is_enabled_for(app),
+                    "round {round}: the {app:?} flag was lost"
+                );
+                assert!(
+                    app_link(app, "race").join("SKILL.md").exists(),
+                    "round {round}: race is not linked into {app:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_toggle_made_while_an_update_downloads_survives_it() {
+        let (_home, db) = setup();
+        let ssot = SkillService::get_ssot_dir().unwrap();
+        write_skill_md(&ssot.join("upd-race"), "old");
+        let row = skill_row("upd-race"); // enabled for Claude only
+        db.save_skill(&row).unwrap();
+        SkillService::sync_to_app_dir("upd-race", &AppType::Claude).unwrap();
+
+        // update_skill reads the row, then downloads; meanwhile Codex is turned on.
+        let read_before = db.get_installed_skill(&row.id).unwrap().unwrap();
+        SkillService::toggle_app(&db, &row.id, &AppType::Codex, true).unwrap();
+
+        let download = download_with("upd-race", "new");
+        let updated =
+            SkillService::update_downloaded(&db, &read_before, &download, &repo(), "main".into())
+                .expect("update applies");
+        let _ = fs::remove_dir_all(&download);
+
+        let stored = db.get_installed_skill(&row.id).unwrap().unwrap();
+        for apps in [&updated.apps, &stored.apps] {
+            assert!(apps.is_enabled_for(&AppType::Claude), "{apps:?}");
+            assert!(apps.is_enabled_for(&AppType::Codex), "{apps:?}");
+        }
+        assert_eq!(
+            fs::read_to_string(ssot.join("upd-race/extra.txt")).unwrap(),
+            "new"
+        );
+        assert_eq!(
+            fs::read_to_string(app_link(&AppType::Codex, "upd-race").join("extra.txt")).unwrap(),
+            "new"
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn an_update_does_not_bring_back_a_skill_uninstalled_during_its_download() {
+        let (_home, db) = setup();
+        let ssot = SkillService::get_ssot_dir().unwrap();
+        write_skill_md(&ssot.join("upd-gone"), "old");
+        let row = skill_row("upd-gone");
+        db.save_skill(&row).unwrap();
+
+        let read_before = db.get_installed_skill(&row.id).unwrap().unwrap();
+        SkillService::uninstall(&db, &row.id).unwrap();
+
+        let download = download_with("upd-gone", "new");
+        let err =
+            SkillService::update_downloaded(&db, &read_before, &download, &repo(), "main".into())
+                .expect_err("the skill is gone");
+        let _ = fs::remove_dir_all(&download);
+        assert!(format!("{err:#}").contains("not found"), "{err:#}");
+        assert!(db.get_installed_skill(&row.id).unwrap().is_none());
+        assert!(!ssot.join("upd-gone").exists());
+    }
+
+    /// Two installs of one skill for different apps both download first; the
+    /// second must enable its app on the row the first one wrote.
+    #[test]
+    #[serial_test::serial]
+    fn an_install_finishing_during_another_download_keeps_its_app() {
+        let (_home, db) = setup();
+        let skill = discoverable("dual");
+        for app in [AppType::Claude, AppType::Codex] {
+            SkillService::install_downloaded(
+                &db,
+                &skill,
+                &app,
+                download_with("dual", "dual"),
+                "main".into(),
+                Path::new("dual"),
+                "dual",
+            )
+            .expect("install");
+        }
+
+        let stored = db.get_installed_skill(&skill.key).unwrap().unwrap();
+        assert!(stored.apps.is_enabled_for(&AppType::Claude), "{stored:?}");
+        assert!(stored.apps.is_enabled_for(&AppType::Codex), "{stored:?}");
+        assert!(app_link(&AppType::Claude, "dual").join("SKILL.md").exists());
+        assert!(app_link(&AppType::Codex, "dual").join("SKILL.md").exists());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn an_install_after_another_repo_took_the_name_during_its_download_conflicts() {
+        let (_home, db) = setup();
+        let ssot = SkillService::get_ssot_dir().unwrap();
+        write_skill_md(&ssot.join("taken"), "theirs");
+        let mut theirs = skill_row("taken");
+        theirs.id = "other/repo:taken".into();
+        theirs.repo_owner = Some("other".into());
+        db.save_skill(&theirs).unwrap();
+
+        let err = SkillService::install_downloaded(
+            &db,
+            &discoverable("taken"),
+            &AppType::Claude,
+            download_with("taken", "ours"),
+            "main".into(),
+            Path::new("taken"),
+            "taken",
+        )
+        .expect_err("conflict");
+        assert!(
+            format!("{err:#}").contains("SKILL_DIRECTORY_CONFLICT"),
+            "{err:#}"
+        );
+        assert_eq!(
+            fs::read_to_string(ssot.join("taken/extra.txt")).unwrap(),
+            "theirs"
+        );
+    }
+
+    /// Every mutation entry point waits while the lock is held, then runs.
+    #[test]
+    #[serial_test::serial]
+    fn every_skill_mutation_waits_for_the_mutation_lock() {
+        let (home, db) = setup();
+        let ssot = SkillService::get_ssot_dir().unwrap();
+        for name in ["held-a", "held-b", "held-c"] {
+            write_skill_md(&ssot.join(name), name);
+            db.save_skill(&skill_row(name)).unwrap();
+        }
+        let zip_path = home.path().join("lock.zip");
+        {
+            use std::io::Write;
+            let mut writer = zip::ZipWriter::new(fs::File::create(&zip_path).unwrap());
+            writer
+                .start_file("zipped/SKILL.md", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"---\nname: zipped\n---\n").unwrap();
+            writer.finish().unwrap();
+        }
+        let update_download = download_with("held-c", "new");
+        let install_download = download_with("fresh", "fresh");
+        let read_before = db
+            .get_installed_skill("owner/repo:held-c")
+            .unwrap()
+            .unwrap();
+
+        type Mutation = Box<dyn FnOnce(&Arc<Database>) + Send>;
+        let mutations: Vec<(&str, Mutation)> = vec![
+            (
+                "toggle",
+                Box::new(|db: &Arc<Database>| {
+                    let _ =
+                        SkillService::toggle_app(db, "owner/repo:held-a", &AppType::Codex, true);
+                }),
+            ),
+            (
+                "uninstall",
+                Box::new(|db: &Arc<Database>| {
+                    let _ = SkillService::uninstall(db, "owner/repo:held-b");
+                }),
+            ),
+            (
+                "install",
+                Box::new(move |db: &Arc<Database>| {
+                    let _ = SkillService::install_downloaded(
+                        db,
+                        &discoverable("fresh"),
+                        &AppType::Claude,
+                        install_download,
+                        "main".into(),
+                        Path::new("fresh"),
+                        "fresh",
+                    );
+                }),
+            ),
+            (
+                "update",
+                Box::new(move |db: &Arc<Database>| {
+                    let _ = SkillService::update_downloaded(
+                        db,
+                        &read_before,
+                        &update_download,
+                        &repo(),
+                        "main".into(),
+                    );
+                    let _ = fs::remove_dir_all(&update_download);
+                }),
+            ),
+            (
+                "zip install",
+                Box::new(move |db: &Arc<Database>| {
+                    let _ = SkillService::install_from_zip(db, &zip_path, &AppType::Claude);
+                }),
+            ),
+            (
+                "import",
+                Box::new(|db: &Arc<Database>| {
+                    let _ = SkillService::import_from_apps(db, Vec::new());
+                }),
+            ),
+            (
+                "restore",
+                Box::new(|db: &Arc<Database>| {
+                    let _ = SkillService::restore_from_backup(db, "missing", &AppType::Claude);
+                }),
+            ),
+            (
+                "migrate storage",
+                Box::new(|db: &Arc<Database>| {
+                    let _ = SkillService::migrate_storage(db, SkillStorageLocation::CcSwitch);
+                }),
+            ),
+            (
+                "recover migration",
+                Box::new(|db: &Arc<Database>| {
+                    let _ = SkillService::recover_interrupted_storage_migration(db);
+                }),
+            ),
+            (
+                "sync to app",
+                Box::new(|db: &Arc<Database>| {
+                    let _ = SkillService::sync_to_app(db, &AppType::Claude);
+                }),
+            ),
+            (
+                "first-launch migration",
+                Box::new(|db: &Arc<Database>| {
+                    let _ = migrate_skills_to_ssot(db);
+                }),
+            ),
+            (
+                "sync snapshot restore",
+                Box::new(|db: &Arc<Database>| {
+                    let _ = crate::services::sync_protocol::apply_snapshot(db, b"", b"not a zip");
+                }),
+            ),
+        ];
+        let expected: HashSet<&str> = mutations.iter().map(|(name, _)| *name).collect();
+
+        let guard = SkillService::lock_mutations();
+        let (done_tx, done_rx) = mpsc::channel::<&str>();
+        let threads: Vec<_> = mutations
+            .into_iter()
+            .map(|(name, mutation)| {
+                let (db, done_tx) = (db.clone(), done_tx.clone());
+                std::thread::spawn(move || {
+                    mutation(&db);
+                    let _ = done_tx.send(name);
+                })
+            })
+            .collect();
+        let ran_while_locked = done_rx.recv_timeout(Duration::from_millis(500)).ok();
+
+        // Let every thread finish before asserting: none may outlive the test
+        // home and write into the real one.
+        drop(guard);
+        for thread in threads {
+            thread.join().expect("mutation thread");
+        }
+        assert_eq!(
+            ran_while_locked, None,
+            "a skill mutation ran while the lock was held"
+        );
+        let finished: HashSet<&str> = done_rx.try_iter().collect();
+        assert_eq!(finished, expected);
     }
 }
