@@ -328,9 +328,17 @@ pub async fn reset_circuit_breaker(
 pub async fn get_circuit_breaker_config(
     state: tauri::State<'_, AppState>,
 ) -> Result<CircuitBreakerConfig, String> {
-    let db = &state.db;
+    effective_circuit_breaker_config(&state.db).await
+}
+
+/// The breaker config that takes effect: one stored out of range is clamped,
+/// as the tuning read is (CCS-284 follow-up).
+async fn effective_circuit_breaker_config(
+    db: &crate::database::Database,
+) -> Result<CircuitBreakerConfig, String> {
     db.get_circuit_breaker_config()
         .await
+        .map(|config| config.sanitized())
         .map_err(|e| e.to_string())
 }
 
@@ -398,5 +406,30 @@ mod tests {
         // In-range values and the state flags are kept.
         assert_eq!(stored.streaming_first_byte_timeout, 90);
         assert!(!stored.enabled);
+    }
+
+    /// CCS-284 follow-up: a breaker config stored out of range (before the
+    /// clamp on save, or by another client) reads back as the clamped values
+    /// that take effect.
+    #[tokio::test]
+    async fn breaker_config_reads_are_clamped_to_the_panel_ranges() {
+        let db = Database::memory().expect("memory db");
+        db.update_circuit_breaker_config(&CircuitBreakerConfig {
+            failure_threshold: 0,
+            success_threshold: 50,
+            timeout_seconds: 9_999,
+            error_rate_threshold: 1.5,
+            min_requests: 1,
+        })
+        .await
+        .unwrap();
+
+        let config = effective_circuit_breaker_config(&db).await.unwrap();
+
+        assert_eq!(config.failure_threshold, 1);
+        assert_eq!(config.success_threshold, 10);
+        assert_eq!(config.timeout_seconds, 300);
+        assert_eq!(config.error_rate_threshold, 1.0);
+        assert_eq!(config.min_requests, 5);
     }
 }
