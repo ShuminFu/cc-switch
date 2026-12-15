@@ -7,10 +7,61 @@
 //! content and a line diff for the UI.
 
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
+use regex::{Captures, Regex};
 use serde::Serialize;
 
 use crate::app_config::AppType;
+
+/// `name = "value"`, `"name": "value"`, `NAME=value` and `name: value`
+/// assignments (TOML, JSON, env files, YAML).
+static ASSIGNMENT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?P<pre>["']?(?P<key>[A-Za-z_][A-Za-z0-9_.\-]*)["']?[ \t]*[:=][ \t]*)(?:"(?P<dq>[^"\r\n]*)"|'(?P<sq>[^'\r\n]*)'|(?P<bare>[^\s,"'{}\[\]]+))"#,
+    )
+    .expect("assignment regex")
+});
+
+/// A recognisable but useless form of a secret: a short prefix and the last
+/// four characters (`sk-ant-…3456`), or bullets for short values. Matches
+/// what the UI shows for masked env values.
+pub fn fingerprint(secret: &str) -> String {
+    let chars: Vec<char> = secret.chars().collect();
+    if chars.len() <= 12 {
+        return "•".repeat(chars.len().max(8));
+    }
+    let prefix: String = match secret.split_once('-') {
+        Some((head, _))
+            if (2..=4).contains(&head.len()) && head.chars().all(|c| c.is_ascii_alphabetic()) =>
+        {
+            format!("{head}-")
+        }
+        _ => chars[..3].iter().collect(),
+    };
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{prefix}…{tail}")
+}
+
+/// Replace secret values in a live-config text with [`fingerprint`]s
+/// (CCS-051): values of secret-named keys (the config-history rules,
+/// [`crate::features::redact::is_secret_key`]) and known token shapes.
+pub fn redact_preview_text(text: &str) -> String {
+    let by_name = ASSIGNMENT_RE.replace_all(text, |c: &Captures| {
+        let pre = &c["pre"];
+        let (quote, value) = match (c.name("dq"), c.name("sq"), c.name("bare")) {
+            (Some(v), _, _) => ("\"", v.as_str()),
+            (_, Some(v), _) => ("'", v.as_str()),
+            (_, _, Some(v)) => ("", v.as_str()),
+            _ => return c[0].to_string(),
+        };
+        if value.is_empty() || !crate::features::redact::is_secret_key(&c["key"]) {
+            return c[0].to_string();
+        }
+        format!("{pre}{quote}{}{quote}", fingerprint(value))
+    });
+    crate::session_manager::index::replace_secret_shapes(&by_name, &fingerprint)
+}
 
 /// One file an adapter would write, with its full new content.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,21 +106,30 @@ fn read_current(path: &Path) -> Option<String> {
 }
 
 /// Compare planned writes against the files on disk.
+///
+/// Secrets in `before`, `after` and the diff are replaced by fingerprints
+/// ([`redact_preview_text`]) so the preview is safe on a screen share; a
+/// changed key still shows as a changed line (CCS-051).
 pub fn describe_changes(writes: &[PlannedWrite]) -> Vec<PlannedFileChange> {
     writes
         .iter()
         .map(|write| {
-            let before = read_current(&write.path);
-            let changed = before.as_deref() != Some(write.content.as_str());
-            let unified_diff = if changed {
-                line_diff(before.as_deref().unwrap_or(""), &write.content)
-            } else {
+            let raw_before = read_current(&write.path);
+            let changed = raw_before.as_deref() != Some(write.content.as_str());
+            let before = raw_before.as_deref().map(redact_preview_text);
+            let after = redact_preview_text(&write.content);
+            let unified_diff = if !changed {
                 String::new()
+            } else if before.as_deref() == Some(after.as_str()) {
+                // Only a secret changed and both fingerprints look alike.
+                "@@ secret values changed @@\n".to_string()
+            } else {
+                line_diff(before.as_deref().unwrap_or(""), &after)
             };
             PlannedFileChange {
                 path: write.path.to_string_lossy().into_owned(),
                 before,
-                after: write.content.clone(),
+                after,
                 changed,
                 unified_diff,
             }
@@ -158,6 +218,70 @@ mod tests {
     #[test]
     fn line_diff_new_file_is_all_additions() {
         assert_eq!(line_diff("", "x\ny"), "+x\n+y\n");
+    }
+
+    #[test]
+    fn describe_changes_shows_fingerprints_instead_of_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("settings.json");
+        std::fs::write(
+            &settings,
+            "{\n  \"env\": {\n    \"ANTHROPIC_AUTH_TOKEN\": \"sk-ant-old-0123456789abcd1111\",\n    \"ANTHROPIC_BASE_URL\": \"https://a.example\"\n  }\n}\n",
+        )
+        .unwrap();
+        let changes = describe_changes(&[
+            PlannedWrite {
+                path: settings,
+                content: "{\n  \"env\": {\n    \"ANTHROPIC_AUTH_TOKEN\": \"sk-ant-new-0123456789abcd2222\",\n    \"ANTHROPIC_BASE_URL\": \"https://b.example\"\n  }\n}\n".into(),
+            },
+            PlannedWrite {
+                path: dir.path().join(".env"),
+                content: "GEMINI_API_KEY=AIzaSyA-0123456789abcdefghijklmnopq3333\nGEMINI_MODEL=gemini-2.5-pro\n".into(),
+            },
+            PlannedWrite {
+                path: dir.path().join("config.toml"),
+                content: "model = \"gpt\"\nexperimental_bearer_token = \"relay-token-0123456789-4444\"\n".into(),
+            },
+        ]);
+        let all = serde_json::to_string(&changes).unwrap();
+        for secret in [
+            "sk-ant-old-0123456789abcd1111",
+            "sk-ant-new-0123456789abcd2222",
+            "AIzaSyA-0123456789abcdefghijklmnopq3333",
+            "relay-token-0123456789-4444",
+        ] {
+            assert!(!all.contains(secret), "{secret} leaked");
+        }
+        let diff = &changes[0].unified_diff;
+        assert!(
+            diff.contains("-    \"ANTHROPIC_AUTH_TOKEN\": \"sk-…1111\""),
+            "{diff}"
+        );
+        assert!(
+            diff.contains("+    \"ANTHROPIC_AUTH_TOKEN\": \"sk-…2222\""),
+            "{diff}"
+        );
+        assert!(diff.contains("+    \"ANTHROPIC_BASE_URL\": \"https://b.example\""));
+        assert!(changes[1].after.contains("GEMINI_API_KEY=AIz…3333"));
+        assert!(changes[1].after.contains("GEMINI_MODEL=gemini-2.5-pro"));
+        assert!(changes[2]
+            .after
+            .contains("experimental_bearer_token = \"rel…4444\""));
+        assert!(changes[2].after.contains("model = \"gpt\""));
+    }
+
+    #[test]
+    fn a_secret_only_change_is_still_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = dir.path().join(".env");
+        std::fs::write(&env, "API_KEY=short1\n").unwrap();
+        let changes = describe_changes(&[PlannedWrite {
+            path: env,
+            content: "API_KEY=short2\n".into(),
+        }]);
+        assert!(changes[0].changed);
+        assert!(!changes[0].unified_diff.is_empty());
+        assert!(!serde_json::to_string(&changes).unwrap().contains("short"));
     }
 
     #[test]

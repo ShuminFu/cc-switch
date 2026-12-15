@@ -51,6 +51,21 @@ describe("EnvWarningBanner", () => {
     expect(document.body.textContent).toContain("sk-ant-abcdef123456");
   });
 
+  it("renders the confirm dialog without nested paragraphs (CCS-051)", async () => {
+    render(
+      <EnvWarningBanner
+        conflicts={[conflict]}
+        onDismiss={vi.fn()}
+        onDeleted={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByText("View Details"));
+    fireEvent.click(screen.getByLabelText("ANTHROPIC_API_KEY"));
+    fireEvent.click(screen.getByText("Delete Selected (1)"));
+    await screen.findByText("Confirm Delete");
+    expect(document.querySelectorAll("p p")).toHaveLength(0);
+  });
+
   it("offers Undo after deleting, which restores the backup (FE-UI-54)", async () => {
     const api = mockInvoke({
       delete_env_vars: { backupPath: "/backups/env-1.json" },

@@ -17,6 +17,7 @@ import {
   type UniversalProviderPreset,
 } from "@/config/universalProviderPresets";
 import { deepClone } from "@/utils/deepClone";
+import { maskEnvValue } from "@/components/env/maskEnvValue";
 
 interface UniversalProviderFormModalProps {
   isOpen: boolean;
@@ -132,6 +133,13 @@ export function UniversalProviderFormModal({
   );
 
   // 计算 Claude 配置 JSON 预览
+  // The previews show a fingerprint of the key, never the key itself, so
+  // the form is safe on a screen share (CCS-051 / F4-18).
+  const previewApiKey = useMemo(
+    () => maskEnvValue("API_KEY", apiKey),
+    [apiKey],
+  );
+
   const claudeConfigJson = useMemo(() => {
     if (!claudeEnabled) return null;
     const model = models.claude?.model || "claude-sonnet-4-20250514";
@@ -141,14 +149,14 @@ export function UniversalProviderFormModal({
     return {
       env: {
         ANTHROPIC_BASE_URL: baseUrl,
-        ANTHROPIC_AUTH_TOKEN: apiKey,
+        ANTHROPIC_AUTH_TOKEN: previewApiKey,
         ANTHROPIC_MODEL: model,
         ANTHROPIC_DEFAULT_HAIKU_MODEL: haiku,
         ANTHROPIC_DEFAULT_SONNET_MODEL: sonnet,
         ANTHROPIC_DEFAULT_OPUS_MODEL: opus,
       },
     };
-  }, [claudeEnabled, baseUrl, apiKey, models.claude]);
+  }, [claudeEnabled, baseUrl, previewApiKey, models.claude]);
 
   // 计算 Codex 配置 JSON 预览
   const codexConfigJson = useMemo(() => {
@@ -171,11 +179,11 @@ wire_api = "responses"
 requires_openai_auth = true`;
     return {
       auth: {
-        OPENAI_API_KEY: apiKey,
+        OPENAI_API_KEY: previewApiKey,
       },
       config: configToml,
     };
-  }, [codexEnabled, baseUrl, apiKey, models.codex]);
+  }, [codexEnabled, baseUrl, previewApiKey, models.codex]);
 
   // 计算 Gemini 配置 JSON 预览
   const geminiConfigJson = useMemo(() => {
@@ -184,11 +192,11 @@ requires_openai_auth = true`;
     return {
       env: {
         GOOGLE_GEMINI_BASE_URL: baseUrl,
-        GEMINI_API_KEY: apiKey,
+        GEMINI_API_KEY: previewApiKey,
         GEMINI_MODEL: model,
       },
     };
-  }, [geminiEnabled, baseUrl, apiKey, models.gemini]);
+  }, [geminiEnabled, baseUrl, previewApiKey, models.gemini]);
 
   // 构建 provider 对象的辅助函数
   const buildProvider = useCallback((): UniversalProvider | null => {

@@ -691,6 +691,15 @@ static SECRET_ASSIGN_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("secret assignment regex")
 });
 
+/// Replace every known token shape (`sk-…`, `ghp_…`, JWTs, …) with
+/// `replace(match)`; used where a fingerprint is shown instead of
+/// `[REDACTED]` (CCS-051).
+pub fn replace_secret_shapes(text: &str, replace: &dyn Fn(&str) -> String) -> String {
+    SECRET_RE
+        .replace_all(text, |c: &regex::Captures| replace(&c[0]))
+        .into_owned()
+}
+
 /// Mask API keys and tokens before they are written to the search index.
 pub fn redact_secrets(text: &str) -> String {
     let shaped = SECRET_RE.replace_all(text, "[REDACTED]");

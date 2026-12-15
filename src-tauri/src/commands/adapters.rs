@@ -189,6 +189,28 @@ mod tests {
     }
 
     #[test]
+    fn preview_of_a_keyed_switch_shows_no_full_key() {
+        let _home = crate::test_support::isolated_home();
+        let db = Database::memory().unwrap();
+        let provider = Provider::with_id(
+            "p1".into(),
+            "P1".into(),
+            json!({ "env": {
+                "ANTHROPIC_BASE_URL": "https://example.test",
+                "ANTHROPIC_AUTH_TOKEN": "sk-ant-preview-0123456789abcdWXYZ"
+            } }),
+            None,
+        );
+        let plan = build_live_write_plan(&db, &AppType::Claude, &provider).unwrap();
+        let text = serde_json::to_string(&plan).unwrap();
+        assert!(
+            !text.contains("sk-ant-preview-0123456789abcdWXYZ"),
+            "{text}"
+        );
+        assert!(plan.files[0].unified_diff.contains("sk-…WXYZ"));
+    }
+
+    #[test]
     fn preview_reports_unsupported_adapters() {
         let _home = crate::test_support::isolated_home();
         let db = Database::memory().unwrap();
