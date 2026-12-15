@@ -3889,6 +3889,7 @@
       "exported": "Saved {{providers}} providers, {{mcp}} MCP servers and {{prompts}} prompts ({{secrets}} secrets removed)",
       "headerKeys": "Headers: {{keys}}",
       "hostChange": "Endpoint changes from {{from}} to {{to}}: your key is not carried over",
+      "routeChange": "The usage script, command or URL changes: your key is not carried over",
       "hosts": "Endpoints: {{hosts}}",
       "import": "Import {{count}} items",
       "importDescription": "Items are merged into CC Switch only; no tool config changes. New providers are not switched to, MCP servers are imported turned off and prompts disabled. Items in use are never replaced, and a key is only kept when the endpoint host stays the same.",

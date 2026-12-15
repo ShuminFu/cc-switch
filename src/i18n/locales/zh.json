@@ -3889,6 +3889,7 @@
       "exported": "已保存 {{providers}} 个供应商、{{mcp}} 个 MCP 服务器和 {{prompts}} 个提示词（已移除 {{secrets}} 个密钥）",
       "headerKeys": "请求头：{{keys}}",
       "hostChange": "端点由 {{from}} 变为 {{to}}：不会沿用你的密钥",
+      "routeChange": "用量脚本、命令或 URL 有变化：不会沿用你的密钥",
       "hosts": "端点：{{hosts}}",
       "import": "导入 {{count}} 项",
       "importDescription": "项目只会合并进 CC Switch，不会改动任何工具配置。新供应商不会被切换为当前，MCP 服务器导入后为关闭状态，提示词为停用状态。正在使用的项目不会被覆盖；只有端点主机不变时才保留原有密钥。",

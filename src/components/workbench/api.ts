@@ -166,6 +166,8 @@ export interface BundleItemDetails {
   hosts: string[];
   localHosts: string[];
   hostChanged: boolean;
+  /** The usage script or the MCP command/URL changes: the key is not carried over. */
+  routeChanged?: boolean;
   transport?: string;
   command?: string;
   args: string[];

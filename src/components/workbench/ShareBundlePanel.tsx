@@ -339,6 +339,14 @@ function ItemDetails({ item }: { item: BundlePreviewItem }) {
           </p>
         )
       )}
+      {d.routeChanged && (
+        <p className="font-medium text-amber-600 dark:text-amber-400">
+          {t("workbench.bundle.routeChange", {
+            defaultValue:
+              "The usage script, command or URL changes: your key is not carried over",
+          })}
+        </p>
+      )}
       {commandLine && (
         <p className="break-all font-mono text-amber-600 dark:text-amber-400">
           {t("workbench.bundle.command", {
