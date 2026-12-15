@@ -263,30 +263,40 @@ const SOURCE_MODELS_DEV: &str = "models.dev";
 /// Write one override row and take it out of built-in seeding (DB-19,
 /// CCS-031): the row becomes `source`, so a later `seedVersion` bump never
 /// overwrites it. A built-in row whose values already match is re-labelled too.
+///
+/// models.dev prices are always USD, so a models.dev write also resets the
+/// row's `currency` to USD (PRODUCT-40); otherwise a row the user had marked
+/// CNY would have its new USD prices divided by the CNY rate at lookup. A user
+/// edit (pricing editor, override file) keeps the row's currency.
 fn upsert_pricing(
     transaction: &Transaction<'_>,
     entry: &ModelPricingInfo,
     source: &str,
 ) -> Result<usize, AppError> {
+    // `None` keeps the row's currency (new rows default to USD).
+    let forced_currency: Option<&str> =
+        (source == SOURCE_MODELS_DEV).then_some(crate::database::model_catalog::BASE_CURRENCY);
     transaction
         .execute(
             "INSERT INTO model_pricing (
                 model_id, display_name, input_cost_per_million, output_cost_per_million,
-                cache_read_cost_per_million, cache_creation_cost_per_million, source
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                cache_read_cost_per_million, cache_creation_cost_per_million, source, currency
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, COALESCE(?8, 'USD'))
             ON CONFLICT(model_id) DO UPDATE SET
                 display_name = excluded.display_name,
                 input_cost_per_million = excluded.input_cost_per_million,
                 output_cost_per_million = excluded.output_cost_per_million,
                 cache_read_cost_per_million = excluded.cache_read_cost_per_million,
                 cache_creation_cost_per_million = excluded.cache_creation_cost_per_million,
-                source = excluded.source
+                source = excluded.source,
+                currency = COALESCE(?8, model_pricing.currency)
             WHERE display_name <> excluded.display_name
                OR input_cost_per_million <> excluded.input_cost_per_million
                OR output_cost_per_million <> excluded.output_cost_per_million
                OR cache_read_cost_per_million <> excluded.cache_read_cost_per_million
                OR cache_creation_cost_per_million <> excluded.cache_creation_cost_per_million
-               OR model_pricing.source = 'builtin'",
+               OR model_pricing.source = 'builtin'
+               OR (?8 IS NOT NULL AND model_pricing.currency <> ?8)",
             params![
                 entry.model_id,
                 entry.display_name,
@@ -294,7 +304,8 @@ fn upsert_pricing(
                 entry.output_cost_per_million,
                 entry.cache_read_cost_per_million,
                 entry.cache_creation_cost_per_million,
-                source
+                source,
+                forced_currency
             ],
         )
         .map_err(|error| AppError::Database(format!("更新模型定价失败: {error}")))
@@ -932,6 +943,56 @@ mod tests {
             let state = get_models_dev_sync_state(db).expect("read failure state");
             assert_eq!(state.config.last_sync_at, Some(456));
             assert_eq!(state.config.last_sync_error.as_deref(), Some("offline"));
+        });
+    }
+
+    fn row_currency(db: &Database, model_id: &str) -> String {
+        let conn = db.conn.lock().expect("lock test database");
+        conn.query_row(
+            "SELECT currency FROM model_pricing WHERE model_id = ?1",
+            params![model_id],
+            |row| row.get(0),
+        )
+        .expect("query pricing currency")
+    }
+
+    /// PRODUCT-40 x models.dev sync: models.dev prices are USD, so a sync that
+    /// touches a row the user had marked CNY resets it to USD (even when the
+    /// prices already match) instead of dividing USD prices by the CNY rate.
+    /// A user price edit keeps the row's currency.
+    #[test]
+    #[serial]
+    fn models_dev_sync_resets_currency_but_user_edits_keep_it() {
+        with_test_home(|db, _| {
+            update_model_pricing(db, sample_pricing()).expect("save pricing");
+            db.set_model_pricing_metadata("custom-model", "CNY", None)
+                .expect("mark row CNY");
+
+            let mut edited = sample_pricing();
+            edited.input_cost_per_million = "9".to_string();
+            update_model_pricing(db, edited).expect("user price edit");
+            assert_eq!(row_currency(db, "custom-model"), "CNY");
+
+            update_model_pricing(db, sample_pricing()).expect("restore prices");
+            assert_eq!(row_currency(db, "custom-model"), "CNY");
+            // Same prices as the row already holds: only the currency is wrong.
+            update_model_pricing_batch(db, vec![sample_pricing()]).expect("models.dev sync");
+            assert_eq!(row_currency(db, "custom-model"), "USD");
+
+            let conn = db.conn.lock().expect("lock test database");
+            let row = crate::services::usage_stats::find_model_pricing_row(&conn, "custom-model")
+                .expect("lookup pricing")
+                .expect("pricing row");
+            let expected = sample_pricing();
+            let parse =
+                |value: &str| rust_decimal::Decimal::from_str_exact(value).expect("decimal");
+            assert_eq!(parse(&row.0), parse(&expected.input_cost_per_million));
+            assert_eq!(parse(&row.1), parse(&expected.output_cost_per_million));
+            assert_eq!(parse(&row.2), parse(&expected.cache_read_cost_per_million));
+            assert_eq!(
+                parse(&row.3),
+                parse(&expected.cache_creation_cost_per_million)
+            );
         });
     }
 }
