@@ -240,6 +240,10 @@ struct RepoCheckCache {
     remote_hashes: HashMap<String, String>,
 }
 
+/// Serialises read-modify-write of the repo-check cache file; up to three repo
+/// groups are checked concurrently.
+static REPO_CHECK_CACHE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// The recorded remote hashes, when the branch head is known and unchanged.
 fn cached_remote_hashes<'a>(
     cache: Option<&'a RepoCheckCache>,
@@ -1428,28 +1432,50 @@ impl SkillService {
     }
 
     fn repo_check_cache_key(repo: &SkillRepo) -> String {
-        format!(
-            "skill_repo_check:{}/{}/{}",
-            repo.owner, repo.name, repo.branch
-        )
+        format!("{}/{}/{}", repo.owner, repo.name, repo.branch)
     }
 
-    fn load_repo_check_cache(db: &Arc<Database>, repo: &SkillRepo) -> Option<RepoCheckCache> {
-        let raw = db
-            .get_setting(&Self::repo_check_cache_key(repo))
+    /// Device-local update-check cache file (review S30). It lives outside the
+    /// synced `settings` table, so refreshing it neither travels to other
+    /// devices nor fires the DB update hook that schedules a sync upload.
+    fn repo_check_cache_path() -> PathBuf {
+        crate::config::get_app_config_dir()
+            .join("cache")
+            .join("skill-repo-check.json")
+    }
+
+    fn read_repo_check_cache_file(path: &Path) -> HashMap<String, RepoCheckCache> {
+        fs::read_to_string(path)
             .ok()
-            .flatten()?;
-        serde_json::from_str(&raw).ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
     }
 
-    fn store_repo_check_cache(db: &Arc<Database>, repo: &SkillRepo, cache: &RepoCheckCache) {
-        match serde_json::to_string(cache) {
-            Ok(raw) => {
-                if let Err(e) = db.set_setting(&Self::repo_check_cache_key(repo), &raw) {
-                    log::debug!("Failed to store skill repo check cache: {e}");
+    fn load_repo_check_cache(repo: &SkillRepo) -> Option<RepoCheckCache> {
+        let _guard = REPO_CHECK_CACHE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        Self::read_repo_check_cache_file(&Self::repo_check_cache_path())
+            .remove(&Self::repo_check_cache_key(repo))
+    }
+
+    fn store_repo_check_cache(repo: &SkillRepo, cache: &RepoCheckCache) {
+        let _guard = REPO_CHECK_CACHE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let path = Self::repo_check_cache_path();
+        let mut all = Self::read_repo_check_cache_file(&path);
+        all.insert(Self::repo_check_cache_key(repo), cache.clone());
+        let result = serde_json::to_vec_pretty(&all)
+            .map_err(|e| e.to_string())
+            .and_then(|raw| {
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
                 }
-            }
-            Err(e) => log::debug!("Failed to serialize skill repo check cache: {e}"),
+                crate::config::atomic_write(&path, &raw).map_err(|e| e.to_string())
+            });
+        if let Err(e) = result {
+            log::debug!("Failed to store skill repo check cache: {e}");
         }
     }
 
@@ -1484,14 +1510,13 @@ impl SkillService {
         ssot_dir: &Path,
     ) -> Vec<SkillUpdateInfo> {
         let head_sha = self.fetch_branch_head_sha(repo).await;
-        let cached = Self::load_repo_check_cache(db, repo);
+        let cached = Self::load_repo_check_cache(repo);
         let remote_hashes = match cached_remote_hashes(cached.as_ref(), head_sha.as_deref()) {
             Some(hashes) => hashes.clone(),
             None => match self.download_remote_hashes(repo, group_skills).await {
                 Some(hashes) => {
                     if let Some(sha) = &head_sha {
                         Self::store_repo_check_cache(
-                            db,
                             repo,
                             &RepoCheckCache {
                                 sha: sha.clone(),
