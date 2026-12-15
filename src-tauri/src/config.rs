@@ -530,6 +530,18 @@ pub fn atomic_write_private(path: &Path, data: &[u8]) -> Result<(), AppError> {
     atomic_write_with_mode(path, data, WriteMode::Private)
 }
 
+/// 流式版本的 [`atomic_write_secret`]：内容由 `write` 写入（经 `BufWriter`），
+/// 不必整体驻留内存（DB-12 SQL 导出）。语义与 `atomic_write_secret` 完全相同：
+/// 跟随符号链接、同目录临时文件 + 替换、父目录 fsync，以及目录不可写 / 目标无法
+/// 被 rename 替换时的原地截断写入回退（决策 3）。回退时 `write` 会被再次调用，
+/// 把内容重新写入已截断的目标文件，因此它必须可重复执行。
+pub fn atomic_write_secret_with(
+    path: &Path,
+    write: &mut dyn FnMut(&mut dyn Write) -> Result<(), AppError>,
+) -> Result<(), AppError> {
+    atomic_write_streaming(path, WriteMode::Secret, write)
+}
+
 /// 临时文件守卫：除非替换成功后 `disarm()`，否则在 drop 时删除临时文件
 struct TempFileGuard {
     path: PathBuf,
@@ -603,7 +615,18 @@ fn is_unreplaceable_target_error(error: &std::io::Error) -> bool {
 /// `WriteMode::Private`：先把已有文件收紧为 0600，再截断写入，避免新凭据在旧的
 /// 组/其他可读权限下短暂（或在 chmod 失败时永久）可读；若无法收紧且文件对组/其他可读，
 /// 则拒绝写入，原文件保持不变。
+#[cfg(test)]
 fn write_in_place(path: &Path, data: &[u8], mode: WriteMode) -> Result<(), AppError> {
+    write_in_place_with(path, mode, &mut |w| {
+        w.write_all(data).map_err(|e| AppError::io(path, e))
+    })
+}
+
+fn write_in_place_with(
+    path: &Path,
+    mode: WriteMode,
+    write: &mut dyn FnMut(&mut dyn Write) -> Result<(), AppError>,
+) -> Result<(), AppError> {
     // 不在 open 时截断：Private 模式需要先收紧权限再写入新内容
     let mut file = fs::OpenOptions::new()
         .write(true)
@@ -628,14 +651,27 @@ fn write_in_place(path: &Path, data: &[u8], mode: WriteMode) -> Result<(), AppEr
     let _ = mode;
 
     file.set_len(0).map_err(|e| AppError::io(path, e))?;
-    file.write_all(data).map_err(|e| AppError::io(path, e))?;
-    file.flush().map_err(|e| AppError::io(path, e))?;
+    {
+        let mut writer = std::io::BufWriter::new(&mut file);
+        write(&mut writer)?;
+        writer.flush().map_err(|e| AppError::io(path, e))?;
+    }
     file.sync_all().map_err(|e| AppError::io(path, e))?;
 
     Ok(())
 }
 
 fn atomic_write_with_mode(path: &Path, data: &[u8], mode: WriteMode) -> Result<(), AppError> {
+    atomic_write_streaming(path, mode, &mut |w| {
+        w.write_all(data).map_err(|e| AppError::io(path, e))
+    })
+}
+
+fn atomic_write_streaming(
+    path: &Path,
+    mode: WriteMode,
+    write: &mut dyn FnMut(&mut dyn Write) -> Result<(), AppError>,
+) -> Result<(), AppError> {
     let target = resolve_write_target(path);
     let path = target.as_path();
 
@@ -700,7 +736,7 @@ fn atomic_write_with_mode(path: &Path, data: &[u8], mode: WriteMode) -> Result<(
                 parent.display(),
                 path.display()
             );
-            return write_in_place(path, data, mode);
+            return write_in_place_with(path, mode, write);
         }
         Err(source) => return Err(AppError::io(parent, source)),
     };
@@ -709,8 +745,11 @@ fn atomic_write_with_mode(path: &Path, data: &[u8], mode: WriteMode) -> Result<(
         armed: true,
     };
 
-    file.write_all(data).map_err(|e| AppError::io(&tmp, e))?;
-    file.flush().map_err(|e| AppError::io(&tmp, e))?;
+    {
+        let mut writer = std::io::BufWriter::new(&mut file);
+        write(&mut writer)?;
+        writer.flush().map_err(|e| AppError::io(&tmp, e))?;
+    }
     file.sync_all().map_err(|e| AppError::io(&tmp, e))?;
     drop(file);
 
@@ -739,7 +778,7 @@ fn atomic_write_with_mode(path: &Path, data: &[u8], mode: WriteMode) -> Result<(
                 "无法通过 rename 替换 {}，回退为原地写入: {source}",
                 path.display()
             );
-            return write_in_place(path, data, mode);
+            return write_in_place_with(path, mode, write);
         }
         Err(source) => {
             return Err(AppError::IoContext {
@@ -1507,6 +1546,59 @@ mod tests {
         assert_eq!(
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o644
+        );
+    }
+
+    /// The streaming variant (DB-12 export) uses the same in-place fallback as
+    /// the byte variant when the directory is not writable. As root the
+    /// directory stays writable and the rename path runs instead.
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_secret_with_streams_into_existing_file_in_read_only_dir() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("export.sql");
+        fs::write(&path, b"an older and much longer export body").unwrap();
+        let inode = fs::metadata(&path).unwrap().ino();
+
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        let probe = dir.path().join("probe");
+        let dir_writable = fs::write(&probe, b"").is_ok();
+        let _ = fs::remove_file(&probe);
+
+        let result = atomic_write_secret_with(&path, &mut |w| {
+            for chunk in [&b"part1;"[..], b"part2;"] {
+                w.write_all(chunk)
+                    .map_err(|e| AppError::io(Path::new("w"), e))?;
+            }
+            Ok(())
+        });
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        result.unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), b"part1;part2;");
+        assert!(leftover_tmp_files(dir.path()).is_empty());
+        if !dir_writable {
+            assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+        }
+    }
+
+    /// Without the fallback, a streamed write of a new file is created 0600.
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_secret_with_creates_new_file_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested").join("export.sql");
+        atomic_write_secret_with(&path, &mut |w| {
+            w.write_all(b"dump")
+                .map_err(|e| AppError::io(Path::new("w"), e))
+        })
+        .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"dump");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
         );
     }
 

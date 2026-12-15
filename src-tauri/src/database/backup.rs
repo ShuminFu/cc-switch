@@ -552,27 +552,12 @@ impl Database {
 
     /// 导出为 SQLite 兼容的 SQL 文本
     pub fn export_sql(&self, target_path: &Path) -> Result<(), AppError> {
-        let parent = match target_path.parent() {
-            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-            _ => PathBuf::from("."),
-        };
-        fs::create_dir_all(&parent).map_err(|e| AppError::io(&parent, e))?;
-
-        // DB-12: stream the dump into a temp file next to the target and rename
-        // it into place, so peak memory does not grow with the log table.
-        // SEC-05: the export holds every provider key; tempfile creates it 0600.
-        let mut temp = NamedTempFile::new_in(&parent).map_err(|e| AppError::io(&parent, e))?;
-        {
-            let mut writer = std::io::BufWriter::new(temp.as_file_mut());
-            self.export_sql_to(&mut writer)?;
-            std::io::Write::flush(&mut writer).map_err(|e| AppError::io(target_path, e))?;
-        }
-        temp.as_file()
-            .sync_all()
-            .map_err(|e| AppError::io(target_path, e))?;
-        temp.persist(target_path)
-            .map_err(|e| AppError::io(target_path, e.error))?;
-        Ok(())
+        // DB-12: the dump is streamed into the target, so peak memory does not
+        // grow with the log table. It goes through the config module's atomic
+        // write (SEC-05: new files are 0600) so symlinked targets, the Windows
+        // ReplaceFileW retry, the parent fsync and the Flatpak in-place fallback
+        // (decision 3) apply here as everywhere else.
+        crate::config::atomic_write_secret_with(target_path, &mut |w| self.export_sql_to(w))
     }
 
     /// 从 SQL 文件导入，返回生成的备份 ID（若无备份则为空字符串）
@@ -3088,6 +3073,53 @@ mod tests {
         )?;
         assert_eq!(kind, "text");
         assert_eq!(bytes, vec![0x6F, 0x6B, 0xFF, 0x00, 0xFE]);
+        Ok(())
+    }
+
+    /// Review S29: the streamed export goes through config's atomic write, so
+    /// exporting over an existing file in a directory where no temp file can be
+    /// created (Flatpak single-file grant) rewrites the file in place instead of
+    /// failing. As root the directory stays writable and the regular
+    /// temp-file + rename path runs; the content checks hold either way.
+    #[cfg(unix)]
+    #[test]
+    fn export_sql_falls_back_to_in_place_write_when_dir_is_not_writable() -> Result<(), AppError> {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let source = Database::memory()?;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("export.sql");
+        std::fs::write(&path, "x".repeat(64 * 1024)).expect("seed export");
+        let inode = std::fs::metadata(&path).expect("metadata").ino();
+
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555))
+            .expect("chmod dir");
+        // Root ignores directory permissions: detect it with a probe file.
+        let probe = dir.path().join("probe");
+        let dir_writable = std::fs::write(&probe, b"").is_ok();
+        let _ = std::fs::remove_file(&probe);
+
+        let result = source.export_sql(&path);
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755))
+            .expect("restore dir mode");
+        result?;
+
+        let exported = std::fs::read_to_string(&path).expect("read export");
+        assert!(exported.starts_with(super::CC_SWITCH_SQL_EXPORT_HEADER));
+        assert!(!exported.contains("xxxx"), "old content must be truncated");
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name() != "export.sql")
+            .collect();
+        assert!(leftovers.is_empty(), "no temp files left behind");
+        if !dir_writable {
+            assert_eq!(
+                std::fs::metadata(&path).expect("metadata").ino(),
+                inode,
+                "the in-place fallback keeps the inode"
+            );
+        }
+        Database::memory()?.import_sql_string(&exported)?;
         Ok(())
     }
 
