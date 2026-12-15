@@ -892,11 +892,6 @@ fn ensure_leading_user_message(messages: &mut Vec<Value>) {
     }
 }
 
-/// Removes compacted/resumed tool turns that no longer form a complete adjacent
-/// assistant `tool_use` → user `tool_result` pair. Anthropic requires every tool
-/// call in an assistant turn to be answered together in the immediately following
-/// user turn. Dropping the whole incomplete assistant turn also avoids modifying a
-/// subset of a signed thinking/tool-use response.
 /// `tool_use.input` for a historical `function_call`. Arguments that are not
 /// a JSON object (truncated JSON from an interrupted turn, a bare value) used
 /// to fail the whole request with InvalidRequest, so every later turn of the
@@ -921,6 +916,11 @@ fn historical_tool_input(name: &str, call_id: &str, arguments: &str) -> Value {
     }
 }
 
+/// Removes compacted/resumed tool turns that no longer form a complete adjacent
+/// assistant `tool_use` → user `tool_result` pair. Anthropic requires every tool
+/// call in an assistant turn to be answered together in the immediately following
+/// user turn. Dropping the whole incomplete assistant turn also avoids modifying a
+/// subset of a signed thinking/tool-use response.
 fn drop_incomplete_tool_turns(messages: &mut Vec<Value>) {
     let original = std::mem::take(messages);
     let mut sanitized = Vec::with_capacity(original.len());
