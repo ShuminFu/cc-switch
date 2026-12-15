@@ -2923,6 +2923,7 @@
     "usageScriptEnabled": "已啟用",
     "usageScriptDisabled": "未啟用",
     "usageScriptCode": "指令碼程式碼",
+    "usageScriptDecodeFailed": "（腳本無法解碼）",
     "usageScriptWarning": "這是一段 JavaScript 程式碼，啟用後會在查詢用量時執行。請確認來源可信後再匯入。",
     "usageApiKey": "用量 API Key",
     "usageBaseUrl": "用量查詢位址",
@@ -3005,8 +3006,6 @@
     "toggleFailed": "操作失敗：{{detail}}",
     "inQueue": "已加入",
     "addQueue": "加入",
-    "priorityBadge": "P{{priority}}",
-    "toggleLabel": "{{app}} 故障轉移",
     "priority": {
       "tooltip": "故障轉移優先順序 {{priority}}"
     },
@@ -3544,22 +3543,5 @@
       "body": "CC Switch 可為 Claude Code、Claude Desktop、Codex、Gemini CLI、Grok Build、OpenCode、OpenClaw 和 Hermes 管理供應商、MCP 伺服器、提示詞和技能。如果您先前已設定過其中某個工具，CC Switch 已將該設定儲存為名為「default」的供應商，不會有任何遺失。",
       "wizardHint": "這個簡短的設定會協助您選擇所用的工具、匯入現有設定，並新增第一個供應商。您可以略過，之後在 設定 → 關於 中重新開啟。"
     }
-  },
-  "projects": {
-    "missingProfile": "（已刪除的專案）",
-    "actionFailed": "目錄綁定失敗：{{detail}}",
-    "bindSuccess": "已綁定 {{path}}",
-    "applyWarnings": "已套用，{{count}} 條警告：\n{{details}}",
-    "applySuccessFiles": "已套用。已更新的檔案：\n{{details}}",
-    "applySuccess": "目錄綁定已套用",
-    "bindingsTitle": "目錄綁定",
-    "bindingsDescription": "將資料夾（其 git 儲存庫根目錄）綁定到專案，然後一鍵套用。開啟專案檔案後，{{apps}} 僅在該資料夾內的檔案中使用該專案的供應商，其他資料夾保留各自的供應商。",
-    "noBindings": "尚未綁定資料夾",
-    "projectFilesBadge": "專案檔案",
-    "apply": "立即套用",
-    "unbind": "解除綁定",
-    "selectProfile": "要綁定的專案",
-    "projectLevel": "寫入專案檔案",
-    "bindFolder": "綁定資料夾…"
   }
 }

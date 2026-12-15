@@ -2923,6 +2923,7 @@
     "usageScriptEnabled": "有効",
     "usageScriptDisabled": "無効",
     "usageScriptCode": "スクリプトコード",
+    "usageScriptDecodeFailed": "（スクリプトをデコードできませんでした）",
     "usageScriptWarning": "これは有効化すると使用量クエリ時に実行される JavaScript です。提供元が信頼できる場合のみインポートしてください。",
     "usageApiKey": "使用量 API キー",
     "usageBaseUrl": "使用量クエリ URL",
@@ -3005,8 +3006,6 @@
     "toggleFailed": "操作に失敗しました: {{detail}}",
     "inQueue": "キュー内",
     "addQueue": "追加",
-    "priorityBadge": "P{{priority}}",
-    "toggleLabel": "{{app}} フェイルオーバー",
     "priority": {
       "tooltip": "フェイルオーバー優先度 {{priority}}"
     },
@@ -3544,22 +3543,5 @@
       "body": "CC Switch は Claude Code、Claude Desktop、Codex、Gemini CLI、Grok Build、OpenCode、OpenClaw、Hermes のプロバイダー、MCP サーバー、プロンプト、スキルを管理します。これらのツールをすでに設定していた場合、CC Switch はその設定を「default」という名前のプロバイダーとして保存しているため、何も失われません。",
       "wizardHint": "この簡単なセットアップでは、使用するツールの選択、既存設定のインポート、最初のプロバイダーの追加を行います。スキップしても、後で 設定 → バージョン情報 から再度開けます。"
     }
-  },
-  "projects": {
-    "missingProfile": "（削除されたプロジェクト）",
-    "actionFailed": "ディレクトリのバインドに失敗しました: {{detail}}",
-    "bindSuccess": "{{path}} をバインドしました",
-    "applyWarnings": "適用しました（警告 {{count}} 件）:\n{{details}}",
-    "applySuccessFiles": "適用しました。更新されたファイル:\n{{details}}",
-    "applySuccess": "ディレクトリのバインドを適用しました",
-    "bindingsTitle": "ディレクトリのバインド",
-    "bindingsDescription": "フォルダー（その git リポジトリのルート）をプロジェクトにバインドし、ワンクリックで適用します。プロジェクトファイルをオンにすると、{{apps}} はそのフォルダー内のファイルでのみプロジェクトのプロバイダーを使用し、他のフォルダーはそれぞれのプロバイダーを維持します。",
-    "noBindings": "バインドされたフォルダーはまだありません",
-    "projectFilesBadge": "プロジェクトファイル",
-    "apply": "今すぐ適用",
-    "unbind": "バインドを解除",
-    "selectProfile": "バインドするプロジェクト",
-    "projectLevel": "プロジェクトファイルに書き込む",
-    "bindFolder": "フォルダーをバインド…"
   }
 }

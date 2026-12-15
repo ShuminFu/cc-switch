@@ -680,10 +680,11 @@ mod tests {
     #[test]
     fn non_uuid_file_stem_gets_no_resume_command() {
         let temp = tempdir().expect("tempdir");
-        let path = temp.path().join("journal.jsonl");
+        // Not `journal.jsonl`: upstream skips workflow journals entirely.
+        let path = temp.path().join("notes.jsonl");
         std::fs::write(&path, "{\"timestamp\":\"2026-03-06T10:00:00Z\"}\n").unwrap();
         let meta = parse_session(&path).unwrap();
-        assert_eq!(meta.session_id, "journal");
+        assert_eq!(meta.session_id, "notes");
         assert_eq!(meta.resume_command, None);
     }
 

@@ -1089,11 +1089,16 @@ mod tests {
         write_session_header(&flat, "flat-session");
         write_session_header(&project, "project-session");
 
-        let flat_sessions = scan_sessions_in_root(&root, SessionLayout::Flat, &ScanCache::disabled());
+        let flat_sessions =
+            scan_sessions_in_root(&root, SessionLayout::Flat, &ScanCache::disabled());
         assert_eq!(flat_sessions.len(), 1);
         assert_eq!(flat_sessions[0].session_id, "flat-session");
 
-        let project_sessions = scan_sessions_in_root(&root, SessionLayout::ProjectDirectories, &ScanCache::disabled());
+        let project_sessions = scan_sessions_in_root(
+            &root,
+            SessionLayout::ProjectDirectories,
+            &ScanCache::disabled(),
+        );
         assert_eq!(project_sessions.len(), 1);
         assert_eq!(project_sessions[0].session_id, "project-session");
     }

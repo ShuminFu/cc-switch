@@ -2923,6 +2923,7 @@
     "usageScriptEnabled": "已启用",
     "usageScriptDisabled": "未启用",
     "usageScriptCode": "脚本代码",
+    "usageScriptDecodeFailed": "（脚本无法解码）",
     "usageScriptWarning": "这是一段 JavaScript 代码，启用后会在查询用量时执行。请确认来源可信后再导入。",
     "usageApiKey": "用量 API Key",
     "usageBaseUrl": "用量查询地址",
@@ -3005,8 +3006,6 @@
     "toggleFailed": "操作失败: {{detail}}",
     "inQueue": "已加入",
     "addQueue": "加入",
-    "priorityBadge": "P{{priority}}",
-    "toggleLabel": "{{app}} 故障转移",
     "priority": {
       "tooltip": "故障转移优先级 {{priority}}"
     },
@@ -3544,22 +3543,5 @@
       "body": "CC Switch 可为 Claude Code、Claude Desktop、Codex、Gemini CLI、Grok Build、OpenCode、OpenClaw 和 Hermes 管理供应商、MCP 服务器、提示词和技能。如果你之前已配置过其中某个工具，CC Switch 已将该配置保存为名为“default”的供应商，不会有任何丢失。",
       "wizardHint": "这个简短的设置会帮你选择所用的工具、导入现有配置，并添加第一个供应商。你可以跳过，之后在 设置 → 关于 中重新打开。"
     }
-  },
-  "projects": {
-    "missingProfile": "（已删除的项目）",
-    "actionFailed": "目录绑定失败：{{detail}}",
-    "bindSuccess": "已绑定 {{path}}",
-    "applyWarnings": "已应用，{{count}} 条警告：\n{{details}}",
-    "applySuccessFiles": "已应用。已更新的文件：\n{{details}}",
-    "applySuccess": "目录绑定已应用",
-    "bindingsTitle": "目录绑定",
-    "bindingsDescription": "将文件夹（其 git 仓库根目录）绑定到项目，然后一键应用。开启项目文件后，{{apps}} 仅在该文件夹内的文件中使用该项目的供应商，其他文件夹保留各自的供应商。",
-    "noBindings": "尚未绑定文件夹",
-    "projectFilesBadge": "项目文件",
-    "apply": "立即应用",
-    "unbind": "解除绑定",
-    "selectProfile": "要绑定的项目",
-    "projectLevel": "写入项目文件",
-    "bindFolder": "绑定文件夹…"
   }
 }

@@ -176,12 +176,7 @@ file_provider!(
     grokbuild,
     roots = grokbuild::session_roots()
 );
-file_provider!(
-    PiProvider,
-    "pi",
-    pi,
-    roots = pi::session_roots()
-);
+file_provider!(PiProvider, "pi", pi, roots = pi::session_roots());
 file_provider!(
     OpenClawProvider,
     "openclaw",

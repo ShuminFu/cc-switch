@@ -2923,6 +2923,7 @@
     "usageScriptEnabled": "Enabled",
     "usageScriptDisabled": "Disabled",
     "usageScriptCode": "Script code",
+    "usageScriptDecodeFailed": "(script could not be decoded)",
     "usageScriptWarning": "This is JavaScript that runs when usage is queried, once enabled. Import it only if you trust the source.",
     "usageApiKey": "Usage API Key",
     "usageBaseUrl": "Usage Query URL",
@@ -3542,22 +3543,5 @@
       "body": "CC Switch manages providers, MCP servers, prompts and skills for Claude Code, Claude Desktop, Codex, Gemini CLI, Grok Build, OpenCode, OpenClaw and Hermes. If you already had one of these tools configured, CC Switch saved that setup as a provider named “default”, so nothing is lost.",
       "wizardHint": "This short setup picks the tools you use, imports your existing configs and helps you add a first provider. You can skip it and re-open it later from Settings → About."
     }
-  },
-  "projects": {
-    "missingProfile": "(deleted project)",
-    "actionFailed": "Directory binding failed: {{detail}}",
-    "bindSuccess": "Bound {{path}}",
-    "applyWarnings": "Applied with {{count}} warning(s):\n{{details}}",
-    "applySuccessFiles": "Applied. Updated files:\n{{details}}",
-    "applySuccess": "Directory binding applied",
-    "bindingsTitle": "Directory bindings",
-    "bindingsDescription": "Bind a folder (its git repository root) to a project, then apply it with one click. With project files on, {{apps}} get the project's provider in files inside that folder only, so other folders keep their own provider.",
-    "noBindings": "No folders bound yet",
-    "projectFilesBadge": "project files",
-    "apply": "Apply now",
-    "unbind": "Remove binding",
-    "selectProfile": "Project to bind",
-    "projectLevel": "Write project files",
-    "bindFolder": "Bind folder…"
   }
 }
