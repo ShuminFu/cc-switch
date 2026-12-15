@@ -91,6 +91,11 @@ export const SessionMessageItem = memo(function SessionMessageItem({
           ? highlightText(displayContent, searchQuery)
           : displayContent}
       </div>
+      {message.truncated && (
+        <p className="mt-1.5 text-xs italic text-muted-foreground">
+          {t("sessionManager.contentTruncated")}
+        </p>
+      )}
       {isLong && !hasSearchMatch && (
         <button
           type="button"

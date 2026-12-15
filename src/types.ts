@@ -503,6 +503,8 @@ export interface SessionMessage {
   role: string;
   content: string;
   ts?: number;
+  /** The backend cut this message (or the rest of the session) to bound the payload. */
+  truncated?: boolean;
 }
 
 // MCP 服务器连接参数（宽松：允许扩展字段）

@@ -1,5 +1,3 @@
-use std::fs::File;
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -7,7 +5,9 @@ use serde_json::Value;
 
 use crate::session_manager::{SessionMessage, SessionMeta};
 
-use super::utils::{extract_text, parse_timestamp_to_ms, truncate_summary, TITLE_MAX_CHARS};
+use super::utils::{
+    extract_text, parse_timestamp_to_ms, read_jsonl_lines, truncate_summary, TITLE_MAX_CHARS,
+};
 
 #[derive(Debug, Deserialize)]
 struct GrokSessionInfo {
@@ -55,12 +55,14 @@ pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
         .parent()
         .ok_or_else(|| format!("Invalid Grok Build session path: {}", path.display()))?;
     let chat_path = session_dir.join("chat_history.jsonl");
-    let file = File::open(&chat_path)
+    let lines = read_jsonl_lines(&chat_path)
         .map_err(|e| format!("Failed to open Grok Build chat history: {e}"))?;
-    let reader = BufReader::new(file);
     let mut messages = Vec::new();
 
-    for line in reader.lines().map_while(Result::ok) {
+    for line in lines {
+        // An invalid UTF-8 line is skipped by the reader; the rest of the chat
+        // is still loaded (CCS-234). Other read errors end the load.
+        let line = line.map_err(|e| format!("Failed to read Grok Build chat history: {e}"))?;
         let Ok(value) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
@@ -83,6 +85,7 @@ pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
             role: role.to_string(),
             content,
             ts,
+            truncated: false,
         });
     }
 

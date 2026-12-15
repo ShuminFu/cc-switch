@@ -34,6 +34,9 @@ pub struct SessionMessage {
     pub content: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ts: Option<i64>,
+    /// The content was cut to keep the payload bounded (CCS-234).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -94,6 +97,10 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
 }
 
 pub fn load_messages(provider_id: &str, source_path: &str) -> Result<Vec<SessionMessage>, String> {
+    load_all_messages(provider_id, source_path).map(providers::utils::cap_session_messages)
+}
+
+fn load_all_messages(provider_id: &str, source_path: &str) -> Result<Vec<SessionMessage>, String> {
     // SQLite sessions use a "sqlite:" prefixed source_path
     if provider_id == "opencode" && source_path.starts_with("sqlite:") {
         return opencode::load_messages_sqlite(source_path);
@@ -355,5 +362,166 @@ mod tests {
             outcomes[2].error.as_deref(),
             Some("Session was not deleted")
         );
+    }
+
+    type FileLoader = fn(&Path) -> Result<Vec<SessionMessage>, String>;
+    type SqliteLoader = fn(&str) -> Result<Vec<SessionMessage>, String>;
+
+    /// Run a loader on its own thread so that one that never returns fails the
+    /// test instead of hanging it (CCS-234).
+    fn load_promptly(
+        load: impl FnOnce() -> Result<Vec<SessionMessage>, String> + Send + 'static,
+    ) -> Result<Vec<SessionMessage>, String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(load());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the loader did not return within 10 seconds")
+    }
+
+    #[test]
+    fn every_message_loader_fails_promptly_on_a_directory() {
+        let temp = tempdir().expect("tempdir");
+        let dir = temp.path().join("session.jsonl");
+        std::fs::create_dir(&dir).expect("create directory source");
+        // Grok Build's source is summary.json; it reads the chat next to it.
+        let grok = temp.path().join("grok");
+        std::fs::create_dir_all(grok.join("summary.json")).expect("create grok summary dir");
+        std::fs::create_dir_all(grok.join("chat_history.jsonl")).expect("create grok chat dir");
+
+        let file_loaders: [(&str, FileLoader, PathBuf); 6] = [
+            ("claude", claude::load_messages, dir.clone()),
+            ("codex", codex::load_messages, dir.clone()),
+            ("hermes", hermes::load_messages, dir.clone()),
+            ("openclaw", openclaw::load_messages, dir.clone()),
+            ("gemini", gemini::load_messages, dir.clone()),
+            (
+                "grokbuild",
+                grokbuild::load_messages,
+                grok.join("summary.json"),
+            ),
+        ];
+        for (provider, load, path) in file_loaders {
+            let result = load_promptly(move || load(&path));
+            assert!(result.is_err(), "{provider} loaded a directory: {result:?}");
+        }
+
+        // OpenCode's file source is a message directory by design; its SQLite
+        // reference, like Hermes', must not take a directory either.
+        let sqlite_loaders: [(&str, SqliteLoader, String); 2] = [
+            (
+                "opencode",
+                opencode::load_messages_sqlite,
+                format!("sqlite:{}:ses_1", dir.display()),
+            ),
+            (
+                "hermes",
+                hermes::load_messages_sqlite,
+                format!("sqlite:{}#ses_1", dir.display()),
+            ),
+        ];
+        for (provider, load, source) in sqlite_loaders {
+            let result = load_promptly(move || load(&source));
+            assert!(result.is_err(), "{provider} loaded a directory: {result:?}");
+        }
+    }
+
+    #[test]
+    fn jsonl_loaders_keep_the_lines_around_an_invalid_utf8_line() {
+        let temp = tempdir().expect("tempdir");
+        let cases: [(&str, FileLoader, &str); 5] = [
+            (
+                "claude",
+                claude::load_messages,
+                r#"{"message":{"role":"user","content":"TEXT"}}"#,
+            ),
+            (
+                "codex",
+                codex::load_messages,
+                r#"{"type":"response_item","payload":{"type":"message","role":"user","content":"TEXT"}}"#,
+            ),
+            (
+                "hermes",
+                hermes::load_messages,
+                r#"{"role":"user","content":"TEXT"}"#,
+            ),
+            (
+                "openclaw",
+                openclaw::load_messages,
+                r#"{"type":"message","message":{"role":"user","content":"TEXT"}}"#,
+            ),
+            (
+                "grokbuild",
+                grokbuild::load_messages,
+                r#"{"type":"user","content":"TEXT"}"#,
+            ),
+        ];
+
+        for (provider, load, line) in cases {
+            let dir = temp.path().join(provider);
+            std::fs::create_dir(&dir).expect("create session dir");
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(line.replace("TEXT", "before").as_bytes());
+            bytes.extend_from_slice(b"\n{\"role\":\"user\",\"content\":\"\xff\xfe\"}\n");
+            bytes.extend_from_slice(line.replace("TEXT", "after").as_bytes());
+            bytes.push(b'\n');
+            // Grok Build's source is summary.json next to chat_history.jsonl.
+            let (file, source) = if provider == "grokbuild" {
+                (dir.join("chat_history.jsonl"), dir.join("summary.json"))
+            } else {
+                (dir.join("session.jsonl"), dir.join("session.jsonl"))
+            };
+            std::fs::write(&file, bytes).expect("write session");
+
+            let contents = load(&source)
+                .unwrap_or_else(|e| panic!("{provider}: {e}"))
+                .into_iter()
+                .map(|message| message.content)
+                .collect::<Vec<_>>();
+            assert_eq!(contents, ["before", "after"], "{provider}");
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_10_mb_tool_result_comes_back_bounded_and_marked() {
+        let home = crate::test_support::TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let project = home.path().join(".claude").join("projects").join("big");
+        std::fs::create_dir_all(&project).expect("create project dir");
+        let source = project.join("session.jsonl");
+        let huge = "x".repeat(10 * 1024 * 1024);
+        let lines = [
+            serde_json::json!({"message": {"role": "user", "content": "read the log"}}),
+            serde_json::json!({"message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": huge}
+            ]}}),
+            serde_json::json!({"message": {"role": "assistant", "content": "done"}}),
+        ];
+        let body = lines
+            .iter()
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        std::fs::write(&source, body).expect("write session");
+
+        let messages =
+            load_messages("claude", &source.to_string_lossy()).expect("load big session");
+
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[0].content, "read the log");
+        assert!(!messages[0].truncated);
+        assert_eq!(messages[1].role, "tool");
+        assert!(messages[1].truncated);
+        assert!(messages[1].content.ends_with('…'));
+        assert!(messages[1].content.len() <= providers::utils::MESSAGE_MAX_BYTES + '…'.len_utf8());
+        assert_eq!(messages[2].content, "done");
+        let payload = serde_json::to_string(&messages).expect("serialize");
+        assert!(
+            payload.len() < 100 * 1024,
+            "payload is {} bytes",
+            payload.len()
+        );
+        assert_eq!(payload.matches("\"truncated\":true").count(), 1);
     }
 }

@@ -5,8 +5,15 @@ use std::path::Path;
 use chrono::{DateTime, FixedOffset};
 use serde_json::Value;
 
+use crate::session_manager::SessionMessage;
+
 /// Maximum number of characters for session titles (shared across providers).
 pub const TITLE_MAX_CHARS: usize = 80;
+
+/// Longest message body sent to the UI; the rest is cut (CCS-234).
+pub const MESSAGE_MAX_BYTES: usize = 64 * 1024;
+/// Most message text sent for one session; later messages are left out.
+pub const SESSION_MAX_BYTES: usize = 16 * 1024 * 1024;
 
 /// Initial size of the tail window read from the end of a file.
 const TAIL_WINDOW_BYTES: u64 = 16_384;
@@ -109,6 +116,83 @@ fn read_tail_lines(path: &Path, file_len: u64, tail_n: usize) -> io::Result<Vec<
             _ => return Ok(Vec::new()),
         }
     }
+}
+
+/// Lines of a JSONL transcript, for the message loaders (CCS-234).
+///
+/// A line that is not valid UTF-8 is skipped and the lines after it are still
+/// read. Any other read error (the path is a directory, an I/O error on a
+/// network drive) is returned once and ends the iteration: retrying it would
+/// never make progress.
+pub struct JsonlLines {
+    reader: BufReader<File>,
+    raw: Vec<u8>,
+    done: bool,
+}
+
+impl Iterator for JsonlLines {
+    type Item = io::Result<String>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while !self.done {
+            self.raw.clear();
+            match self.reader.read_until(b'\n', &mut self.raw) {
+                Ok(0) => self.done = true,
+                Ok(_) => {
+                    let line = self.raw.strip_suffix(b"\n").unwrap_or(&self.raw);
+                    if let Some(line) = decode_line(line) {
+                        return Some(Ok(line));
+                    }
+                }
+                Err(e) => {
+                    self.done = true;
+                    return Some(Err(e));
+                }
+            }
+        }
+        None
+    }
+}
+
+/// Open `path` for [`JsonlLines`].
+pub fn read_jsonl_lines(path: &Path) -> io::Result<JsonlLines> {
+    Ok(JsonlLines {
+        reader: BufReader::new(File::open(path)?),
+        raw: Vec::new(),
+        done: false,
+    })
+}
+
+/// Bound what one session sends to the UI (CCS-234). A body longer than
+/// [`MESSAGE_MAX_BYTES`] is cut and marked `truncated`; once the bodies reach
+/// [`SESSION_MAX_BYTES`], the remaining messages are replaced by a single
+/// `truncated` system message.
+pub fn cap_session_messages(messages: Vec<SessionMessage>) -> Vec<SessionMessage> {
+    let mut total = 0usize;
+    let mut capped = Vec::with_capacity(messages.len());
+    for mut message in messages {
+        if message.content.len() > MESSAGE_MAX_BYTES {
+            let mut end = MESSAGE_MAX_BYTES;
+            while !message.content.is_char_boundary(end) {
+                end -= 1;
+            }
+            message.content.truncate(end);
+            message.content.push('…');
+            message.truncated = true;
+        }
+        if total + message.content.len() > SESSION_MAX_BYTES {
+            capped.push(SessionMessage {
+                role: "system".to_string(),
+                content: "…".to_string(),
+                ts: None,
+                truncated: true,
+            });
+            break;
+        }
+        total += message.content.len();
+        capped.push(message);
+    }
+    capped
 }
 
 pub fn parse_timestamp_to_ms(value: &Value) -> Option<i64> {
@@ -313,6 +397,84 @@ mod tests {
         assert_eq!(tail.len(), 3);
         assert!(tail[2].contains("last"));
         assert!(tail[1].contains("\"i\":1999"));
+    }
+
+    #[test]
+    fn jsonl_lines_skip_an_invalid_utf8_line_and_read_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        std::fs::write(&path, b"first\r\n\xff\xfe broken\nsecond\nlast").unwrap();
+
+        let lines = read_jsonl_lines(&path)
+            .unwrap()
+            .collect::<io::Result<Vec<_>>>()
+            .unwrap();
+
+        assert_eq!(lines, ["first", "second", "last"]);
+    }
+
+    #[test]
+    fn jsonl_lines_stop_after_an_error_that_does_not_advance() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory opens on Unix and fails every read with EISDIR; the
+        // reader reports that once and ends instead of failing forever.
+        match read_jsonl_lines(dir.path()) {
+            Err(_) => {}
+            Ok(mut lines) => {
+                assert!(matches!(lines.next(), Some(Err(_))));
+                assert!(lines.next().is_none());
+                assert!(lines.next().is_none());
+            }
+        }
+    }
+
+    fn message(role: &str, content: String) -> SessionMessage {
+        SessionMessage {
+            role: role.to_string(),
+            content,
+            ts: Some(1),
+            truncated: false,
+        }
+    }
+
+    #[test]
+    fn cap_session_messages_cuts_a_long_body_at_a_char_boundary() {
+        let short = "short".to_string();
+        // A 3-byte char straddles the cut, which must move back to keep UTF-8.
+        let long = format!("{}{}", "a".repeat(MESSAGE_MAX_BYTES - 1), "好".repeat(10));
+
+        let capped =
+            cap_session_messages(vec![message("user", short.clone()), message("tool", long)]);
+
+        assert_eq!(capped.len(), 2);
+        assert_eq!(capped[0].content, short);
+        assert!(!capped[0].truncated);
+        assert!(capped[1].truncated);
+        assert_eq!(
+            capped[1].content,
+            format!("{}…", "a".repeat(MESSAGE_MAX_BYTES - 1))
+        );
+        assert_eq!(capped[1].ts, Some(1));
+    }
+
+    #[test]
+    fn cap_session_messages_stops_at_the_session_budget_with_a_marker() {
+        let per_message = MESSAGE_MAX_BYTES;
+        let count = SESSION_MAX_BYTES / per_message + 10;
+        let messages = (0..count)
+            .map(|_| message("assistant", "x".repeat(per_message)))
+            .collect::<Vec<_>>();
+
+        let capped = cap_session_messages(messages);
+
+        let kept = SESSION_MAX_BYTES / per_message;
+        assert_eq!(capped.len(), kept + 1);
+        assert!(capped[..kept].iter().all(|m| !m.truncated));
+        let marker = capped.last().unwrap();
+        assert_eq!(marker.role, "system");
+        assert!(marker.truncated);
+        let total: usize = capped.iter().map(|m| m.content.len()).sum();
+        assert!(total <= SESSION_MAX_BYTES + marker.content.len());
     }
 
     #[test]

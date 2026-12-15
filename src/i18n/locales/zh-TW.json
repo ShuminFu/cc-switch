@@ -1008,7 +1008,8 @@
     "messageCopied": "已複製訊息內容",
     "conversationHistory": "對話紀錄",
     "expandContent": "展開完整內容",
-    "collapseContent": "收起"
+    "collapseContent": "收起",
+    "contentTruncated": "內容過大，其餘部分未顯示。"
   },
   "console": {
     "providerSwitchReceived": "收到供應商切換事件：",
