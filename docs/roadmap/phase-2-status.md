@@ -139,3 +139,17 @@ Run on the final branch head (the last lane merge was a fast-forward of the gate
 
 - Windows and macOS code paths (CCS-129, 130, 135, 148, 159, 165, 175) were not compiled or run; only Linux targets were available.
 - No test against real WebDAV/S3 servers (CCS-137, 151) or a real AppImage desktop session (CCS-175).
+
+## Follow-up in phase 3
+
+_Added when phase 3 closed. Whether each follow-up is complete is recorded in [phase-3-status.md](./phase-3-status.md)._
+
+- **Partial tickets picked up by phase 3:**
+  - CCS-115 → CCS-224: a Copilot 401 is now retried once with a freshly exchanged token.
+  - CCS-117 → CCS-206: text-only Gemini streams that repeat the whole text are detected, which also settles the CCS-117 decision item above.
+  - CCS-124 → CCS-295: the exposed-bind warning leads to the caller-token row.
+  - CCS-125 → CCS-208: the access guard no longer reads SQLite on each request.
+  - CCS-150 → CCS-209: usage logs are written off the async workers.
+  - CCS-151 → CCS-225 and CCS-283: artifacts left by failed uploads are swept, live WebDAV/S3 tests were added, and the incompatible-version message shows the real protocol version.
+  - CCS-165 → CCS-261: the install/update path has subprocess timeouts.
+- **Windows and macOS:** partway through phase 3, the merge gates began to run Windows (GNU target) and macOS clippy checks. The first run found four build breaks from phases 1 and 2, fixed in `ccfc258e4` and `91097ff62`. The code is now compiled and linted for both systems, but it has still not been run on either.
