@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import type { CustomEndpoint, EndpointCandidate } from "@/types";
+import { isSubmitEnter } from "@/utils/domUtils";
 
 // 端点测速超时配置（秒）
 const ENDPOINT_TIMEOUT_SECS: Record<AppId, number> = {
@@ -535,7 +536,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
               placeholder={t("endpointTest.addEndpointPlaceholder")}
               onChange={(event) => setCustomUrl(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Enter") {
+                if (isSubmitEnter(event)) {
                   event.preventDefault();
                   handleAddEndpoint();
                 }

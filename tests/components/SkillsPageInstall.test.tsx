@@ -1,5 +1,5 @@
 import { createRef } from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
@@ -335,5 +335,35 @@ describe("SkillsPage - skills.sh install (regression)", () => {
     expect(
       getSkillsPageHeaderActions("skillssh").map((action) => action.key),
     ).toEqual(["manage-repos"]);
+  });
+});
+
+describe("SkillsPage - skills.sh search ignores IME Enter (CCS-277)", () => {
+  beforeEach(() => {
+    discoverableSkillsMock = [];
+    skillReposMock = [];
+    searchCache.clear();
+  });
+
+  it("searches on a plain Enter but not on the Enter that commits an IME candidate", async () => {
+    setSearchResult("agent", 0, {
+      skills: [makeSkillsShSkill({ name: "Agent Browser A" })],
+      totalCount: 1,
+      query: "agent",
+    });
+    render(<SkillsPage ref={createRef()} initialApp="claude" />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /skills\.sh/i }));
+    const input = screen.getByPlaceholderText(
+      "skills.skillssh.searchPlaceholder",
+    );
+    fireEvent.change(input, { target: { value: "agent" } });
+
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    expect(screen.queryByText("Agent Browser A")).not.toBeInTheDocument();
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(await screen.findByText("Agent Browser A")).toBeInTheDocument();
   });
 });

@@ -150,3 +150,69 @@ describe("profile dialogs (CCS-276)", () => {
     ]);
   });
 });
+
+describe("profile name inputs ignore IME Enter (CCS-277)", () => {
+  const imeEnters = (input: HTMLElement) => {
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+  };
+
+  beforeEach(() => {
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/list_profiles`, () =>
+        HttpResponse.json({
+          profiles: [WORK_PROFILE],
+          currentIds: { claude: null, claudeDesktop: null, codex: null },
+        }),
+      ),
+    );
+  });
+
+  it("create: only a plain Enter creates the profile", async () => {
+    const user = userEvent.setup();
+    const creates: unknown[] = [];
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/create_profile`, async ({ request }) => {
+        creates.push(await request.json());
+        return HttpResponse.json({ ...WORK_PROFILE, id: "new", name: "新" });
+      }),
+    );
+    renderWithClient(<ProfileSwitcher activeApp="claude" />);
+    await user.click(await screen.findByRole("combobox"));
+    await user.click(await screen.findByText("profiles.createFromCurrent"));
+    const input = await screen.findByPlaceholderText(
+      "profiles.namePlaceholder",
+    );
+    fireEvent.change(input, { target: { value: "新しい" } });
+
+    imeEnters(input);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(creates).toEqual([]);
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(creates).toHaveLength(1));
+  });
+
+  it("rename: only a plain Enter saves the new name", async () => {
+    const user = userEvent.setup();
+    const updates: unknown[] = [];
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/update_profile`, async ({ request }) => {
+        updates.push(await request.json());
+        return HttpResponse.json({ ...WORK_PROFILE, name: "仕事" });
+      }),
+    );
+    renderWithClient(<ProfileManageDialog isOpen onClose={() => {}} />);
+    await user.click(await screen.findByTitle("profiles.rename"));
+    const input = screen.getByDisplayValue("Work");
+    fireEvent.change(input, { target: { value: "仕事" } });
+
+    imeEnters(input);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(updates).toEqual([]);
+    expect(input).toBeInTheDocument();
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(updates).toHaveLength(1));
+  });
+});

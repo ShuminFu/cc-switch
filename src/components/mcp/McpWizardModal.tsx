@@ -12,6 +12,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { McpServerSpec } from "@/types";
+import { isSubmitEnter } from "@/utils/domUtils";
 
 interface McpWizardModalProps {
   isOpen: boolean;
@@ -188,7 +189,7 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter" && e.metaKey) {
+    if (isSubmitEnter(e) && e.metaKey) {
       e.preventDefault();
       handleApply();
     }

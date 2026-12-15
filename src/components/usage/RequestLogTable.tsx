@@ -28,6 +28,7 @@ import { ChevronLeft, ChevronRight } from "lucide-react";
 import { UsageDateRangePicker } from "./UsageDateRangePicker";
 import { fmtInt, fmtUsd, parseFiniteNumber } from "./format";
 import { toBcp47 } from "@/i18n/language";
+import { isSubmitEnter } from "@/utils/domUtils";
 
 interface RequestLogTableProps {
   range: UsageRangeSelection;
@@ -385,7 +386,7 @@ export function RequestLogTable({
                   value={pageInput}
                   onChange={(e) => setPageInput(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter") handleGoToPage();
+                    if (isSubmitEnter(e)) handleGoToPage();
                   }}
                   placeholder={t("usage.pageInputPlaceholder")}
                   className="h-8 w-16 text-center text-xs"

@@ -17,6 +17,7 @@ import {
   useProfilesQuery,
   useUpdateProfileMutation,
 } from "@/lib/query/profiles";
+import { isSubmitEnter } from "@/utils/domUtils";
 
 interface ProfileManageDialogProps {
   isOpen: boolean;
@@ -129,7 +130,7 @@ export function ProfileManageDialog({
                       className="h-7 flex-1"
                       autoFocus
                       onKeyDown={(e) => {
-                        if (e.key === "Enter") void saveRename();
+                        if (isSubmitEnter(e)) void saveRename();
                       }}
                     />
                     <Button

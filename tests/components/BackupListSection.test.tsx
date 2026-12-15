@@ -126,3 +126,40 @@ describe("BackupListSection rename errors (CCS-210)", () => {
     expect(message).toContain(chars);
   });
 });
+
+describe("BackupListSection rename ignores IME Enter (CCS-277)", () => {
+  beforeEach(() => {
+    renameMock.mockReset();
+    renameMock.mockResolvedValue(undefined);
+  });
+
+  const startRename = () => {
+    render(<BackupListSection onSettingsChange={() => {}} />);
+    fireEvent.click(screen.getByTitle("Rename"));
+    return screen.getByPlaceholderText("Enter new name");
+  };
+
+  it("does not rename on the Enter that commits an IME candidate", () => {
+    const input = startRename();
+    fireEvent.change(input, { target: { value: "夜間" } });
+
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+
+    expect(renameMock).not.toHaveBeenCalled();
+  });
+
+  it("renames on a plain Enter", async () => {
+    const input = startRename();
+    fireEvent.change(input, { target: { value: "nightly" } });
+
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() =>
+      expect(renameMock).toHaveBeenCalledWith({
+        oldFilename: "db_backup_20250101_120000.db",
+        newName: "nightly",
+      }),
+    );
+  });
+});

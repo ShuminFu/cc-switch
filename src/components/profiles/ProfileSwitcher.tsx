@@ -42,6 +42,7 @@ import {
 import { ProfileManageDialog } from "./ProfileManageDialog";
 import { APP_PROFILE_SCOPE, hasScopeSnapshot } from "./scope";
 import type { CurrentProfileIds, ProfileScope } from "@/lib/api/profiles";
+import { isSubmitEnter } from "@/utils/domUtils";
 
 const CURRENT_ID_KEY: Record<ProfileScope, keyof CurrentProfileIds> = {
   claude: "claude",
@@ -237,7 +238,7 @@ export function ProfileSwitcher({ activeApp }: ProfileSwitcherProps) {
               placeholder={t("profiles.namePlaceholder")}
               autoFocus
               onKeyDown={(e) => {
-                if (e.key === "Enter") void handleCreate();
+                if (isSubmitEnter(e)) void handleCreate();
               }}
             />
           </div>

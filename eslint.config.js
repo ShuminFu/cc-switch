@@ -44,4 +44,20 @@ export default tseslint.config(
       "no-empty-pattern": ["error", { allowObjectPatternsAsParameters: true }],
     },
   },
+  {
+    // A raw Enter check also fires on the Enter that commits an IME candidate
+    // (CJK input), submitting a half-typed value (CCS-277).
+    files: ["src/components/**/*.{ts,tsx}"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector:
+            "BinaryExpression > Literal[value='Enter'], SwitchCase > Literal[value='Enter']",
+          message:
+            'Use isSubmitEnter(event) from "@/utils/domUtils" so Enter during IME composition does not submit.',
+        },
+      ],
+    },
+  },
 );

@@ -16,6 +16,7 @@ import {
   useScanProxies,
   type DetectedProxy,
 } from "@/hooks/useGlobalProxy";
+import { isSubmitEnter } from "@/utils/domUtils";
 
 /** 从完整 URL 提取认证信息 */
 function extractAuth(url: string): {
@@ -138,7 +139,7 @@ export function GlobalProxySettings() {
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter" && dirty && !setMutation.isPending) {
+    if (isSubmitEnter(e) && dirty && !setMutation.isPending) {
       handleSave();
     }
   };

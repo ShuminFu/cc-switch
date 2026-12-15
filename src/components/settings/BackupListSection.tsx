@@ -22,6 +22,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useBackupManager } from "@/hooks/useBackupManager";
 import { extractErrorMessage, translateCommandError } from "@/utils/errorUtils";
+import { isSubmitEnter } from "@/utils/domUtils";
 
 interface BackupListSectionProps {
   backupIntervalHours?: number;
@@ -330,7 +331,7 @@ export function BackupListSection({
                         value={editValue}
                         onChange={(e) => setEditValue(e.target.value)}
                         onKeyDown={(e) => {
-                          if (e.key === "Enter") handleConfirmRename();
+                          if (isSubmitEnter(e)) handleConfirmRename();
                           if (e.key === "Escape") handleCancelRename();
                         }}
                         className="h-7 text-xs"

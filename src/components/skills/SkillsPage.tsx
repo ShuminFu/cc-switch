@@ -41,6 +41,7 @@ import type {
   SkillsShDiscoverableSkill,
 } from "@/lib/api/skills";
 import { formatSkillError } from "@/lib/errors/skillErrorParser";
+import { isSubmitEnter } from "@/utils/domUtils";
 
 export type SkillsPageSource = "repos" | "skillssh";
 
@@ -502,7 +503,7 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
                       value={skillsShInput}
                       onChange={(e) => setSkillsShInput(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter") handleSkillsShSearch();
+                        if (isSubmitEnter(e)) handleSkillsShSearch();
                       }}
                       className="pl-9 pr-3"
                     />
