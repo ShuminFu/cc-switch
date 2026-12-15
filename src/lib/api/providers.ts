@@ -17,8 +17,17 @@ export interface ProviderSwitchEvent {
   providerId: string;
 }
 
+/** A non-fatal problem reported by a provider switch, by stable code (CCS-238). */
+export type SwitchWarning =
+  | { code: "backfill_read_failed"; providerId: string }
+  | { code: "backfill_failed"; providerId: string }
+  | { code: "hermes_model_defaults_failed"; providerId: string }
+  | { code: "common_config_sync_failed"; providerId: string }
+  | { code: "mcp_imported"; providerId: string; ids: string[] }
+  | { code: "mcp_dropped"; providerId: string; ids: string[] };
+
 export interface SwitchResult {
-  warnings: string[];
+  warnings: SwitchWarning[];
 }
 
 export interface OpenTerminalOptions {

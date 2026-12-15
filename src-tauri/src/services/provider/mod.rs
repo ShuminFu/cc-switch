@@ -142,17 +142,65 @@ fn universal_child_id(app: &AppType, universal_id: &str) -> String {
 /// Provider business logic service
 pub struct ProviderService;
 
-/// `SwitchResult.warnings` entry: live MCP servers imported before a Codex /
-/// Grok Build switch (comma-separated ids follow the prefix).
-pub const MCP_IMPORTED_WARNING_PREFIX: &str = "mcp_imported:";
-/// `SwitchResult.warnings` entry: unmanaged live MCP servers dropped by a switch.
-pub const MCP_DROPPED_WARNING_PREFIX: &str = "mcp_dropped:";
+/// A non-fatal problem a provider switch reports (CCS-238). It is sent as
+/// `{ "code": "<snake_case>", "providerId": ..., "ids"?: [...] }`, so the UI
+/// can show a translated message for each kind instead of parsing strings.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(
+    tag = "code",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum SwitchWarning {
+    /// The live config could not be read, so the outgoing provider
+    /// `provider_id` did not get the user's manual edits back.
+    BackfillReadFailed { provider_id: String },
+    /// Saving the edits backfilled into the outgoing provider failed.
+    BackfillFailed { provider_id: String },
+    /// Hermes' `model:` defaults still point at the previous provider, so
+    /// Hermes keeps using the old model.
+    HermesModelDefaultsFailed { provider_id: String },
+    /// The common config snippet synced from the live config was not saved.
+    CommonConfigSyncFailed { provider_id: String },
+    /// Live MCP servers CC Switch did not manage were imported before a
+    /// Codex / Grok Build switch to `provider_id`.
+    McpImported {
+        provider_id: String,
+        ids: Vec<String>,
+    },
+    /// Unmanaged live MCP servers that could not be imported were removed.
+    McpDropped {
+        provider_id: String,
+        ids: Vec<String>,
+    },
+}
+
+impl std::fmt::Display for SwitchWarning {
+    /// `code:detail`, the form these warnings had before they were typed; used
+    /// in logs and in the project-switch warning list.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BackfillReadFailed { provider_id } => {
+                write!(f, "backfill_read_failed:{provider_id}")
+            }
+            Self::BackfillFailed { provider_id } => write!(f, "backfill_failed:{provider_id}"),
+            Self::HermesModelDefaultsFailed { provider_id } => {
+                write!(f, "hermes_model_defaults_failed:{provider_id}")
+            }
+            Self::CommonConfigSyncFailed { provider_id } => {
+                write!(f, "common_config_sync_failed:{provider_id}")
+            }
+            Self::McpImported { ids, .. } => write!(f, "mcp_imported:{}", ids.join(",")),
+            Self::McpDropped { ids, .. } => write!(f, "mcp_dropped:{}", ids.join(",")),
+        }
+    }
+}
 
 /// Result of a provider switch operation, including any non-fatal warnings
 #[derive(Debug, serde::Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SwitchResult {
-    pub warnings: Vec<String>,
+    pub warnings: Vec<SwitchWarning>,
 }
 
 #[cfg(test)]
@@ -2373,6 +2421,64 @@ requires_openai_auth = true
     }
 
     #[test]
+    fn switch_warnings_serialize_with_a_stable_code() {
+        let result = SwitchResult {
+            warnings: vec![
+                SwitchWarning::BackfillFailed {
+                    provider_id: "old".into(),
+                },
+                SwitchWarning::McpImported {
+                    provider_id: "new".into(),
+                    ids: vec!["a".into(), "b".into()],
+                },
+            ],
+        };
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            json!({ "warnings": [
+                { "code": "backfill_failed", "providerId": "old" },
+                { "code": "mcp_imported", "providerId": "new", "ids": ["a", "b"] },
+            ] })
+        );
+        // Logs and project-switch warnings keep the old `code:detail` text.
+        assert_eq!(result.warnings[0].to_string(), "backfill_failed:old");
+        assert_eq!(result.warnings[1].to_string(), "mcp_imported:a,b");
+    }
+
+    #[test]
+    #[serial]
+    fn a_hermes_switch_that_cannot_update_the_model_defaults_reports_it() {
+        let mut home = TestHome::new();
+        let hermes_dir = home.path().join("hermes-home");
+        home.env().set("HERMES_HOME", &hermes_dir);
+        crate::settings::reload_settings().expect("reload settings");
+        // A `model:` that is not a mapping cannot take the new defaults.
+        fs::create_dir_all(&hermes_dir).expect("create hermes dir");
+        fs::write(hermes_dir.join("config.yaml"), "model: not-a-mapping\n")
+            .expect("write hermes config");
+        let state = AppState::new(Arc::new(Database::memory().expect("in-memory database")));
+        state
+            .db
+            .save_provider(AppType::Hermes.as_str(), &hermes_provider("h1"))
+            .expect("seed hermes provider");
+
+        let result = ProviderService::switch(&state, AppType::Hermes, "h1").expect("switch");
+
+        assert_eq!(
+            result.warnings,
+            vec![SwitchWarning::HermesModelDefaultsFailed {
+                provider_id: "h1".into()
+            }]
+        );
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            json!({ "warnings": [
+                { "code": "hermes_model_defaults_failed", "providerId": "h1" }
+            ] })
+        );
+    }
+
+    #[test]
     #[serial]
     fn import_hermes_providers_from_live_updates_existing_provider_from_live() {
         with_test_home(|state, _| {
@@ -3427,9 +3533,9 @@ impl ProviderService {
                             // e.g. an unparsable live file: the user's manual edits can't be
                             // saved back, so say so instead of skipping silently.
                             log::warn!("Backfill skipped, failed to read live config: {e}");
-                            result
-                                .warnings
-                                .push(format!("backfill_read_failed:{current_id}"));
+                            result.warnings.push(SwitchWarning::BackfillReadFailed {
+                                provider_id: current_id.clone(),
+                            });
                             None
                         }
                     };
@@ -3464,10 +3570,10 @@ impl ProviderService {
                             app_type.as_str(),
                             outcome.imported
                         );
-                        result.warnings.push(format!(
-                            "{MCP_IMPORTED_WARNING_PREFIX}{}",
-                            outcome.imported.join(",")
-                        ));
+                        result.warnings.push(SwitchWarning::McpImported {
+                            provider_id: id.to_string(),
+                            ids: outcome.imported,
+                        });
                     }
                     if !outcome.dropped.is_empty() {
                         log::warn!(
@@ -3475,10 +3581,10 @@ impl ProviderService {
                             app_type.as_str(),
                             outcome.dropped
                         );
-                        result.warnings.push(format!(
-                            "{MCP_DROPPED_WARNING_PREFIX}{}",
-                            outcome.dropped.join(",")
-                        ));
+                        result.warnings.push(SwitchWarning::McpDropped {
+                            provider_id: id.to_string(),
+                            ids: outcome.dropped,
+                        });
                     }
                 }
                 Err(e) => {
@@ -3494,10 +3600,10 @@ impl ProviderService {
                             "Switching {} drops MCP servers that could not be imported: {unmanaged:?} ({e})",
                             app_type.as_str()
                         );
-                        result.warnings.push(format!(
-                            "{MCP_DROPPED_WARNING_PREFIX}{}",
-                            unmanaged.join(",")
-                        ));
+                        result.warnings.push(SwitchWarning::McpDropped {
+                            provider_id: id.to_string(),
+                            ids: unmanaged,
+                        });
                     }
                 }
             }
@@ -3519,9 +3625,9 @@ impl ProviderService {
         if let Some(current_provider) = backfill {
             if let Err(e) = state.db.save_provider(app_type.as_str(), &current_provider) {
                 log::warn!("Backfill failed: {e}");
-                result
-                    .warnings
-                    .push(format!("backfill_failed:{}", current_provider.id));
+                result.warnings.push(SwitchWarning::BackfillFailed {
+                    provider_id: current_provider.id.clone(),
+                });
             }
         }
 
@@ -3540,7 +3646,9 @@ impl ProviderService {
                 );
                 result
                     .warnings
-                    .push(format!("hermes_model_defaults_failed:{}", provider.id));
+                    .push(SwitchWarning::HermesModelDefaultsFailed {
+                        provider_id: provider.id.clone(),
+                    });
             }
         }
 
@@ -3850,9 +3958,9 @@ impl ProviderService {
                 app_type.as_str(),
                 provider.id
             );
-            result
-                .warnings
-                .push(format!("common_config_sync_failed:{}", provider.id));
+            result.warnings.push(SwitchWarning::CommonConfigSyncFailed {
+                provider_id: provider.id.clone(),
+            });
         }
     }
 

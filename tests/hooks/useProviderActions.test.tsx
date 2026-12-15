@@ -200,7 +200,13 @@ describe("useProviderActions", () => {
 
   it("reports MCP servers imported before a Codex switch without the backfill warning", async () => {
     switchProviderMutateAsync.mockResolvedValueOnce({
-      warnings: ["mcp_imported:hand_written,other"],
+      warnings: [
+        {
+          code: "mcp_imported",
+          providerId: "provider-1",
+          ids: ["hand_written", "other"],
+        },
+      ],
     });
     const { wrapper } = createWrapper();
     const provider = createProvider({ category: "custom" });
@@ -222,7 +228,13 @@ describe("useProviderActions", () => {
 
   it("warns when unmanaged MCP servers were dropped by a switch", async () => {
     switchProviderMutateAsync.mockResolvedValueOnce({
-      warnings: ["mcp_dropped:hand_written"],
+      warnings: [
+        {
+          code: "mcp_dropped",
+          providerId: "provider-1",
+          ids: ["hand_written"],
+        },
+      ],
     });
     const { wrapper } = createWrapper();
     const provider = createProvider({ category: "custom" });
@@ -239,6 +251,61 @@ describe("useProviderActions", () => {
     expect(String(toastWarningMock.mock.calls[0]?.[0])).toContain(
       "hand_written",
     );
+  });
+
+  it("shows a Hermes-specific toast when only the Hermes model defaults failed", async () => {
+    switchProviderMutateAsync.mockResolvedValueOnce({
+      warnings: [
+        { code: "hermes_model_defaults_failed", providerId: "provider-1" },
+      ],
+    });
+    const { wrapper } = createWrapper();
+    const provider = createProvider({ category: "custom" });
+
+    const { result } = renderHook(() => useProviderActions("hermes"), {
+      wrapper,
+    });
+
+    await act(async () => {
+      await result.current.switchProvider(provider);
+    });
+
+    expect(toastWarningMock).toHaveBeenCalledTimes(1);
+    const message = String(toastWarningMock.mock.calls[0]?.[0]);
+    expect(message).toContain("Hermes");
+    expect(message).not.toBe(
+      "切换成功，但旧供应商配置回填失败，您手动修改的配置可能未保存",
+    );
+  });
+
+  it("gives every switch warning code its own message", async () => {
+    const codes = [
+      "backfill_read_failed",
+      "backfill_failed",
+      "hermes_model_defaults_failed",
+      "common_config_sync_failed",
+    ] as const;
+    const messages: string[] = [];
+    for (const code of codes) {
+      toastWarningMock.mockClear();
+      switchProviderMutateAsync.mockResolvedValueOnce({
+        warnings: [{ code, providerId: "provider-1" }],
+      });
+      const { wrapper } = createWrapper();
+      const { result } = renderHook(() => useProviderActions("claude"), {
+        wrapper,
+      });
+
+      await act(async () => {
+        await result.current.switchProvider(
+          createProvider({ category: "custom" }),
+        );
+      });
+
+      expect(toastWarningMock).toHaveBeenCalledTimes(1);
+      messages.push(String(toastWarningMock.mock.calls[0]?.[0]));
+    }
+    expect(new Set(messages).size).toBe(codes.length);
   });
 
   it("warns but still switches providers that require proxy when proxy is not running", async () => {

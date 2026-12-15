@@ -3,7 +3,7 @@
 
 use serde_json::{json, Value};
 
-use cc_switch_lib::{AppError, AppType, MultiAppConfig, Provider, ProviderService};
+use cc_switch_lib::{AppError, AppType, MultiAppConfig, Provider, ProviderService, SwitchWarning};
 
 #[path = "support.rs"]
 mod support;
@@ -170,8 +170,9 @@ fn unreadable_live_config_during_backfill_is_reported_as_warning() {
     assert!(
         result
             .warnings
-            .iter()
-            .any(|w| w == "backfill_read_failed:a"),
+            .contains(&SwitchWarning::BackfillReadFailed {
+                provider_id: "a".into(),
+            }),
         "expected a backfill warning, got {:?}",
         result.warnings
     );

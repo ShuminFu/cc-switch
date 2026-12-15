@@ -2,7 +2,7 @@ use serde_json::json;
 
 use cc_switch_lib::{
     get_claude_settings_path, read_json_file, write_codex_live_atomic, AppError, AppType, McpApps,
-    McpServer, McpService, MultiAppConfig, Provider, ProviderMeta, ProviderService,
+    McpServer, McpService, MultiAppConfig, Provider, ProviderMeta, ProviderService, SwitchWarning,
 };
 
 #[path = "support.rs"]
@@ -3065,10 +3065,10 @@ fn switching_codex_keeps_hand_added_mcp_servers() {
 
     let result = ProviderService::switch(&state, AppType::Codex, "p").expect("switch codex");
     assert!(
-        result
-            .warnings
-            .iter()
-            .any(|w| w == "mcp_imported:hand_written"),
+        result.warnings.contains(&SwitchWarning::McpImported {
+            provider_id: "p".into(),
+            ids: vec!["hand_written".into()],
+        }),
         "{:?}",
         result.warnings
     );
@@ -3089,7 +3089,10 @@ fn switching_codex_keeps_hand_added_mcp_servers() {
     // A second switch has nothing new to import and reports no MCP warning.
     let again = ProviderService::switch(&state, AppType::Codex, "p").expect("switch again");
     assert!(
-        !again.warnings.iter().any(|w| w.starts_with("mcp_")),
+        !again.warnings.iter().any(|w| matches!(
+            w,
+            SwitchWarning::McpImported { .. } | SwitchWarning::McpDropped { .. }
+        )),
         "{:?}",
         again.warnings
     );
@@ -3133,12 +3136,18 @@ fn switching_codex_reports_live_mcp_servers_that_differ_from_the_db() {
 
     let result = ProviderService::switch(&state, AppType::Codex, "p").expect("switch codex");
     assert!(
-        result.warnings.iter().any(|w| w == "mcp_dropped:differs"),
+        result.warnings.contains(&SwitchWarning::McpDropped {
+            provider_id: "p".into(),
+            ids: vec!["differs".into()],
+        }),
         "{:?}",
         result.warnings
     );
     assert!(
-        result.warnings.iter().any(|w| w == "mcp_imported:same"),
+        result.warnings.contains(&SwitchWarning::McpImported {
+            provider_id: "p".into(),
+            ids: vec!["same".into()],
+        }),
         "{:?}",
         result.warnings
     );

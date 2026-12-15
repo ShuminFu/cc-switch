@@ -10,6 +10,7 @@ import type {
   OpenClawDefaultModel,
 } from "@/types";
 import type { OpenClawSuggestedDefaults } from "@/config/openclawProviderPresets";
+import type { SwitchWarning } from "@/lib/api/providers";
 import { injectCodingPlanUsageScript } from "@/config/codingPlanProviders";
 import {
   useAddProviderMutation,
@@ -270,13 +271,12 @@ export function useProviderActions(
         await syncClaudePlugin(provider);
 
         const warnings = result?.warnings ?? [];
+        const has = (code: SwitchWarning["code"]) =>
+          warnings.some((w) => w.code === code);
         // Codex / Grok Build: hand-added MCP servers found in config.toml
-        const mcpIds = (prefix: string) =>
-          warnings
-            .filter((w) => w.startsWith(prefix))
-            .flatMap((w) => w.slice(prefix.length).split(","))
-            .filter(Boolean);
-        const importedMcp = mcpIds("mcp_imported:");
+        const mcpIds = (code: "mcp_imported" | "mcp_dropped") =>
+          warnings.flatMap((w) => (w.code === code ? w.ids : []));
+        const importedMcp = mcpIds("mcp_imported");
         if (importedMcp.length) {
           toast.info(
             t("notifications.mcpImportedBeforeSwitch", {
@@ -287,7 +287,7 @@ export function useProviderActions(
             { duration: 6000, closeButton: true },
           );
         }
-        const droppedMcp = mcpIds("mcp_dropped:");
+        const droppedMcp = mcpIds("mcp_dropped");
         if (droppedMcp.length) {
           toast.warning(
             t("notifications.mcpDroppedOnSwitch", {
@@ -299,14 +299,41 @@ export function useProviderActions(
           );
         }
 
-        // Show backfill warning if present
-        if (warnings.some((w) => !w.startsWith("mcp_"))) {
+        // Each kind of warning gets its own message (CCS-238).
+        if (has("backfill_read_failed")) {
+          toast.warning(
+            t("notifications.backfillReadFailed", {
+              defaultValue:
+                "切换成功，但无法读取当前配置文件，您手动修改的配置未能回填到旧供应商",
+            }),
+            { duration: 6000 },
+          );
+        }
+        if (has("backfill_failed")) {
           toast.warning(
             t("notifications.backfillWarning", {
               defaultValue:
                 "切换成功，但旧供应商配置回填失败，您手动修改的配置可能未保存",
             }),
             { duration: 5000 },
+          );
+        }
+        if (has("hermes_model_defaults_failed")) {
+          toast.warning(
+            t("notifications.hermesModelDefaultsFailed", {
+              defaultValue:
+                "已切换，但无法更新 Hermes config.yaml 中的默认模型，Hermes 仍在使用之前的供应商。请检查 config.yaml 的 model 部分。",
+            }),
+            { duration: 8000, closeButton: true },
+          );
+        }
+        if (has("common_config_sync_failed")) {
+          toast.warning(
+            t("notifications.commonConfigSyncFailed", {
+              defaultValue:
+                "切换成功，但配置文件中的改动未能同步到通用配置片段，其他供应商不会获得这些改动",
+            }),
+            { duration: 6000 },
           );
         }
 

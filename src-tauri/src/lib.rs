@@ -67,7 +67,7 @@ pub use prompt::Prompt;
 pub use provider::{Provider, ProviderMeta};
 pub use services::{
     profile::{ProfilePayload, ProfileScope, ProfileService, NO_ACTIVE_PROMPT},
-    provider::reapply_current_codex_official_live,
+    provider::{reapply_current_codex_official_live, SwitchWarning},
     skill::{migrate_skills_to_ssot, ImportSkillSelection, SkillStorageLocation},
     ConfigService, EndpointLatency, McpService, PromptService, ProviderService, ProxyService,
     SkillService, SpeedtestService,
