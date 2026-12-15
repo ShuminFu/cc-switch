@@ -478,6 +478,25 @@ pub fn update_toml_common_config_snippet(
     Ok(target_doc.to_string())
 }
 
+/// Whether a parsed JSON common-config snippet sets anything (the frontend's
+/// `snippetSetsValues`): `{}` or an object of only empty objects changes
+/// nothing, so no provider can be said to contain it (CCS-244 follow-up).
+fn json_snippet_sets_values(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => map.values().any(json_snippet_sets_values),
+        _ => true,
+    }
+}
+
+/// [`json_snippet_sets_values`] for TOML: a comment-only snippet (the Codex
+/// default) or one of only empty tables sets nothing.
+fn toml_snippet_sets_values(item: &Item) -> bool {
+    match item.as_table_like() {
+        Some(table) => table.iter().any(|(_, item)| toml_snippet_sets_values(item)),
+        None => !item.is_none(),
+    }
+}
+
 fn settings_contain_common_config(app_type: &AppType, settings: &Value, snippet: &str) -> bool {
     let trimmed = snippet.trim();
     if trimmed.is_empty() {
@@ -486,7 +505,9 @@ fn settings_contain_common_config(app_type: &AppType, settings: &Value, snippet:
 
     match app_type {
         AppType::Claude => match serde_json::from_str::<Value>(trimmed) {
-            Ok(source) if source.is_object() => json_is_subset(settings, &source),
+            Ok(source) if source.is_object() && json_snippet_sets_values(&source) => {
+                json_is_subset(settings, &source)
+            }
             _ => false,
         },
         AppType::Codex => {
@@ -503,11 +524,14 @@ fn settings_contain_common_config(app_type: &AppType, settings: &Value, snippet:
                 Ok(doc) => doc,
                 Err(_) => return false,
             };
+            if !toml_snippet_sets_values(source_doc.as_item()) {
+                return false;
+            }
 
             toml_item_is_subset(target_doc.as_item(), source_doc.as_item())
         }
         AppType::Gemini => match serde_json::from_str::<Value>(trimmed) {
-            Ok(Value::Object(source_map)) => {
+            Ok(Value::Object(source_map)) if source_map.values().any(json_snippet_sets_values) => {
                 let Some(target_map) = settings.get("env").and_then(Value::as_object) else {
                     return false;
                 };
@@ -2448,6 +2472,50 @@ base_url = "https://a.example/v1"
                 "allowedTools": ["tool2"]
             })
         );
+    }
+
+    #[test]
+    fn a_common_config_snippet_that_sets_nothing_is_never_contained() {
+        let codex =
+            json!({ "auth": {}, "config": "model = \"gpt-5\"\n\n[features]\nweb = true\n" });
+        for snippet in [
+            "# Common Codex config\n# model_reasoning_effort = \"high\"\n",
+            "[features]\n",
+            "features = {}\n",
+        ] {
+            assert!(
+                !settings_contain_common_config(&AppType::Codex, &codex, snippet),
+                "{snippet:?}"
+            );
+        }
+        assert!(settings_contain_common_config(
+            &AppType::Codex,
+            &codex,
+            "# shared\n[features]\nweb = true\n"
+        ));
+
+        let claude = json!({ "env": { "A": "1" }, "permissions": {} });
+        let gemini = json!({ "env": { "A": "1" } });
+        for snippet in ["{}", "{ \"env\": {} }", "{ \"permissions\": {} }"] {
+            assert!(
+                !settings_contain_common_config(&AppType::Claude, &claude, snippet),
+                "{snippet}"
+            );
+            assert!(
+                !settings_contain_common_config(&AppType::Gemini, &gemini, snippet),
+                "{snippet}"
+            );
+        }
+        assert!(settings_contain_common_config(
+            &AppType::Claude,
+            &claude,
+            r#"{ "env": { "A": "1" } }"#
+        ));
+        assert!(settings_contain_common_config(
+            &AppType::Gemini,
+            &gemini,
+            r#"{ "A": "1" }"#
+        ));
     }
 
     #[test]

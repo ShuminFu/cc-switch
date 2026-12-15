@@ -96,6 +96,91 @@ fn migrate_legacy_common_config_usage_marks_historical_provider_enabled() {
     );
 }
 
+/// CCS-244 follow-up: a legacy snippet that sets nothing (the comment-only
+/// Codex default, `{}`) is contained in every config, so the migration used to
+/// mark every provider without a flag as using the common config.
+#[test]
+fn migrate_legacy_common_config_usage_ignores_a_snippet_that_sets_nothing() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let mut config = MultiAppConfig::default();
+    let fixtures = [
+        (
+            AppType::Codex,
+            json!({
+                "auth": { "OPENAI_API_KEY": "codex-key" },
+                "config": "model = \"gpt-5\"\n"
+            }),
+        ),
+        (
+            AppType::Claude,
+            json!({ "env": { "ANTHROPIC_API_KEY": "claude-key" } }),
+        ),
+        (
+            AppType::Gemini,
+            json!({ "env": { "GEMINI_API_KEY": "gemini-key" } }),
+        ),
+    ];
+    for (app, settings) in &fixtures {
+        let manager = config.get_manager_mut(app).expect("manager");
+        manager.current = "unflagged".to_string();
+        manager.providers.insert(
+            "unflagged".to_string(),
+            Provider::with_id(
+                "unflagged".to_string(),
+                "Unflagged".to_string(),
+                settings.clone(),
+                None,
+            ),
+        );
+    }
+    let state = create_test_state_with_config(&config).expect("create test state");
+
+    for (app, snippet) in [
+        (
+            AppType::Codex,
+            "# Common Codex config\n# model_reasoning_effort = \"high\"\n",
+        ),
+        (AppType::Codex, "[features]\n"),
+        (AppType::Claude, "{}"),
+        (AppType::Claude, r#"{ "env": {} }"#),
+        (AppType::Gemini, "{}"),
+    ] {
+        // `set_common_config_snippet` runs this with the old snippet.
+        ProviderService::migrate_legacy_common_config_usage(&state, app.clone(), snippet)
+            .expect("migrate with the old snippet");
+        // Startup and the provider commands run it with the stored snippet.
+        state
+            .db
+            .set_config_snippet(app.as_str(), Some(snippet.to_string()))
+            .expect("store snippet");
+        ProviderService::migrate_legacy_common_config_usage_if_needed(&state, app.clone())
+            .expect("migrate with the stored snippet");
+
+        let providers = state
+            .db
+            .get_all_providers(app.as_str())
+            .expect("get providers");
+        let provider = providers.get("unflagged").expect("provider exists");
+        assert_eq!(
+            provider
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.common_config_enabled),
+            None,
+            "{app:?} snippet {snippet:?} sets nothing, so no provider uses it"
+        );
+        let expected = &fixtures
+            .iter()
+            .find(|(fixture_app, _)| fixture_app == &app)
+            .expect("fixture")
+            .1;
+        assert_eq!(&provider.settings_config, expected);
+    }
+}
+
 #[test]
 fn provider_service_switch_codex_updates_live_and_config() {
     let _guard = lock_test_mutex();
