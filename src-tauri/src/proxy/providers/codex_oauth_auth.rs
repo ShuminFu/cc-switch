@@ -764,7 +764,7 @@ impl CodexOAuthManager {
             .await
             .get(account_id)
             .filter(|t| !t.is_expired())
-            .map(|t| t.token.clone())
+            .cloned()
     }
 
     /// 获取指定账号的有效 access_token（必要时自动刷新）
@@ -963,16 +963,16 @@ impl CodexOAuthManager {
                         return Err(CodexOAuthError::RefreshTokenInvalid);
                     }
                     Err(error) => {
-                // PERF-44: keep serving with the cached token while it is valid.
-                if let Some(token) = self.cached_unexpired_token(account_id).await {
-                    log::warn!(
+                        // PERF-44: keep serving with the cached token while it is valid.
+                        if let Some(token) = self.cached_unexpired_token(account_id).await {
+                            log::warn!(
                         "[CodexOAuth] 账号 {account_id} 刷新失败（{error}），沿用尚未过期的 access_token"
                     );
-                    return Ok(token);
-                }
-                return Err(error);
-            }
-            Ok(tokens) => tokens,
+                            return Ok(token);
+                        }
+                        return Err(error);
+                    }
+                    Ok(tokens) => tokens,
                 }
             }
             Err(error) => {

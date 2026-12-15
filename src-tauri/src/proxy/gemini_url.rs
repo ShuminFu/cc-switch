@@ -96,15 +96,6 @@ fn strip_client_credential_params(query: Option<&str>) -> Option<String> {
     }
 }
 
-/// Render a URL for logging with every query value redacted, so credentials
-/// carried in the query (`?key=...`) never reach the log file.
-pub(crate) fn redact_url_query_for_log(url: &str) -> String {
-    match url.split_once('?') {
-        Some((base, _)) => format!("{base}?[redacted]"),
-        None => url.to_string(),
-    }
-}
-
 fn should_normalize_gemini_full_url(base_url: &str) -> bool {
     let base_url = base_url
         .split_once('#')
@@ -319,10 +310,7 @@ fn merge_queries(base_query: Option<&str>, endpoint_query: Option<&str>) -> Opti
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        build_gemini_native_url, normalize_gemini_model_id, redact_url_query_for_log,
-        resolve_gemini_native_url,
-    };
+    use super::{build_gemini_native_url, normalize_gemini_model_id, resolve_gemini_native_url};
 
     #[test]
     fn client_key_query_param_is_not_forwarded_upstream() {
@@ -355,15 +343,6 @@ mod tests {
         );
         assert!(url.contains("key=provider"), "{url}");
         assert!(!url.contains("key=client"), "{url}");
-    }
-
-    #[test]
-    fn redacts_query_for_log() {
-        assert_eq!(
-            redact_url_query_for_log("https://h/v1beta/models/x:generateContent?key=abc&alt=sse"),
-            "https://h/v1beta/models/x:generateContent?[redacted]"
-        );
-        assert_eq!(redact_url_query_for_log("https://h/v1"), "https://h/v1");
     }
 
     #[test]
