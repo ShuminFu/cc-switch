@@ -284,14 +284,17 @@ fn cost_multiplier(provider: &Provider) -> f64 {
         .unwrap_or(1.0)
 }
 
-/// Rotation state key: the app plus the ordered candidate ids, so different
+/// Rotation state key: the app plus the candidate ids, so different
 /// candidate sets (a rule's providers, the default list) rotate on their own
-/// (P2-13).
+/// (P2-13). The ids are sorted: the same set in another order shares one
+/// rotation state (review B16).
 fn candidate_set_key(app_type: &str, providers: &[Provider]) -> String {
+    let mut ids: Vec<&str> = providers.iter().map(|p| p.id.as_str()).collect();
+    ids.sort_unstable();
     let mut key = String::from(app_type);
-    for provider in providers {
+    for id in ids {
         key.push('\u{1f}');
-        key.push_str(&provider.id);
+        key.push_str(id);
     }
     key
 }
@@ -1039,6 +1042,20 @@ mod tests {
             vec![provider("b"), provider("a"), provider("c")],
         );
         assert_eq!(ids(&d.providers), ["a"]);
+    }
+
+    #[test]
+    fn review_b16_candidate_set_key_ignores_order() {
+        let a = vec![provider("p1"), provider("p2"), provider("p3")];
+        let b = vec![provider("p3"), provider("p1"), provider("p2")];
+        assert_eq!(
+            candidate_set_key("claude", &a),
+            candidate_set_key("claude", &b)
+        );
+        assert_ne!(
+            candidate_set_key("claude", &a),
+            candidate_set_key("claude", &a[..2])
+        );
     }
 
     #[test]
