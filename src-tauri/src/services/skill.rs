@@ -2699,7 +2699,7 @@ impl SkillService {
         }
 
         let front_matter = parts[1].trim();
-        let meta: SkillMetadata = serde_yaml::from_str(front_matter).unwrap_or(SkillMetadata {
+        let meta: SkillMetadata = serde_norway::from_str(front_matter).unwrap_or(SkillMetadata {
             name: None,
             description: None,
         });
@@ -4350,6 +4350,98 @@ mod tests {
             .expect_err("must reject crafted archive");
         assert!(err.to_string().contains("UNSAFE_ARCHIVE_ENTRY"), "{err}");
         assert_eq!(count_skill_temp_dirs(), before);
+    }
+
+    /// Golden cases for SKILL.md front matter. The expected values were
+    /// produced with serde_yaml 0.9.34, before the move to serde_norway
+    /// (CCS-296); a YAML crate change must not alter any of them.
+    #[test]
+    fn skill_md_front_matter_matches_golden_cases() {
+        let crlf = |s: &str| s.replace('\n', "\r\n");
+        let cases: Vec<(&str, String, Option<&str>, Option<&str>)> = vec![
+            (
+                "plain",
+                "---\nname: pdf-tools\ndescription: Extract text from PDFs.\n---\n# PDF\n".into(),
+                Some("pdf-tools"),
+                Some("Extract text from PDFs."),
+            ),
+            (
+                "quoted and escaped",
+                "---\nname: \"quoted: name\"\ndescription: 'It''s \"here\"'\n---\n".into(),
+                Some("quoted: name"),
+                Some("It's \"here\""),
+            ),
+            (
+                "folded block",
+                "---\nname: folded\ndescription: >\n  First line\n  same paragraph\n\n  Second paragraph\n---\n".into(),
+                Some("folded"),
+                Some("First line same paragraph\nSecond paragraph"),
+            ),
+            (
+                "literal block, stripped",
+                "---\nname: literal\ndescription: |-\n  Line A\n    indented B\n---\n".into(),
+                Some("literal"),
+                Some("Line A\n  indented B"),
+            ),
+            (
+                "BOM, CRLF and unicode",
+                format!("\u{feff}{}", crlf("---\nname: 中文技能\ndescription: 处理 PDF 文件 😀\n---\nbody\n")),
+                Some("中文技能"),
+                Some("处理 PDF 文件 😀"),
+            ),
+            (
+                "unknown keys are ignored",
+                "---\nname: extra\nlicense: MIT\nallowed-tools: [Read, Write]\nmetadata:\n  version: 1.0\ndescription: kept\n---\n".into(),
+                Some("extra"),
+                Some("kept"),
+            ),
+            (
+                "comments and anchors",
+                "---\nname: &n anchored # trailing comment\n# a comment line\ndescription: *n\n---\n".into(),
+                Some("anchored"),
+                Some("anchored"),
+            ),
+            (
+                "boolean-like and numeric scalars",
+                "---\nname: yes\ndescription: 1.50\n---\n".into(),
+                Some("yes"),
+                Some("1.50"),
+            ),
+            (
+                "empty and missing values",
+                "---\nname: \"\"\ndescription:\n---\n".into(),
+                Some(""),
+                None,
+            ),
+            (
+                "invalid YAML falls back to nothing",
+                "---\nname: [unclosed\ndescription: lost\n---\n".into(),
+                None,
+                None,
+            ),
+            (
+                "no front matter",
+                "# Just a heading\n".into(),
+                None,
+                None,
+            ),
+        ];
+
+        let dir = tempdir().unwrap();
+        let mut mismatches = Vec::new();
+        for (label, content, name, description) in cases {
+            let path = dir.path().join("SKILL.md");
+            fs::write(&path, content).unwrap();
+            let meta = SkillService::parse_skill_metadata_static(&path).unwrap();
+            let got = (meta.name.as_deref(), meta.description.as_deref());
+            if got != (name, description) {
+                mismatches.push(format!(
+                    "{label}: got {got:?}, want {:?}",
+                    (name, description)
+                ));
+            }
+        }
+        assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
     }
 }
 

@@ -244,10 +244,10 @@ enum HermesOp {
     Remove(String),
 }
 
-fn apply_hermes_op(servers: &mut serde_yaml::Mapping, op: &HermesOp) -> Result<(), AppError> {
+fn apply_hermes_op(servers: &mut serde_norway::Mapping, op: &HermesOp) -> Result<(), AppError> {
     match op {
         HermesOp::Upsert(id, hermes_spec) => {
-            let id_yaml = serde_yaml::Value::String(id.clone());
+            let id_yaml = serde_norway::Value::String(id.clone());
             let mut merged_json = if let Some(existing_yaml) = servers.get(&id_yaml) {
                 let existing_json = hermes_config::yaml_to_json(existing_yaml)?;
                 merge_hermes_spec(&existing_json, hermes_spec)
@@ -262,16 +262,16 @@ fn apply_hermes_op(servers: &mut serde_yaml::Mapping, op: &HermesOp) -> Result<(
             servers.insert(id_yaml, hermes_config::json_to_yaml(&merged_json)?);
         }
         HermesOp::Disable(id) => {
-            let id_yaml = serde_yaml::Value::String(id.clone());
-            if let Some(serde_yaml::Value::Mapping(entry)) = servers.get_mut(&id_yaml) {
+            let id_yaml = serde_norway::Value::String(id.clone());
+            if let Some(serde_norway::Value::Mapping(entry)) = servers.get_mut(&id_yaml) {
                 entry.insert(
-                    serde_yaml::Value::String("enabled".into()),
-                    serde_yaml::Value::Bool(false),
+                    serde_norway::Value::String("enabled".into()),
+                    serde_norway::Value::Bool(false),
                 );
             }
         }
         HermesOp::Remove(id) => {
-            servers.remove(serde_yaml::Value::String(id.clone()));
+            servers.remove(serde_norway::Value::String(id.clone()));
         }
     }
     Ok(())
@@ -279,8 +279,8 @@ fn apply_hermes_op(servers: &mut serde_yaml::Mapping, op: &HermesOp) -> Result<(
 
 /// config.yaml's `mcp_servers` section.
 struct HermesDoc {
-    original: serde_yaml::Mapping,
-    servers: serde_yaml::Mapping,
+    original: serde_norway::Mapping,
+    servers: serde_norway::Mapping,
     ops: Vec<HermesOp>,
 }
 
@@ -324,7 +324,7 @@ impl McpLiveDoc for HermesDoc {
 
 /// Import an already-read Hermes `mcp_servers` mapping.
 fn import_hermes_mapping(
-    yaml_map: &serde_yaml::Mapping,
+    yaml_map: &serde_norway::Mapping,
     config: &mut MultiAppConfig,
     skips: &mut ImportSkips,
 ) -> Result<usize, AppError> {

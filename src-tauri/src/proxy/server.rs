@@ -75,7 +75,7 @@ async fn serve_proxy_connection(
         }
     };
 
-    // service_fn 将 axum Router（tower::Service）桥接到 hyper
+    // service_fn 将 axum Router（tower_service::Service）桥接到 hyper
     let service = hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
         let mut router = app.clone();
         let cases = original_cases.clone();
@@ -88,8 +88,11 @@ async fn serve_proxy_connection(
 
             let body = axum::body::Body::new(body);
             let axum_req = http::Request::from_parts(parts, body);
-            <Router as tower::Service<http::Request<axum::body::Body>>>::call(&mut router, axum_req)
-                .await
+            <Router as tower_service::Service<http::Request<axum::body::Body>>>::call(
+                &mut router,
+                axum_req,
+            )
+            .await
         }
     });
 
@@ -628,11 +631,14 @@ mod tests {
     async fn status_of(router: &Router, request: http::Request<axum::body::Body>) -> u16 {
         // axum's Router is always ready, so calling it directly matches `oneshot`.
         let mut router = router.clone();
-        <Router as tower::Service<http::Request<axum::body::Body>>>::call(&mut router, request)
-            .await
-            .unwrap()
-            .status()
-            .as_u16()
+        <Router as tower_service::Service<http::Request<axum::body::Body>>>::call(
+            &mut router,
+            request,
+        )
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
     }
 
     fn token(db: &Database) -> String {

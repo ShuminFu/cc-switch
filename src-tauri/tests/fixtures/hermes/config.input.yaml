@@ -1,0 +1,51 @@
+# Hermes Agent configuration (golden fixture, see tests/hermes_roundtrip.rs).
+# Comments and the sections CC Switch does not write must survive untouched.
+
+model:
+  default: "anthropic/claude-opus-4-8"
+  provider: openrouter
+  base_url: https://openrouter.ai/api/v1
+  context_length: 200000
+
+agent:
+  max_turns: 50
+  reasoning_effort: "high"   # inline comment
+
+custom_providers:
+  - name: openrouter
+    base_url: https://openrouter.ai/api/v1
+    api_key: 'sk-or-v1-0000'
+    api_mode: chat_completions
+    model: anthropic/claude-opus-4-8
+    models:
+      anthropic/claude-opus-4-8:
+        context_length: 200000
+      "openai/gpt-5.1":
+        context_length: 400000
+        max_tokens: 128000
+    request_timeout_seconds: 600
+  - name: legacy
+    baseUrl: http://localhost:11434/v1
+    apiKey: ollama
+    models:
+      llama3: {}
+
+providers:
+  dict-only:
+    base_url: https://dict.example/v1
+    api_key: dict-key
+
+mcp_servers:
+  filesystem:
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
+  remote:
+    url: https://mcp.example.com/mcp
+    headers:
+      Authorization: "Bearer abc"
+    enabled: false
+
+terminal:
+  backend: local
+  cwd: "."
+  timeout: 180

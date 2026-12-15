@@ -10,6 +10,11 @@ rust-version = "1.88.0"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
+# cargo-machete (CI "Dependency checks") reads only the crate's sources, not
+# build.rs, so it cannot see the build script's only dependency.
+[package.metadata.cargo-machete]
+ignored = ["tauri-build"]
+
 [lib]
 name = "cc_switch_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
@@ -36,7 +41,7 @@ tauri-plugin-dialog = "2"
 tauri-plugin-store = "2"
 tauri-plugin-deep-link = "2"
 tauri-plugin-window-state = "2"
-dirs = "5.0"
+dirs = "6"
 toml = "0.8"
 toml_edit = "0.22"
 reqwest = { version = "0.12", features = ["rustls-tls", "json", "stream", "socks"] }
@@ -49,24 +54,23 @@ futures = "0.3"
 async-stream = "0.3"
 bytes = "1.5"
 axum = "0.7"
-tower = "0.4"
+tower-service = "0.3"
 hyper = { version = "1.0", features = ["full"] }
 hyper-util = { version = "0.1", features = ["tokio", "http1", "client-legacy", "client-proxy", "client-proxy-system"] }
 hyper-rustls = { version = "0.27", features = ["http1", "tls12", "ring", "webpki-tokio"] }
 http = "1"
-http-body = "1"
 http-body-util = "0.1"
 httparse = "1"
 tokio-rustls = "0.26"
 rustls = "0.23"
-webpki-roots = "0.26"
+webpki-roots = "1"
 rustls-native-certs = "0.8"
 regex = "1.10"
 rquickjs = { version = "0.8", features = ["array-buffer", "classes"] }
 thiserror = "2.0"
 anyhow = "1.0"
 zip = "2.2"
-serde_yaml = "0.9"
+serde_norway = "0.9"
 tempfile = "3"
 url = "2.5"
 auto-launch = "0.5"
@@ -97,10 +101,6 @@ windows-sys = { version = "0.61", features = ["Win32_Globalization", "Win32_Secu
 
 [target.'cfg(all(target_os = "windows", target_arch = "aarch64"))'.dependencies]
 rquickjs = { version = "0.8", features = ["bindgen"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.5"
-objc2-app-kit = { version = "0.2", features = ["NSColor"] }
 
 # Optimize release binary size to help reduce AppImage footprint
 [profile.release]

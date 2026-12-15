@@ -1,0 +1,95 @@
+{
+  "providers": {
+    "openrouter": {
+      "base_url": "https://openrouter.ai/api/v1",
+      "api_key": "sk-or-v1-1111",
+      "models": [
+        {
+          "context_length": 200000,
+          "id": "anthropic/claude-opus-4-8"
+        }
+      ],
+      "name": "openrouter",
+      "model": "anthropic/claude-opus-4-8",
+      "api_mode": "chat_completions",
+      "request_timeout_seconds": 600,
+      "_cc_source": "custom_providers"
+    },
+    "tricky": {
+      "name": "tricky",
+      "base_url": "http://127.0.0.1:8080/v1?x=1#frag",
+      "api_key": "yes",
+      "api_mode": "null",
+      "models": [
+        {
+          "context_length": 8192,
+          "id": "1e3"
+        },
+        {
+          "id": "true"
+        },
+        {
+          "max_tokens": 4096,
+          "id": "中文-模型"
+        },
+        {
+          "id": "model: with colon"
+        },
+        {
+          "id": "#hash"
+        }
+      ],
+      "rate_limit_delay": 0.5,
+      "extra_headers": {
+        "X-Title": "CC Switch",
+        "X-Empty": "",
+        "X-Space": " padded "
+      },
+      "notes": "line one\nline two\n",
+      "flags": [
+        "on",
+        "off",
+        "~",
+        "-dash",
+        "'single'",
+        "\"double\"",
+        "@at",
+        "`tick`",
+        "*star",
+        "&amp",
+        "!bang",
+        "%pct",
+        "|pipe",
+        ">gt",
+        "[x]",
+        "{y}",
+        "0o17",
+        "0x1F",
+        ".inf",
+        "2026-12-15",
+        "+1",
+        "1_000",
+        "tab\there",
+        "😀"
+      ],
+      "enabled": true,
+      "weight": -3,
+      "big": 18446744073709551615,
+      "model": "1e3",
+      "_cc_source": "custom_providers"
+    },
+    "dict-only": {
+      "base_url": "https://dict.example/v1",
+      "api_key": "dict-key",
+      "name": "dict-only",
+      "provider_key": "dict-only",
+      "_cc_source": "providers_dict"
+    }
+  },
+  "model": {
+    "default": "1e3",
+    "provider": "tricky",
+    "base_url": "https://openrouter.ai/api/v1",
+    "context_length": 200000
+  }
+}

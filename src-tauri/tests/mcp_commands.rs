@@ -1314,8 +1314,8 @@ fn seed_hermes_config(home: &std::path::Path, yaml: &str) -> std::path::PathBuf 
 }
 
 fn read_yaml_servers(path: &std::path::Path) -> serde_json::Value {
-    let yaml: serde_yaml::Value =
-        serde_yaml::from_str(&fs::read_to_string(path).expect("read yaml")).expect("parse yaml");
+    let yaml: serde_norway::Value =
+        serde_norway::from_str(&fs::read_to_string(path).expect("read yaml")).expect("parse yaml");
     serde_json::to_value(&yaml["mcp_servers"]).expect("yaml to json")
 }
 

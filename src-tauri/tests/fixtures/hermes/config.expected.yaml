@@ -1,0 +1,92 @@
+# Hermes Agent configuration (golden fixture, see tests/hermes_roundtrip.rs).
+# Comments and the sections CC Switch does not write must survive untouched.
+
+model:
+  default: '1e3'
+  provider: tricky
+  base_url: https://openrouter.ai/api/v1
+  context_length: 200000
+
+agent:
+  max_turns: 50
+  reasoning_effort: "high"   # inline comment
+
+custom_providers:
+- base_url: https://openrouter.ai/api/v1
+  api_key: sk-or-v1-1111
+  models:
+    anthropic/claude-opus-4-8:
+      context_length: 200000
+  name: openrouter
+  model: anthropic/claude-opus-4-8
+  api_mode: chat_completions
+  request_timeout_seconds: 600
+- name: tricky
+  base_url: http://127.0.0.1:8080/v1?x=1#frag
+  api_key: yes
+  api_mode: 'null'
+  models:
+    '1e3':
+      context_length: 8192
+    'true': {}
+    中文-模型:
+      max_tokens: 4096
+    'model: with colon': {}
+    '#hash': {}
+  rate_limit_delay: 0.5
+  extra_headers:
+    X-Title: CC Switch
+    X-Empty: ''
+    X-Space: ' padded '
+  notes: |
+    line one
+    line two
+  flags:
+  - on
+  - off
+  - '~'
+  - -dash
+  - '''single'''
+  - '"double"'
+  - '@at'
+  - '`tick`'
+  - '*star'
+  - '&amp'
+  - '!bang'
+  - '%pct'
+  - '|pipe'
+  - '>gt'
+  - '[x]'
+  - '{y}'
+  - '0o17'
+  - '0x1F'
+  - '.inf'
+  - 2026-12-15
+  - '+1'
+  - 1_000
+  - "tab\there"
+  - 😀
+  enabled: true
+  weight: -3
+  big: 18446744073709551615
+  model: '1e3'
+
+providers:
+  dict-only:
+    base_url: https://dict.example/v1
+    api_key: dict-key
+
+mcp_servers:
+  filesystem:
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
+  remote:
+    url: https://mcp.example.com/mcp
+    headers:
+      Authorization: "Bearer abc"
+    enabled: false
+
+terminal:
+  backend: local
+  cwd: "."
+  timeout: 180

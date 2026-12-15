@@ -23,7 +23,7 @@ pub(crate) async fn read_body_limited(body: Body) -> Result<Bytes, ProxyError> {
 }
 
 pub(crate) async fn read_body_with_limit(body: Body, limit: usize) -> Result<Bytes, ProxyError> {
-    use http_body::Body as _;
+    use axum::body::HttpBody as _;
 
     // A declared Content-Length above the limit is rejected before reading anything.
     if body.size_hint().lower() > limit as u64 {

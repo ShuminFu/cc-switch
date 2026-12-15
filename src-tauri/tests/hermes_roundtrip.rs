@@ -1,6 +1,7 @@
 mod support;
 
 use cc_switch_lib::{hermes_config, update_settings, AppSettings};
+use serde_json::json;
 
 /// 读取并回写 Hermes provider 时，Hermes v12+ 新增或未来才会出现的字段
 /// （例如 `rate_limit_delay`、`key_env`）必须透传，不能因为 UI 不感知就静默丢弃。
@@ -119,6 +120,85 @@ fn get_providers_surfaces_rate_limit_delay_and_key_env() {
             entry.get("key_env").and_then(|v| v.as_str()),
             Some("FOO_KEY"),
             "key_env not surfaced to DAO payload"
+        );
+    });
+}
+
+/// Golden fixture for the YAML that CC Switch writes into a Hermes config.yaml.
+///
+/// The expected files were produced with serde_yaml 0.9.34, before the move to
+/// serde_norway (CCS-296). A YAML crate change must keep them byte-for-byte:
+/// quoting and block style decide how other YAML readers (Hermes is Python)
+/// type values such as `null`, `1e3` or `~`. The second half pins what CC
+/// Switch reads back from the file it wrote.
+#[test]
+fn hermes_yaml_matches_golden_fixtures() {
+    with_temp_hermes_dir(|dir| {
+        let config_path = dir.join("config.yaml");
+        std::fs::write(
+            &config_path,
+            include_str!("fixtures/hermes/config.input.yaml"),
+        )
+        .expect("seed config.yaml");
+
+        // Strings that look like booleans, nulls, numbers or dates, plus keys
+        // and values that need quoting, escaping or block style.
+        let tricky = json!({
+            "name": "tricky",
+            "base_url": "http://127.0.0.1:8080/v1?x=1#frag",
+            "api_key": "yes",
+            "api_mode": "null",
+            "models": [
+                { "id": "1e3", "context_length": 8192 },
+                { "id": "true" },
+                { "id": "中文-模型", "max_tokens": 4096 },
+                { "id": "model: with colon" },
+                { "id": "#hash" }
+            ],
+            "rate_limit_delay": 0.5,
+            "extra_headers": { "X-Title": "CC Switch", "X-Empty": "", "X-Space": " padded " },
+            "notes": "line one\nline two\n",
+            "flags": [
+                "on", "off", "~", "-dash", "'single'", "\"double\"", "@at", "`tick`",
+                "*star", "&amp", "!bang", "%pct", "|pipe", ">gt", "[x]", "{y}",
+                "0o17", "0x1F", ".inf", "2026-12-15", "+1", "1_000", "tab\there", "😀"
+            ],
+            "enabled": true,
+            "weight": -3,
+            "big": 18_446_744_073_709_551_615_u64
+        });
+        hermes_config::set_provider("tricky", tricky).expect("add tricky provider");
+        hermes_config::set_provider(
+            "openrouter",
+            json!({
+                "base_url": "https://openrouter.ai/api/v1",
+                "api_key": "sk-or-v1-1111",
+                "models": [{ "id": "anthropic/claude-opus-4-8", "context_length": 200000 }]
+            }),
+        )
+        .expect("update openrouter");
+        hermes_config::remove_provider("legacy").expect("remove legacy provider");
+        hermes_config::apply_switch_defaults("tricky", &json!({ "models": [{ "id": "1e3" }] }))
+            .expect("switch to tricky");
+
+        let written = std::fs::read_to_string(&config_path).expect("read written config");
+        assert_eq!(
+            written,
+            include_str!("fixtures/hermes/config.expected.yaml"),
+            "config.yaml no longer matches the golden fixture"
+        );
+
+        let providers = hermes_config::get_providers().expect("get_providers");
+        let model = hermes_config::get_model_config().expect("get_model_config");
+        let read_back = serde_json::to_string_pretty(&json!({
+            "providers": providers,
+            "model": model,
+        }))
+        .expect("serialize read-back");
+        assert_eq!(
+            format!("{read_back}\n"),
+            include_str!("fixtures/hermes/read_back.expected.json"),
+            "values read back from config.yaml changed"
         );
     });
 }

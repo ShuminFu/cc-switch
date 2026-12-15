@@ -1,0 +1,92 @@
+name: Dependency checks
+
+# CCS-296: cargo-deny (RustSec advisories, licenses, banned crates, sources;
+# config in src-tauri/deny.toml) and cargo-machete (unused dependencies).
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    # Weekly, so advisories published since the last change still surface.
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deps-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_DENY_VERSION: "0.22.3"
+  CARGO_DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+  CARGO_MACHETE_VERSION: "0.10.1"
+  CARGO_MACHETE_SHA256: 785d381985140ffa172246d82089adeb7f2eb9c774d961c48f77a4494023afb5
+
+jobs:
+  cargo-deny:
+    name: cargo-deny (${{ matrix.checks }})
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        checks: [advisories, bans licenses sources]
+    # The advisory database changes on its own. On a pull request a new
+    # advisory shows up in this job without blocking the merge; pushes to main
+    # and the weekly run fail on it.
+    continue-on-error: ${{ matrix.checks == 'advisories' && github.event_name == 'pull_request' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      # rust-toolchain.toml pins the channel; cargo-deny runs `cargo metadata`.
+      - name: Install Rust toolchain (rust-toolchain.toml)
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+
+      - name: Install cargo-deny ${{ env.CARGO_DENY_VERSION }}
+        shell: bash
+        run: |
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$name.tar.gz" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/$name.tar.gz"
+          echo "${CARGO_DENY_SHA256}  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
+          install -m 755 "$RUNNER_TEMP/$name/cargo-deny" "$HOME/.cargo/bin/cargo-deny"
+          cargo deny --version
+
+      - name: cargo deny check ${{ matrix.checks }}
+        run: cargo deny --manifest-path src-tauri/Cargo.toml --locked check ${{ matrix.checks }}
+
+  cargo-machete:
+    name: cargo-machete
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install Rust toolchain (rust-toolchain.toml)
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+
+      - name: Install cargo-machete ${{ env.CARGO_MACHETE_VERSION }}
+        shell: bash
+        run: |
+          name="cargo-machete-v${CARGO_MACHETE_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$name.tar.gz" \
+            "https://github.com/bnjbvr/cargo-machete/releases/download/v${CARGO_MACHETE_VERSION}/$name.tar.gz"
+          echo "${CARGO_MACHETE_SHA256}  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
+          install -m 755 "$RUNNER_TEMP/$name/cargo-machete" "$HOME/.cargo/bin/cargo-machete"
+
+      # --with-metadata also covers target-specific dependencies (the macOS-only
+      # objc2 crates CCS-296 removed were invisible without it). Ignores live
+      # in [package.metadata.cargo-machete] of src-tauri/Cargo.toml.
+      - name: cargo machete
+        run: cargo machete --with-metadata src-tauri
