@@ -2057,6 +2057,7 @@
     "loadFailed": "Failed to load",
     "loadFailedHint": "Could not read {{filename}}. Saving is disabled until the file loads.",
     "openDirectory": "Open in file manager",
+    "openDirectoryFailed": "Could not open the folder",
     "dailyMemory": {
       "title": "Daily Memory",
       "sectionTitle": "Daily Memory",

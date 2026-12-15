@@ -2057,6 +2057,7 @@
     "loadFailed": "讀取失敗",
     "loadFailedHint": "無法讀取 {{filename}}。檔案載入成功之前無法儲存。",
     "openDirectory": "在檔案管理員中開啟",
+    "openDirectoryFailed": "無法開啟資料夾",
     "dailyMemory": {
       "title": "每日記憶",
       "sectionTitle": "每日記憶",

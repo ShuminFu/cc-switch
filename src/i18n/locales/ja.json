@@ -2057,6 +2057,7 @@
     "loadFailed": "読み込みに失敗しました",
     "loadFailedHint": "{{filename}} を読み込めませんでした。読み込みに成功するまで保存できません。",
     "openDirectory": "ファイルマネージャーで開く",
+    "openDirectoryFailed": "フォルダーを開けませんでした",
     "dailyMemory": {
       "title": "デイリーメモリー",
       "sectionTitle": "デイリーメモリー",

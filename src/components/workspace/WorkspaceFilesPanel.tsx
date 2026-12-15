@@ -14,13 +14,13 @@ import {
   Circle,
   Calendar,
   ChevronRight,
-  FolderOpen,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { workspaceApi } from "@/lib/api/workspace";
 import { useOpenClawWorkspaceDirs } from "@/hooks/useOpenClawWorkspaceDirs";
 import WorkspaceFileEditor from "./WorkspaceFileEditor";
 import DailyMemoryPanel from "./DailyMemoryPanel";
+import WorkspaceDirectoryButton from "./WorkspaceDirectoryButton";
 
 interface WorkspaceFile {
   filename: string;
@@ -94,14 +94,11 @@ const WorkspaceFilesPanel: React.FC = () => {
 
   return (
     <div className="px-6 pt-4 pb-8">
-      <p
-        className="text-sm text-muted-foreground mb-6 cursor-pointer hover:text-foreground transition-colors inline-flex items-center gap-1"
-        onClick={() => workspaceApi.openDirectory("workspace")}
-        title={t("workspace.openDirectory")}
-      >
-        {workspaceDirs?.workspace}
-        <FolderOpen className="w-3.5 h-3.5" />
-      </p>
+      <WorkspaceDirectoryButton
+        subdir="workspace"
+        path={workspaceDirs?.workspace}
+        className="mb-6"
+      />
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         {WORKSPACE_FILES.map((file) => {

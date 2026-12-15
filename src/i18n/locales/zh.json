@@ -2057,6 +2057,7 @@
     "loadFailed": "读取失败",
     "loadFailedHint": "无法读取 {{filename}}。文件加载成功之前无法保存。",
     "openDirectory": "在文件管理器中打开",
+    "openDirectoryFailed": "无法打开文件夹",
     "dailyMemory": {
       "title": "每日记忆",
       "sectionTitle": "每日记忆",
