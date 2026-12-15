@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::process::Command;
+use std::sync::Arc;
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -18,9 +19,11 @@ use tempfile::tempdir;
 
 use crate::error::AppError;
 
-// Re-export archive functions for use by transport layers.
-pub(crate) use super::webdav_sync::archive::{
-    backup_current_skills, restore_skills_from_backup, restore_skills_zip, zip_skills_ssot,
+// The skills artifact; the bootstrap runs its startup recovery.
+pub(crate) use super::webdav_sync::archive::recover_interrupted_restore;
+use super::webdav_sync::archive::{
+    extract_skills_zip, managed_skill_dirs, restore_managed_skills, snapshot_skill_dirs,
+    zip_skills_ssot,
 };
 
 // ─── Protocol constants ──────────────────────────────────────
@@ -167,13 +170,18 @@ pub(crate) fn synced_live_ids(
     })
 }
 
-/// Pack the skills root into the snapshot's deterministic ZIP on a blocking
-/// thread, holding the skill mutation lock so that an install, migration or
-/// restore running at the same time cannot leave half its files in the
-/// snapshot (CCS-230).
-pub(crate) async fn pack_skills_zip() -> Result<Vec<u8>, AppError> {
-    tokio::task::spawn_blocking(|| {
+/// Pack the skills `db` manages into the snapshot's deterministic ZIP on a
+/// blocking thread, holding the skill mutation lock so that an install,
+/// migration or restore running at the same time cannot leave half its files
+/// in the snapshot (CCS-230). Other entries of the skills root, such as other
+/// tools' skills in the Unified root, are not packed (CCS-207).
+pub(crate) async fn pack_skills_zip(
+    db: &Arc<crate::database::Database>,
+) -> Result<Vec<u8>, AppError> {
+    let db = Arc::clone(db);
+    tokio::task::spawn_blocking(move || {
         let _skills_lock = crate::services::skill::SkillService::lock_mutations();
+        let managed = managed_skill_dirs(&db)?;
         let tmp = tempdir().map_err(|e| {
             io_context_localized(
                 "sync.snapshot_tmpdir_failed",
@@ -183,7 +191,7 @@ pub(crate) async fn pack_skills_zip() -> Result<Vec<u8>, AppError> {
             )
         })?;
         let skills_zip_path = tmp.path().join(REMOTE_SKILLS_ZIP);
-        zip_skills_ssot(&skills_zip_path)?;
+        zip_skills_ssot(&skills_zip_path, &managed)?;
         fs::read(&skills_zip_path).map_err(|e| AppError::io(&skills_zip_path, e))
     })
     .await
@@ -427,6 +435,14 @@ pub(crate) fn verify_artifact(
 
 // ─── Snapshot application ────────────────────────────────────
 
+/// Replace this device's database and the skills it manages with a
+/// downloaded snapshot. Blocks: [`apply_downloaded_snapshot`] runs it on a
+/// blocking thread.
+///
+/// The snapshot is read and unpacked without the skill mutation lock; only the
+/// skill directory swaps and the database import hold it, so that no other
+/// skill mutation runs until both are in place (CCS-230). Skills are restored
+/// one directory at a time, and only those either database manages (CCS-207).
 pub(crate) fn apply_snapshot(
     db: &crate::database::Database,
     db_sql: &[u8],
@@ -439,30 +455,36 @@ pub(crate) fn apply_snapshot(
             format!("SQL is not valid UTF-8: {e}"),
         )
     })?;
-    // The skills root and the skill rows are replaced together: no other skill
-    // mutation may run until both are in place (CCS-230).
+    let snapshot_skills = snapshot_skill_dirs(sql_str)?;
+    let extracted = extract_skills_zip(skills_zip)?;
+
     let _skills_lock = crate::services::skill::SkillService::lock_mutations();
-    let skills_backup = backup_current_skills()?;
-
-    // Replace skills first, then import database; roll back skills on DB failure.
-    restore_skills_zip(skills_zip)?;
-
-    if let Err(db_err) = db.import_sql_string_for_sync(sql_str) {
-        if let Err(rollback_err) = restore_skills_from_backup(&skills_backup) {
-            return Err(localized(
-                "sync.db_import_and_rollback_failed",
-                format!("导入数据库失败: {db_err}; 同时回滚 Skills 失败: {rollback_err}"),
-                format!(
-                    "Database import failed: {db_err}; skills rollback also failed: {rollback_err}"
-                ),
-            ));
-        }
-        return Err(db_err);
-    }
+    let local_skills = managed_skill_dirs(db)?;
+    restore_managed_skills(&extracted, &snapshot_skills, &local_skills, || {
+        db.import_sql_string_for_sync(sql_str)
+    })?;
     // The import replaces the database wholesale, bypassing the update hook.
     crate::proxy::config_snapshot::invalidate();
 
     Ok(())
+}
+
+/// [`apply_snapshot`] on a blocking thread, for the async transports.
+pub(crate) async fn apply_downloaded_snapshot(
+    db: &Arc<crate::database::Database>,
+    db_sql: Vec<u8>,
+    skills_zip: Vec<u8>,
+) -> Result<(), AppError> {
+    let db = Arc::clone(db);
+    tokio::task::spawn_blocking(move || apply_snapshot(&db, &db_sql, &skills_zip))
+        .await
+        .map_err(|e| {
+            localized(
+                "sync.snapshot_apply_failed",
+                format!("应用同步快照失败: {e}"),
+                format!("Failed to apply the sync snapshot: {e}"),
+            )
+        })?
 }
 
 // ─── Utilities ───────────────────────────────────────────────
@@ -687,13 +709,14 @@ mod tests {
         use std::time::Duration;
 
         let _home = crate::test_support::TestHome::new();
+        let db = Arc::new(crate::database::Database::memory().expect("db"));
         let guard = crate::services::skill::SkillService::lock_mutations();
         let (packed_tx, packed_rx) = std::sync::mpsc::channel();
         let packer = std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .build()
                 .expect("runtime");
-            let _ = packed_tx.send(runtime.block_on(pack_skills_zip()).map(|zip| zip.len()));
+            let _ = packed_tx.send(runtime.block_on(pack_skills_zip(&db)).map(|zip| zip.len()));
         });
         let packed_while_locked = packed_rx.recv_timeout(Duration::from_millis(300)).ok();
         drop(guard);

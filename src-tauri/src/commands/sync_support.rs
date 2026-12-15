@@ -846,7 +846,7 @@ mod restore_cleanup_tests {
         let state = new_state(&home);
         // This device's own entries, e.g. imported from its live configs.
         add_entries(&state, OWN_MCP, OWN_PROVIDER);
-        let other = crate::Database::memory().expect("db");
+        let other = Arc::new(crate::Database::memory().expect("db"));
         save_db_entries(&other, KEPT_MCP, KEPT_PROVIDER);
         crate::services::webdav_sync::upload(&other, &mut settings.clone())
             .await
@@ -867,7 +867,7 @@ mod restore_cleanup_tests {
         // The own entries come back into the database (startup import), and
         // the other device replaces KEPT with NEXT.
         save_db_entries(&state.db, OWN_MCP, OWN_PROVIDER);
-        let other = crate::Database::memory().expect("db");
+        let other = Arc::new(crate::Database::memory().expect("db"));
         save_db_entries(&other, NEXT_MCP, NEXT_PROVIDER);
         crate::services::webdav_sync::upload(&other, &mut settings.clone())
             .await
@@ -907,7 +907,7 @@ mod restore_cleanup_tests {
             .await
             .expect("upload");
         // Another device deletes DROPPED and uploads.
-        let other = crate::Database::memory().expect("db");
+        let other = Arc::new(crate::Database::memory().expect("db"));
         save_db_entries(&other, KEPT_MCP, KEPT_PROVIDER);
         crate::services::webdav_sync::upload(&other, &mut settings.clone())
             .await
@@ -958,7 +958,7 @@ mod restore_cleanup_tests {
             "path-style S3 upload"
         );
         // Another device deletes DROPPED and uploads.
-        let other = crate::Database::memory().expect("db");
+        let other = Arc::new(crate::Database::memory().expect("db"));
         save_db_entries(&other, KEPT_MCP, KEPT_PROVIDER);
         crate::services::s3_sync::upload(&other, &mut settings.clone())
             .await

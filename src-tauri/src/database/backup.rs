@@ -121,6 +121,26 @@ impl Database {
         self.import_sql_string_inner(sql_raw, TransferKind::Sync)
     }
 
+    /// The `directory` of every skill row in a sync export, read from a
+    /// scratch copy brought to the current schema as an import would, without
+    /// touching this database (CCS-207).
+    pub(crate) fn skill_directories_in_sync_export(sql_raw: &str) -> Result<Vec<String>, AppError> {
+        let sql_content = sql_raw.trim_start_matches('\u{feff}');
+        Self::validate_cc_switch_sql_export(sql_content)?;
+        let conn = Connection::open_in_memory().map_err(|e| AppError::Database(e.to_string()))?;
+        Self::execute_import_sql_restricted(&conn, sql_content)?;
+        Self::create_tables_on_conn(&conn)?;
+        Self::apply_schema_migrations_on_conn(&conn)?;
+        let mut stmt = conn
+            .prepare("SELECT directory FROM skills")
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        rows.collect::<Result<_, _>>()
+            .map_err(|e| AppError::Database(e.to_string()))
+    }
+
     fn import_sql_string_inner(
         &self,
         sql_raw: &str,

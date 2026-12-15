@@ -90,8 +90,9 @@ pub(crate) fn run(app_state: &AppState) {
 }
 
 /// 1.05. Finish or roll back a skill storage migration cut short by a crash,
-/// then, with or without one, undo interrupted skill swaps in the SSOT and
-/// every app's skills directory (CCS-246).
+/// put back the skills a cut-short cloud restore of an earlier version left in
+/// `<SSOT>.bak` (CCS-207), then, with or without either, undo interrupted
+/// skill swaps in the SSOT and every app's skills directory (CCS-246).
 fn recover_interrupted_skill_writes(app_state: &AppState) {
     use crate::services::skill::SkillService;
     match SkillService::recover_interrupted_storage_migration(&app_state.db) {
@@ -99,6 +100,7 @@ fn recover_interrupted_skill_writes(app_state: &AppState) {
         Ok(false) => {}
         Err(e) => log::warn!("✗ Failed to recover skill storage migration: {e}"),
     }
+    crate::services::sync_protocol::recover_interrupted_restore(&app_state.db);
     SkillService::sweep_interrupted_swaps();
 }
 
@@ -363,5 +365,47 @@ mod tests {
         assert!(!ssot.join(".foo.old-1-100").exists());
         assert!(!app_dir.join(".bar.staging-1-101").exists());
         assert!(app_dir.join("bar/SKILL.md").exists());
+    }
+
+    /// CCS-207: an earlier version restored a cloud snapshot by renaming the
+    /// whole SSOT to `<SSOT>.bak` and copying the snapshot in; a crash in
+    /// between left the only copy of a skill in the backup.
+    #[test]
+    #[serial]
+    fn startup_puts_back_skills_a_cut_short_whole_root_restore_left_in_its_backup() {
+        use crate::app_config::{InstalledSkill, SkillApps};
+        use crate::services::skill::SkillService;
+        let _home = TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let state = temp_state();
+        state
+            .db
+            .save_skill(&InstalledSkill {
+                id: "local:foo".into(),
+                name: "foo".into(),
+                description: None,
+                directory: "foo".into(),
+                repo_owner: None,
+                repo_name: None,
+                repo_branch: None,
+                readme_url: None,
+                apps: SkillApps::only(&AppType::Claude),
+                installed_at: 1,
+                content_hash: None,
+                updated_at: 0,
+            })
+            .unwrap();
+        let ssot = SkillService::get_ssot_dir().unwrap();
+        let backup = ssot.with_extension("bak");
+        std::fs::create_dir_all(backup.join("foo")).unwrap();
+        std::fs::write(backup.join("foo/SKILL.md"), "only copy").unwrap();
+
+        recover_interrupted_skill_writes(&state);
+
+        assert_eq!(
+            std::fs::read_to_string(ssot.join("foo/SKILL.md")).unwrap(),
+            "only copy"
+        );
+        assert!(!backup.exists());
     }
 }

@@ -4960,7 +4960,14 @@ mod mutation_lock_tests {
             (
                 "sync snapshot restore",
                 Box::new(|db: &Arc<Database>| {
-                    let _ = crate::services::sync_protocol::apply_snapshot(db, b"", b"not a zip");
+                    // A valid snapshot: an invalid one is refused before the lock.
+                    let sql = db.export_sql_string_for_sync().unwrap();
+                    let zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()))
+                        .finish()
+                        .unwrap()
+                        .into_inner();
+                    let _ =
+                        crate::services::sync_protocol::apply_snapshot(db, sql.as_bytes(), &zip);
                 }),
             ),
         ];

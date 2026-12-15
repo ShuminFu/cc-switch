@@ -1,14 +1,28 @@
-use std::collections::HashSet;
+//! The skills artifact of a sync snapshot (`skills.zip`).
+//!
+//! Only the skill directories CC Switch manages (the rows of the skills
+//! table) are packed, replaced or removed: with Unified storage the skills
+//! root is `~/.agents/skills`, which other agent tools share, and their
+//! directories stay as they are on every device (CCS-207). A restore stages
+//! each incoming directory inside the root, swaps directories one by one and
+//! imports the database last, undoing every swap if the import fails. A crash
+//! part-way leaves each directory either its old or its new version, next to
+//! set-aside copies that the startup sweep ([`ssot::sweep_leftovers`]) puts
+//! back or deletes.
+
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use tempfile::{tempdir, TempDir};
 use zip::write::SimpleFileOptions;
 use zip::DateTime;
 
+use crate::database::Database;
 use crate::error::AppError;
-use crate::services::skill::SkillService;
+use crate::services::skill::{ssot, SkillService};
 
 use crate::services::sync_protocol::{
     io_context_localized, localized, MAX_SYNC_ARTIFACT_BYTES, REMOTE_SKILLS_ZIP,
@@ -17,21 +31,64 @@ use crate::services::sync_protocol::{
 /// Maximum number of entries allowed in a zip archive.
 const MAX_EXTRACT_ENTRIES: usize = 10_000;
 
-pub(crate) struct SkillsBackup {
+/// Marker of set-aside directories. It is [`ssot::commit`]'s, so that the
+/// startup sweep puts a stranded copy back.
+const ASIDE_MARKER: &str = ".old-";
+
+/// A snapshot's `skills.zip`, unpacked into a temporary directory.
+pub(crate) struct ExtractedSkills {
     _tmp: TempDir,
-    backup_dir: PathBuf,
-    ssot_path: PathBuf,
-    existed: bool,
+    dir: PathBuf,
 }
 
-pub(crate) fn zip_skills_ssot(dest_path: &Path) -> Result<(), AppError> {
-    let source = SkillService::get_ssot_dir().map_err(|e| {
+fn ssot_root() -> Result<PathBuf, AppError> {
+    SkillService::get_ssot_dir().map_err(|e| {
         localized(
             "webdav.sync.skills_ssot_dir_failed",
             format!("获取 Skills SSOT 目录失败: {e}"),
             format!("Failed to resolve Skills SSOT directory: {e}"),
         )
-    })?;
+    })
+}
+
+/// Whether a skill row's `directory` names one entry directly under the
+/// skills root. Rows that do not are never packed, restored or removed;
+/// hidden names are swap leftovers, not skills.
+pub(crate) fn is_skill_dir_name(name: &str) -> bool {
+    !name.starts_with('.')
+        && !name.contains(['/', '\\'])
+        && matches!(
+            Path::new(name).components().collect::<Vec<_>>().as_slice(),
+            [Component::Normal(_)]
+        )
+}
+
+/// The skill directories `db` manages.
+pub(crate) fn managed_skill_dirs(db: &Database) -> Result<BTreeSet<String>, AppError> {
+    Ok(db
+        .get_all_installed_skills()?
+        .into_values()
+        .map(|skill| skill.directory)
+        .filter(|dir| is_skill_dir_name(dir))
+        .collect())
+}
+
+/// The skill directories a snapshot's database export manages.
+pub(crate) fn snapshot_skill_dirs(sql: &str) -> Result<BTreeSet<String>, AppError> {
+    Ok(Database::skill_directories_in_sync_export(sql)?
+        .into_iter()
+        .filter(|dir| is_skill_dir_name(dir))
+        .collect())
+}
+
+/// Pack the `managed` skill directories of the skills root into `dest_path`
+/// (deterministic: sorted entries, fixed timestamps). Other entries of the
+/// root are not packed: with Unified storage they are other tools' skills.
+pub(crate) fn zip_skills_ssot(
+    dest_path: &Path,
+    managed: &BTreeSet<String>,
+) -> Result<(), AppError> {
+    let source = ssot_root()?;
     if let Some(parent) = dest_path.parent() {
         fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
     }
@@ -46,13 +103,12 @@ pub(crate) fn zip_skills_ssot(dest_path: &Path) -> Result<(), AppError> {
         let canonical_root = fs::canonicalize(&source).unwrap_or_else(|_| source.clone());
         let mut visited = HashSet::new();
         mark_visited_dir(&canonical_root, &mut visited)?;
-        zip_dir_recursive(
-            &canonical_root,
-            &canonical_root,
-            &mut writer,
-            options,
-            &mut visited,
-        )?;
+        for name in managed {
+            let path = canonical_root.join(name);
+            if path.is_dir() {
+                zip_entry(&canonical_root, &path, &mut writer, options, &mut visited)?;
+            }
+        }
     }
 
     writer.finish().map_err(|e| {
@@ -65,7 +121,7 @@ pub(crate) fn zip_skills_ssot(dest_path: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
-pub(crate) fn restore_skills_zip(raw: &[u8]) -> Result<(), AppError> {
+pub(crate) fn extract_skills_zip(raw: &[u8]) -> Result<ExtractedSkills, AppError> {
     let tmp = tempdir().map_err(|e| {
         io_context_localized(
             "webdav.sync.skills_extract_tmpdir_failed",
@@ -133,75 +189,342 @@ pub(crate) fn restore_skills_zip(raw: &[u8]) -> Result<(), AppError> {
         )?;
     }
 
-    let ssot = SkillService::get_ssot_dir().map_err(|e| {
-        localized(
-            "webdav.sync.skills_ssot_dir_failed",
-            format!("获取 Skills SSOT 目录失败: {e}"),
-            format!("Failed to resolve Skills SSOT directory: {e}"),
-        )
-    })?;
-    let bak = ssot.with_extension("bak");
-
-    if ssot.exists() {
-        if bak.exists() {
-            let _ = fs::remove_dir_all(&bak);
-        }
-        fs::rename(&ssot, &bak).map_err(|e| AppError::io(&ssot, e))?;
-    }
-
-    if let Err(e) = copy_dir_recursive(&extracted, &ssot) {
-        if bak.exists() {
-            let _ = fs::remove_dir_all(&ssot);
-            let _ = fs::rename(&bak, &ssot);
-        }
-        return Err(e);
-    }
-
-    let _ = fs::remove_dir_all(&bak);
-    Ok(())
-}
-
-pub(crate) fn backup_current_skills() -> Result<SkillsBackup, AppError> {
-    let ssot = SkillService::get_ssot_dir().map_err(|e| {
-        localized(
-            "webdav.sync.skills_ssot_dir_failed",
-            format!("获取 Skills SSOT 目录失败: {e}"),
-            format!("Failed to resolve Skills SSOT directory: {e}"),
-        )
-    })?;
-    let tmp = tempdir().map_err(|e| {
-        io_context_localized(
-            "webdav.sync.skills_backup_tmpdir_failed",
-            "创建 skills 备份临时目录失败",
-            "Failed to create temporary directory for skills backup",
-            e,
-        )
-    })?;
-    let backup_dir = tmp.path().join("skills-backup");
-
-    let existed = ssot.exists();
-    if existed {
-        copy_dir_recursive(&ssot, &backup_dir)?;
-    }
-
-    Ok(SkillsBackup {
+    Ok(ExtractedSkills {
         _tmp: tmp,
-        backup_dir,
-        ssot_path: ssot,
-        existed,
+        dir: extracted,
     })
 }
 
-pub(crate) fn restore_skills_from_backup(backup: &SkillsBackup) -> Result<(), AppError> {
-    if backup.ssot_path.exists() {
-        fs::remove_dir_all(&backup.ssot_path).map_err(|e| AppError::io(&backup.ssot_path, e))?;
+/// Restore a snapshot's skills into the skills root, then run `import` (the
+/// database import). The caller holds the skill mutation lock.
+///
+/// - Each directory of `snapshot_skills` that `extracted` has replaces the
+///   local one; one it lacks keeps the local one.
+/// - Each directory of `local_skills` that `snapshot_skills` lacks is removed.
+/// - Every other entry of the root stays as it is: with Unified storage it can
+///   be another tool's skill. An archived directory that no snapshot row names
+///   (older clients packed the whole root) is not restored.
+///
+/// Every incoming directory is staged inside the root before the first swap.
+/// If a swap or `import` fails, every swap is undone; the replaced and removed
+/// directories are deleted only once `import` has succeeded.
+pub(crate) fn restore_managed_skills<T>(
+    extracted: &ExtractedSkills,
+    snapshot_skills: &BTreeSet<String>,
+    local_skills: &BTreeSet<String>,
+    import: impl FnOnce() -> Result<T, AppError>,
+) -> Result<T, AppError> {
+    let root = ssot_root()?;
+    let mut staged = Vec::new();
+    for name in snapshot_skills {
+        let source = extracted.dir.join(name);
+        if source.is_dir() {
+            let dir = ssot::stage(&source, &root, name).map_err(|e| {
+                localized(
+                    "webdav.sync.skills_stage_failed",
+                    format!("暂存 Skill {name} 失败: {e:#}"),
+                    format!("Failed to stage skill {name}: {e:#}"),
+                )
+            })?;
+            staged.push((name, dir));
+        }
+    }
+    // Compared without case: on macOS and Windows `Foo` and `foo` are one
+    // directory, which the snapshot's `Foo` has just replaced.
+    let mut removed = local_skills.iter().filter(|local| {
+        !snapshot_skills
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(local))
+    });
+
+    let mut swaps = SkillSwaps {
+        root,
+        done: Vec::new(),
+    };
+    let swapped = staged
+        .into_iter()
+        .try_for_each(|(name, dir)| swaps.replace(name, dir))
+        .and_then(|()| removed.try_for_each(|name| swaps.remove(name)));
+    if let Err(err) = swapped {
+        return Err(match swaps.roll_back() {
+            Ok(()) => err,
+            Err(rollback_err) => localized(
+                "sync.skills_restore_and_rollback_failed",
+                format!("恢复 Skills 失败: {err}; 同时回滚 Skills 失败: {rollback_err}"),
+                format!(
+                    "Restoring skills failed: {err}; skills rollback also failed: {rollback_err}"
+                ),
+            ),
+        });
     }
 
-    if backup.existed {
-        copy_dir_recursive(&backup.backup_dir, &backup.ssot_path)?;
+    #[cfg(test)]
+    crash::point();
+    match import() {
+        Ok(value) => {
+            swaps.finish();
+            Ok(value)
+        }
+        Err(db_err) => Err(match swaps.roll_back() {
+            Ok(()) => db_err,
+            Err(rollback_err) => localized(
+                "sync.db_import_and_rollback_failed",
+                format!("导入数据库失败: {db_err}; 同时回滚 Skills 失败: {rollback_err}"),
+                format!(
+                    "Database import failed: {db_err}; skills rollback also failed: {rollback_err}"
+                ),
+            ),
+        }),
+    }
+}
+
+/// The directory swaps of one restore.
+struct SkillSwaps {
+    root: PathBuf,
+    done: Vec<Swapped>,
+}
+
+/// A swapped directory: `name` under the root now holds the snapshot's copy
+/// (`replaced`) or nothing, and `previous` is the local copy, set aside.
+struct Swapped {
+    name: String,
+    previous: Option<PathBuf>,
+    replaced: bool,
+}
+
+impl SkillSwaps {
+    /// Move `<root>/<name>`, if any, to a set-aside name.
+    fn set_aside(&self, name: &str) -> Result<Option<PathBuf>, AppError> {
+        let dest = self.root.join(name);
+        if !exists_or_link(&dest) {
+            return Ok(None);
+        }
+        let aside = swap_sibling(&self.root, name, ASIDE_MARKER);
+        #[cfg(test)]
+        crash::point();
+        fs::rename(&dest, &aside).map_err(|e| AppError::io(&dest, e))?;
+        Ok(Some(aside))
     }
 
+    fn replace(&mut self, name: &str, staged: ssot::StagedDir) -> Result<(), AppError> {
+        let previous = self.set_aside(name)?;
+        let dest = self.root.join(name);
+        #[cfg(test)]
+        crash::point();
+        // `dest` is free: `commit` only renames the staged copy in.
+        if let Err(e) = ssot::commit(staged, &dest, || Ok(())) {
+            if let Some(previous) = &previous {
+                if let Err(e) = fs::rename(previous, &dest) {
+                    log::error!(
+                        "[Sync] Failed to put {} back from {}: {e}",
+                        dest.display(),
+                        previous.display()
+                    );
+                }
+            }
+            return Err(localized(
+                "webdav.sync.skills_swap_failed",
+                format!("替换 Skill {name} 失败: {e:#}"),
+                format!("Failed to replace skill {name}: {e:#}"),
+            ));
+        }
+        self.done.push(Swapped {
+            name: name.to_string(),
+            previous,
+            replaced: true,
+        });
+        Ok(())
+    }
+
+    fn remove(&mut self, name: &str) -> Result<(), AppError> {
+        if let Some(previous) = self.set_aside(name)? {
+            self.done.push(Swapped {
+                name: name.to_string(),
+                previous: Some(previous),
+                replaced: false,
+            });
+        }
+        Ok(())
+    }
+
+    /// Undo every swap, newest first.
+    fn roll_back(self) -> Result<(), String> {
+        let mut failures = Vec::new();
+        for swapped in self.done.into_iter().rev() {
+            let dest = self.root.join(&swapped.name);
+            let undone = if swapped.replaced {
+                put_back(
+                    &self.root,
+                    &swapped.name,
+                    swapped.previous.as_deref(),
+                    &dest,
+                )
+            } else {
+                match &swapped.previous {
+                    Some(previous) => fs::rename(previous, &dest),
+                    None => Ok(()),
+                }
+            };
+            if let Err(e) = undone {
+                failures.push(format!("{}: {e}", dest.display()));
+            }
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(failures.join("; "))
+        }
+    }
+
+    /// Delete the set-aside local copies once the import has succeeded.
+    fn finish(self) {
+        for previous in self.done.into_iter().filter_map(|swapped| swapped.previous) {
+            if let Err(e) = remove_any(&previous) {
+                log::warn!(
+                    "[Sync] Failed to remove replaced skill dir {}: {e}",
+                    previous.display()
+                );
+            }
+        }
+    }
+}
+
+/// `<root>/.<name><marker><pid>-<nanos>`, the form of [`ssot`]'s staging and
+/// set-aside names that the startup sweep deletes or puts back. `name` is
+/// kept as is, so a stranded copy goes back under its own name.
+fn swap_sibling(root: &Path, name: &str, marker: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    root.join(format!(".{name}{marker}{}-{nanos}", std::process::id()))
+}
+
+/// Replace `dest` with `previous` (or nothing). `dest` is first renamed to a
+/// staging name, which the startup sweep deletes if removing it here fails.
+fn put_back(root: &Path, name: &str, previous: Option<&Path>, dest: &Path) -> std::io::Result<()> {
+    let discard = swap_sibling(root, name, ssot::STAGING_MARKER);
+    fs::rename(dest, &discard)?;
+    if let Some(previous) = previous {
+        if let Err(e) = fs::rename(previous, dest) {
+            let _ = fs::rename(&discard, dest);
+            return Err(e);
+        }
+    }
+    if let Err(e) = remove_any(&discard) {
+        log::warn!("[Sync] Failed to remove {}: {e}", discard.display());
+    }
     Ok(())
+}
+
+fn exists_or_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+fn remove_any(path: &Path) -> std::io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() {
+        #[cfg(windows)]
+        if fs::remove_dir(path).is_ok() {
+            return Ok(());
+        }
+        fs::remove_file(path)
+    } else if meta.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+/// Put back the skills a cut-short restore of an earlier version stranded in
+/// `<root>.bak`. That restore renamed the whole root to `<root>.bak`, copied
+/// the snapshot into a new root, deleted the backup and only then imported
+/// the database: a skill the database manages but the root lacks may have its
+/// only copy in the backup, and it is moved back. Nothing else is touched (a
+/// `skills.bak` next to the shared Unified root may be the user's or another
+/// tool's), and the backup is removed only once it is empty.
+///
+/// Runs at startup, before the swap sweep.
+pub(crate) fn recover_interrupted_restore(db: &Database) {
+    let _skills_lock = SkillService::lock_mutations();
+    let root = match ssot_root() {
+        Ok(root) => root,
+        Err(e) => {
+            log::warn!("[Sync] Cannot check for an interrupted skills restore: {e}");
+            return;
+        }
+    };
+    let backup = root.with_extension("bak");
+    if !fs::symlink_metadata(&backup).is_ok_and(|meta| meta.is_dir()) {
+        return;
+    }
+    let managed = match managed_skill_dirs(db) {
+        Ok(managed) => managed,
+        Err(e) => {
+            log::warn!(
+                "[Sync] Cannot read the skills to recover from {}: {e}",
+                backup.display()
+            );
+            return;
+        }
+    };
+    for name in &managed {
+        let (from, dest) = (backup.join(name), root.join(name));
+        if !exists_or_link(&from) || exists_or_link(&dest) {
+            continue;
+        }
+        match fs::rename(&from, &dest) {
+            Ok(()) => log::warn!(
+                "[Sync] Restored {} from {}, left there by an interrupted cloud restore",
+                dest.display(),
+                from.display()
+            ),
+            Err(e) => log::warn!(
+                "[Sync] Failed to restore {} from {}: {e}",
+                dest.display(),
+                from.display()
+            ),
+        }
+    }
+    if fs::remove_dir(&backup).is_ok() {
+        log::info!("[Sync] Removed the empty {}", backup.display());
+    }
+}
+
+#[cfg(test)]
+mod crash {
+    //! Test-only: stop a restore at a step by panicking, as a crash would
+    //! (nothing is rolled back or cleaned up, apart from staged copies).
+    use std::sync::{Mutex, PoisonError};
+
+    static STEPS_LEFT: Mutex<Option<usize>> = Mutex::new(None);
+
+    /// Crash at the step after the next `steps` steps.
+    pub(super) fn after_steps(steps: usize) {
+        *STEPS_LEFT.lock().unwrap_or_else(PoisonError::into_inner) = Some(steps);
+    }
+
+    /// Whether a crash was set up but not reached; clears it.
+    pub(super) fn clear() -> bool {
+        STEPS_LEFT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .is_some()
+    }
+
+    pub(super) fn point() {
+        let mut left = STEPS_LEFT.lock().unwrap_or_else(PoisonError::into_inner);
+        match *left {
+            Some(0) => {
+                *left = None;
+                drop(left);
+                panic!("simulated crash");
+            }
+            Some(n) => *left = Some(n - 1),
+            None => {}
+        }
+    }
 }
 
 fn zip_dir_recursive(
@@ -218,110 +541,84 @@ fn zip_dir_recursive(
     entries.sort_by_key(|e| e.file_name());
 
     for entry in entries {
-        let path = entry.path();
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-
-        if name_str.starts_with('.') {
-            continue;
-        }
-
-        let real_path = match fs::canonicalize(&path) {
-            Ok(p) if p.starts_with(root) => p,
-            Ok(_) => {
-                log::warn!(
-                    "[WebDAV] Skipping symlink outside skills root: {}",
-                    path.display()
-                );
-                continue;
-            }
-            Err(_) => path.clone(),
-        };
-
-        let rel = real_path
-            .strip_prefix(root)
-            .or_else(|_| path.strip_prefix(root))
-            .map_err(|e| {
-                localized(
-                    "webdav.sync.zip_relative_path_failed",
-                    format!("生成 ZIP 相对路径失败: {e}"),
-                    format!("Failed to build relative ZIP path: {e}"),
-                )
-            })?;
-        let rel_str = rel.to_string_lossy().replace('\\', "/");
-
-        if real_path.is_dir() {
-            if !mark_visited_dir(&real_path, visited)? {
-                log::warn!(
-                    "[WebDAV] Skipping already visited directory: {}",
-                    real_path.display()
-                );
-                continue;
-            }
-            writer
-                .add_directory(format!("{rel_str}/"), options)
-                .map_err(|e| {
-                    localized(
-                        "webdav.sync.zip_add_directory_failed",
-                        format!("写入 ZIP 目录失败: {e}"),
-                        format!("Failed to write ZIP directory entry: {e}"),
-                    )
-                })?;
-            zip_dir_recursive(root, &real_path, writer, options, visited)?;
-        } else {
-            writer.start_file(&rel_str, options).map_err(|e| {
-                localized(
-                    "webdav.sync.zip_start_file_failed",
-                    format!("写入 ZIP 文件头失败: {e}"),
-                    format!("Failed to start ZIP file entry: {e}"),
-                )
-            })?;
-            let mut file = fs::File::open(&real_path).map_err(|e| AppError::io(&real_path, e))?;
-            let mut buf = Vec::new();
-            file.read_to_end(&mut buf)
-                .map_err(|e| AppError::io(&real_path, e))?;
-            writer.write_all(&buf).map_err(|e| {
-                localized(
-                    "webdav.sync.zip_write_file_failed",
-                    format!("写入 ZIP 文件内容失败: {e}"),
-                    format!("Failed to write ZIP file content: {e}"),
-                )
-            })?;
-        }
+        zip_entry(root, &entry.path(), writer, options, visited)?;
     }
     Ok(())
 }
 
-fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<(), AppError> {
-    let mut visited = HashSet::new();
-    copy_dir_recursive_inner(src, dest, &mut visited)
-}
-
-fn copy_dir_recursive_inner(
-    src: &Path,
-    dest: &Path,
+fn zip_entry(
+    root: &Path,
+    path: &Path,
+    writer: &mut zip::ZipWriter<fs::File>,
+    options: SimpleFileOptions,
     visited: &mut HashSet<PathBuf>,
 ) -> Result<(), AppError> {
-    if !src.exists() {
+    let name = path.file_name().unwrap_or_default();
+    if name.to_string_lossy().starts_with('.') {
         return Ok(());
     }
-    if !mark_visited_dir(src, visited)? {
-        log::warn!(
-            "[WebDAV] Skipping already visited copy path: {}",
-            src.display()
-        );
-        return Ok(());
-    }
-    fs::create_dir_all(dest).map_err(|e| AppError::io(dest, e))?;
-    for entry in fs::read_dir(src).map_err(|e| AppError::io(src, e))? {
-        let entry = entry.map_err(|e| AppError::io(src, e))?;
-        let path = entry.path();
-        let dest_path = dest.join(entry.file_name());
-        if path.is_dir() {
-            copy_dir_recursive_inner(&path, &dest_path, visited)?;
-        } else {
-            fs::copy(&path, &dest_path).map_err(|e| AppError::io(&dest_path, e))?;
+
+    let real_path = match fs::canonicalize(path) {
+        Ok(p) if p.starts_with(root) => p,
+        Ok(_) => {
+            log::warn!(
+                "[WebDAV] Skipping symlink outside skills root: {}",
+                path.display()
+            );
+            return Ok(());
         }
+        Err(_) => path.to_path_buf(),
+    };
+
+    let rel = real_path
+        .strip_prefix(root)
+        .or_else(|_| path.strip_prefix(root))
+        .map_err(|e| {
+            localized(
+                "webdav.sync.zip_relative_path_failed",
+                format!("生成 ZIP 相对路径失败: {e}"),
+                format!("Failed to build relative ZIP path: {e}"),
+            )
+        })?;
+    let rel_str = rel.to_string_lossy().replace('\\', "/");
+
+    if real_path.is_dir() {
+        if !mark_visited_dir(&real_path, visited)? {
+            log::warn!(
+                "[WebDAV] Skipping already visited directory: {}",
+                real_path.display()
+            );
+            return Ok(());
+        }
+        writer
+            .add_directory(format!("{rel_str}/"), options)
+            .map_err(|e| {
+                localized(
+                    "webdav.sync.zip_add_directory_failed",
+                    format!("写入 ZIP 目录失败: {e}"),
+                    format!("Failed to write ZIP directory entry: {e}"),
+                )
+            })?;
+        zip_dir_recursive(root, &real_path, writer, options, visited)?;
+    } else {
+        writer.start_file(&rel_str, options).map_err(|e| {
+            localized(
+                "webdav.sync.zip_start_file_failed",
+                format!("写入 ZIP 文件头失败: {e}"),
+                format!("Failed to start ZIP file entry: {e}"),
+            )
+        })?;
+        let mut file = fs::File::open(&real_path).map_err(|e| AppError::io(&real_path, e))?;
+        let mut buf = Vec::new();
+        file.read_to_end(&mut buf)
+            .map_err(|e| AppError::io(&real_path, e))?;
+        writer.write_all(&buf).map_err(|e| {
+            localized(
+                "webdav.sync.zip_write_file_failed",
+                format!("写入 ZIP 文件内容失败: {e}"),
+                format!("Failed to write ZIP file content: {e}"),
+            )
+        })?;
     }
     Ok(())
 }
@@ -368,11 +665,343 @@ fn copy_entry_with_total_limit<R: Read, W: Write>(
 
 #[cfg(test)]
 mod tests {
-    use super::{copy_entry_with_total_limit, mark_visited_dir};
-    use std::collections::HashSet;
+    use super::*;
+    use crate::app_config::{AppType, InstalledSkill, McpServer, SkillApps};
+    use crate::services::skill::SkillStorageLocation;
+    use crate::services::sync_protocol::{apply_snapshot, pack_skills_zip};
+    use crate::test_support::TestHome;
     use std::io::Cursor;
-    use std::path::Path;
-    use tempfile::tempdir;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    use std::sync::Arc;
+
+    fn write_skill(dir: &Path, body: &str) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("SKILL.md"), body).unwrap();
+    }
+
+    fn read_skill(dir: &Path) -> Option<String> {
+        fs::read_to_string(dir.join("SKILL.md")).ok()
+    }
+
+    fn skill_row(dir: &str) -> InstalledSkill {
+        InstalledSkill {
+            id: format!("owner/repo:{dir}"),
+            name: dir.to_string(),
+            description: None,
+            directory: dir.to_string(),
+            repo_owner: Some("owner".into()),
+            repo_name: Some("repo".into()),
+            repo_branch: Some("main".into()),
+            readme_url: None,
+            apps: SkillApps::only(&AppType::Claude),
+            installed_at: 1,
+            content_hash: None,
+            updated_at: 0,
+        }
+    }
+
+    fn zip_of(files: &[(&str, &str)]) -> Vec<u8> {
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (path, body) in files {
+            writer
+                .start_file(*path, SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(body.as_bytes()).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    /// Another device's snapshot: a database export with a skill row per
+    /// `managed` directory, and `files` as its skills.zip.
+    fn snapshot(managed: &[&str], files: &[(&str, &str)]) -> (Vec<u8>, Vec<u8>) {
+        let remote = Database::memory().unwrap();
+        // An import needs a provider or an MCP server.
+        remote
+            .save_mcp_server(&McpServer::imported(
+                "fetch",
+                serde_json::json!({ "type": "stdio", "command": "echo" }),
+                &AppType::Claude,
+            ))
+            .unwrap();
+        for dir in managed {
+            remote.save_skill(&skill_row(dir)).unwrap();
+        }
+        let sql = remote.export_sql_string_for_sync().unwrap();
+        (sql.into_bytes(), zip_of(files))
+    }
+
+    /// A test home whose skills root is the Unified `~/.agents/skills`.
+    fn unified_home() -> (TestHome, PathBuf) {
+        let home = TestHome::new();
+        crate::settings::reload_settings().unwrap();
+        crate::settings::set_skill_storage_location(SkillStorageLocation::Unified).unwrap();
+        let root = SkillService::get_ssot_dir().unwrap();
+        assert!(
+            root.starts_with(home.path()) && root.ends_with(".agents/skills"),
+            "{}",
+            root.display()
+        );
+        (home, root)
+    }
+
+    fn hidden_entries(root: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(root)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.starts_with('.'))
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn skill_dirs(db: &Database) -> Vec<String> {
+        managed_skill_dirs(db).unwrap().into_iter().collect()
+    }
+
+    fn dir_set(dirs: &[&str]) -> BTreeSet<String> {
+        dirs.iter().map(|dir| dir.to_string()).collect()
+    }
+
+    #[test]
+    fn only_one_visible_name_is_a_skill_directory() {
+        for name in ["foo", "my-skill", "a.b", "技能"] {
+            assert!(is_skill_dir_name(name), "{name}");
+        }
+        for name in [
+            "",
+            ".",
+            "..",
+            ".hidden",
+            ".foo.old-1-2",
+            "a/b",
+            "a\\b",
+            "/abs",
+            "../x",
+        ] {
+            assert!(!is_skill_dir_name(name), "{name}");
+        }
+    }
+
+    /// CCS-207: with Unified storage the skills root is shared with other
+    /// tools. A download replaces or removes only the skills either database
+    /// manages, and does not spread directories no snapshot row names.
+    #[test]
+    #[serial_test::serial]
+    fn a_download_leaves_unmanaged_skills_in_the_unified_root_alone() {
+        let (_home, root) = unified_home();
+        let db = Database::memory().unwrap();
+        for dir in ["shared", "dropped"] {
+            db.save_skill(&skill_row(dir)).unwrap();
+            write_skill(&root.join(dir), &format!("local {dir}"));
+        }
+        write_skill(&root.join("foo"), "another tool's foo");
+        // Older clients packed their whole root, another tool's `theirs` too.
+        let (sql, zip) = snapshot(
+            &["shared", "added"],
+            &[
+                ("shared/SKILL.md", "remote shared"),
+                ("added/SKILL.md", "remote added"),
+                ("theirs/SKILL.md", "another device's tool"),
+            ],
+        );
+
+        apply_snapshot(&db, &sql, &zip).unwrap();
+
+        assert_eq!(
+            read_skill(&root.join("foo")).as_deref(),
+            Some("another tool's foo")
+        );
+        assert_eq!(
+            read_skill(&root.join("shared")).as_deref(),
+            Some("remote shared")
+        );
+        assert_eq!(
+            read_skill(&root.join("added")).as_deref(),
+            Some("remote added")
+        );
+        assert!(!root.join("dropped").exists());
+        assert!(!root.join("theirs").exists());
+        assert_eq!(hidden_entries(&root), Vec::<String>::new());
+        assert_eq!(skill_dirs(&db), ["added", "shared"]);
+    }
+
+    /// CCS-207: an upload packs only the skills this device manages, not
+    /// other tools' skills in the Unified root.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn an_upload_from_the_unified_root_packs_only_managed_skills() {
+        let (_home, root) = unified_home();
+        let db = Arc::new(Database::memory().unwrap());
+        db.save_skill(&skill_row("mine")).unwrap();
+        write_skill(&root.join("mine"), "mine");
+        fs::write(root.join("mine/notes.md"), "notes").unwrap();
+        write_skill(&root.join("foo"), "another tool's foo");
+
+        let zip = pack_skills_zip(&db).await.unwrap();
+
+        let archive = zip::ZipArchive::new(Cursor::new(zip)).unwrap();
+        let mut names: Vec<&str> = archive.file_names().collect();
+        names.sort();
+        assert_eq!(names, ["mine/", "mine/SKILL.md", "mine/notes.md"]);
+    }
+
+    /// CCS-207: a restore cut short at any step leaves each skill directory
+    /// its old or its new version, and the startup sweep puts back every copy
+    /// that was set aside.
+    #[test]
+    #[serial_test::serial]
+    fn a_restore_cut_short_at_any_step_leaves_old_or_new_skills_for_startup_to_recover() {
+        let (sql, zip) = snapshot(
+            &["kept", "added"],
+            &[
+                ("kept/SKILL.md", "new kept"),
+                ("added/SKILL.md", "new added"),
+            ],
+        );
+        let mut put_back_a_stranded_copy = false;
+        for step in 0.. {
+            assert!(step < 10, "the restore never finished");
+            let (_home, root) = unified_home();
+            let db = Database::memory().unwrap();
+            for dir in ["kept", "dropped"] {
+                db.save_skill(&skill_row(dir)).unwrap();
+                write_skill(&root.join(dir), &format!("old {dir}"));
+            }
+            write_skill(&root.join("foo"), "another tool's foo");
+
+            crash::after_steps(step);
+            let applied = catch_unwind(AssertUnwindSafe(|| apply_snapshot(&db, &sql, &zip)));
+            let finished = crash::clear();
+            assert_eq!(applied.is_ok(), finished, "step {step}");
+            if finished {
+                applied.unwrap().unwrap();
+                assert_eq!(read_skill(&root.join("kept")).as_deref(), Some("new kept"));
+                assert_eq!(
+                    read_skill(&root.join("added")).as_deref(),
+                    Some("new added")
+                );
+                assert!(!root.join("dropped").exists());
+                assert_eq!(skill_dirs(&db), ["added", "kept"]);
+                assert_eq!(hidden_entries(&root), Vec::<String>::new());
+                // Steps: swapping `added` in, setting `kept` aside and swapping
+                // it in, setting `dropped` aside, and the import.
+                assert_eq!(step, 5);
+                assert!(put_back_a_stranded_copy);
+                break;
+            }
+
+            // The next start.
+            put_back_a_stranded_copy |= ["kept", "dropped"]
+                .iter()
+                .any(|dir| !root.join(dir).exists());
+            SkillService::sweep_interrupted_swaps();
+            let kept = read_skill(&root.join("kept"));
+            assert!(
+                matches!(kept.as_deref(), Some("old kept" | "new kept")),
+                "step {step}: {kept:?}"
+            );
+            let added = read_skill(&root.join("added"));
+            assert!(
+                matches!(added.as_deref(), None | Some("new added")),
+                "step {step}: {added:?}"
+            );
+            assert_eq!(
+                read_skill(&root.join("dropped")).as_deref(),
+                Some("old dropped"),
+                "step {step}"
+            );
+            assert_eq!(
+                read_skill(&root.join("foo")).as_deref(),
+                Some("another tool's foo")
+            );
+            assert_eq!(hidden_entries(&root), Vec::<String>::new(), "step {step}");
+            assert_eq!(skill_dirs(&db), ["dropped", "kept"], "step {step}");
+        }
+    }
+
+    /// CCS-207: when the database import fails, every swapped directory is
+    /// put back and nothing is left behind.
+    #[test]
+    #[serial_test::serial]
+    fn a_failed_import_puts_every_skill_directory_back() {
+        let (_home, root) = unified_home();
+        for dir in ["kept", "dropped"] {
+            write_skill(&root.join(dir), &format!("old {dir}"));
+        }
+        write_skill(&root.join("foo"), "another tool's foo");
+        let extracted = extract_skills_zip(&zip_of(&[
+            ("kept/SKILL.md", "new kept"),
+            ("added/SKILL.md", "new added"),
+        ]))
+        .unwrap();
+
+        let err = restore_managed_skills(
+            &extracted,
+            &dir_set(&["kept", "added"]),
+            &dir_set(&["kept", "dropped"]),
+            || Err::<(), _>(AppError::Database("import failed".into())),
+        )
+        .expect_err("the import failed");
+
+        assert!(err.to_string().contains("import failed"), "{err}");
+        assert_eq!(read_skill(&root.join("kept")).as_deref(), Some("old kept"));
+        assert_eq!(
+            read_skill(&root.join("dropped")).as_deref(),
+            Some("old dropped")
+        );
+        assert!(!root.join("added").exists());
+        assert_eq!(
+            read_skill(&root.join("foo")).as_deref(),
+            Some("another tool's foo")
+        );
+        assert_eq!(hidden_entries(&root), Vec::<String>::new());
+    }
+
+    /// CCS-207: an earlier version restored by renaming the whole root to
+    /// `<root>.bak` and copying the snapshot in; a crash in between left the
+    /// only copy of some skills in the backup.
+    #[test]
+    #[serial_test::serial]
+    fn recovery_moves_back_only_managed_skills_the_root_lacks() {
+        let (_home, root) = unified_home();
+        let backup = root.with_extension("bak");
+        let db = Database::memory().unwrap();
+        for dir in ["stranded", "copied"] {
+            db.save_skill(&skill_row(dir)).unwrap();
+            write_skill(&backup.join(dir), &format!("old {dir}"));
+        }
+        write_skill(&root.join("copied"), "new copied");
+        // Not CC Switch's: the backup may be the user's or another tool's.
+        write_skill(&backup.join("theirs"), "theirs");
+
+        recover_interrupted_restore(&db);
+
+        assert_eq!(
+            read_skill(&root.join("stranded")).as_deref(),
+            Some("old stranded")
+        );
+        assert_eq!(
+            read_skill(&root.join("copied")).as_deref(),
+            Some("new copied")
+        );
+        assert!(!root.join("theirs").exists());
+        assert_eq!(
+            read_skill(&backup.join("copied")).as_deref(),
+            Some("old copied")
+        );
+        assert_eq!(
+            read_skill(&backup.join("theirs")).as_deref(),
+            Some("theirs")
+        );
+        assert!(!backup.join("stranded").exists());
+
+        // An emptied backup is removed.
+        fs::remove_dir_all(backup.join("copied")).unwrap();
+        fs::remove_dir_all(backup.join("theirs")).unwrap();
+        recover_interrupted_restore(&db);
+        assert!(!backup.exists());
+    }
 
     #[test]
     fn mark_visited_dir_tracks_canonical_duplicates() {

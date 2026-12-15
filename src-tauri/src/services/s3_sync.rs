@@ -4,7 +4,7 @@
 //! primitives in [`super::s3`]. Artifact set: `db.sql` + `skills.zip`.
 
 use std::future::Future;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use chrono::Utc;
 use serde_json::Value;
@@ -18,7 +18,7 @@ use super::sync_artifacts::{
     commit_snapshot, download_artifact, CommitOutcome, ListedObject, ObjectHead, SnapshotStore,
 };
 use super::sync_protocol::{
-    apply_snapshot, build_local_snapshot, localized, pack_skills_zip,
+    apply_downloaded_snapshot, build_local_snapshot, localized, pack_skills_zip,
     persist_sync_success_best_effort, remote_snapshot_dir_segments, sha256_hex, synced_live_ids,
     upload_unless_remote_diverged, validate_manifest_compat, AutoUploadOutcome, ConditionalPut,
     GuardedUpload, PutPrecondition, RemoteLayout, RemoteManifest, SyncManifest, MAX_MANIFEST_BYTES,
@@ -51,7 +51,7 @@ pub async fn check_connection(settings: &S3SyncSettings) -> Result<(), AppError>
 
 /// Upload local snapshot (db + skills) to remote S3.
 pub async fn upload(
-    db: &crate::database::Database,
+    db: &Arc<crate::database::Database>,
     settings: &mut S3SyncSettings,
 ) -> Result<Value, AppError> {
     upload_snapshot(db, settings, None).await?;
@@ -65,7 +65,7 @@ pub async fn upload(
 /// [`GuardedUpload::PreconditionFailed`]. Without `guard` (manual upload) the
 /// remote manifest is overwritten unconditionally.
 async fn upload_snapshot(
-    db: &crate::database::Database,
+    db: &Arc<crate::database::Database>,
     settings: &mut S3SyncSettings,
     guard: Option<Option<RemoteManifest>>,
 ) -> Result<GuardedUpload, AppError> {
@@ -73,7 +73,7 @@ async fn upload_snapshot(
     let creds = creds_for(settings);
 
     let synced_ids = synced_live_ids(db);
-    let skills_zip = pack_skills_zip().await?;
+    let skills_zip = pack_skills_zip(db).await?;
     let snapshot = build_local_snapshot(db, skills_zip)?;
     let store = S3Store {
         settings,
@@ -178,7 +178,7 @@ fn objects_in_dir(
 /// the one this device last uploaded or downloaded, or when it changes while
 /// uploading (conditional PUT refused with 412).
 pub async fn auto_upload(
-    db: &crate::database::Database,
+    db: &Arc<crate::database::Database>,
     settings: &mut S3SyncSettings,
 ) -> Result<AutoUploadOutcome, AppError> {
     settings.validate()?;
@@ -197,7 +197,7 @@ pub async fn auto_upload(
 
 /// Download remote snapshot and apply to local database + skills.
 pub async fn download(
-    db: &crate::database::Database,
+    db: &Arc<crate::database::Database>,
     settings: &mut S3SyncSettings,
 ) -> Result<Value, AppError> {
     settings.validate()?;
@@ -231,7 +231,7 @@ pub async fn download(
     let skills_zip = download_artifact(&store, &manifest, REMOTE_SKILLS_ZIP).await?;
 
     // Apply snapshot
-    apply_snapshot(db, &db_sql, &skills_zip)?;
+    apply_downloaded_snapshot(db, db_sql, skills_zip).await?;
     let synced_ids = synced_live_ids(db);
 
     let manifest_hash = sha256_hex(&manifest_bytes);
@@ -507,7 +507,7 @@ mod tests {
             ..S3SyncSettings::default()
         };
         settings.normalize();
-        let db = crate::database::Database::memory().expect("db");
+        let db = Arc::new(crate::database::Database::memory().expect("db"));
         upload(&db, &mut settings).await.expect("first upload");
 
         let creds = creds_for(&settings);
@@ -617,11 +617,11 @@ mod live_tests {
 
         // A second device downloads what the first uploaded.
         let mut settings = live_settings(&root, "devices");
-        let db = crate::database::Database::memory().expect("db");
+        let db = Arc::new(crate::database::Database::memory().expect("db"));
         db.save_provider("claude", &live_provider())
             .expect("save provider");
         upload(&db, &mut settings).await.expect("upload");
-        let fresh = crate::database::Database::memory().expect("db");
+        let fresh = Arc::new(crate::database::Database::memory().expect("db"));
         download(&fresh, &mut settings).await.expect("download");
         let providers = fresh.get_all_providers("claude").expect("providers");
         assert!(providers.contains_key("live"), "{:?}", providers.keys());
