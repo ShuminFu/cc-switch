@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use crate::session_manager::{SessionMessage, SessionMeta};
 
-use super::utils::{parse_timestamp_to_ms, truncate_summary};
+use super::utils::{parse_timestamp_to_ms, truncate_summary, TITLE_MAX_CHARS};
 
 const PROVIDER_ID: &str = "gemini";
 
@@ -35,7 +35,11 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
         };
 
         let project_root_file = entry.path().join(".project_root");
-        let project_dir = std::fs::read_to_string(project_root_file).ok();
+        // A trailing newline in the file would break the `cd` on resume.
+        let project_dir = std::fs::read_to_string(project_root_file)
+            .ok()
+            .map(|dir| dir.trim().to_string())
+            .filter(|dir| !dir.is_empty());
 
         for file_entry in chat_files.flatten() {
             let path = file_entry.path();
@@ -73,16 +77,10 @@ pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
             Some(_) | None => continue,
         };
 
-        // Gemini content may be a plain string or an array of {text: ...} objects
-        let mut content = match msg.get("content") {
-            Some(Value::String(s)) => s.to_string(),
-            Some(Value::Array(items)) => items
-                .iter()
-                .filter_map(|item| item.get("text").and_then(Value::as_str))
-                .collect::<Vec<_>>()
-                .join("\n"),
-            _ => String::new(),
-        };
+        let mut content = msg
+            .get("content")
+            .map(gemini_content_text)
+            .unwrap_or_default();
 
         // Append tool call names from the optional toolCalls array
         if let Some(Value::Array(calls)) = msg.get("toolCalls") {
@@ -112,6 +110,20 @@ pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
     }
 
     Ok(result)
+}
+
+/// Text of a Gemini message's content: a plain string, or an array of
+/// `{text: ...}` parts joined by newlines.
+fn gemini_content_text(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.to_string(),
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|item| item.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
 }
 
 pub fn delete_session(_root: &Path, path: &Path, session_id: &str) -> Result<bool, String> {
@@ -148,16 +160,18 @@ fn parse_session(path: &Path) -> Option<SessionMeta> {
     let created_at = value.get("startTime").and_then(parse_timestamp_to_ms);
     let last_active_at = value.get("lastUpdated").and_then(parse_timestamp_to_ms);
 
-    // Derive title from first user message
+    // Derive title from first user message, whose content may be a string or
+    // an array of parts (CCS-247).
     let title = value
         .get("messages")
         .and_then(Value::as_array)
         .and_then(|msgs| {
             msgs.iter()
                 .find(|m| m.get("type").and_then(Value::as_str) == Some("user"))
-                .and_then(|m| m.get("content").and_then(Value::as_str))
+                .and_then(|m| m.get("content"))
+                .map(gemini_content_text)
                 .filter(|s| !s.trim().is_empty())
-                .map(|s| truncate_summary(s, 160))
+                .map(|s| truncate_summary(&s, TITLE_MAX_CHARS))
         });
 
     let source_path = path.to_string_lossy().to_string();
@@ -260,5 +274,61 @@ mod tests {
         assert_eq!(msgs[1].role, "assistant");
         assert!(msgs[1].content.contains("Here are the results."));
         assert!(msgs[1].content.contains("[Tool: web_fetch]"));
+    }
+
+    fn session_with_first_user_content(content: Value) -> String {
+        serde_json::json!({
+            "sessionId": "s1",
+            "messages": [
+                { "type": "info", "content": "started" },
+                { "type": "user", "content": content },
+                { "type": "user", "content": "second" }
+            ]
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn parse_session_titles_array_content() {
+        let temp = tempdir().expect("tempdir");
+        let path = temp.path().join("session.json");
+        let content = serde_json::json!([{ "text": "hello" }]);
+        std::fs::write(&path, session_with_first_user_content(content)).unwrap();
+
+        let meta = parse_session(&path).expect("parse");
+        assert_eq!(meta.title.as_deref(), Some("hello"));
+        assert_eq!(meta.summary.as_deref(), Some("hello"));
+    }
+
+    #[test]
+    fn parse_session_truncates_titles_like_other_providers() {
+        let temp = tempdir().expect("tempdir");
+        let path = temp.path().join("session.json");
+        let long = "x".repeat(200);
+        std::fs::write(&path, session_with_first_user_content(long.into())).unwrap();
+
+        let title = parse_session(&path).expect("parse").title.expect("title");
+        assert_eq!(title, format!("{}...", "x".repeat(TITLE_MAX_CHARS)));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn scan_sessions_trims_the_project_root() {
+        let _home = crate::test_support::TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let project = crate::gemini_config::get_gemini_dir()
+            .join("tmp")
+            .join("abc123");
+        std::fs::create_dir_all(project.join("chats")).unwrap();
+        std::fs::write(project.join(".project_root"), "  /work/my app\n").unwrap();
+        std::fs::write(
+            project.join("chats").join("session-1.json"),
+            session_with_first_user_content("hi".into()),
+        )
+        .unwrap();
+
+        let sessions = scan_sessions();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].project_dir.as_deref(), Some("/work/my app"));
     }
 }
