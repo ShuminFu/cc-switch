@@ -14,7 +14,12 @@ pnpm check:rust     # creates dist/ if missing, cargo fmt --check, clippy (all t
 `.github/workflows/ci.yml`. CI additionally:
 
 - runs the backend job on Linux, Windows and macOS, and an ARM64 job (`cargo test` on
-  `ubuntu-22.04-arm`, `cargo check --all-targets` on `windows-11-arm`);
+  `ubuntu-22.04-arm`, `cargo clippy --all-targets -D warnings` on `windows-11-arm`). The backend
+  jobs start with the workflow (an empty `dist/` stands in for the renderer), run clippy with
+  `--keep-going` and run the tests even when fmt or clippy failed, so one run reports everything;
+- lints the `cfg(windows)` code from Linux (`clippy --target x86_64-pc-windows-gnu`, MinGW);
+- runs the real keychain round trip against gnome-keyring on Linux with
+  `CC_SWITCH_REQUIRE_KEYRING=1` (set it locally to make a missing keychain fail instead of skip);
 - builds the renderer and checks its size budget (`pnpm build:renderer && node scripts/bundle-report.mjs`);
 - runs `cargo deny` (licenses, bans, sources, advisories) and `pnpm audit --prod`;
 - verifies `src/lib/bindings.ts` is up to date (`cargo test --lib commands::bindings`).
@@ -42,7 +47,9 @@ pnpm check:rust     # creates dist/ if missing, cargo fmt --check, clippy (all t
 - Tests that change process-global state (environment variables, the settings store) are marked
   `#[serial]` (serial_test). Keep new ones isolated the same way, and use `tempfile` rather than
   fixed paths under the system temp directory.
-- Keychain access is replaced by an in-memory backend whenever `CC_SWITCH_TEST_HOME` is set.
+- Keychain access is replaced by an in-memory backend whenever `CC_SWITCH_TEST_HOME` is set. In
+  unit tests `sync_credentials::global()` is private to each test thread, so concurrent tests
+  cannot delete each other's sync credentials.
 - Targeted runs: `cargo test --manifest-path src-tauri/Cargo.toml --lib <module>` or
   `--test <file>`.
 - The `test-hooks` feature only un-hides some commands from rustdoc; clippy lints it in CI with
