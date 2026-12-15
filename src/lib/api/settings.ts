@@ -43,6 +43,12 @@ export type CloudRemoteSnapshotInfo = RemoteSnapshotInfo & {
   /** The remote changed since this device last synced (another device uploaded). */
   remoteChangedSinceLastSync?: boolean;
   insecureTransport?: boolean;
+  /** The remote snapshot is end-to-end encrypted. */
+  encrypted?: boolean;
+  /** Sync encryption is on for this device (CCS-036). */
+  encryptionRequired?: boolean;
+  /** The encrypted remote manifest is authenticated (CCS-036). */
+  authenticated?: boolean;
 };
 
 export type CloudRemoteInfoResult = CloudRemoteSnapshotInfo | { empty: true };
@@ -73,6 +79,12 @@ export type SyncDownloadPreview =
  */
 export interface CloudSyncTransferOptions {
   force?: boolean;
+  /**
+   * Download a snapshot the backend refused as unverified (plaintext while
+   * encryption is on, an unauthenticated manifest, or older than the last
+   * sync; CCS-036). Only after the user confirmed.
+   */
+  allowUnverified?: boolean;
 }
 
 export const settingsApi = {
@@ -220,7 +232,12 @@ export const settingsApi = {
   async webdavSyncDownload(
     options: CloudSyncTransferOptions = {},
   ): Promise<WebDavSyncResult> {
-    return await callJson(commands.webdavSyncDownload(options.force ?? null));
+    return await callJson(
+      commands.webdavSyncDownload(
+        options.force ?? null,
+        options.allowUnverified ?? null,
+      ),
+    );
   },
 
   async webdavSyncSaveSettings(
@@ -258,7 +275,12 @@ export const settingsApi = {
   async s3SyncDownload(
     options: CloudSyncTransferOptions = {},
   ): Promise<WebDavSyncResult> {
-    return await callJson(commands.s3SyncDownload(options.force ?? null));
+    return await callJson(
+      commands.s3SyncDownload(
+        options.force ?? null,
+        options.allowUnverified ?? null,
+      ),
+    );
   },
 
   async s3SyncSaveSettings(
@@ -278,8 +300,9 @@ export const settingsApi = {
   /** Dry-run a sync download: diff the remote snapshot against local data. */
   async previewSyncDownload(
     backend: "webdav" | "s3",
+    allowUnverified = false,
   ): Promise<SyncDownloadPreview> {
-    return await invoke("preview_sync_download", { backend });
+    return await invoke("preview_sync_download", { backend, allowUnverified });
   },
 
   async syncCurrentProvidersLive(): Promise<void> {

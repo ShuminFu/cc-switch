@@ -10,7 +10,10 @@ import {
   detectWebdavPreset,
   webdavAdapter,
 } from "@/components/settings/cloudSync/webdavAdapter";
-import { detectSyncConflict } from "@/lib/errors/syncConflict";
+import {
+  detectSyncConflict,
+  detectUnverifiedRemote,
+} from "@/lib/errors/syncConflict";
 import { BackendError } from "@/lib/errors/appError";
 import type { S3SyncSettings, WebDavSyncSettings } from "@/types";
 
@@ -102,6 +105,13 @@ const LOCAL_CHANGED = {
   code: "sync.conflict.local_changed",
   message:
     "同步冲突：本地数据自上次同步后已修改，下载将覆盖这些修改。 (Sync conflict: local data changed since the last sync and downloading would overwrite it.)",
+};
+
+// CCS-036: encryption is on here but the remote snapshot is plaintext.
+const PLAINTEXT_REMOTE = {
+  code: "sync.encryption.plaintext_remote",
+  message:
+    "Sync encryption is on, but the remote sync data is not encrypted and may have been replaced by someone else.",
 };
 
 interface BackendCase {
@@ -349,6 +359,56 @@ describe.each(cases)("CloudSyncPanel parity: $name", (c) => {
     );
   });
 
+  it("asks before downloading an unverified snapshot and keeps the force choice (CCS-036)", async () => {
+    api[c.calls.download]
+      .mockRejectedValueOnce(new BackendError(LOCAL_CHANGED))
+      .mockRejectedValueOnce(new BackendError(PLAINTEXT_REMOTE));
+    renderPanel();
+    click(tr(`${c.prefix}.download`));
+    await waitFor(() => expect(api[c.calls.fetch]).toHaveBeenCalled());
+    click(tr(`${c.prefix}.confirmDownload.confirm`));
+    await waitFor(() =>
+      screen.getByText(
+        "Local data changed since the last sync. Downloading now replaces those local changes with the cloud data. To keep them, cancel and upload first.",
+      ),
+    );
+    click("Overwrite local data");
+    await waitFor(() =>
+      expect(
+        screen.getByText(tr("settings.cloudSync.unverified.title")),
+      ).toBeInTheDocument(),
+    );
+    expect(screen.getByText(PLAINTEXT_REMOTE.message)).toBeInTheDocument();
+    expect(api[c.calls.download]).toHaveBeenCalledTimes(2);
+    expect(toast.success).not.toHaveBeenCalled();
+
+    click(tr("settings.cloudSync.unverified.confirm"));
+    await waitFor(() =>
+      expect(api[c.calls.download]).toHaveBeenLastCalledWith({
+        force: true,
+        allowUnverified: true,
+      }),
+    );
+    expect(toast.success).toHaveBeenCalledWith(
+      tr(`${c.prefix}.downloadSuccess`),
+    );
+  });
+
+  it("warns in the download preview when encryption is on but the remote is plaintext", async () => {
+    api[c.calls.fetch].mockResolvedValue({
+      ...remoteInfo,
+      encrypted: false,
+      encryptionRequired: true,
+    });
+    renderPanel();
+    click(tr(`${c.prefix}.download`));
+    await waitFor(() =>
+      expect(
+        screen.getByText(tr("settings.cloudSync.plaintextRemote")),
+      ).toBeInTheDocument(),
+    );
+  });
+
   it("reports other transfer errors without a conflict dialog", async () => {
     api[c.calls.download].mockRejectedValueOnce(new Error("boom"));
     renderPanel();
@@ -433,6 +493,17 @@ describe("cloud sync helpers", () => {
     expect(detectWebdavPreset("https://jianguoyun.com.example.net/")).toBe(
       "custom",
     );
+  });
+
+  it("recognises unverified-remote errors (CCS-036)", () => {
+    expect(detectUnverifiedRemote(new BackendError(PLAINTEXT_REMOTE))).toBe(
+      true,
+    );
+    expect(
+      detectUnverifiedRemote({ code: "sync.snapshot_rollback", message: "x" }),
+    ).toBe(true);
+    expect(detectUnverifiedRemote(LOCAL_CHANGED)).toBe(false);
+    expect(detectUnverifiedRemote(new Error("boom"))).toBe(false);
   });
 
   it("recognises both conflict kinds and ignores other errors", () => {

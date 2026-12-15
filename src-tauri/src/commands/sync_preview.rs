@@ -33,15 +33,19 @@ fn parse_backend(raw: &str) -> Result<SyncBackend, AppError> {
 pub async fn preview_sync_download(
     state: State<'_, AppState>,
     backend: String,
+    #[allow(non_snake_case)] allowUnverified: Option<bool>,
 ) -> Result<Value, AppError> {
+    // CCS-036: plaintext (with encryption on), unauthenticated or older
+    // snapshots are only previewed after the user confirmed.
+    let allow_unverified = allowUnverified.unwrap_or(false);
     let preview = match parse_backend(&backend)? {
         SyncBackend::WebDav => {
             let settings = super::webdav_sync::require_enabled_webdav_settings()?;
-            crate::services::webdav_sync::preview(&state.db, &settings).await?
+            crate::services::webdav_sync::preview(&state.db, &settings, allow_unverified).await?
         }
         SyncBackend::S3 => {
             let settings = super::s3_sync::require_enabled_s3_settings()?;
-            crate::services::s3_sync::preview(&state.db, &settings).await?
+            crate::services::s3_sync::preview(&state.db, &settings, allow_unverified).await?
         }
     };
     match preview {

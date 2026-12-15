@@ -100,6 +100,9 @@ pub struct WebDavSyncStatus {
     pub last_local_manifest_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_remote_manifest_hash: Option<String>,
+    /// `sequence` of the last snapshot synced (CCS-036 anti-rollback).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_remote_sequence: Option<u64>,
 }
 
 fn default_remote_root() -> String {

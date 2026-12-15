@@ -22,6 +22,24 @@ const KIND_BY_CODE = new Map<string, SyncConflictKind>(
   ]),
 );
 
+/**
+ * Backend error codes of a download refused because the remote snapshot
+ * cannot be trusted without the user's confirmation (CCS-036). Retrying with
+ * `allowUnverified: true` proceeds.
+ */
+export const UNVERIFIED_REMOTE_KEYS = [
+  "sync.encryption.plaintext_remote",
+  "sync.encryption.unauthenticated_manifest",
+  "sync.snapshot_rollback",
+] as const;
+
+export function detectUnverifiedRemote(error: unknown): boolean {
+  const code = getErrorCode(error);
+  if (code) return (UNVERIFIED_REMOTE_KEYS as readonly string[]).includes(code);
+  const message = extractErrorMessage(error);
+  return !!message && UNVERIFIED_REMOTE_KEYS.some((k) => message.includes(k));
+}
+
 export function detectSyncConflict(error: unknown): SyncConflictKind | null {
   // The sync commands return a structured `AppError` whose `code` is the key.
   const code = getErrorCode(error);

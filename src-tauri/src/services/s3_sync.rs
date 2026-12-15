@@ -84,11 +84,13 @@ pub async fn download(
     db: &crate::database::Database,
     settings: &mut S3SyncSettings,
     force: bool,
+    allow_unverified: bool,
 ) -> Result<Value, AppError> {
     validate_settings(settings)?;
     let insecure = warn_if_insecure("S3", &settings.endpoint);
     let transport = S3Transport::new(settings);
-    let baseline = sync_transport::download(&transport, db, &settings.status, force).await?;
+    let baseline =
+        sync_transport::download(&transport, db, &settings.status, force, allow_unverified).await?;
     let _persisted = persist_sync_success_best_effort(settings, baseline, persist_sync_success);
     Ok(serde_json::json!({ "status": "downloaded", "insecureTransport": insecure }))
 }
@@ -99,9 +101,16 @@ pub async fn download(
 pub(crate) async fn preview(
     db: &crate::database::Database,
     settings: &S3SyncSettings,
+    allow_unverified: bool,
 ) -> Result<Option<sync_transport::SyncPreview>, AppError> {
     validate_settings(settings)?;
-    sync_transport::preview(&S3Transport::new(settings), db).await
+    sync_transport::preview(
+        &S3Transport::new(settings),
+        db,
+        &settings.status,
+        allow_unverified,
+    )
+    .await
 }
 
 /// Fetch remote manifest info without downloading artifacts.

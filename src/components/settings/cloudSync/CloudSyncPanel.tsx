@@ -180,6 +180,18 @@ export function CloudSyncPanel<
         />
       )}
       <ConfirmDialog
+        isOpen={dialog?.type === "unverified"}
+        title={t("settings.cloudSync.unverified.title", {
+          defaultValue: "Download unverified cloud data?",
+        })}
+        message={dialog?.type === "unverified" ? dialog.message : ""}
+        confirmText={t("settings.cloudSync.unverified.confirm", {
+          defaultValue: "Download anyway",
+        })}
+        onConfirm={() => void sync.confirmUnverified()}
+        onCancel={sync.closeDialog}
+      />
+      <ConfirmDialog
         isOpen={sync.showAutoSyncConfirm}
         variant="info"
         title={t("confirm.autoSync.title")}

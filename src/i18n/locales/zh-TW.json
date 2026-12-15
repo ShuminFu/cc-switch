@@ -997,7 +997,12 @@
         "title": "同步衝突"
       },
       "insecureTransport": "此端點使用明文 HTTP：憑證和同步資料將以未加密形式傳輸。除非是在受信任的區域網路中，否則請使用 HTTPS。",
-      "remoteChangedNotice": "自本裝置上次同步以來，其他裝置已上傳過資料。覆寫這些資料前會先徵求您的確認。"
+      "remoteChangedNotice": "自本裝置上次同步以來，其他裝置已上傳過資料。覆寫這些資料前會先徵求您的確認。",
+      "plaintextRemote": "本機已啟用同步加密，但這份雲端資料未加密。下載前會再次請你確認。",
+      "unverified": {
+        "title": "下載未經驗證的雲端資料？",
+        "confirm": "仍要下載"
+      }
     },
     "notifications": {
       "budgetExceeded": "已達到預算上限",

@@ -142,6 +142,16 @@ export function RemoteSnapshotDialog({
                   {t(m.legacyNotice)}
                 </p>
               )}
+              {mode === "download" &&
+                info?.encryptionRequired &&
+                info.encrypted === false && (
+                  <p className="font-medium text-amber-600 dark:text-amber-400">
+                    {t("settings.cloudSync.plaintextRemote", {
+                      defaultValue:
+                        "This cloud data is not encrypted although sync encryption is on here. You will be asked to confirm before it is downloaded.",
+                    })}
+                  </p>
+                )}
               {info?.insecureTransport && (
                 <p className="font-medium text-amber-600 dark:text-amber-400">
                   {insecureTransportWarning}

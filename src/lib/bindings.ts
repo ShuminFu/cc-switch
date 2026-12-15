@@ -1480,9 +1480,9 @@ async s3SyncUpload(force: boolean | null) : Promise<Result<JsonValue, AppErrorPa
     else return { status: "error", error: e  as any };
 }
 },
-async s3SyncDownload(force: boolean | null) : Promise<Result<JsonValue, AppErrorPayload>> {
+async s3SyncDownload(force: boolean | null, allowUnverified: boolean | null) : Promise<Result<JsonValue, AppErrorPayload>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("s3_sync_download", { force }) };
+    return { status: "ok", data: await TAURI_INVOKE("s3_sync_download", { force, allowUnverified }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1849,9 +1849,9 @@ async webdavSyncUpload(force: boolean | null) : Promise<Result<JsonValue, AppErr
     else return { status: "error", error: e  as any };
 }
 },
-async webdavSyncDownload(force: boolean | null) : Promise<Result<JsonValue, AppErrorPayload>> {
+async webdavSyncDownload(force: boolean | null, allowUnverified: boolean | null) : Promise<Result<JsonValue, AppErrorPayload>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("webdav_sync_download", { force }) };
+    return { status: "ok", data: await TAURI_INVOKE("webdav_sync_download", { force, allowUnverified }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };

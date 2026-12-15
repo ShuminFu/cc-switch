@@ -174,7 +174,7 @@ async fn upload_then_download_round_trips_providers_to_a_fresh_device() {
     // A fresh device (its own local data, no baseline) downloads A's snapshot.
     let target = seeded_db("local-only");
     let mut device_b = device_settings(&endpoint);
-    let result = download(&target, &mut device_b, false)
+    let result = download(&target, &mut device_b, false, false)
         .await
         .expect("download");
     assert_eq!(result["status"], "downloaded");
@@ -204,7 +204,7 @@ async fn tampered_artifact_is_rejected_before_the_local_db_is_touched() {
 
     let local = seeded_db("keep-me");
     let mut device = device_settings(&endpoint);
-    let err = download(&local, &mut device, false)
+    let err = download(&local, &mut device, false, false)
         .await
         .expect_err("hash mismatch must be rejected");
     assert!(!err.to_string().is_empty());
@@ -228,7 +228,7 @@ async fn missing_remote_snapshot_reports_remote_empty() {
         .expect("fetch info")
         .is_none());
     let local = seeded_db("only");
-    download(&local, &mut device, false)
+    download(&local, &mut device, false, false)
         .await
         .expect_err("nothing to download");
     assert_eq!(provider_ids(&local), vec!["only"]);

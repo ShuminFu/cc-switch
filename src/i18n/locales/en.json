@@ -997,7 +997,12 @@
         "title": "Sync conflict"
       },
       "insecureTransport": "This endpoint uses plain HTTP: credentials and synced data are sent unencrypted. Use HTTPS unless this is a trusted local network.",
-      "remoteChangedNotice": "Another device uploaded since this device last synced. You will be asked before that data is overwritten."
+      "remoteChangedNotice": "Another device uploaded since this device last synced. You will be asked before that data is overwritten.",
+      "plaintextRemote": "This cloud data is not encrypted although sync encryption is on here. You will be asked to confirm before it is downloaded.",
+      "unverified": {
+        "title": "Download unverified cloud data?",
+        "confirm": "Download anyway"
+      }
     },
     "notifications": {
       "budgetExceeded": "Budget limit reached",

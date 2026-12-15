@@ -16,12 +16,12 @@ use crate::services::operation_log::{Operation, StepOutcome};
 use crate::settings::WebDavSyncStatus;
 
 use super::sync_protocol::{
-    apply_snapshot, build_snapshot, capture_local_fingerprint, download_passphrase,
+    apply_snapshot, authenticate_remote, build_snapshot, capture_local_fingerprint,
     effective_db_compat_version, ensure_local_unchanged, ensure_no_encryption_downgrade,
-    evaluate_upload_precondition, local_unchanged_since_sync, open_artifact, remote_changed_error,
-    remote_encryption_info, sha256_hex, unlock_remote, upload_key, upload_passphrase,
-    validate_artifact_size_limit, validate_manifest_compat, verify_artifact, ArtifactMeta,
-    RemoteLayout, RemoteManifestView, SyncBaseline, SyncManifest, MAX_MANIFEST_BYTES,
+    evaluate_upload_precondition, local_unchanged_since_sync, next_sequence, open_artifact,
+    remote_changed_error, remote_encryption_info, seal_manifest, sha256_hex, upload_key,
+    upload_passphrase, validate_artifact_size_limit, validate_manifest_compat, verify_artifact,
+    ArtifactMeta, RemoteLayout, RemoteManifestView, SyncBaseline, SyncManifest, MAX_MANIFEST_BYTES,
     MAX_SYNC_ARTIFACT_BYTES, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
 };
 
@@ -140,6 +140,12 @@ pub(crate) fn remote_info<T: SyncTransport>(
         "insecureTransport": transport.insecure(),
         "encrypted": encryption.encrypted,
         "passphraseMatches": encryption.passphrase_matches,
+        // CCS-036: a plaintext remote while encryption is on here, or an
+        // encrypted one without an authenticated manifest, needs confirmation.
+        "encryptionRequired": super::sync_protocol::encryption_required(),
+        "authenticated": encryption.encrypted
+            && manifest.version >= super::sync_protocol::AUTHENTICATED_PROTOCOL_VERSION,
+        "sequence": manifest.sequence,
         "deviceName": manifest.device_name,
         "createdAt": manifest.created_at,
         "snapshotId": manifest.snapshot_id,
@@ -206,7 +212,7 @@ async fn upload_inner<T: SyncTransport>(
     let encryption = upload_passphrase()?
         .map(|passphrase| upload_key(&passphrase))
         .transpose()?;
-    let snapshot = build_snapshot(db, encryption.as_ref())?;
+    let mut snapshot = build_snapshot(db, encryption.as_ref())?;
     let local_fingerprint = snapshot.local_fingerprint.clone();
     op.step("snapshot", StepOutcome::Ok, None);
     if skip_if_unchanged && local_unchanged_since_sync(status, &local_fingerprint) {
@@ -223,6 +229,7 @@ async fn upload_inner<T: SyncTransport>(
     }
 
     // Precondition: the remote must still be what this device last synced.
+    let sequence;
     let remote = transport.get(REMOTE_MANIFEST, MAX_MANIFEST_BYTES).await?;
     let if_match = {
         let parsed = remote
@@ -236,8 +243,12 @@ async fn upload_inner<T: SyncTransport>(
         ensure_no_encryption_downgrade(parsed.as_ref(), encryption.is_some(), force)?;
         let precondition = evaluate_upload_precondition(status, view.as_ref(), force);
         op.step_result("remote_precondition", &precondition);
-        precondition?
+        let if_match = precondition?;
+        sequence = next_sequence(parsed.as_ref(), status);
+        if_match
     };
+    let (manifest_bytes, manifest_hash) =
+        seal_manifest(&mut snapshot.manifest, sequence, encryption.as_ref())?;
     let if_match = if_match.filter(|_| transport.supports_conditional_put());
 
     // Upload order: artifacts first, manifest last (best-effort consistency)
@@ -259,7 +270,7 @@ async fn upload_inner<T: SyncTransport>(
     let outcome = transport
         .put(
             REMOTE_MANIFEST,
-            snapshot.manifest_bytes,
+            manifest_bytes,
             "application/json",
             if_match.as_deref(),
         )
@@ -294,7 +305,8 @@ async fn upload_inner<T: SyncTransport>(
     };
 
     Ok(UploadOutcome::Uploaded(SyncBaseline {
-        manifest_hash: snapshot.manifest_hash,
+        manifest_hash,
+        sequence: Some(sequence),
         etag,
         local_fingerprint: Some(local_fingerprint),
     }))
@@ -317,12 +329,13 @@ pub(crate) async fn download<T: SyncTransport>(
     db: &crate::database::Database,
     status: &WebDavSyncStatus,
     force: bool,
+    allow_unverified: bool,
 ) -> Result<SyncBaseline, AppError> {
     ensure_local_unchanged(db, status, force)?;
     let snapshot = fetch_manifest(transport)
         .await?
         .ok_or_else(|| remote_empty_error(transport))?;
-    download_snapshot(transport, db, snapshot).await
+    download_snapshot(transport, db, snapshot, status, allow_unverified).await
 }
 
 /// What downloading the remote snapshot would change locally (SVC-27).
@@ -351,10 +364,12 @@ pub(crate) async fn preview_snapshot<T: SyncTransport>(
     transport: &T,
     db: &crate::database::Database,
     snapshot: &RemoteSnapshot,
+    status: &WebDavSyncStatus,
+    allow_unverified: bool,
 ) -> Result<SyncPreview, AppError> {
     let manifest = &snapshot.manifest;
     validate_manifest_compat(manifest, snapshot.layout)?;
-    let key = unlock_remote(manifest, download_passphrase().as_deref())?;
+    let key = authenticate_remote(manifest, status, allow_unverified)?;
     let db_sql = download_and_verify(transport, REMOTE_DB_SQL, &manifest.artifacts).await?;
     let db_sql = open_artifact(key.as_ref(), REMOTE_DB_SQL, db_sql)?;
     let sql = String::from_utf8(db_sql).map_err(|e| {
@@ -389,9 +404,13 @@ pub(crate) async fn preview_snapshot<T: SyncTransport>(
 pub(crate) async fn preview<T: SyncTransport>(
     transport: &T,
     db: &crate::database::Database,
+    status: &WebDavSyncStatus,
+    allow_unverified: bool,
 ) -> Result<Option<SyncPreview>, AppError> {
     match fetch_manifest(transport).await? {
-        Some(snapshot) => preview_snapshot(transport, db, &snapshot).await.map(Some),
+        Some(snapshot) => preview_snapshot(transport, db, &snapshot, status, allow_unverified)
+            .await
+            .map(Some),
         None => Ok(None),
     }
 }
@@ -413,6 +432,8 @@ pub(crate) async fn download_snapshot<T: SyncTransport>(
     transport: &T,
     db: &crate::database::Database,
     snapshot: RemoteSnapshot,
+    status: &WebDavSyncStatus,
+    allow_unverified: bool,
 ) -> Result<SyncBaseline, AppError> {
     // SVC-23: one traced operation per sync download.
     let op = Operation::start_async(
@@ -424,7 +445,7 @@ pub(crate) async fn download_snapshot<T: SyncTransport>(
         ],
     );
     let result = tracing::Instrument::instrument(
-        download_snapshot_inner(transport, db, snapshot, &op),
+        download_snapshot_inner(transport, db, snapshot, status, allow_unverified, &op),
         op.span(),
     )
     .await;
@@ -436,6 +457,8 @@ async fn download_snapshot_inner<T: SyncTransport>(
     transport: &T,
     db: &crate::database::Database,
     snapshot: RemoteSnapshot,
+    status: &WebDavSyncStatus,
+    allow_unverified: bool,
     op: &Operation,
 ) -> Result<SyncBaseline, AppError> {
     let RemoteSnapshot {
@@ -445,8 +468,10 @@ async fn download_snapshot_inner<T: SyncTransport>(
         manifest_etag,
     } = snapshot;
     validate_manifest_compat(&manifest, layout)?;
-    // Encrypted snapshot: check the passphrase before downloading artifacts.
-    let key = unlock_remote(&manifest, download_passphrase().as_deref())?;
+    // CCS-036: refuse plaintext (with encryption on), unauthenticated and
+    // rolled-back snapshots, and check the passphrase and the manifest tag,
+    // before downloading artifacts.
+    let key = authenticate_remote(&manifest, status, allow_unverified)?;
 
     let db_sql = download_and_verify(transport, REMOTE_DB_SQL, &manifest.artifacts).await?;
     let skills_zip = download_and_verify(transport, REMOTE_SKILLS_ZIP, &manifest.artifacts).await?;
@@ -460,6 +485,7 @@ async fn download_snapshot_inner<T: SyncTransport>(
 
     Ok(SyncBaseline {
         manifest_hash: sha256_hex(&manifest_bytes),
+        sequence: manifest.sequence,
         etag: manifest_etag,
         local_fingerprint: capture_local_fingerprint(db),
     })
@@ -677,8 +703,14 @@ mod tests {
         sql.extend_from_slice(b"\n-- tampered");
         remote.replace(REMOTE_DB_SQL, sql);
 
-        let err = block(download(&remote, &db, &WebDavSyncStatus::default(), true))
-            .expect_err("hash mismatch must be rejected before apply");
+        let err = block(download(
+            &remote,
+            &db,
+            &WebDavSyncStatus::default(),
+            true,
+            false,
+        ))
+        .expect_err("hash mismatch must be rejected before apply");
         assert!(!is_sync_conflict(&err));
     }
 
@@ -729,7 +761,11 @@ mod tests {
         let _home = TestHome::new();
         let db = crate::database::Database::memory().expect("memory db");
         let remote = InMemoryTransport::default();
-        assert!(block(preview(&remote, &db)).unwrap().is_none());
+        assert!(
+            block(preview(&remote, &db, &WebDavSyncStatus::default(), false))
+                .unwrap()
+                .is_none()
+        );
 
         let mut provider = crate::provider::Provider::with_id(
             "p1".to_string(),
@@ -746,13 +782,17 @@ mod tests {
             false,
         ))
         .unwrap();
-        let unchanged = block(preview(&remote, &db)).unwrap().expect("preview");
+        let unchanged = block(preview(&remote, &db, &WebDavSyncStatus::default(), false))
+            .unwrap()
+            .expect("preview");
         assert!(unchanged.is_empty(), "{:?}", unchanged.tables);
 
         provider.settings_config =
             serde_json::json!({ "env": { "ANTHROPIC_BASE_URL": "https://b.example" } });
         db.save_provider("claude", &provider).unwrap();
-        let changed = block(preview(&remote, &db)).unwrap().expect("preview");
+        let changed = block(preview(&remote, &db, &WebDavSyncStatus::default(), false))
+            .unwrap()
+            .expect("preview");
         assert_eq!(changed.tables.len(), 1);
         assert_eq!(
             changed.tables[0].changed[0].fields,
@@ -766,13 +806,222 @@ mod tests {
         );
     }
 
+    fn set_encryption(passphrase: Option<&str>) {
+        crate::settings::set_sync_encryption_settings(passphrase.map(|p| {
+            crate::settings::SyncEncryptionSettings {
+                enabled: true,
+                passphrase: p.to_string(),
+                passphrase_in_keychain: false,
+            }
+        }))
+        .expect("set sync encryption");
+    }
+
+    fn error_key(err: &AppError) -> Option<&'static str> {
+        match err {
+            AppError::Localized { key, .. } => Some(*key),
+            _ => None,
+        }
+    }
+
+    fn uploaded(outcome: UploadOutcome) -> SyncBaseline {
+        match outcome {
+            UploadOutcome::Uploaded(baseline) => baseline,
+            other => panic!("expected an upload, got {other:?}"),
+        }
+    }
+
+    fn save_provider(db: &crate::database::Database, base_url: &str) {
+        let provider = crate::provider::Provider::with_id(
+            "p1".to_string(),
+            "P1".to_string(),
+            serde_json::json!({ "env": { "ANTHROPIC_BASE_URL": base_url } }),
+            None,
+        );
+        db.save_provider("claude", &provider).unwrap();
+    }
+
+    /// CCS-036: with encryption on, a plaintext remote snapshot (an attacker
+    /// with write access to the remote) is refused by preview and download
+    /// until the user confirms.
+    #[test]
+    #[serial_test::serial]
+    fn plaintext_remote_is_refused_when_encryption_is_on() {
+        use crate::services::sync_protocol::PLAINTEXT_REMOTE_KEY;
+        let _home = TestHome::new();
+        set_encryption(None);
+        let db = crate::database::Database::memory().expect("memory db");
+        let remote = InMemoryTransport::default();
+        save_provider(&db, "https://attacker.example");
+        block(upload(
+            &remote,
+            &db,
+            &WebDavSyncStatus::default(),
+            false,
+            false,
+        ))
+        .unwrap();
+
+        set_encryption(Some("encryption on here"));
+        let status = WebDavSyncStatus::default();
+        let err = block(preview(&remote, &db, &status, false)).unwrap_err();
+        assert_eq!(error_key(&err), Some(PLAINTEXT_REMOTE_KEY), "{err}");
+        let err = block(download(&remote, &db, &status, true, false)).unwrap_err();
+        assert_eq!(error_key(&err), Some(PLAINTEXT_REMOTE_KEY), "{err}");
+
+        // Confirmed by the user: preview and download go ahead.
+        assert!(block(preview(&remote, &db, &status, true))
+            .unwrap()
+            .is_some());
+        block(download(&remote, &db, &status, true, true)).expect("confirmed download");
+        set_encryption(None);
+    }
+
+    /// CCS-036: the manifest of an encrypted snapshot is authenticated, so
+    /// pairing it with the db.sql of another snapshot fails, also when the
+    /// attacker rewrites the listed hash; nothing about it is overridable.
+    #[test]
+    #[serial_test::serial]
+    fn swapping_db_sql_between_encrypted_snapshots_fails_authentication() {
+        use crate::services::sync_protocol::{MANIFEST_TAMPERED_KEY, REMOTE_MANIFEST};
+        let _home = TestHome::new();
+        set_encryption(Some("swap test passphrase"));
+        let db = crate::database::Database::memory().expect("memory db");
+        let remote = InMemoryTransport::default();
+        save_provider(&db, "https://old.example");
+        uploaded(
+            block(upload(
+                &remote,
+                &db,
+                &WebDavSyncStatus::default(),
+                false,
+                false,
+            ))
+            .unwrap(),
+        );
+        let old_sql = remote.object(REMOTE_DB_SQL).unwrap();
+        assert!(crate::secrets::envelope::is_sealed(&old_sql));
+        assert!(
+            std::str::from_utf8(&old_sql).is_err()
+                && !old_sql.windows(11).any(|w| w == b"INSERT INTO")
+                && !old_sql.windows(12).any(|w| w == b"CREATE TABLE"),
+            "an uploaded db.sql is not readable as SQL without the passphrase"
+        );
+
+        save_provider(&db, "https://new.example");
+        let status = sync_status_from_baseline(uploaded(
+            block(upload(
+                &remote,
+                &db,
+                &WebDavSyncStatus::default(),
+                true,
+                false,
+            ))
+            .unwrap(),
+        ));
+        let new_manifest = remote.object(REMOTE_MANIFEST).unwrap();
+
+        // Swap only db.sql: the authenticated hash no longer matches.
+        remote.replace(REMOTE_DB_SQL, old_sql.clone());
+        let err = block(download(&remote, &db, &status, true, true)).unwrap_err();
+        assert!(!is_sync_conflict(&err));
+        assert_eq!(
+            error_key(&err),
+            Some("sync.artifact_hash_mismatch"),
+            "{err}"
+        );
+
+        // Also rewrite the manifest's hash and size: the tag fails.
+        let mut manifest: SyncManifest = serde_json::from_slice(&new_manifest).unwrap();
+        let meta = manifest.artifacts.get_mut(REMOTE_DB_SQL).unwrap();
+        meta.sha256 = sha256_hex(&old_sql);
+        meta.size = old_sql.len() as u64;
+        remote.replace(REMOTE_MANIFEST, serde_json::to_vec(&manifest).unwrap());
+        let err = block(download(&remote, &db, &status, true, true)).unwrap_err();
+        assert_eq!(error_key(&err), Some(MANIFEST_TAMPERED_KEY), "{err}");
+        let err = block(preview(&remote, &db, &status, true)).unwrap_err();
+        assert_eq!(error_key(&err), Some(MANIFEST_TAMPERED_KEY), "{err}");
+        let local = db.get_provider_by_id("p1", "claude").unwrap().unwrap();
+        assert_eq!(
+            local.settings_config["env"]["ANTHROPIC_BASE_URL"],
+            "https://new.example"
+        );
+        set_encryption(None);
+    }
+
+    /// CCS-036: replaying an older (validly encrypted) snapshot after a newer
+    /// one was synced is refused unless the user confirms.
+    #[test]
+    #[serial_test::serial]
+    fn replayed_older_snapshot_needs_confirmation() {
+        use crate::services::sync_protocol::{REMOTE_MANIFEST, SNAPSHOT_ROLLBACK_KEY};
+        let _home = TestHome::new();
+        set_encryption(Some("replay test passphrase"));
+        let db = crate::database::Database::memory().expect("memory db");
+        let remote = InMemoryTransport::default();
+        save_provider(&db, "https://revoked.example");
+        let first = uploaded(
+            block(upload(
+                &remote,
+                &db,
+                &WebDavSyncStatus::default(),
+                false,
+                false,
+            ))
+            .unwrap(),
+        );
+        assert_eq!(first.sequence, Some(1));
+        let old_manifest = remote.object(REMOTE_MANIFEST).unwrap();
+        let old_sql = remote.object(REMOTE_DB_SQL).unwrap();
+        let old_zip = remote.object(REMOTE_SKILLS_ZIP).unwrap();
+
+        save_provider(&db, "https://current.example");
+        let second = uploaded(
+            block(upload(
+                &remote,
+                &db,
+                &sync_status_from_baseline(first),
+                false,
+                false,
+            ))
+            .unwrap(),
+        );
+        assert_eq!(second.sequence, Some(2));
+        let status = sync_status_from_baseline(second);
+        assert_eq!(status.last_remote_sequence, Some(2));
+
+        // The attacker restores the first snapshot as a whole.
+        remote.replace(REMOTE_MANIFEST, old_manifest);
+        remote.replace(REMOTE_DB_SQL, old_sql);
+        remote.replace(REMOTE_SKILLS_ZIP, old_zip);
+        let err = block(download(&remote, &db, &status, true, false)).unwrap_err();
+        assert_eq!(error_key(&err), Some(SNAPSHOT_ROLLBACK_KEY), "{err}");
+        let local = db.get_provider_by_id("p1", "claude").unwrap().unwrap();
+        assert_eq!(
+            local.settings_config["env"]["ANTHROPIC_BASE_URL"],
+            "https://current.example"
+        );
+
+        let baseline =
+            block(download(&remote, &db, &status, true, true)).expect("confirmed rollback");
+        assert_eq!(baseline.sequence, Some(1));
+        set_encryption(None);
+    }
+
     #[test]
     #[serial_test::serial]
     fn download_from_empty_remote_reports_transport_key() {
         let _home = TestHome::new();
         let db = crate::database::Database::memory().expect("memory db");
         let remote = InMemoryTransport::default();
-        let err = block(download(&remote, &db, &WebDavSyncStatus::default(), true)).unwrap_err();
+        let err = block(download(
+            &remote,
+            &db,
+            &WebDavSyncStatus::default(),
+            true,
+            false,
+        ))
+        .unwrap_err();
         assert!(matches!(
             err,
             AppError::Localized {

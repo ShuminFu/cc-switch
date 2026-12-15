@@ -43,6 +43,12 @@ pub(crate) const DB_COMPAT_VERSION: u32 = crate::database::SYNC_DB_COMPAT_VERSIO
 /// is incompatible" instead of trying to import ciphertext. Plaintext
 /// snapshots keep `version: 2` and stay readable by every client.
 pub(crate) const ENCRYPTED_PROTOCOL_VERSION: u32 = 3;
+/// Manifest `version` written by this build for encrypted snapshots
+/// (CCS-036): the manifest carries a `sequence` and a `manifestMac` over the
+/// rest of the manifest, so the artifact hashes it lists are authenticated.
+/// Version 3 manifests are still read, but only after the user confirms,
+/// because nothing authenticates them.
+pub(crate) const AUTHENTICATED_PROTOCOL_VERSION: u32 = 4;
 pub(crate) const LEGACY_DB_COMPAT_VERSION: u32 = 5;
 /// The first database generation written with the current remote layout.
 pub(crate) const MIN_CURRENT_LAYOUT_DB_COMPAT_VERSION: u32 = 6;
@@ -135,6 +141,15 @@ pub(crate) struct SyncManifest {
     /// parameters. Artifact hashes and sizes then describe the ciphertext.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encryption: Option<EncryptionHeader>,
+    /// Upload counter (CCS-036): one more than the highest sequence the
+    /// uploader saw. A device refuses to apply a snapshot older than the
+    /// last one it synced unless the user confirms (anti-rollback).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<u64>,
+    /// Authentication tag over the rest of the manifest (encrypted snapshots,
+    /// version 4 and later; see [`seal_manifest`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_mac: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -148,8 +163,9 @@ pub(crate) struct LocalSnapshot {
     pub db_sql: Vec<u8>,
     /// `skills.zip` as uploaded (ciphertext when encrypted).
     pub skills_zip: Vec<u8>,
-    pub manifest_bytes: Vec<u8>,
-    pub manifest_hash: String,
+    /// The manifest, still without `sequence` and `manifestMac`: the upload
+    /// sets them with [`seal_manifest`] once it has read the remote.
+    pub manifest: SyncManifest,
     /// Fingerprint of the plaintext content (see [`local_content_fingerprint`]).
     pub local_fingerprint: String,
 }
@@ -240,7 +256,7 @@ pub(crate) fn build_snapshot(
     let manifest = SyncManifest {
         format: PROTOCOL_FORMAT.to_string(),
         version: if encryption.is_some() {
-            ENCRYPTED_PROTOCOL_VERSION
+            AUTHENTICATED_PROTOCOL_VERSION
         } else {
             PROTOCOL_VERSION
         },
@@ -250,18 +266,80 @@ pub(crate) fn build_snapshot(
         artifacts,
         snapshot_id,
         encryption: encryption.map(|enc| enc.header.clone()),
+        sequence: None,
+        manifest_mac: None,
     };
-    let manifest_bytes =
-        serde_json::to_vec_pretty(&manifest).map_err(|e| AppError::JsonSerialize { source: e })?;
-    let manifest_hash = sha256_hex(&manifest_bytes);
 
     Ok(LocalSnapshot {
         db_sql,
         skills_zip,
-        manifest_bytes,
-        manifest_hash,
+        manifest,
         local_fingerprint,
     })
+}
+
+/// Context of the manifest authentication tag (CCS-036).
+const MANIFEST_MAC_CONTEXT: &[u8] = b"cc-switch manifest v1\0";
+
+/// The bytes the manifest tag covers: the manifest without `manifestMac`,
+/// serialized from the struct (fixed field order, sorted artifacts).
+fn manifest_mac_input(manifest: &SyncManifest) -> Result<Vec<u8>, AppError> {
+    let mut unsigned = manifest.clone();
+    unsigned.manifest_mac = None;
+    let body = serde_json::to_vec(&unsigned).map_err(|e| AppError::JsonSerialize { source: e })?;
+    Ok([MANIFEST_MAC_CONTEXT, &body].concat())
+}
+
+/// Set the upload `sequence`, authenticate the manifest when encrypting
+/// (an AEAD tag over the manifest with an empty message, keyed by the sync
+/// key), and serialize it. Returns the manifest bytes and their SHA-256.
+pub(crate) fn seal_manifest(
+    manifest: &mut SyncManifest,
+    sequence: u64,
+    encryption: Option<&SnapshotKey>,
+) -> Result<(Vec<u8>, String), AppError> {
+    use base64::Engine as _;
+    manifest.sequence = Some(sequence);
+    manifest.manifest_mac = None;
+    if let Some(enc) = encryption {
+        let tag = envelope::seal(&enc.key, &manifest_mac_input(manifest)?, b"")
+            .map_err(encryption_error)?;
+        manifest.manifest_mac = Some(base64::engine::general_purpose::STANDARD.encode(tag));
+    }
+    let bytes =
+        serde_json::to_vec_pretty(manifest).map_err(|e| AppError::JsonSerialize { source: e })?;
+    let hash = sha256_hex(&bytes);
+    Ok((bytes, hash))
+}
+
+/// Check the manifest tag of an authenticated (version 4+) encrypted manifest.
+fn verify_manifest_mac(manifest: &SyncManifest, key: &DerivedKey) -> Result<(), AppError> {
+    use base64::Engine as _;
+    let tampered = || {
+        localized(
+            MANIFEST_TAMPERED_KEY,
+            "远端同步清单未通过校验，可能已被篡改。已取消。",
+            "The remote sync manifest failed authentication and may have been tampered with. Nothing was applied.",
+        )
+    };
+    let tag = manifest
+        .manifest_mac
+        .as_deref()
+        .and_then(|t| base64::engine::general_purpose::STANDARD.decode(t).ok())
+        .ok_or_else(tampered)?;
+    envelope::open(key, &manifest_mac_input(manifest)?, &tag)
+        .map(|_| ())
+        .map_err(|_| tampered())
+}
+
+/// Sequence for the next upload: one more than the highest this device knows
+/// of (the remote manifest's, or the last one it synced).
+pub(crate) fn next_sequence(remote: Option<&SyncManifest>, status: &WebDavSyncStatus) -> u64 {
+    remote
+        .and_then(|m| m.sequence)
+        .max(status.last_remote_sequence)
+        .unwrap_or(0)
+        .saturating_add(1)
 }
 
 // ─── Manifest handling ───────────────────────────────────────
@@ -300,12 +378,12 @@ pub(crate) fn validate_manifest_compat(
             ),
         ));
     }
-    let expected_version = if manifest.encryption.is_some() {
-        ENCRYPTED_PROTOCOL_VERSION
+    let accepted: &[u32] = if manifest.encryption.is_some() {
+        &[ENCRYPTED_PROTOCOL_VERSION, AUTHENTICATED_PROTOCOL_VERSION]
     } else {
-        PROTOCOL_VERSION
+        &[PROTOCOL_VERSION]
     };
-    if manifest.version != expected_version {
+    if !accepted.contains(&manifest.version) {
         return Err(localized(
             "sync.manifest_version_incompatible",
             format!(
@@ -743,6 +821,15 @@ pub(crate) const ENCRYPTION_WRONG_PASSPHRASE_KEY: &str = "sync.encryption.wrong_
 pub(crate) const ENCRYPTION_PASSPHRASE_UNAVAILABLE_KEY: &str =
     "sync.encryption.passphrase_unavailable";
 pub(crate) const ENCRYPTION_DOWNGRADE_KEY: &str = "sync.encryption.downgrade_refused";
+/// Encryption is on here but the remote snapshot is plaintext (CCS-036).
+pub(crate) const PLAINTEXT_REMOTE_KEY: &str = "sync.encryption.plaintext_remote";
+/// An encrypted snapshot from an older version whose manifest is not
+/// authenticated (CCS-036).
+pub(crate) const UNAUTHENTICATED_MANIFEST_KEY: &str = "sync.encryption.unauthenticated_manifest";
+/// The manifest tag does not verify (CCS-036).
+pub(crate) const MANIFEST_TAMPERED_KEY: &str = "sync.encryption.manifest_tampered";
+/// The remote snapshot is older than the last one this device synced (CCS-036).
+pub(crate) const SNAPSHOT_ROLLBACK_KEY: &str = "sync.snapshot_rollback";
 
 fn encryption_error(err: EnvelopeError) -> AppError {
     match err {
@@ -793,6 +880,79 @@ pub(crate) fn upload_passphrase() -> Result<Option<String>, AppError> {
         }
         _ => Ok(None),
     }
+}
+
+/// Sync encryption is switched on for this device.
+pub(crate) fn encryption_required() -> bool {
+    crate::settings::get_sync_encryption_settings().is_some_and(|enc| enc.enabled)
+}
+
+/// Decide whether a remote snapshot may be downloaded or previewed and return
+/// its key (CCS-036). An attacker who can write to the remote must not be
+/// able to get a snapshot applied that this device would not have accepted
+/// from its own devices, so unless `allow_unverified` (the user confirmed):
+/// - with encryption on, a plaintext snapshot is refused;
+/// - an encrypted snapshot whose manifest is not authenticated (version 3)
+///   is refused; a version 4 manifest must carry a valid tag (never
+///   overridable);
+/// - a snapshot whose `sequence` is lower than the last one this device
+///   synced is refused (replay of an older snapshot).
+pub(crate) fn authenticate_remote(
+    manifest: &SyncManifest,
+    status: &WebDavSyncStatus,
+    allow_unverified: bool,
+) -> Result<Option<DerivedKey>, AppError> {
+    authenticate_remote_with(
+        manifest,
+        status,
+        allow_unverified,
+        encryption_required(),
+        download_passphrase().as_deref(),
+    )
+}
+
+pub(crate) fn authenticate_remote_with(
+    manifest: &SyncManifest,
+    status: &WebDavSyncStatus,
+    allow_unverified: bool,
+    encryption_required: bool,
+    passphrase: Option<&str>,
+) -> Result<Option<DerivedKey>, AppError> {
+    let key = match &manifest.encryption {
+        None => {
+            if encryption_required && !allow_unverified {
+                return Err(localized(
+                    PLAINTEXT_REMOTE_KEY,
+                    "本机已启用同步加密，但远端同步数据未加密，可能已被他人替换。确认来源可信后才能继续下载。",
+                    "Sync encryption is on, but the remote sync data is not encrypted and may have been replaced by someone else. Continue only if you trust where it came from.",
+                ));
+            }
+            None
+        }
+        Some(_) => {
+            let key = unlock_remote(manifest, passphrase)?.ok_or_else(passphrase_required_error)?;
+            if manifest.version >= AUTHENTICATED_PROTOCOL_VERSION {
+                verify_manifest_mac(manifest, &key)?;
+            } else if !allow_unverified {
+                return Err(localized(
+                    UNAUTHENTICATED_MANIFEST_KEY,
+                    "远端加密同步数据由旧版本上传，其清单未经校验。确认来源可信后才能继续下载；之后再上传一次即可升级。",
+                    "The encrypted remote sync data was uploaded by an older version and its manifest is not authenticated. Continue only if you trust where it came from; uploading once afterwards upgrades it.",
+                ));
+            }
+            Some(key)
+        }
+    };
+    if let (Some(remote), Some(last)) = (manifest.sequence, status.last_remote_sequence) {
+        if remote < last && !allow_unverified {
+            return Err(localized(
+                SNAPSHOT_ROLLBACK_KEY,
+                format!("远端同步数据（序号 {remote}）比本机上次同步的版本（序号 {last}）更旧，可能是重放的旧快照。确认后才能继续下载。"),
+                format!("The remote sync data (sequence {remote}) is older than the version this device last synced (sequence {last}) and may be a replayed snapshot. Confirm to download it anyway."),
+            ));
+        }
+    }
+    Ok(key)
 }
 
 /// The configured passphrase for decrypting downloads, if any.
@@ -990,6 +1150,8 @@ pub(crate) fn warn_if_insecure(transport: &str, raw_url: &str) -> bool {
 pub(crate) struct SyncBaseline {
     /// SHA-256 of the manifest bytes now on the remote.
     pub manifest_hash: String,
+    /// `sequence` of the manifest now on the remote (CCS-036).
+    pub sequence: Option<u64>,
     /// ETag of the remote manifest, when the server returned one.
     pub etag: Option<String>,
     /// Fingerprint of local content right after the sync.
@@ -1004,6 +1166,7 @@ pub(crate) fn sync_status_from_baseline(baseline: SyncBaseline) -> WebDavSyncSta
         last_local_manifest_hash: baseline.local_fingerprint,
         last_remote_manifest_hash: Some(baseline.manifest_hash),
         last_remote_etag: baseline.etag,
+        last_remote_sequence: baseline.sequence,
     }
 }
 
@@ -1167,6 +1330,7 @@ mod tests {
     fn baseline(hash: &str, etag: Option<&str>) -> SyncBaseline {
         SyncBaseline {
             manifest_hash: hash.to_string(),
+            sequence: None,
             etag: etag.map(str::to_string),
             local_fingerprint: None,
         }
@@ -1372,6 +1536,8 @@ mod tests {
             artifacts,
             snapshot_id: "snap-1".to_string(),
             encryption: None,
+            sequence: None,
+            manifest_mac: None,
         }
     }
 
@@ -1477,6 +1643,74 @@ mod tests {
         );
         // ...but sealed bytes without a header are rejected, never imported.
         assert!(open_artifact(None, REMOTE_DB_SQL, sealed).is_err());
+    }
+
+    /// CCS-036: which remote manifests a download accepts.
+    #[test]
+    fn remote_authentication_rules() {
+        let pass = "authentication passphrase";
+        let (mut m, key) = encrypted_manifest(pass);
+        m.version = AUTHENTICATED_PROTOCOL_VERSION;
+        let fresh = WebDavSyncStatus::default();
+        let (bytes, _) = seal_manifest(&mut m, 5, Some(&key)).unwrap();
+        let parsed: SyncManifest = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed.sequence, Some(5));
+        assert!(
+            authenticate_remote_with(&parsed, &fresh, false, true, Some(pass))
+                .unwrap()
+                .is_some()
+        );
+
+        // Any change to an authenticated manifest breaks the tag.
+        for tamper in [
+            |m: &mut SyncManifest| m.artifacts.get_mut("db.sql").unwrap().sha256 = "f00".into(),
+            |m: &mut SyncManifest| m.sequence = Some(99),
+            |m: &mut SyncManifest| m.created_at = "2030-01-01T00:00:00Z".into(),
+            |m: &mut SyncManifest| m.manifest_mac = None,
+        ] {
+            let mut bad = parsed.clone();
+            tamper(&mut bad);
+            let err = authenticate_remote_with(&bad, &fresh, true, true, Some(pass)).unwrap_err();
+            assert!(
+                matches!(err, AppError::Localized { key, .. } if key == MANIFEST_TAMPERED_KEY),
+                "{err}"
+            );
+        }
+
+        // Version 3 (no tag): only after confirmation.
+        let (legacy, _) = encrypted_manifest(pass);
+        assert_eq!(legacy.version, ENCRYPTED_PROTOCOL_VERSION);
+        let err = authenticate_remote_with(&legacy, &fresh, false, true, Some(pass)).unwrap_err();
+        assert!(
+            matches!(err, AppError::Localized { key, .. } if key == UNAUTHENTICATED_MANIFEST_KEY)
+        );
+        assert!(authenticate_remote_with(&legacy, &fresh, true, true, Some(pass)).is_ok());
+
+        // Plaintext: refused only while encryption is on here.
+        let plain = manifest_with(PROTOCOL_FORMAT, PROTOCOL_VERSION, Some(DB_COMPAT_VERSION));
+        let err = authenticate_remote_with(&plain, &fresh, false, true, None).unwrap_err();
+        assert!(matches!(err, AppError::Localized { key, .. } if key == PLAINTEXT_REMOTE_KEY));
+        assert!(authenticate_remote_with(&plain, &fresh, true, true, None).is_ok());
+        assert!(authenticate_remote_with(&plain, &fresh, false, false, None).is_ok());
+
+        // Anti-rollback against the last synced sequence.
+        let synced = WebDavSyncStatus {
+            last_remote_sequence: Some(6),
+            ..WebDavSyncStatus::default()
+        };
+        let err = authenticate_remote_with(&parsed, &synced, false, true, Some(pass)).unwrap_err();
+        assert!(matches!(err, AppError::Localized { key, .. } if key == SNAPSHOT_ROLLBACK_KEY));
+        assert!(authenticate_remote_with(&parsed, &synced, true, true, Some(pass)).is_ok());
+        let same = WebDavSyncStatus {
+            last_remote_sequence: Some(5),
+            ..WebDavSyncStatus::default()
+        };
+        assert!(authenticate_remote_with(&parsed, &same, false, true, Some(pass)).is_ok());
+
+        // The next upload counts on from the highest sequence known.
+        assert_eq!(next_sequence(Some(&parsed), &synced), 7);
+        assert_eq!(next_sequence(None, &fresh), 1);
+        assert_eq!(next_sequence(Some(&plain), &same), 6);
     }
 
     #[test]

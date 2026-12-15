@@ -997,7 +997,12 @@
         "title": "同步冲突"
       },
       "insecureTransport": "该端点使用明文 HTTP：凭据和同步数据将以未加密形式传输。除非是在受信任的本地网络中，否则请使用 HTTPS。",
-      "remoteChangedNotice": "自本设备上次同步以来，其他设备已上传过数据。覆盖这些数据前会先征求你的确认。"
+      "remoteChangedNotice": "自本设备上次同步以来，其他设备已上传过数据。覆盖这些数据前会先征求你的确认。",
+      "plaintextRemote": "本机已启用同步加密，但这份云端数据未加密。下载前会再次请你确认。",
+      "unverified": {
+        "title": "下载未经校验的云端数据？",
+        "confirm": "仍然下载"
+      }
     },
     "notifications": {
       "budgetExceeded": "已达到预算上限",

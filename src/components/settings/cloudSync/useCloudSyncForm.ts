@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import type { CloudRemoteSnapshotInfo } from "@/lib/api/settings";
 import {
   detectSyncConflict,
+  detectUnverifiedRemote,
   type SyncConflictKind,
 } from "@/lib/errors/syncConflict";
 import { extractErrorMessage } from "@/utils/errorUtils";
@@ -21,7 +22,19 @@ export type TransferKind = "upload" | "download";
 export type CloudSyncDialog =
   | { type: "upload"; info: CloudRemoteSnapshotInfo | null }
   | { type: "download"; info: CloudRemoteSnapshotInfo }
-  | { type: "conflict"; operation: TransferKind; conflict: SyncConflictKind }
+  | {
+      type: "conflict";
+      operation: TransferKind;
+      conflict: SyncConflictKind;
+      /** Carried over from an earlier confirmation (CCS-036). */
+      allowUnverified?: boolean;
+    }
+  | {
+      /** The remote snapshot needs the user's confirmation (CCS-036). */
+      type: "unverified";
+      message: string;
+      force: boolean;
+    }
   | null;
 
 export interface UseCloudSyncFormOptions {
@@ -293,14 +306,20 @@ export function useCloudSyncForm<
    * lets the user retry with `force`.
    */
   const transfer = useCallback(
-    async (operation: TransferKind, force: boolean) => {
+    async (
+      operation: TransferKind,
+      force: boolean,
+      allowUnverified = false,
+    ) => {
       if (blockIfDirty()) return;
       setDialog(null);
       setActionState(operation === "upload" ? "uploading" : "downloading");
       try {
         const run =
           operation === "upload" ? adapter.api.upload : adapter.api.download;
-        const result = await run({ force });
+        const result = await run(
+          allowUnverified ? { force, allowUnverified } : { force },
+        );
         toast.success(
           t(operation === "upload" ? m.uploadSuccess : m.downloadSuccess),
         );
@@ -315,7 +334,13 @@ export function useCloudSyncForm<
       } catch (error) {
         const conflict = force ? null : detectSyncConflict(error);
         if (conflict) {
-          setDialog({ type: "conflict", operation, conflict });
+          setDialog({ type: "conflict", operation, conflict, allowUnverified });
+        } else if (
+          operation === "download" &&
+          !allowUnverified &&
+          detectUnverifiedRemote(error)
+        ) {
+          setDialog({ type: "unverified", message: errorText(error), force });
         } else {
           toast.error(
             t(operation === "upload" ? m.uploadFailed : m.downloadFailed, {
@@ -341,7 +366,15 @@ export function useCloudSyncForm<
   const forceTransfer = useCallback(
     () =>
       dialog?.type === "conflict"
-        ? transfer(dialog.operation, true)
+        ? transfer(dialog.operation, true, dialog.allowUnverified ?? false)
+        : Promise.resolve(),
+    [dialog, transfer],
+  );
+  /** Download a snapshot the user confirmed despite the warning (CCS-036). */
+  const confirmUnverified = useCallback(
+    () =>
+      dialog?.type === "unverified"
+        ? transfer("download", dialog.force, true)
         : Promise.resolve(),
     [dialog, transfer],
   );
@@ -366,6 +399,7 @@ export function useCloudSyncForm<
     confirmUpload,
     confirmDownload,
     forceTransfer,
+    confirmUnverified,
     closeDialog,
   };
 }

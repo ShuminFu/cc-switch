@@ -183,6 +183,7 @@ pub async fn download(
     db: &crate::database::Database,
     settings: &mut WebDavSyncSettings,
     force: bool,
+    allow_unverified: bool,
 ) -> Result<Value, AppError> {
     settings.validate()?;
     crate::services::sync_protocol::validate_remote_layout(
@@ -195,7 +196,14 @@ pub async fn download(
         .await?
         .ok_or_else(|| sync_transport::remote_empty_error(&WebDavTransport::new(settings)))?;
     let layout = snapshot.layout;
-    let baseline = sync_transport::download_snapshot(&transport, db, snapshot).await?;
+    let baseline = sync_transport::download_snapshot(
+        &transport,
+        db,
+        snapshot,
+        &settings.status,
+        allow_unverified,
+    )
+    .await?;
     let source_path = transport.remote_path();
     drop(transport);
 
@@ -214,6 +222,7 @@ pub async fn download(
 pub(crate) async fn preview(
     db: &crate::database::Database,
     settings: &WebDavSyncSettings,
+    allow_unverified: bool,
 ) -> Result<Option<sync_transport::SyncPreview>, AppError> {
     settings.validate()?;
     crate::services::sync_protocol::validate_remote_layout(
@@ -223,9 +232,15 @@ pub(crate) async fn preview(
     let Some((transport, snapshot)) = find_remote_snapshot(settings).await? else {
         return Ok(None);
     };
-    sync_transport::preview_snapshot(&transport, db, &snapshot)
-        .await
-        .map(Some)
+    sync_transport::preview_snapshot(
+        &transport,
+        db,
+        &snapshot,
+        &settings.status,
+        allow_unverified,
+    )
+    .await
+    .map(Some)
 }
 
 /// Fetch remote manifest info without downloading artifacts.
@@ -524,7 +539,7 @@ mod tests {
 
         // Fresh device: no local baseline, download allowed.
         let mut device = device_settings(&base_url);
-        download(&db, &mut device, false)
+        download(&db, &mut device, false, false)
             .await
             .expect("first download allowed");
         assert!(device
@@ -534,18 +549,18 @@ mod tests {
             .is_some_and(|v| v.starts_with(super::super::sync_protocol::LOCAL_FINGERPRINT_PREFIX)));
 
         // Unchanged local data: re-download is allowed (no false positive).
-        download(&db, &mut device, false)
+        download(&db, &mut device, false, false)
             .await
             .expect("clean local may download again");
 
         // Local edit since the last sync: refused unless forced.
         db.set_setting("sync_conflict_test_key", "local edit")
             .expect("local edit");
-        let err = download(&db, &mut device, false)
+        let err = download(&db, &mut device, false, false)
             .await
             .expect_err("dirty local must be refused");
         assert!(super::super::sync_protocol::is_sync_conflict(&err), "{err}");
-        download(&db, &mut device, true)
+        download(&db, &mut device, true, false)
             .await
             .expect("forced download allowed");
     }
@@ -586,7 +601,7 @@ mod tests {
     #[serial_test::serial]
     async fn encrypted_snapshot_round_trip_and_passphrase_errors() {
         use super::super::sync_protocol::{
-            ENCRYPTED_PROTOCOL_VERSION, ENCRYPTION_DOWNGRADE_KEY,
+            AUTHENTICATED_PROTOCOL_VERSION, ENCRYPTION_DOWNGRADE_KEY,
             ENCRYPTION_PASSPHRASE_REQUIRED_KEY, ENCRYPTION_WRONG_PASSPHRASE_KEY,
         };
         isolate_test_home("cc-switch-webdav-encrypted-test");
@@ -613,8 +628,12 @@ mod tests {
         assert!(!db_sql.windows(18).any(|w| w == b"sk-very-secret-key"));
         let manifest: SyncManifest =
             serde_json::from_slice(&remote_manifest(&store)).expect("manifest");
-        assert_eq!(manifest.version, ENCRYPTED_PROTOCOL_VERSION);
+        assert_eq!(manifest.version, AUTHENTICATED_PROTOCOL_VERSION);
         assert!(manifest.encryption.is_some());
+        assert!(
+            manifest.manifest_mac.is_some(),
+            "the manifest is authenticated"
+        );
 
         let info = fetch_remote_info(&uploader).await.unwrap().unwrap();
         assert_eq!(info["encrypted"], serde_json::json!(true));
@@ -623,7 +642,7 @@ mod tests {
 
         // Same passphrase on another device: downloads and decrypts.
         let mut device = device_settings(&base_url);
-        download(&db, &mut device, true)
+        download(&db, &mut device, true, false)
             .await
             .expect("download with passphrase");
         assert!(db
@@ -633,7 +652,7 @@ mod tests {
 
         // Wrong passphrase: clear, distinct error.
         set_passphrase(Some("wrong passphrase!!"));
-        let err = download(&db, &mut device, true).await.unwrap_err();
+        let err = download(&db, &mut device, true, false).await.unwrap_err();
         assert_eq!(
             error_key(&err),
             Some(ENCRYPTION_WRONG_PASSPHRASE_KEY),
@@ -644,7 +663,7 @@ mod tests {
 
         // No passphrase at all.
         set_passphrase(None);
-        let err = download(&db, &mut device, true).await.unwrap_err();
+        let err = download(&db, &mut device, true, false).await.unwrap_err();
         assert_eq!(
             error_key(&err),
             Some(ENCRYPTION_PASSPHRASE_REQUIRED_KEY),
@@ -668,7 +687,7 @@ mod tests {
 
     #[tokio::test]
     #[serial_test::serial]
-    async fn plaintext_snapshot_still_downloads_with_encryption_enabled() {
+    async fn plaintext_snapshot_needs_confirmation_with_encryption_enabled() {
         isolate_test_home("cc-switch-webdav-plaintext-compat-test");
         let (base_url, _store) = fake_server::start().await;
         let db = crate::database::Database::memory().expect("memory db");
@@ -691,9 +710,23 @@ mod tests {
         let mut device = device_settings(&base_url);
         let info = fetch_remote_info(&device).await.unwrap().unwrap();
         assert_eq!(info["encrypted"], serde_json::json!(false));
-        download(&db, &mut device, true)
+        // CCS-036: anyone who can write to the share could have put it there.
+        let err = download(&db, &mut device, true, false).await.unwrap_err();
+        assert_eq!(
+            error_key(&err),
+            Some(super::super::sync_protocol::PLAINTEXT_REMOTE_KEY),
+            "{err}"
+        );
+        let err = preview(&db, &device, false).await.unwrap_err();
+        assert_eq!(
+            error_key(&err),
+            Some(super::super::sync_protocol::PLAINTEXT_REMOTE_KEY),
+            "{err}"
+        );
+        // Confirmed by the user: plaintext snapshots stay readable.
+        download(&db, &mut device, true, true)
             .await
-            .expect("plaintext snapshots stay readable");
+            .expect("confirmed plaintext download");
         set_passphrase(None);
     }
 }

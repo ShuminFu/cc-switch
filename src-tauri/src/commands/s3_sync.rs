@@ -148,6 +148,7 @@ pub async fn s3_sync_upload(
 pub async fn s3_sync_download(
     state: State<'_, AppState>,
     force: Option<bool>,
+    allow_unverified: Option<bool>,
 ) -> Result<Value, AppError> {
     let db = state.db.clone();
     let app_state_for_sync = state.inner().clone();
@@ -157,7 +158,13 @@ pub async fn s3_sync_download(
     // operation. Otherwise another WebDAV/S3 restore can start after the DB
     // apply but before this snapshot has finished projecting its live files.
     let sync_result = run_download_with_s3_lock(
-        s3_sync_service::download(&db, &mut settings, manual_force(force)),
+        s3_sync_service::download(
+            &db,
+            &mut settings,
+            manual_force(force),
+            // CCS-036: only after the user confirmed the warning.
+            allow_unverified.unwrap_or(false),
+        ),
         |result| async move {
             let post_sync_result = tauri::async_runtime::spawn_blocking(move || {
                 run_post_import_sync(&app_state_for_sync)

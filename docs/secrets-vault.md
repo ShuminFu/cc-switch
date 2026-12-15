@@ -10,7 +10,7 @@ already in place, and how the opt-in provider API-key vault works
 | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Another local account reads `~/.cc-switch` (shared Linux box, permissive umask)        | Owner-only permissions (Unix)                                                                                                                                                                                         |
 | A WebDAV/S3 operator, a shared or leaked bucket, or a weak NAS reads the sync snapshot | End-to-end sync encryption (opt-in)                                                                                                                                                                                   |
-| Someone tampers with the remote snapshot                                               | AEAD authentication of every encrypted artifact                                                                                                                                                                       |
+| Someone tampers with the remote snapshot                                               | AEAD authentication of every encrypted artifact and of the manifest (hashes, sequence); with encryption on, a plaintext, unauthenticated or older remote snapshot is only applied after the user confirms (CCS-036)   |
 | `settings.json` is copied by a backup or dotfile sync                                  | WebDAV password, S3 secret and sync passphrase are kept in the OS keychain                                                                                                                                            |
 | Malware running as the same user                                                       | **Not covered.** Same-user processes can read the keychain items this app can read, and the CLI configs that CC Switch writes (`~/.claude/settings.json`, `~/.codex/auth.json`, ...) hold keys in plaintext by design |
 
@@ -43,10 +43,19 @@ Opt-in, in **Settings → Sync → End-to-end encryption**. One passphrase cover
 - **Cipher:** XChaCha20-Poly1305 with a random 24-byte nonce for each artifact.
 - **Envelope (version 1):** `"CCSENC\0" + 0x01 | nonce (24) | ciphertext + tag`. The AAD is
   the magic followed by the artifact name, so `db.sql` and `skills.zip` cannot be swapped.
-- **Manifest:** `version: 3` (plaintext snapshots stay at `2`) and an `encryption` object:
+- **Manifest:** `version: 4` (plaintext snapshots stay at `2`; version 3 is the earlier,
+  unauthenticated encrypted format) and an `encryption` object:
   `{ scheme: "argon2id-xchacha20poly1305", version: 1, kdf: {memoryKib, iterations, parallelism}, salt, keyCheck }`.
   `keyCheck` is a sealed constant, so a wrong passphrase is reported before any artifact is
   downloaded. Artifact hashes and sizes describe the ciphertext. The remote path stays `v2/db-v6/...`.
+- **Manifest authentication (CCS-036):** `manifestMac` is an XChaCha20-Poly1305 tag (empty
+  message, random nonce) over `"cc-switch manifest v1\0"` and the rest of the manifest, under
+  the sync key. A download checks it before trusting any artifact hash, so pairing a manifest
+  with another snapshot's `db.sql`, or editing the listed hashes, fails. A bad tag is never
+  overridable.
+- **Anti-rollback (CCS-036):** every upload writes `sequence`, one more than the highest
+  sequence the device knows of (the remote manifest's or the last one it synced). Each device
+  records the sequence of its last sync and refuses a remote snapshot with a lower one.
 - **Limits:** KDF parameters read from a manifest are capped (1 GiB, 16 passes, 8 lanes).
   Download size limits apply to the ciphertext, which is always at least as large as the plaintext.
 - **Key cache:** the most recently derived key is kept in memory, keyed by a digest of the
@@ -54,22 +63,30 @@ Opt-in, in **Settings → Sync → End-to-end encryption**. One passphrase cover
 
 Behaviour:
 
-| Situation                                                          | Result                                                                                                  |
-| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
-| Encryption on, upload                                              | `db.sql` and `skills.zip` are uploaded as ciphertext                                                    |
-| Encryption on, but the passphrase cannot be read (keychain locked) | Upload refused (`sync.encryption.passphrase_unavailable`); nothing is sent in plaintext                 |
-| Encrypted remote, no passphrase configured                         | `sync.encryption.passphrase_required`                                                                   |
-| Encrypted remote, wrong passphrase, or modified data               | `sync.encryption.wrong_passphrase`                                                                      |
-| Plaintext remote from an older version                             | Downloads as before, with or without a passphrase                                                       |
-| Encryption off, encrypted remote, automatic upload                 | Refused (`sync.encryption.downgrade_refused`); a confirmed manual upload overwrites it                  |
-| Older CC Switch reads an encrypted remote                          | Stops with "manifest protocol version is incompatible: v3", before downloading anything                 |
-| Older CC Switch uploads                                            | Replaces the encrypted snapshot with plaintext. **Upgrade every device before you turn encryption on.** |
+| Situation                                                          | Result                                                                                                    |
+| ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| Encryption on, upload                                              | `db.sql` and `skills.zip` are uploaded as ciphertext                                                      |
+| Encryption on, but the passphrase cannot be read (keychain locked) | Upload refused (`sync.encryption.passphrase_unavailable`); nothing is sent in plaintext                   |
+| Encrypted remote, no passphrase configured                         | `sync.encryption.passphrase_required`                                                                     |
+| Encrypted remote, wrong passphrase, or modified data               | `sync.encryption.wrong_passphrase`                                                                        |
+| Encryption on, plaintext remote (older version or an attacker)     | Preview and download refused (`sync.encryption.plaintext_remote`) until the user confirms                 |
+| Encrypted remote from an earlier version (manifest `version: 3`)   | Refused (`sync.encryption.unauthenticated_manifest`) until the user confirms; the next upload upgrades it |
+| Manifest tag does not verify                                       | Refused (`sync.encryption.manifest_tampered`), no override                                                |
+| Remote `sequence` lower than the last one synced (replay)          | Refused (`sync.snapshot_rollback`) until the user confirms                                                |
+| Encryption off, plaintext remote                                   | Downloads as before                                                                                       |
+| Encryption off, encrypted remote, automatic upload                 | Refused (`sync.encryption.downgrade_refused`); a confirmed manual upload overwrites it                    |
+| Older CC Switch reads an encrypted remote                          | Stops with "manifest protocol version is incompatible: v3", before downloading anything                   |
+| Older CC Switch uploads                                            | Replaces the encrypted snapshot with plaintext. **Upgrade every device before you turn encryption on.**   |
 
-`fetch_remote_info` reports `encrypted` and `passphraseMatches` (`null` when the remote is not
-encrypted or no passphrase is set).
+`fetch_remote_info` reports `encrypted`, `passphraseMatches` (`null` when the remote is not
+encrypted or no passphrase is set), `encryptionRequired` (encryption is on here),
+`authenticated` (an encrypted version 4 manifest) and `sequence`. The download dialog warns
+before a plaintext snapshot is downloaded with encryption on.
 
-Not encrypted: the manifest itself, which holds the device name, timestamps, hashes and the KDF
-salt. Plain `http://` endpoints are still allowed; the existing `insecureTransport` warning is
+Not encrypted: the manifest itself, which holds the device name, timestamps, hashes, the
+sequence and the KDF salt (it is authenticated, not hidden). The anti-rollback check of a
+plaintext snapshot only stops accidental replays: without a key, anyone who can write to the
+remote can also write a higher sequence. Plain `http://` endpoints are still allowed; the existing `insecureTransport` warning is
 unchanged. With encryption on, only the WebDAV/S3 credentials themselves are exposed on such links.
 
 Losing the passphrase means the remote snapshot cannot be decrypted. Local data is not affected:
@@ -138,13 +155,13 @@ anywhere are rejected (`deeplink.vault_placeholder`); share bundles blank them o
 
 ### Where it is wired in
 
-| Path                                                                                         | Behaviour                                                                                                                                                                                                                                                                                                      |
-| -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Path                                                                                         | Behaviour                                                                                                                                                                                                                                                                                                                                        |
+| -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | DAO reads (`get_all_providers`, `get_provider_by_id`, `get_current_omo_provider`, universal) | `provider_vault::for_read` replaces placeholders with the real values, through a per-process cache. Live-config writers, the proxy, failover, usage scripts and the UI therefore always see real keys. A placeholder whose entry is missing stays as it is (an obviously invalid key) and a warning is logged; a foreign placeholder is blanked. |
-| DAO writes (`save_provider`, `update_provider_settings_config`, universal save)              | With the vault on, `for_storage` writes the secrets to the keychain first and stores placeholders. If the keychain fails, the value is stored inline (as with the vault off) and a warning is logged; the settings panel reports it and **Retry** migrates it.                                                 |
-| Overwrite / field removed                                                                    | Keychain entries this provider owns that the new row no longer references are deleted (`forget_stale`).                                                                                                                                                                                                        |
-| Provider delete (incl. universal)                                                            | All entries owned by the provider (`<app>/<id>/...`) are deleted. Entries of other providers are never touched.                                                                                                                                                                                                |
-| Duplicate, deep-link import, usage scripts                                                   | They read through the DAO (real values) and save through it, so a duplicate gets its own entries under the new id; placeholders are never copied verbatim between providers.                                                                                                                                   |
+| DAO writes (`save_provider`, `update_provider_settings_config`, universal save)              | With the vault on, `for_storage` writes the secrets to the keychain first and stores placeholders. If the keychain fails, the value is stored inline (as with the vault off) and a warning is logged; the settings panel reports it and **Retry** migrates it.                                                                                   |
+| Overwrite / field removed                                                                    | Keychain entries this provider owns that the new row no longer references are deleted (`forget_stale`).                                                                                                                                                                                                                                          |
+| Provider delete (incl. universal)                                                            | All entries owned by the provider (`<app>/<id>/...`) are deleted. Entries of other providers are never touched.                                                                                                                                                                                                                                  |
+| Duplicate, deep-link import, usage scripts                                                   | They read through the DAO (real values) and save through it, so a duplicate gets its own entries under the new id; placeholders are never copied verbatim between providers.                                                                                                                                                                     |
 
 ### Switching on and off
 
