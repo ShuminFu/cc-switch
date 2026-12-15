@@ -97,6 +97,19 @@ describe("deep-link env policy (CCS-140)", () => {
     ).toEqual(["https://a.example.com", "https://b.example.com"]);
     expect(splitEndpoints(undefined)).toEqual([]);
     expect(splitEndpoints(" , ")).toEqual([]);
+    // Rust's trim, not JavaScript's: U+0085 is whitespace, U+FEFF is not.
+    expect(splitEndpoints("\u0085,https://a.example.com\u0085")).toEqual([
+      "https://a.example.com",
+    ]);
+    expect(splitEndpoints("\uFEFFhttps://a.example.com")).toEqual([
+      "\uFEFFhttps://a.example.com",
+    ]);
+    expect(
+      usageHostWarning(
+        "\u0085,https://a.example.com",
+        "https://b.example.com/u",
+      ),
+    ).toBe("differentHost");
 
     // The primary endpoint is the first non-empty one.
     expect(

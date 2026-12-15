@@ -120,6 +120,12 @@ export function isLocalOrPrivateHost(host: string): boolean {
 export type UsageHostWarning = "local" | "differentHost" | null;
 
 /**
+ * Rust's `str::trim`: strips Unicode `White_Space`. JavaScript's `trim()`
+ * differs: it also strips U+FEFF but keeps U+0085 (NEL).
+ */
+const RUST_TRIM = /^\p{White_Space}+|\p{White_Space}+$/gu;
+
+/**
  * The comma-separated endpoints of a link, trimmed, without empty entries;
  * the first is the primary. Mirrors `split_endpoints` in
  * `src-tauri/src/deeplink/provider.rs`, so the dialog lists what is imported.
@@ -127,7 +133,7 @@ export type UsageHostWarning = "local" | "differentHost" | null;
 export function splitEndpoints(endpoint: string | undefined | null): string[] {
   return (endpoint ?? "")
     .split(",")
-    .map((entry) => entry.trim())
+    .map((entry) => entry.replace(RUST_TRIM, ""))
     .filter((entry) => entry.length > 0);
 }
 
