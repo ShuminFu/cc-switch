@@ -879,6 +879,79 @@ fn enabling_over_an_unmanaged_dir_backs_it_up_first() {
     }
 }
 
+/// Review B19: in the default CcSwitch storage mode `~/.agents/skills` is
+/// another tool's store (`npx skills`). A link into it with different
+/// content is not ours: uninstall keeps and reports it, enable backs it up.
+#[test]
+fn foreign_link_into_agents_skills_is_not_owned_in_ccswitch_mode() {
+    let _env = TestEnv::new();
+    let home = ensure_test_home();
+
+    let ssot = home.join(".cc-switch").join("skills").join("pdf");
+    write_skill(&ssot, "Managed pdf");
+    let hash = SkillService::compute_dir_hash(&ssot).expect("hash");
+
+    let foreign = home.join(".agents").join("skills").join("pdf");
+    write_skill(&foreign, "npx skills pdf");
+    let claude_skills = home.join(".claude").join("skills");
+    fs::create_dir_all(&claude_skills).expect("claude skills dir");
+    let claude_pdf = claude_skills.join("pdf");
+    symlink_dir(&foreign, &claude_pdf);
+
+    let state = create_test_state().expect("create test state");
+    state
+        .db
+        .save_skill(&InstalledSkill {
+            apps: SkillApps::default(),
+            ..codex_only_skill("pdf", Some(hash.clone()))
+        })
+        .expect("save skill");
+
+    // Enable: the foreign link is moved to a conflict backup, not replaced.
+    SkillService::toggle_app(&state.db, "local:pdf", &AppType::Claude, true).expect("enable");
+    let backup = conflict_backups(home)
+        .into_iter()
+        .find(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("claude-pdf-"))
+        })
+        .expect("foreign link was backed up");
+    assert!(
+        fs::read_to_string(backup.join("SKILL.md"))
+            .expect("backup resolves to the foreign skill")
+            .contains("npx skills pdf"),
+        "the backup is the foreign link"
+    );
+    assert!(fs::read_to_string(foreign.join("SKILL.md"))
+        .expect("foreign skill")
+        .contains("npx skills pdf"));
+    assert!(fs::read_to_string(claude_pdf.join("SKILL.md"))
+        .expect("managed skill")
+        .contains("Managed pdf"));
+
+    // Uninstall: put a foreign link back; it survives and is reported.
+    SkillService::toggle_app(&state.db, "local:pdf", &AppType::Claude, false).expect("disable");
+    assert!(
+        fs::symlink_metadata(&claude_pdf).is_err(),
+        "managed entry removed"
+    );
+    symlink_dir(&foreign, &claude_pdf);
+    let result = SkillService::uninstall(&state.db, "local:pdf").expect("uninstall");
+    assert!(
+        fs::symlink_metadata(&claude_pdf).is_ok(),
+        "the foreign link survives uninstall"
+    );
+    assert!(foreign.join("SKILL.md").exists(), "foreign store untouched");
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w.contains(&claude_pdf.display().to_string())),
+        "the foreign link is reported: {:?}",
+        result.warnings
+    );
+}
+
 #[test]
 fn disabling_keeps_an_unmanaged_same_name_dir() {
     let _env = TestEnv::new();

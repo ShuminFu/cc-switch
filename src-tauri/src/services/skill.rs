@@ -2782,15 +2782,36 @@ impl SkillService {
     /// else) belongs to the user or another tool and is never deleted.
     fn is_owned_app_entry(path: &Path, source: &Path, expected_hash: Option<&str>) -> bool {
         if Self::is_symlink(path) {
-            return Self::skill_store_roots()
+            if Self::skill_store_roots()
                 .iter()
-                .any(|root| Self::is_symlink_to_ssot(path, root));
+                .any(|root| Self::is_symlink_to_ssot(path, root))
+            {
+                return true;
+            }
+            // Review B19: outside Unified mode `~/.agents/skills` is another
+            // tool's store (`npx skills`). A link into it is ours only when it
+            // points at the same skill content (a link left from before a
+            // storage migration).
+            let agents = Self::agents_skills_dir();
+            return Self::is_symlink_to_ssot(path, &agents)
+                && fs::canonicalize(path).is_ok_and(|target| {
+                    Self::matches_managed_content(&target, source, expected_hash)
+                });
         }
         if !path.is_dir() {
             return false;
         }
         if path.join(MANAGED_COPY_MARKER).exists() {
             return true;
+        }
+        Self::matches_managed_content(path, source, expected_hash)
+    }
+
+    /// Whether the directory at `path` holds the managed skill's content: its
+    /// hash equals the stored `content_hash` or the SSOT source's hash.
+    fn matches_managed_content(path: &Path, source: &Path, expected_hash: Option<&str>) -> bool {
+        if !path.is_dir() {
+            return false;
         }
         let Ok(hash) = Self::compute_dir_hash(path) else {
             return false;
@@ -2801,14 +2822,17 @@ impl SkillService {
         source.is_dir() && Self::compute_dir_hash(source).is_ok_and(|source| source == hash)
     }
 
-    /// Every location a cc-switch skill store can live in: the current SSOT
-    /// and both storage-location candidates, so links made before a storage
-    /// migration still count as ours.
+    fn agents_skills_dir() -> PathBuf {
+        crate::config::get_home_dir().join(".agents").join("skills")
+    }
+
+    /// Every location a cc-switch skill store lives in: `~/.cc-switch/skills`
+    /// (the default store, so links made before a migration to Unified still
+    /// count as ours) and the current SSOT. `~/.agents/skills` is included
+    /// only when it is the current SSOT (Unified mode); otherwise it belongs
+    /// to other tools (review B19, B9-08).
     fn skill_store_roots() -> Vec<PathBuf> {
-        let mut roots = vec![
-            get_app_config_dir().join("skills"),
-            crate::config::get_home_dir().join(".agents").join("skills"),
-        ];
+        let mut roots = vec![get_app_config_dir().join("skills")];
         if let Ok(current) = Self::get_ssot_dir() {
             if !roots.contains(&current) {
                 roots.push(current);
