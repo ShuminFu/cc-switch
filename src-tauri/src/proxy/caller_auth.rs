@@ -29,7 +29,7 @@
 
 use super::server::ProxyState;
 use super::ProxyError;
-use crate::database::Database;
+use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, HeaderValue};
@@ -60,31 +60,51 @@ pub(crate) fn is_proxy_token(value: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('_') && rest.len() > 1)
 }
 
+fn new_token() -> String {
+    format!(
+        "{PROXY_TOKEN_PLACEHOLDER}_{}",
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
 /// The per-install caller token, created on first use and stored in the settings table.
+///
+/// The read and the creation run under one lock of the main connection, so
+/// concurrent first uses (takeover writing live configs while a request is
+/// checked) all get the one token that ends up stored.
 pub(crate) fn get_or_create_token(db: &Database) -> Result<String, AppError> {
-    if let Some(token) = db.get_setting(TOKEN_SETTING_KEY)? {
-        let token = token.trim();
+    use rusqlite::OptionalExtension;
+
+    let conn = lock_conn!(db.conn);
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [TOKEN_SETTING_KEY],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| AppError::Database(e.to_string()))?;
+    if let Some(token) = stored.as_deref().map(str::trim) {
         if is_proxy_token(token) && token != PROXY_TOKEN_PLACEHOLDER {
             return Ok(token.to_string());
         }
     }
-    let token = format!(
-        "{PROXY_TOKEN_PLACEHOLDER}_{}",
-        uuid::Uuid::new_v4().simple()
-    );
-    db.set_setting(TOKEN_SETTING_KEY, &token)?;
+    let token = new_token();
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+        rusqlite::params![TOKEN_SETTING_KEY, token],
+    )
+    .map_err(|e| AppError::Database(e.to_string()))?;
     Ok(token)
 }
 
 /// Replace the per-install caller token with a fresh one. The old token stops
-/// working immediately (the guard reads the token per request); callers must
-/// re-run takeover so live configs carry the new value.
+/// working on the next request (the guard's cached copy is invalidated); callers
+/// must re-run takeover so live configs carry the new value.
 pub(crate) fn rotate_token(db: &Database) -> Result<String, AppError> {
-    let token = format!(
-        "{PROXY_TOKEN_PLACEHOLDER}_{}",
-        uuid::Uuid::new_v4().simple()
-    );
+    let token = new_token();
     db.set_setting(TOKEN_SETTING_KEY, &token)?;
+    crate::proxy::config_snapshot::invalidate();
     Ok(token)
 }
 
@@ -103,7 +123,28 @@ pub(crate) fn set_allow_unauthenticated(db: &Database, allow: bool) -> Result<()
     db.set_setting(
         ALLOW_UNAUTHENTICATED_SETTING_KEY,
         if allow { "true" } else { "false" },
-    )
+    )?;
+    crate::proxy::config_snapshot::invalidate();
+    Ok(())
+}
+
+/// What the access guard checks callers against: the per-install token and the
+/// allow-unauthenticated compatibility flag. Kept in memory by the config
+/// snapshot cache ([`crate::proxy::config_snapshot::ConfigSnapshotCache::caller_auth`])
+/// so a request reads neither from SQLite (CCS-208).
+#[derive(Debug, Clone)]
+pub(crate) struct CallerAuthSettings {
+    pub token: String,
+    pub allow_unauthenticated: bool,
+}
+
+impl CallerAuthSettings {
+    pub(crate) fn load(db: &Database) -> Result<Self, AppError> {
+        Ok(Self {
+            token: get_or_create_token(db)?,
+            allow_unauthenticated: allow_unauthenticated(db),
+        })
+    }
 }
 
 /// Replace the bare takeover placeholder with `token` everywhere in a live config
@@ -300,17 +341,16 @@ pub(crate) async fn access_guard(
         return reject(403, &path, "browser-originated requests are not allowed");
     }
 
-    let db = guard.state.db.clone();
-    let token = match get_or_create_token(&db) {
-        Ok(token) => token,
+    let auth = match guard.state.provider_router.caller_auth() {
+        Ok(auth) => auth,
         Err(e) => {
             log::error!("[ProxyAuth] failed to load caller token: {e}");
             return ProxyError::Internal("caller token unavailable".to_string()).into_response();
         }
     };
-    match find_token(request.headers(), &token) {
+    match find_token(request.headers(), &auth.token) {
         Some(location) => normalize_token(request.headers_mut(), location),
-        None if allow_unauthenticated(&db) => {
+        None if auth.allow_unauthenticated => {
             request.headers_mut().remove(PROXY_TOKEN_HEADER);
         }
         None => return reject(401, &path, "missing or invalid caller token"),
@@ -341,6 +381,28 @@ mod tests {
         assert!(is_proxy_token(&rotated));
         assert_ne!(rotated, first);
         assert_eq!(get_or_create_token(&db).unwrap(), rotated);
+    }
+
+    /// CCS-208: first uses racing on an empty database all get the stored token.
+    #[test]
+    fn concurrent_first_use_returns_one_token() {
+        let db = std::sync::Arc::new(Database::memory().unwrap());
+        let start = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let tokens: Vec<String> = (0..8)
+            .map(|_| {
+                let db = db.clone();
+                let start = start.clone();
+                std::thread::spawn(move || {
+                    start.wait();
+                    get_or_create_token(&db).unwrap()
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect();
+        let stored = db.get_setting(TOKEN_SETTING_KEY).unwrap().unwrap();
+        assert!(tokens.iter().all(|token| *token == stored), "{tokens:?}");
     }
 
     #[test]

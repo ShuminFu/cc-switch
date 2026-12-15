@@ -170,6 +170,13 @@ impl ProviderRouter {
         }
     }
 
+    /// The access guard's caller token and allow flag, kept in memory (CCS-208).
+    pub(crate) fn caller_auth(
+        &self,
+    ) -> Result<Arc<crate::proxy::caller_auth::CallerAuthSettings>, AppError> {
+        self.snapshots.caller_auth()
+    }
+
     /// The in-memory configuration snapshot for `app_type`.
     pub async fn config_snapshot(
         &self,

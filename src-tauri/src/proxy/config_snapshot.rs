@@ -12,9 +12,10 @@
 //! net for changes the update hook cannot see (e.g. a whole-database restore).
 
 use crate::app_config::AppType;
-use crate::database::Database;
+use crate::database::{run_db_blocking, Database};
 use crate::error::AppError;
 use crate::provider::Provider;
+use crate::proxy::caller_auth::CallerAuthSettings;
 use crate::proxy::types::{
     AppProxyConfig, CopilotOptimizerConfig, OptimizerConfig, RectifierConfig,
 };
@@ -49,7 +50,7 @@ pub(crate) fn invalidate() {
     GENERATION.fetch_add(1, Ordering::SeqCst);
 }
 
-fn generation() -> u64 {
+pub(crate) fn generation() -> u64 {
     GENERATION.load(Ordering::SeqCst)
 }
 
@@ -74,10 +75,17 @@ struct CachedSnapshot {
     snapshot: Arc<AppConfigSnapshot>,
 }
 
+struct CachedCallerAuth {
+    generation: u64,
+    built_at: Instant,
+    settings: Arc<CallerAuthSettings>,
+}
+
 /// Per-app snapshot cache (one per [`super::provider_router::ProviderRouter`]).
 pub struct ConfigSnapshotCache {
     db: Arc<Database>,
     entries: RwLock<HashMap<String, CachedSnapshot>>,
+    caller_auth: RwLock<Option<CachedCallerAuth>>,
     #[cfg(test)]
     builds: std::sync::atomic::AtomicUsize,
 }
@@ -87,9 +95,35 @@ impl ConfigSnapshotCache {
         Self {
             db,
             entries: RwLock::new(HashMap::new()),
+            caller_auth: RwLock::new(None),
             #[cfg(test)]
             builds: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// The caller token and allow-unauthenticated flag for the access guard,
+    /// reloaded from SQLite only when the settings changed (CCS-208): the
+    /// settings-table update hook, a token rotation, a flag change and a
+    /// whole-database restore all bump the generation.
+    pub(crate) fn caller_auth(&self) -> Result<Arc<CallerAuthSettings>, AppError> {
+        {
+            let cached = self.caller_auth.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(cached) = cached.as_ref() {
+                if cached.generation == generation() && cached.built_at.elapsed() < MAX_SNAPSHOT_AGE
+                {
+                    return Ok(cached.settings.clone());
+                }
+            }
+        }
+
+        let built_generation = generation();
+        let settings = Arc::new(run_db_blocking(|| CallerAuthSettings::load(&self.db))?);
+        *self.caller_auth.write().unwrap_or_else(|e| e.into_inner()) = Some(CachedCallerAuth {
+            generation: built_generation,
+            built_at: Instant::now(),
+            settings: settings.clone(),
+        });
+        Ok(settings)
     }
 
     /// The current snapshot for `app_type`, rebuilt from SQLite only when the

@@ -418,3 +418,53 @@ impl Drop for MockConnectProxy {
         self.task.abort();
     }
 }
+
+/// SQL that the database's main connection compiled while attached (CCS-208):
+/// one entry per statement (`SELECT`, `INSERT proxy_request_logs`, ...) and per
+/// table it reads (`READ settings`). SQLite calls the authorizer while it
+/// prepares a statement, and the code under test does not cache prepared
+/// statements, so every executed statement shows up. Per-column repeats of one
+/// action are folded into one entry.
+#[derive(Clone, Default)]
+pub(crate) struct SqlActivity(Arc<Mutex<Vec<String>>>);
+
+impl SqlActivity {
+    pub(crate) fn attach(db: &crate::database::Database) -> Self {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
+        let activity = Self::default();
+        let entries = activity.0.clone();
+        db.conn
+            .lock()
+            .unwrap()
+            .authorizer(Some(move |context: AuthContext<'_>| {
+                let entry = match context.action {
+                    AuthAction::Select => "SELECT".to_string(),
+                    AuthAction::Read { table_name, .. } => format!("READ {table_name}"),
+                    AuthAction::Insert { table_name } => format!("INSERT {table_name}"),
+                    AuthAction::Update { table_name, .. } => format!("UPDATE {table_name}"),
+                    AuthAction::Delete { table_name } => format!("DELETE {table_name}"),
+                    other => format!("{other:?}"),
+                };
+                let mut entries = entries.lock().unwrap_or_else(|e| e.into_inner());
+                if entries.last() != Some(&entry) {
+                    entries.push(entry);
+                }
+                Authorization::Allow
+            }));
+        activity
+    }
+
+    /// Entries recorded since the last call.
+    pub(crate) fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
+
+    /// Number of statements among `entries` (table reads belong to a statement).
+    pub(crate) fn statements(entries: &[String]) -> usize {
+        entries
+            .iter()
+            .filter(|entry| !entry.starts_with("READ "))
+            .count()
+    }
+}

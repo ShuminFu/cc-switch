@@ -568,6 +568,7 @@ mod tests {
     struct GuardFixture {
         router: Router,
         db: Arc<Database>,
+        state: ProxyState,
         upstream: MockUpstream,
         _home: crate::test_support::TestHome,
     }
@@ -599,6 +600,7 @@ mod tests {
         GuardFixture {
             router: server.build_router(),
             db,
+            state: server.state.clone(),
             upstream,
             _home: home,
         }
@@ -722,6 +724,121 @@ mod tests {
             .body(axum::body::Body::empty())
             .unwrap();
         assert_eq!(status_of(&fx.router, health).await, 200);
+    }
+
+    /// CCS-208: the guard keeps the token in memory, and a rotation still takes
+    /// effect on the next request.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn rotated_token_takes_effect_on_next_request() {
+        let fx = guard_fixture("127.0.0.1", 15721).await;
+        let host = "127.0.0.1:15721";
+        let old = token(&fx.db);
+        assert_eq!(
+            status_of(&fx.router, messages_request(host, &[("x-api-key", &old)])).await,
+            200
+        );
+
+        let new = crate::proxy::caller_auth::rotate_token(&fx.db).unwrap();
+        assert_eq!(
+            status_of(&fx.router, messages_request(host, &[("x-api-key", &old)])).await,
+            401
+        );
+        assert_eq!(
+            status_of(&fx.router, messages_request(host, &[("x-api-key", &new)])).await,
+            200
+        );
+
+        // Turning the compatibility flag on is picked up the same way.
+        crate::proxy::caller_auth::set_allow_unauthenticated(&fx.db, true).unwrap();
+        assert_eq!(
+            status_of(&fx.router, messages_request(host, &[])).await,
+            200
+        );
+    }
+
+    async fn wait_for_health_row(db: &Database, provider_id: &str) {
+        for _ in 0..500 {
+            let rows: i64 = db
+                .conn
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM provider_health WHERE provider_id = ?1",
+                    [provider_id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            if rows > 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no provider_health row for {provider_id}");
+    }
+
+    /// CCS-208 / CCS-125: once the caller token and the configuration are in
+    /// memory, a proxied request runs no SQLite statement. The CCS-125 target is
+    /// at most 3 statements before the upstream call with failover on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[serial_test::serial]
+    async fn steady_state_requests_run_no_sqlite_statements() {
+        use crate::proxy::test_harness::SqlActivity;
+        const CCS_125_TARGET: usize = 3;
+
+        let fx = guard_fixture("127.0.0.1", 15721).await;
+        fx.db.set_auto_failover_flag("claude", true).unwrap();
+        fx.db.add_to_failover_queue("claude", "p1").unwrap();
+        crate::settings::set_current_provider(&crate::app_config::AppType::Claude, Some("p1"))
+            .unwrap();
+        // Usage rows are written after the response (CCS-209); this measures the request path.
+        fx.state.config.write().await.enable_logging = false;
+        let token = token(&fx.db);
+        let auth = [("x-api-key", token.as_str())];
+        let host = "127.0.0.1:15721";
+        let activity = SqlActivity::attach(&fx.db);
+
+        for _attempt in 0..5 {
+            // The first request after a change loads the token and the configuration,
+            // and the first success writes provider_health once.
+            assert_eq!(
+                status_of(&fx.router, messages_request(host, &auth)).await,
+                200
+            );
+            wait_for_health_row(&fx.db, "p1").await;
+            let generation = crate::proxy::config_snapshot::generation();
+            let health_epoch = crate::database::provider_health_epoch();
+            let warm_up = activity.take();
+            assert!(
+                warm_up.iter().any(|entry| entry == "READ provider_health"),
+                "the authorizer records statements: {warm_up:?}"
+            );
+
+            let mut per_request = Vec::new();
+            let mut entries = Vec::new();
+            for _ in 0..3 {
+                assert_eq!(
+                    status_of(&fx.router, messages_request(host, &auth)).await,
+                    200
+                );
+                let request_entries = activity.take();
+                per_request.push(SqlActivity::statements(&request_entries));
+                entries.extend(request_entries);
+            }
+            if crate::proxy::config_snapshot::generation() != generation
+                || crate::database::provider_health_epoch() != health_epoch
+            {
+                // Another test changed a database meanwhile and the caches reloaded.
+                continue;
+            }
+            assert!(
+                per_request.iter().all(|&count| count <= CCS_125_TARGET),
+                "{per_request:?}: {entries:?}"
+            );
+            assert_eq!(per_request, vec![0, 0, 0], "{entries:?}");
+            return;
+        }
+        panic!("the configuration kept changing during the measurement");
     }
 
     #[tokio::test]
