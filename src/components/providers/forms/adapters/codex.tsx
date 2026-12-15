@@ -501,6 +501,7 @@ function CodexAdapterBody({ ctx }: { ctx: ProviderFormAdapterContext }) {
         meta,
         name,
         presetCategory: isCodexOfficialProvider ? "official" : undefined,
+        customEndpoints: endpoints.pendingCustomEndpoints,
       };
     },
     applyPreset: (entry, formValues) => {
@@ -574,9 +575,8 @@ function CodexAdapterBody({ ctx }: { ctx: ProviderFormAdapterContext }) {
         onFullUrlChange={setIsFullUrl}
         isEndpointModalOpen={isEndpointModalOpen}
         onEndpointModalToggle={setIsEndpointModalOpen}
-        onCustomEndpointsChange={
-          isEditMode ? undefined : endpoints.setDraftCustomEndpoints
-        }
+        onCustomEndpointsChange={endpoints.setDraftCustomEndpoints}
+        pendingCustomEndpoints={endpoints.pendingCustomEndpoints}
         autoSelect={endpoints.endpointAutoSelect}
         onAutoSelectChange={endpoints.setEndpointAutoSelect}
         codexModel={codexModel}

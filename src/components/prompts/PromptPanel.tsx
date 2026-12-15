@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle } from "lucide-react";
 import { type AppId } from "@/lib/api";
+import { PromptCopyDialog } from "@/components/workbench/PromptCopyDialog";
 import { Button } from "@/components/ui/button";
 import { usePromptActions } from "@/hooks/usePromptActions";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
@@ -57,6 +58,7 @@ const StandardPromptPanel = React.forwardRef<
     const reloadRunGenerationRef = React.useRef(0);
     const overlayOpenRef = React.useRef(false);
     const externalReloadQueuedRef = React.useRef(false);
+    const [copyingId, setCopyingId] = useState<string | null>(null);
 
     const {
       prompts,
@@ -293,6 +295,7 @@ const StandardPromptPanel = React.forwardRef<
           onToggle={handleToggle}
           onEdit={handleEdit}
           onDelete={handleDelete}
+          onCopyToApps={setCopyingId}
         />
 
         {liveDiffers && (
@@ -351,6 +354,17 @@ const StandardPromptPanel = React.forwardRef<
                 }
               }
             }}
+          />
+        )}
+
+        {/* Mounted only while copying: it needs the query client, and the
+            prompt list itself does not. */}
+        {copyingId && (
+          <PromptCopyDialog
+            appId={appId}
+            promptId={copyingId}
+            promptName={prompts[copyingId]?.name}
+            onClose={() => setCopyingId(null)}
           />
         )}
       </div>

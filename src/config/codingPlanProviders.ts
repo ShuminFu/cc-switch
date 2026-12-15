@@ -134,8 +134,8 @@ export function extractBaseUrlForUsageDetection(
  */
 export function injectCodingPlanUsageScript<
   T extends {
-    settingsConfig?: Record<string, any>;
-    meta?: Record<string, any>;
+    settingsConfig?: Record<string, unknown>;
+    meta?: { usage_script?: unknown };
   },
 >(appId: string, provider: T): T {
   if (provider.meta?.usage_script) return provider;

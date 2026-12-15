@@ -302,8 +302,8 @@ export const CodexConfigSection: React.FC<CodexConfigSectionProps> = ({
         placeholder=""
         darkMode={isDarkMode}
         rows={3}
-        showValidation={false}
-        language="javascript"
+        showValidation={true}
+        language="toml"
       />
 
       {configError && (

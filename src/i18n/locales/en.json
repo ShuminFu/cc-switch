@@ -196,7 +196,12 @@
     "shareLinkCopyFailed": "Failed to copy the share link: {{error}}",
     "searchShortcut": "Search providers",
     "searchCloseShortcut": "Close provider search",
-    "duplicateName": "{{name}} copy"
+    "duplicateName": "{{name}} copy",
+    "filter": {
+      "label": "Filter providers",
+      "all": "All",
+      "inQueue": "In failover queue"
+    }
   },
   "claudeCode": {
     "needsRouting": "Needs Routing",
@@ -313,7 +318,8 @@
     "proxyOfficialWarning": "Current provider {{name}} is official. Consider switching to a third-party provider before using local routing.",
     "proxyReasonClaudeDesktop": "Using Claude Desktop local routing mode",
     "openclawModelsRegisterFailed": "Provider added, but its models could not be registered in OpenClaw: {{error}}",
-    "undoDeleteFailed": "Could not restore the provider: {{error}}"
+    "undoDeleteFailed": "Could not restore the provider: {{error}}",
+    "switchUndone": "Switched back"
   },
   "confirm": {
     "deleteProvider": "Delete Provider",
@@ -529,7 +535,8 @@
         "safetyHint": "Taken automatically before an import, restore or sync download replaced the database"
       },
       "openFolderFailed": "Could not open the backup folder",
-      "showInFolder": "Show in folder"
+      "showInFolder": "Show in folder",
+      "keepUsageHistory": "Keep usage history recorded on this device since the backup"
     },
     "webdavSync": {
       "title": "WebDAV Cloud Sync",
@@ -1007,7 +1014,13 @@
     "revertImportConfirmTitle": "Revert the import?",
     "revertImportFailed": "Failed to revert the import: {{message}}",
     "revertImportSuccess": "Import reverted",
-    "unsavedChanges": "Unsaved changes"
+    "unsavedChanges": "Unsaved changes",
+    "search": {
+      "label": "Search settings",
+      "noResults": "No matching settings",
+      "placeholder": "Search settings…",
+      "shortcut": "Search settings"
+    }
   },
   "apps": {
     "claude": "Claude",
@@ -2183,7 +2196,8 @@
     "retry": "Retry upgrade",
     "openReleases": "Open releases page",
     "openConfigDir": "Open config folder",
-    "quit": "Quit"
+    "quit": "Quit",
+    "checkFailed": "Could not check for updates (offline?). You can retry the upgrade or restore a backup."
   },
   "errors": {
     "usage_query_failed": "Usage query failed",
@@ -2191,7 +2205,8 @@
     "configLoadFailedMessage": "Unable to read configuration file:\n{{path}}\n\nError details:\n{{detail}}\n\nPlease check if the JSON is valid, or restore from a backup file (e.g., config.json.bak) in the same directory.\n\nThe app will exit so you can fix this.",
     "frontendCrashTitle": "Something went wrong in the interface",
     "frontendCrashMessage": "An attempt was made to write the error to the application diagnostic log. Reload the interface, and attach the log when opening an issue if the problem continues.",
-    "reloadInterface": "Reload interface"
+    "reloadInterface": "Reload interface",
+    "configLoadFailedRestoreGuide": "How to restore a backup by hand:\n{{url}}"
   },
   "presetSelector": {
     "title": "Select Configuration Type",
@@ -2709,7 +2724,9 @@
     "delete": {
       "success": "Environment variables deleted successfully",
       "error": "Failed to delete environment variables",
-      "undo": "Undo"
+      "undo": "Undo",
+      "skippedDescription": "{{names}} come from the process environment (launchd, systemd, ~/.zshenv or the parent shell). Remove them where they are set, then restart CC Switch.",
+      "skippedTitle": "{{count}} variable(s) could not be removed by CC Switch"
     },
     "backup": {
       "location": "Backup location: {{path}}"
@@ -2726,6 +2743,11 @@
     "restore": {
       "success": "Environment variables restored",
       "error": "Failed to restore environment variables"
+    },
+    "profile": {
+      "copied": "Environment variables copied (includes the API key)",
+      "copy": "Copy as shell profile",
+      "copyFailed": "Could not export environment variables"
     }
   },
   "skills": {
@@ -2896,7 +2918,10 @@
       "successMultiple": "Successfully installed {{count}} skills",
       "noSkillsFound": "No skills found in ZIP file (requires SKILL.md file)"
     },
-    "openReadme": "Open README"
+    "openReadme": "Open README",
+    "uninstallWarnings": "Some files could not be removed; delete them manually",
+    "unmanagedConflict": "Name conflict",
+    "unmanagedConflictHint": "A managed skill named {{name}} exists but is not enabled for this app, and this folder is not a CC Switch copy. Check which version you want before importing."
   },
   "deeplink": {
     "confirmImport": "Confirm Import Provider",
@@ -3052,7 +3077,22 @@
     "comingSoon": {
       "title": "Coming Soon",
       "description": "The Agents management feature is currently under development. Stay tuned for powerful autonomous capabilities."
-    }
+    },
+    "create": "Create agent",
+    "created": "Agent {{name}} created",
+    "description": "Claude Code subagents from ~/.claude/agents. Claude Code picks them up on its next start.",
+    "empty": "No subagents yet. Create one to get started.",
+    "field": {
+      "description": "When to use this agent",
+      "model": "Model",
+      "name": "Name",
+      "nameInvalid": "Use lowercase letters, digits and hyphens.",
+      "prompt": "System prompt",
+      "tools": "Tools"
+    },
+    "invalid": "Invalid frontmatter",
+    "invalidHint": "The frontmatter needs a name and a description, or Claude Code ignores this file.",
+    "new": "New agent"
   },
   "health": {
     "operational": "Operational",
@@ -3274,7 +3314,15 @@
       "stopFailed": "Failed to stop routing service: {{detail}}"
     },
     "stoppedWithRestore": "Routing service stopped, all routing configs restored",
-    "stopWithRestoreFailed": "Stop failed: {{detail}}"
+    "stopWithRestoreFailed": "Stop failed: {{detail}}",
+    "inspector": {
+      "empty": "No requests today",
+      "errorsOnly": "Errors only",
+      "lastError": "Last error: {{error}}",
+      "lastRequestAt": "Last request: {{time}}",
+      "openDetail": "Request {{status}} {{model}} at {{time}}",
+      "title": "Recent requests"
+    }
   },
   "streamCheck": {
     "reachable": "{{providerName}} is reachable ({{responseTimeMs}}ms)",
@@ -3644,7 +3692,10 @@
     "deleteNow": "Delete request logs now",
     "description": "Per-request metadata (model, tokens, status, session id, errors) is kept for this long, then folded into daily usage totals. Request and response bodies are never stored.",
     "pruned": "Deleted {{count}} request log rows; usage totals were kept",
-    "title": "Request log retention"
+    "title": "Request log retention",
+    "keepForever": "Keep forever",
+    "streamCheckDescription": "Results of provider connectivity checks are deleted after this many days.",
+    "streamCheckTitle": "Connectivity check log retention"
   },
   "policy": {
     "allowedEndpoints": "Allowed endpoints:",
@@ -3662,5 +3713,123 @@
     "json": "JSON (.json)",
     "markdown": "Markdown (.md)",
     "saved": "Session exported to {{path}}"
+  },
+  "shortcuts": {
+    "description": "Shortcuts available on the current page.",
+    "show": "Show keyboard shortcuts",
+    "title": "Keyboard shortcuts"
+  },
+  "startupWarnings": {
+    "configDirUnavailable": {
+      "description": "The configured data directory {{path}} does not exist. CC Switch is using the default directory; check Settings > Advanced > Configuration Directory.",
+      "title": "Data directory unavailable"
+    },
+    "generic": {
+      "title": "Startup warning"
+    },
+    "proxyRestoreFailed": {
+      "description": "Restoring the proxy takeover for {{app}} failed: {{error}}. Open Settings > Routing to re-enable it.",
+      "title": "Proxy takeover could not be restored"
+    },
+    "settingsCorrupt": {
+      "description": "settings.json was invalid and has been moved aside to {{path}}. Default settings are in use; review them in Settings.",
+      "title": "Settings file could not be read"
+    }
+  },
+  "workbench": {
+    "audit": {
+      "action": "Action",
+      "actor": "Source",
+      "empty": "No events recorded yet.",
+      "entity": "Entity",
+      "export": "Export JSONL",
+      "exported": "Audit log saved to {{path}}",
+      "filter": "Filter by action, actor or id",
+      "time": "Time"
+    },
+    "bundle": {
+      "applied": "Imported: {{added}} added, {{updated}} updated, {{skipped}} skipped",
+      "chooseFile": "Choose file…",
+      "enterKey": "Enter key (optional)",
+      "export": "Export…",
+      "exportTitle": "Export a share bundle",
+      "exported": "Saved {{providers}} providers, {{mcp}} MCP servers and {{prompts}} prompts ({{secrets}} secrets removed)",
+      "import": "Import {{count}} items",
+      "importDescription": "Items are merged into your data; nothing is activated. Existing items are only replaced when you allow it, and their keys are kept.",
+      "importTitle": "Import a share bundle",
+      "mcp": "MCP servers",
+      "overwrite": "Replace existing items that differ",
+      "prompts": "Prompts",
+      "secretsWarning": "The file will contain your API keys. Only share it over a trusted channel.",
+      "statusConflict": "Exists — differs",
+      "statusIdentical": "Unchanged",
+      "statusNew": "New",
+      "stripSecrets": "Remove API keys and tokens",
+      "subtitle": "Share providers, MCP servers and prompts without your keys",
+      "title": "Share bundle"
+    },
+    "history": {
+      "deleted": "deleted",
+      "description": "The last 50 versions of each provider, including changes written back from the live config when you switch. API keys are never stored in the history.",
+      "empty": "No changes recorded yet.",
+      "entities": "Providers with history",
+      "moreChanges": "+{{count}} more",
+      "pick": "Pick a provider to see its versions.",
+      "restore": "Restore this version",
+      "restoreConfirm": "Replace the provider with the version from {{when}}? If it is the active provider, its live config is rewritten. The current API key is kept.",
+      "restored": "Version restored",
+      "restoredMissingKeys": "Version restored. Re-enter the API key: it is not kept in the history.",
+      "subtitle": "See what changed, where it came from, and roll back",
+      "title": "Change history & audit log",
+      "versions": "{{count}} versions"
+    },
+    "projectUsage": {
+      "cost": "Cost",
+      "description": "Requests are matched to sessions and grouped by the session's git repository.",
+      "empty": "No requests logged in this period.",
+      "lastDays": "Last {{count}} days",
+      "project": "Project",
+      "range": "Time range",
+      "requests": "Requests",
+      "sessions": "Sessions",
+      "title": "Usage by project",
+      "tokens": "Tokens",
+      "total": "Total",
+      "unattributed": "Unattributed"
+    },
+    "promptCopy": {
+      "activate": "Make it the active prompt there",
+      "copy": "Copy",
+      "description": "Copy \"{{name}}\" to the prompt lists of other apps. An existing prompt file that was edited outside CC Switch is kept as a backup prompt.",
+      "done": "Prompt copied to {{count}} apps",
+      "title": "Use in other apps"
+    },
+    "recovery": {
+      "description": "The current database is kept in the backups folder, so you can still upgrade later. Changes made after the backup are not in it.",
+      "restore": "Restore and restart",
+      "title": "Or restore a backup this version can open"
+    },
+    "sessionCost": {
+      "title": "{{requests}} logged requests · {{input}} input / {{output}} output tokens"
+    },
+    "tools": {
+      "activated": "Profile written to the tool's config files",
+      "active": "Active",
+      "addProfile": "Add profile",
+      "apply": "Apply",
+      "deleteConfirm": "Delete profile \"{{name}}\"? The tool's config files are not changed.",
+      "deleteProfile": "Delete profile",
+      "description": "Switch endpoint, key and model for CLI tools that do not have their own tab. Only the listed keys are changed; other settings and comments are kept, and the previous file is backed up. Add more tools by placing a JSON descriptor in {{dir}}.",
+      "detected": "Detected",
+      "editProfile": "Edit profile",
+      "importLive": "Import current",
+      "importedName": "Current config",
+      "noProfiles": "No profiles yet.",
+      "notDetected": "Not detected",
+      "profileName": "Profile name",
+      "secretKept": "Saved — leave empty to keep",
+      "subtitle": "Endpoint, key and model profiles for Qwen Code, Aider and more",
+      "title": "Other CLI tools"
+    }
   }
 }

@@ -203,7 +203,15 @@ const DEVICE_SETTINGS_KEYS: &[&str] = &[
 const DEVICE_SECRET_SETTINGS_KEYS: &[&str] = &[PROXY_ACCESS_TOKEN_SETTING_KEY];
 
 /// Device-local `settings` key prefixes.
-const DEVICE_SETTINGS_KEY_PREFIXES: &[&str] = &["current_profile_id_", "profile_baseline_"];
+///
+/// `prompt_live_written_hash_<app>` is the hash of this device's live
+/// CLAUDE.md/AGENTS.md (SVC-39 external-edit detection), so another device's
+/// value must never replace it (review S30).
+const DEVICE_SETTINGS_KEY_PREFIXES: &[&str] = &[
+    "current_profile_id_",
+    "profile_baseline_",
+    "prompt_live_written_hash_",
+];
 
 /// Origin of a database backup file. The kind is encoded in the file name so
 /// that rotation can treat each kind separately.
@@ -4516,6 +4524,7 @@ mod tests {
                  INSERT OR REPLACE INTO settings (key, value) VALUES ('global_proxy_url', 'http://user:secret@a-proxy:8080');
                  INSERT OR REPLACE INTO settings (key, value) VALUES ('claude_desktop_gateway_token', 'gw-token-remote');
                  INSERT OR REPLACE INTO settings (key, value) VALUES ('shared_pref', 'remote');
+                 INSERT OR REPLACE INTO settings (key, value) VALUES ('prompt_live_written_hash_claude', 'hash-remote');
                  INSERT INTO session_log_sync (file_path, last_modified, last_line_offset, last_synced_at)
                      VALUES ('/home/a/.claude/projects/x.jsonl', 1, 999, 1);",
             )?;
@@ -4537,6 +4546,10 @@ mod tests {
             !remote_sql.contains("x.jsonl"),
             "session log offsets must not be exported"
         );
+        assert!(
+            !remote_sql.contains("hash-remote"),
+            "the live prompt hash is device-local"
+        );
 
         // Device B: fresh install with its own session-log state.
         let local_db = Database::memory()?;
@@ -4546,6 +4559,7 @@ mod tests {
             conn.execute_batch(
                 "INSERT INTO session_log_sync (file_path, last_modified, last_line_offset, last_synced_at)
                      VALUES ('/home/b/.claude/projects/y.jsonl', 2, 42, 2);
+                 INSERT OR REPLACE INTO settings (key, value) VALUES ('prompt_live_written_hash_claude', 'hash-local');
                  INSERT OR REPLACE INTO settings (key, value) VALUES ('global_proxy_url', 'http://b-proxy:3128');",
             )?;
         }
@@ -4608,6 +4622,15 @@ mod tests {
             )
             .as_deref(),
             Some("http://b-proxy:3128")
+        );
+        assert_eq!(
+            query_opt_string(
+                &local_db,
+                "SELECT value FROM settings WHERE key = 'prompt_live_written_hash_claude'"
+            )
+            .as_deref(),
+            Some("hash-local"),
+            "the local prompt live-hash survives a sync download"
         );
         assert_eq!(
             query_opt_string(

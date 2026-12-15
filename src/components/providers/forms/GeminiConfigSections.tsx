@@ -89,7 +89,7 @@ GEMINI_MODEL=gemini-3.6-flash`}
         darkMode={isDarkMode}
         rows={3}
         showValidation={false}
-        language="javascript"
+        language="dotenv"
       />
 
       {error && (

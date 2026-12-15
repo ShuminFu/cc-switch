@@ -179,6 +179,11 @@ export const queryKeys = {
     all: ["profiles"] as const,
   },
 
+  /** Claude Code subagents in ~/.claude/agents, PRODUCT-42. */
+  claudeAgents: {
+    all: ["claudeAgents"] as const,
+  },
+
   /** Managed (team) policy file state, PRODUCT-24. */
   policy: {
     status: ["managedPolicyStatus"] as const,
@@ -187,6 +192,19 @@ export const queryKeys = {
   /** Request-log retention window, PRODUCT-31. */
   logRetention: {
     status: ["requestLogRetention"] as const,
+    /** Stream-check (connectivity probe) log retention, DB-25. */
+    streamCheck: ["streamCheckRetention"] as const,
+  },
+
+  /** Workbench features in `src/components/workbench` (PRODUCT-14/21/22/25/43). */
+  workbench: {
+    customTools: ["customTools"] as const,
+    history: ["configHistory"] as const,
+    providerHistory: (app: string, id: string) =>
+      ["configHistory", app, id] as const,
+    audit: (limit: number) => ["auditEvents", limit] as const,
+    sessionUsage: (sessionId: string) => ["sessionUsage", sessionId] as const,
+    projectUsage: (days: number) => ["projectUsage", days] as const,
   },
 
   proxy: {
@@ -202,6 +220,11 @@ export const queryKeys = {
     providerHealthAll: ["providerHealth"] as const,
     providerHealth: (providerId: string, appType: string) =>
       ["providerHealth", providerId, appType] as const,
+    /** Batched health of one app's providers (`get_providers_health`). */
+    providersHealthByApp: (appType: string) =>
+      ["providerHealth", "batch", appType] as const,
+    providersHealth: (appType: string, providerIds: readonly string[]) =>
+      ["providerHealth", "batch", appType, providerIds.join("\n")] as const,
     circuitBreakerConfig: ["circuitBreakerConfig"] as const,
     circuitBreakerStatsAll: ["circuitBreakerStats"] as const,
     circuitBreakerStats: (providerId: string, appType: string) =>

@@ -500,6 +500,19 @@ async restoreDbBackup(filename: string) : Promise<Result<string, string>> {
 }
 },
 /**
+ * Restore a database backup; `keep_usage_history = false` restores the
+ * backup's own usage logs and statistics instead of keeping this device's
+ * (DB-42). Same locking and post-restore projection as [`restore_db_backup`].
+ */
+async restoreDbBackupWithOptions(filename: string, keepUsageHistory: boolean) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("restore_db_backup_with_options", { filename, keepUsageHistory }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Rename a database backup file
  */
 async renameDbBackup(oldFilename: string, newName: string) : Promise<Result<string, string>> {

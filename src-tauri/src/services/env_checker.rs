@@ -55,10 +55,11 @@ fn get_keywords_for_app(app: &str) -> Vec<EnvKeyword> {
             EnvKeyword::Exact("XAI_API_KEY"),
             EnvKeyword::Exact("GROK_DEFAULT_MODEL"),
         ],
-        // SVC-35: additive apps read their own namespaced variables.
-        "opencode" => vec![EnvKeyword::Prefix("OPENCODE_")],
-        "openclaw" => vec![EnvKeyword::Prefix("OPENCLAW_")],
-        "hermes" => vec![EnvKeyword::Prefix("HERMES_")],
+        // SVC-35 (review S30): OpenCode, OpenClaw and Hermes read no
+        // namespaced credential or endpoint variables. Their namespaced
+        // variables are location overrides (HERMES_HOME, OPENCODE_DB,
+        // OPENCODE_CONFIG_DIR, OPENCODE_INSTALL_DIR, ...) that cc-switch honours
+        // itself, so reporting them would offer to delete a data-dir override.
         _ => vec![],
     }
 }
@@ -304,12 +305,19 @@ mod tests {
     #[test]
     fn every_env_driven_app_has_keywords() {
         // SVC-35: every app with env-driven config is covered. Claude Desktop
-        // has no env config; Pi's PI_CODING_AGENT_DIR is honoured by
-        // cc-switch itself, so it is not a conflict.
-        for app in crate::app_config::AppType::all() {
+        // has no env config; Pi's PI_CODING_AGENT_DIR, Hermes' HERMES_HOME and
+        // OpenCode's OPENCODE_DB/OPENCODE_CONFIG_DIR are honoured by cc-switch
+        // itself, so they are not conflicts (OpenClaw likewise has only
+        // location variables).
+        use crate::app_config::AppType;
+        for app in AppType::all() {
             if matches!(
                 app,
-                crate::app_config::AppType::ClaudeDesktop | crate::app_config::AppType::Pi
+                AppType::ClaudeDesktop
+                    | AppType::Pi
+                    | AppType::OpenCode
+                    | AppType::OpenClaw
+                    | AppType::Hermes
             ) {
                 continue;
             }
@@ -318,6 +326,29 @@ mod tests {
                 "no env keywords for {}",
                 app.as_str()
             );
+        }
+    }
+
+    #[test]
+    fn location_overrides_are_not_reported_as_conflicts() {
+        // Review S30: these variables are honoured by cc-switch; deleting them
+        // would make cc-switch and the CLI read different directories.
+        for app in ["opencode", "openclaw", "hermes", "pi"] {
+            let keywords = get_keywords_for_app(app);
+            for var in [
+                "HERMES_HOME",
+                "OPENCODE_DB",
+                "OPENCODE_CONFIG",
+                "OPENCODE_CONFIG_DIR",
+                "OPENCODE_INSTALL_DIR",
+                "OPENCLAW_HOME",
+                "PI_CODING_AGENT_DIR",
+            ] {
+                assert!(
+                    !matches_env_keyword(var, &keywords),
+                    "{var} reported as a conflict for {app}"
+                );
+            }
         }
     }
 

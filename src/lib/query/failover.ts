@@ -1,4 +1,6 @@
+import { useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import type { ProviderHealth } from "@/types/proxy";
 import { failoverApi } from "@/lib/api/failover";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
@@ -35,6 +37,67 @@ export function useProviderHealth(
   });
 }
 
+const EMPTY_HEALTH = new Map<string, ProviderHealth>();
+
+function indexHealth(entries: ProviderHealth[]): Map<string, ProviderHealth> {
+  return new Map(entries.map((entry) => [entry.provider_id, entry]));
+}
+
+/**
+ * Health of several providers of one app through one batched IPC call
+ * (`get_providers_health`), keyed by provider id. The provider list uses this
+ * instead of one poller per card, so the IPC rate no longer grows with the
+ * number of cards (FE-ARCH-09).
+ */
+export function useProvidersHealth(
+  appType: string,
+  providerIds: readonly string[],
+  enabled = true,
+): Map<string, ProviderHealth> {
+  const proxyRunning = useCachedProxyRunning();
+  const ids = useMemo(() => [...providerIds].sort(), [providerIds]);
+  const { data } = useQuery({
+    queryKey: queryKeys.failover.providersHealth(appType, ids),
+    queryFn: () => failoverApi.getProvidersHealth(appType, ids),
+    enabled: enabled && ids.length > 0 && !!appType,
+    refetchInterval: proxyRunning ? HEALTH_REFETCH_MS : false,
+    refetchIntervalInBackground: false,
+    retry: false,
+    select: indexHealth,
+  });
+  return data ?? EMPTY_HEALTH;
+}
+
+function healthRecord(
+  entries: ProviderHealth[],
+): Record<string, ProviderHealth> {
+  return Object.fromEntries(entries.map((entry) => [entry.provider_id, entry]));
+}
+
+/**
+ * Same batched query as {@link useProvidersHealth} (one shared cache entry per
+ * app and id set), exposed as a query result whose data is a record keyed by
+ * provider id, for the failover queue views (FE-UI-22). Keeps the previous
+ * data while the id set changes.
+ */
+export function useProvidersHealthMap(
+  appType: string,
+  providerIds: readonly string[],
+) {
+  const proxyRunning = useCachedProxyRunning();
+  const ids = useMemo(() => [...providerIds].sort(), [providerIds]);
+  return useQuery({
+    queryKey: queryKeys.failover.providersHealth(appType, ids),
+    queryFn: () => failoverApi.getProvidersHealth(appType, ids),
+    enabled: !!appType && ids.length > 0,
+    refetchInterval: proxyRunning ? HEALTH_REFETCH_MS : false,
+    refetchIntervalInBackground: false,
+    retry: false,
+    select: healthRecord,
+    placeholderData: (previousData) => previousData,
+  });
+}
+
 /**
  * 重置熔断器
  *
@@ -59,6 +122,9 @@ export function useResetCircuitBreaker() {
           variables.providerId,
           variables.appType,
         ),
+      });
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.failover.providersHealthByApp(variables.appType),
       });
       // 刷新供应商列表（因为可能发生了自动恢复切换）
       queryClient.invalidateQueries({
@@ -154,6 +220,9 @@ export function useRemoveFromFailoverQueue() {
           variables.providerId,
           variables.appType,
         ),
+      });
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.failover.providersHealthByApp(variables.appType),
       });
       // 清除该供应商的熔断器统计缓存
       queryClient.invalidateQueries({
