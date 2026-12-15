@@ -8,6 +8,7 @@
 //!
 //! 与 Chat Completions 的 delta chunk 模型完全不同，需要独立的状态机处理。
 
+use super::anthropic_sse::{build, error_event};
 use super::reasoning_bridge::{encode_openai_reasoning_item, reasoning_summary_text};
 use super::transform_responses::{
     build_anthropic_usage_from_responses, map_responses_stop_reason, responses_to_anthropic,
@@ -24,13 +25,6 @@ use std::collections::{HashMap, HashSet};
 #[inline]
 fn response_object_from_event(data: &Value) -> &Value {
     data.get("response").unwrap_or(data)
-}
-
-fn anthropic_sse(event_name: &str, payload: &Value) -> Bytes {
-    Bytes::from(format!(
-        "event: {event_name}\ndata: {}\n\n",
-        serde_json::to_string(payload).unwrap_or_default()
-    ))
 }
 
 fn responses_error_details(data: &Value, fallback: &str) -> (String, String) {
@@ -52,148 +46,86 @@ fn responses_error_details(data: &Value, fallback: &str) -> (String, String) {
     (message, error_type)
 }
 
-fn anthropic_error_sse(message: &str, error_type: &str) -> Bytes {
-    anthropic_sse(
-        "error",
-        &json!({
-            "type": "error",
-            "error": {"type": error_type, "message": message}
-        }),
-    )
-}
-
 /// Convert a compatible gateway's non-streaming Responses JSON into a complete
 /// Anthropic SSE lifecycle. This is used when the client requested streaming but
 /// the upstream ignored `stream:true` and returned `application/json`.
 fn responses_json_to_anthropic_sse(body: Value) -> Vec<Bytes> {
     let message = match responses_to_anthropic(body) {
         Ok(message) => message,
-        Err(error) => {
-            return vec![anthropic_error_sse(
-                &error.to_string(),
-                "response_transform_error",
-            )]
-        }
+        Err(error) => return vec![error_event("response_transform_error", &error.to_string())],
     };
 
     let usage = message.get("usage").cloned().unwrap_or_else(|| json!({}));
     let mut start_usage = usage.clone();
     start_usage["output_tokens"] = json!(0);
-    let mut events = vec![anthropic_sse(
-        "message_start",
-        &json!({
-            "type": "message_start",
-            "message": {
-                "id": message.get("id").cloned().unwrap_or_else(|| json!("")),
-                "type": "message",
-                "role": "assistant",
-                "model": message.get("model").cloned().unwrap_or_else(|| json!("")),
-                "usage": start_usage
-            }
-        }),
+    let mut events = vec![build::message_start(
+        message.get("id").cloned().unwrap_or_else(|| json!("")),
+        message.get("model").cloned().unwrap_or_else(|| json!("")),
+        start_usage,
     )];
 
     if let Some(content) = message.get("content").and_then(Value::as_array) {
         for (index, block) in content.iter().enumerate() {
-            events.extend(anthropic_block_events(index as u64, block));
+            events.extend(anthropic_block_events(index as u32, block));
         }
     }
 
-    events.push(anthropic_sse(
-        "message_delta",
-        &json!({
-            "type":"message_delta",
-            "delta":{
-                "stop_reason":message.get("stop_reason").cloned().unwrap_or(Value::Null),
-                "stop_sequence":null
-            },
-            "usage":usage
-        }),
+    events.push(build::message_delta(
+        message.get("stop_reason").cloned().unwrap_or(Value::Null),
+        usage,
     ));
-    events.push(anthropic_sse(
-        "message_stop",
-        &json!({"type":"message_stop"}),
-    ));
+    events.push(build::message_stop());
     events
 }
 
 /// The start, delta and stop events of one complete Anthropic content block
 /// (text, tool_use, thinking or redacted_thinking); other blocks yield none.
-fn anthropic_block_events(index: u64, block: &Value) -> Vec<Bytes> {
+fn anthropic_block_events(index: u32, block: &Value) -> Vec<Bytes> {
     let mut events = Vec::with_capacity(4);
     match block.get("type").and_then(Value::as_str) {
         Some("text") => {
-            events.push(anthropic_sse(
-                "content_block_start",
-                &json!({"type":"content_block_start","index":index,"content_block":{"type":"text","text":""}}),
-            ));
+            events.push(build::text_block_start(index));
             if let Some(text) = block.get("text").and_then(Value::as_str) {
                 if !text.is_empty() {
-                    events.push(anthropic_sse(
-                        "content_block_delta",
-                        &json!({"type":"content_block_delta","index":index,"delta":{"type":"text_delta","text":text}}),
-                    ));
+                    events.push(build::text_delta(index, text));
                 }
             }
         }
         Some("tool_use") => {
-            events.push(anthropic_sse(
-                "content_block_start",
-                &json!({
-                    "type":"content_block_start",
-                    "index":index,
-                    "content_block":{
-                        "type":"tool_use",
-                        "id":block.get("id").cloned().unwrap_or_else(|| json!("")),
-                        "name":block.get("name").cloned().unwrap_or_else(|| json!("")),
-                        "input":{}
-                    }
+            events.push(build::block_start(
+                index,
+                json!({
+                    "type":"tool_use",
+                    "id":block.get("id").cloned().unwrap_or_else(|| json!("")),
+                    "name":block.get("name").cloned().unwrap_or_else(|| json!("")),
+                    "input":{}
                 }),
             ));
             let input = block.get("input").cloned().unwrap_or_else(|| json!({}));
-            events.push(anthropic_sse(
-                "content_block_delta",
-                &json!({
-                    "type":"content_block_delta",
-                    "index":index,
-                    "delta":{"type":"input_json_delta","partial_json":serde_json::to_string(&input).unwrap_or_else(|_| "{}".to_string())}
-                }),
+            events.push(build::input_json_delta(
+                index,
+                &serde_json::to_string(&input).unwrap_or_else(|_| "{}".to_string()),
             ));
         }
         Some("thinking") => {
-            events.push(anthropic_sse(
-                "content_block_start",
-                &json!({"type":"content_block_start","index":index,"content_block":{"type":"thinking","thinking":""}}),
-            ));
+            events.push(build::thinking_block_start(index));
             if let Some(thinking) = block.get("thinking").and_then(Value::as_str) {
                 if !thinking.is_empty() {
-                    events.push(anthropic_sse(
-                        "content_block_delta",
-                        &json!({"type":"content_block_delta","index":index,"delta":{"type":"thinking_delta","thinking":thinking}}),
-                    ));
+                    events.push(build::thinking_delta(index, thinking));
                 }
             }
             if let Some(signature) = block.get("signature").and_then(Value::as_str) {
                 if !signature.is_empty() {
-                    events.push(anthropic_sse(
-                        "content_block_delta",
-                        &json!({"type":"content_block_delta","index":index,"delta":{"type":"signature_delta","signature":signature}}),
-                    ));
+                    events.push(build::signature_delta(index, signature));
                 }
             }
         }
         Some("redacted_thinking") => {
-            events.push(anthropic_sse(
-                "content_block_start",
-                &json!({"type":"content_block_start","index":index,"content_block":block}),
-            ));
+            events.push(build::block_start(index, block.clone()));
         }
         _ => return events,
     }
-    events.push(anthropic_sse(
-        "content_block_stop",
-        &json!({"type":"content_block_stop","index":index}),
-    ));
+    events.push(build::block_stop(index));
     events
 }
 
@@ -202,23 +134,9 @@ fn anthropic_block_events(index: u64, block: &Value) -> Vec<Bytes> {
 fn text_delta_events(index: u32, text: &str, open_indices: &mut HashSet<u32>) -> Vec<Bytes> {
     let mut events = Vec::with_capacity(2);
     if open_indices.insert(index) {
-        events.push(anthropic_sse(
-            "content_block_start",
-            &json!({
-                "type": "content_block_start",
-                "index": index,
-                "content_block": {"type": "text", "text": ""}
-            }),
-        ));
+        events.push(build::text_block_start(index));
     }
-    events.push(anthropic_sse(
-        "content_block_delta",
-        &json!({
-            "type": "content_block_delta",
-            "index": index,
-            "delta": {"type": "text_delta", "text": text}
-        }),
-    ));
+    events.push(build::text_delta(index, text));
     events
 }
 
@@ -372,39 +290,843 @@ fn resolve_content_index(
     }
 }
 
-/// 创建从 Responses API SSE 到 Anthropic SSE 的转换流
-///
-/// 状态机跟踪: message_id, current_model, has_sent_message_start, item/content index map
-/// SSE 解析支持 named events (event: + data: 行)
+/// The Responses → Anthropic conversion state (CCS-298): one upstream event
+/// in, the Anthropic events it maps to out. The stream wrapper below only
+/// buffers and decodes; this state can be driven without a runtime.
+#[derive(Default)]
+struct ResponsesToAnthropicState {
+    message_id: Option<String>,
+    current_model: Option<String>,
+    has_sent_message_start: bool,
+    has_tool_use: bool,
+    next_content_index: u32,
+    index_by_key: HashMap<String, u32>,
+    open_indices: HashSet<u32>,
+    fallback_open_index: Option<u32>,
+    current_text_index: Option<u32>,
+    /// Text blocks that received text (a delta, or the text of a done event).
+    text_delta_seen: HashSet<u32>,
+    /// Message content parts whose text was emitted ([`text_part_keys`]).
+    text_parts_emitted: HashSet<String>,
+    tool_index_by_item_id: HashMap<String, u32>,
+    tool_name_by_index: HashMap<u32, String>,
+    tool_args_by_index: HashMap<u32, String>,
+    tool_had_delta: HashSet<u32>,
+    last_tool_index: Option<u32>,
+    reasoning_index_by_item_id: HashMap<String, u32>,
+    reasoning_item_by_index: HashMap<u32, Value>,
+    reasoning_text_by_index: HashMap<u32, String>,
+    legacy_reasoning_index: Option<u32>,
+    has_substantive_output: bool,
+    terminated: bool,
+}
+
+impl ResponsesToAnthropicState {
+    /// The Anthropic events for one upstream event. Every event after a
+    /// terminal one is ignored; in particular no message_start is synthesized
+    /// for a late delta a broken gateway sends after response.failed/error.
+    fn on_event(&mut self, event_name: &str, data: &Value) -> Vec<Bytes> {
+        if self.terminated {
+            return Vec::new();
+        }
+        // Some gateways send a text part only on output_text.done or
+        // refusal.done, without deltas (CCS-196, CCS-220) ...
+        let done_only_text = self.done_only_text(event_name, data);
+        // ... or only in output_item.done for the message (CCS-220).
+        let unstreamed_parts = if event_name == "response.output_item.done" {
+            unstreamed_message_parts(data, &self.text_parts_emitted)
+        } else {
+            Vec::new()
+        };
+        let mut events = Vec::new();
+        if done_only_text.is_some()
+            || !unstreamed_parts.is_empty()
+            || matches!(
+                event_name,
+                "response.output_text.delta"
+                    | "response.refusal.delta"
+                    | "response.function_call_arguments.delta"
+                    | "response.reasoning_summary_text.delta"
+                    | "response.reasoning_text.delta"
+                    | "response.reasoning.delta"
+            )
+        {
+            self.has_substantive_output = true;
+            events.extend(self.ensure_message_start());
+        }
+
+        match event_name {
+            "response.created" => events.push(self.on_created(data)),
+            "response.content_part.added" => events.extend(self.on_content_part_added(data)),
+            "response.output_text.delta" | "response.refusal.delta" => {
+                events.extend(self.on_text_delta(data))
+            }
+            "response.output_item.added" => events.extend(self.on_output_item_added(data)),
+            "response.function_call_arguments.delta" => {
+                events.extend(self.on_function_call_arguments_delta(data))
+            }
+            "response.function_call_arguments.done" => {
+                events.extend(self.on_function_call_arguments_done(data))
+            }
+            "response.refusal.done" => events.extend(self.on_refusal_done(data, done_only_text)),
+            // Official reasoning text events → thinking_delta;
+            // response.reasoning.delta is kept as a compatibility alias.
+            "response.reasoning_summary_text.delta"
+            | "response.reasoning_text.delta"
+            | "response.reasoning.delta" => events.extend(self.on_reasoning_delta(data)),
+            "response.reasoning_summary_text.done" | "response.reasoning_text.done" => {
+                events.extend(self.on_reasoning_text_done(data))
+            }
+            "response.reasoning.done" => events.extend(self.on_legacy_reasoning_done(data)),
+            "response.completed" | "response.incomplete" => {
+                events.extend(self.on_terminal(event_name, data))
+            }
+            "response.failed" | "error" => events.push(self.on_failure(event_name, data)),
+            "response.output_text.done" => {
+                events.extend(self.on_output_text_done(data, done_only_text))
+            }
+            "response.output_item.done" => {
+                events.extend(self.on_output_item_done(data, unstreamed_parts))
+            }
+            // Lifecycle events without an Anthropic counterpart, listed so new
+            // events trigger a match-completeness review; others are skipped.
+            "response.content_part.done"
+            | "response.reasoning_summary_part.added"
+            | "response.reasoning_summary_part.done"
+            | "response.in_progress" => {}
+            _ => {}
+        }
+        events
+    }
+
+    /// The end of the upstream stream: a turn that never reached a terminal
+    /// event ends as a max-token style incomplete turn when only text was
+    /// output, or as an error when a tool or reasoning block is still open.
+    fn on_eof(&mut self) -> Vec<Bytes> {
+        if self.terminated {
+            return Vec::new();
+        }
+        let has_open_tool = self.open_indices.iter().any(|index| {
+            self.tool_name_by_index.contains_key(index)
+                || self.tool_args_by_index.contains_key(index)
+        });
+        let has_open_reasoning = self.open_indices.iter().any(|index| {
+            self.reasoning_item_by_index.contains_key(index)
+                || self.reasoning_text_by_index.contains_key(index)
+                || self.legacy_reasoning_index == Some(*index)
+        });
+        if !self.has_substantive_output || has_open_tool || has_open_reasoning {
+            // A truncated tool/reasoning block cannot be safely finalized: tool
+            // JSON may be partial and thinking may be missing its signature.
+            return vec![error_event(
+                "stream_truncated",
+                "Responses upstream stream ended before a terminal event",
+            )];
+        }
+        let mut events = self.close_open_blocks();
+        events.extend(self.ensure_message_start());
+        events.push(build::message_delta(
+            "max_tokens",
+            json!({"input_tokens": 0, "output_tokens": 0}),
+        ));
+        events.push(build::message_stop());
+        events
+    }
+
+    /// A transport error from the upstream body.
+    fn on_transport_error(&mut self, error: &str) -> Bytes {
+        log::error!("Responses stream error: {error}");
+        self.terminated = true;
+        error_event("stream_error", &format!("Stream error: {error}"))
+    }
+
+    /// The whole body was one JSON document (the upstream ignored stream:true).
+    fn on_json_document(&mut self, text: &str) -> Vec<Bytes> {
+        self.terminated = true;
+        match serde_json::from_str::<Value>(text) {
+            Ok(body) => responses_json_to_anthropic_sse(body),
+            Err(error) => vec![error_event(
+                "response_parse_error",
+                &format!("Invalid JSON response from Responses upstream: {error}"),
+            )],
+        }
+    }
+
+    fn done_only_text(&self, event_name: &str, data: &Value) -> Option<String> {
+        match event_name {
+            "response.output_text.done" => data.get("text"),
+            "response.refusal.done" => data.get("refusal"),
+            _ => None,
+        }
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+        .filter(|_| match self.current_text_index {
+            Some(index) => !self.text_delta_seen.contains(&index),
+            None => !content_part_key(data).is_some_and(|key| self.index_by_key.contains_key(&key)),
+        })
+        .map(str::to_string)
+    }
+
+    fn ensure_message_start(&mut self) -> Option<Bytes> {
+        if self.has_sent_message_start {
+            return None;
+        }
+        self.has_sent_message_start = true;
+        Some(build::message_start(
+            super::ensure_message_id(&mut self.message_id),
+            self.current_model.clone().unwrap_or_default(),
+            json!({"input_tokens": 0, "output_tokens": 0}),
+        ))
+    }
+
+    fn allocate_index(&mut self) -> u32 {
+        let assigned = self.next_content_index;
+        self.next_content_index += 1;
+        assigned
+    }
+
+    fn index_for_key(&mut self, key: String) -> u32 {
+        if let Some(existing) = self.index_by_key.get(&key).copied() {
+            return existing;
+        }
+        let assigned = self.allocate_index();
+        self.index_by_key.insert(key, assigned);
+        assigned
+    }
+
+    /// The current text block, or the index of the part `data` names.
+    fn text_index(&mut self, data: &Value) -> u32 {
+        if let Some(index) = self.current_text_index {
+            return index;
+        }
+        let index = resolve_content_index(
+            data,
+            &mut self.next_content_index,
+            &mut self.index_by_key,
+            &mut self.fallback_open_index,
+        );
+        self.current_text_index = Some(index);
+        index
+    }
+
+    fn emit_text(&mut self, data: &Value, text: &str) -> Vec<Bytes> {
+        let index = self.text_index(data);
+        let events = text_delta_events(index, text, &mut self.open_indices);
+        self.text_delta_seen.insert(index);
+        self.text_parts_emitted.extend(text_part_keys(data));
+        events
+    }
+
+    fn close_current_text(&mut self) -> Option<Bytes> {
+        let index = self.current_text_index.take()?;
+        if self.fallback_open_index == Some(index) {
+            self.fallback_open_index = None;
+        }
+        self.open_indices
+            .remove(&index)
+            .then(|| build::block_stop(index))
+    }
+
+    fn close_open_blocks(&mut self) -> Vec<Bytes> {
+        let mut remaining: Vec<u32> = self.open_indices.drain().collect();
+        remaining.sort_unstable();
+        remaining.into_iter().map(build::block_stop).collect()
+    }
+
+    fn tool_index(&self, data: &Value, item_id: Option<&str>) -> Option<u32> {
+        item_id
+            .and_then(|id| self.tool_index_by_item_id.get(id).copied())
+            .or_else(|| {
+                tool_item_key_from_event(data).and_then(|key| self.index_by_key.get(&key).copied())
+            })
+            .or(self.last_tool_index)
+    }
+
+    fn forget_tool(&mut self, index: u32, item_id: Option<&str>) {
+        if let Some(item_id) = item_id {
+            self.tool_index_by_item_id.remove(item_id);
+        }
+        self.tool_name_by_index.remove(&index);
+        self.tool_args_by_index.remove(&index);
+        self.tool_had_delta.remove(&index);
+    }
+
+    fn reasoning_index(&self, item_id: Option<&str>, item_key: Option<&String>) -> Option<u32> {
+        item_id
+            .and_then(|id| self.reasoning_index_by_item_id.get(id).copied())
+            .or_else(|| item_key.and_then(|key| self.index_by_key.get(key).copied()))
+            .or_else(|| {
+                (item_id.is_none() && item_key.is_none())
+                    .then_some(self.legacy_reasoning_index)
+                    .flatten()
+            })
+    }
+
+    fn open_thinking(&mut self, index: u32) -> Option<Bytes> {
+        self.open_indices
+            .insert(index)
+            .then(|| build::thinking_block_start(index))
+    }
+
+    /// response.created → message_start with the upstream id, model and usage.
+    fn on_created(&mut self, data: &Value) -> Bytes {
+        let response_obj = response_object_from_event(data);
+        if let Some(id) = response_obj.get("id").and_then(Value::as_str) {
+            self.message_id = Some(id.to_string());
+        }
+        if let Some(model) = response_obj.get("model").and_then(Value::as_str) {
+            self.current_model = Some(model.to_string());
+        }
+        self.has_sent_message_start = true;
+        // A missing usage still yields a valid usage object, which the VS Code
+        // extension needs.
+        let start_usage = build_anthropic_usage_from_responses(Some(
+            response_obj.get("usage").unwrap_or(&json!({})),
+        ));
+        log::debug!("[Claude/Responses] >>> Anthropic SSE: message_start");
+        build::message_start(
+            super::ensure_message_id(&mut self.message_id),
+            self.current_model.clone().unwrap_or_default(),
+            start_usage,
+        )
+    }
+
+    /// response.content_part.added (text or refusal) → a text block start.
+    fn on_content_part_added(&mut self, data: &Value) -> Vec<Bytes> {
+        let mut events: Vec<Bytes> = self.ensure_message_start().into_iter().collect();
+        let part_type = data
+            .get("part")
+            .and_then(|part| part.get("type"))
+            .and_then(Value::as_str);
+        if matches!(part_type, Some("output_text" | "refusal")) {
+            let index = self.text_index(data);
+            if self.open_indices.insert(index) {
+                events.push(build::text_block_start(index));
+            }
+        }
+        events
+    }
+
+    /// response.output_text.delta / response.refusal.delta → text_delta.
+    fn on_text_delta(&mut self, data: &Value) -> Vec<Bytes> {
+        match data.get("delta").and_then(Value::as_str) {
+            Some(delta) => self.emit_text(data, delta),
+            None => Vec::new(),
+        }
+    }
+
+    /// response.output_item.added → a tool_use block start, or a reasoning
+    /// item to track; message items start with content_part.added.
+    fn on_output_item_added(&mut self, data: &Value) -> Vec<Bytes> {
+        let Some(item) = data.get("item") else {
+            return Vec::new();
+        };
+        match item.get("type").and_then(Value::as_str).unwrap_or("") {
+            "function_call" => self.on_function_call_added(data, item),
+            "reasoning" => self.on_reasoning_added(data, item),
+            _ => Vec::new(),
+        }
+    }
+
+    fn on_function_call_added(&mut self, data: &Value, item: &Value) -> Vec<Bytes> {
+        self.has_tool_use = true;
+        self.has_substantive_output = true;
+        let mut events: Vec<Bytes> = self.close_current_text().into_iter().collect();
+        events.extend(self.ensure_message_start());
+
+        let call_id = item.get("call_id").and_then(Value::as_str).unwrap_or("");
+        let name = item.get("name").and_then(Value::as_str).unwrap_or("");
+        let index = match tool_item_key_from_added(data, item) {
+            Some(key) => self.index_for_key(key),
+            None => self.allocate_index(),
+        };
+        if let Some(item_id) = item
+            .get("id")
+            .and_then(Value::as_str)
+            .or_else(|| data.get("item_id").and_then(Value::as_str))
+        {
+            self.tool_index_by_item_id
+                .insert(item_id.to_string(), index);
+        }
+        self.tool_name_by_index.insert(index, name.to_string());
+        self.last_tool_index = Some(index);
+        if self.open_indices.contains(&index) {
+            return events;
+        }
+        self.tool_args_by_index.insert(index, String::new());
+        events.push(build::tool_use_block_start(index, call_id, name));
+        self.open_indices.insert(index);
+        events
+    }
+
+    fn on_reasoning_added(&mut self, data: &Value, item: &Value) -> Vec<Bytes> {
+        let events: Vec<Bytes> = self.ensure_message_start().into_iter().collect();
+        let index = match reasoning_item_key(data, Some(item)) {
+            Some(key) => self.index_for_key(key),
+            None => self.allocate_index(),
+        };
+        if let Some(item_id) = item
+            .get("id")
+            .and_then(Value::as_str)
+            .or_else(|| data.get("item_id").and_then(Value::as_str))
+        {
+            self.reasoning_index_by_item_id
+                .insert(item_id.to_string(), index);
+        }
+        self.reasoning_item_by_index.insert(index, item.clone());
+        self.reasoning_text_by_index.entry(index).or_default();
+        events
+    }
+
+    /// response.function_call_arguments.delta → input_json_delta (held back
+    /// for Read, whose arguments are sanitized when they are complete).
+    fn on_function_call_arguments_delta(&mut self, data: &Value) -> Vec<Bytes> {
+        let Some(delta) = data.get("delta").and_then(Value::as_str) else {
+            return Vec::new();
+        };
+        self.has_tool_use = true;
+        let item_id = data.get("item_id").and_then(Value::as_str);
+        let index = match self.tool_index(data, item_id) {
+            Some(index) => index,
+            None => self.allocate_index(),
+        };
+        if let Some(id) = item_id {
+            self.tool_index_by_item_id.insert(id.to_string(), index);
+        }
+        if let Some(name) = data.get("name").and_then(Value::as_str) {
+            self.tool_name_by_index.insert(index, name.to_string());
+        } else {
+            self.tool_name_by_index.entry(index).or_default();
+        }
+        self.last_tool_index = Some(index);
+
+        let mut events = Vec::new();
+        if !self.open_indices.contains(&index) {
+            let call_id = data
+                .get("call_id")
+                .and_then(Value::as_str)
+                .or(item_id)
+                .unwrap_or("");
+            let name = data.get("name").and_then(Value::as_str).unwrap_or("");
+            events.push(build::tool_use_block_start(index, call_id, name));
+            self.open_indices.insert(index);
+        }
+        self.tool_args_by_index
+            .entry(index)
+            .or_default()
+            .push_str(delta);
+        self.tool_had_delta.insert(index);
+        if self.tool_name_by_index.get(&index).map(String::as_str) != Some("Read") {
+            events.push(build::input_json_delta(index, delta));
+        }
+        events
+    }
+
+    /// response.function_call_arguments.done → content_block_stop, after the
+    /// sanitized Read arguments or arguments a gateway sent only here.
+    fn on_function_call_arguments_done(&mut self, data: &Value) -> Vec<Bytes> {
+        self.has_tool_use = true;
+        let item_id = data.get("item_id").and_then(Value::as_str);
+        let Some(index) = self.tool_index(data, item_id) else {
+            return Vec::new();
+        };
+        if !self.open_indices.remove(&index) {
+            return Vec::new();
+        }
+        let done_arguments = data
+            .get("arguments")
+            .or_else(|| data.pointer("/item/arguments"))
+            .and_then(Value::as_str);
+        let mut events = Vec::new();
+        if self.tool_name_by_index.get(&index).map(String::as_str) == Some("Read") {
+            let raw = done_arguments.map(str::to_string).unwrap_or_else(|| {
+                self.tool_args_by_index
+                    .get(&index)
+                    .cloned()
+                    .unwrap_or_default()
+            });
+            let sanitized = sanitize_anthropic_tool_use_input_json("Read", &raw);
+            if !sanitized.is_empty() {
+                events.push(build::input_json_delta(index, &sanitized));
+            }
+        } else if !self.tool_had_delta.contains(&index) {
+            // Some compatible gateways skip delta events and only provide the
+            // complete arguments on the done event.
+            if let Some(arguments) = done_arguments.filter(|value| !value.is_empty()) {
+                events.push(build::input_json_delta(index, arguments));
+            }
+        }
+        events.push(build::block_stop(index));
+        self.forget_tool(index, item_id);
+        events
+    }
+
+    /// response.refusal.done → the done-only refusal text, then the block stop.
+    fn on_refusal_done(&mut self, data: &Value, done_only_text: Option<String>) -> Vec<Bytes> {
+        let mut events = match done_only_text {
+            Some(text) => self.emit_text(data, &text),
+            None => Vec::new(),
+        };
+        let index = self
+            .current_text_index
+            .take()
+            .or_else(|| match content_part_key(data) {
+                Some(key) => self.index_by_key.get(&key).copied(),
+                None => self.fallback_open_index,
+            });
+        if let Some(index) = index {
+            if !self.open_indices.remove(&index) {
+                return events;
+            }
+            events.push(build::block_stop(index));
+            if self.fallback_open_index == Some(index) {
+                self.fallback_open_index = None;
+            }
+        }
+        events
+    }
+
+    fn on_reasoning_delta(&mut self, data: &Value) -> Vec<Bytes> {
+        let Some(delta) = data
+            .get("delta")
+            .or_else(|| data.get("text"))
+            .and_then(Value::as_str)
+        else {
+            return Vec::new();
+        };
+        let mut events: Vec<Bytes> = self.close_current_text().into_iter().collect();
+        let item_id = data.get("item_id").and_then(Value::as_str);
+        let item_key = reasoning_item_key(data, None);
+        let index = match self.reasoning_index(item_id, item_key.as_ref()) {
+            Some(index) => index,
+            None => {
+                let is_keyless = item_id.is_none() && item_key.is_none();
+                let assigned = self.allocate_index();
+                if let Some(key) = item_key {
+                    self.index_by_key.insert(key, assigned);
+                }
+                if let Some(id) = item_id {
+                    self.reasoning_index_by_item_id
+                        .insert(id.to_string(), assigned);
+                } else if is_keyless {
+                    self.legacy_reasoning_index = Some(assigned);
+                }
+                assigned
+            }
+        };
+        events.extend(self.open_thinking(index));
+        self.reasoning_text_by_index
+            .entry(index)
+            .or_default()
+            .push_str(delta);
+        events.push(build::thinking_delta(index, delta));
+        events
+    }
+
+    /// Official done events carry the complete visible text: emit it when a
+    /// gateway omitted the deltas. The block stays open until
+    /// output_item.done supplies encrypted_content.
+    fn on_reasoning_text_done(&mut self, data: &Value) -> Vec<Bytes> {
+        let item_id = data.get("item_id").and_then(Value::as_str);
+        let item_key = reasoning_item_key(data, None);
+        let Some(index) = self.reasoning_index(item_id, item_key.as_ref()) else {
+            return Vec::new();
+        };
+        let already_emitted = self
+            .reasoning_text_by_index
+            .get(&index)
+            .is_some_and(|value| !value.is_empty());
+        let text = data
+            .get("text")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty());
+        let (false, Some(text)) = (already_emitted, text) else {
+            return Vec::new();
+        };
+        let mut events: Vec<Bytes> = self.open_thinking(index).into_iter().collect();
+        self.reasoning_text_by_index
+            .entry(index)
+            .or_default()
+            .push_str(text);
+        events.push(build::thinking_delta(index, text));
+        events
+    }
+
+    /// Legacy gateways do not emit output_item.done, so their non-standard
+    /// response.reasoning.done closes the block.
+    fn on_legacy_reasoning_done(&mut self, data: &Value) -> Vec<Bytes> {
+        let item_id = data.get("item_id").and_then(Value::as_str);
+        let item_key = reasoning_item_key(data, None);
+        let Some(index) = self.reasoning_index(item_id, item_key.as_ref()) else {
+            return Vec::new();
+        };
+        if self.legacy_reasoning_index == Some(index) {
+            self.legacy_reasoning_index = None;
+        }
+        self.open_indices
+            .remove(&index)
+            .then(|| build::block_stop(index))
+            .into_iter()
+            .collect()
+    }
+
+    /// response.completed / response.incomplete → message_delta + message_stop,
+    /// or an error for a terminal response that failed.
+    fn on_terminal(&mut self, event_name: &str, data: &Value) -> Vec<Bytes> {
+        let response_obj = response_object_from_event(data);
+        if matches!(
+            response_obj.get("status").and_then(Value::as_str),
+            Some("failed" | "cancelled")
+        ) || response_obj
+            .get("error")
+            .is_some_and(|error| !error.is_null())
+        {
+            let (message, error_type) = responses_error_details(
+                data,
+                "Responses upstream returned a failed terminal response",
+            );
+            self.terminated = true;
+            return vec![error_event(&error_type, &message)];
+        }
+        let mut events = Vec::new();
+        if !self.has_sent_message_start {
+            if let Some(id) = response_obj.get("id").and_then(Value::as_str) {
+                self.message_id = Some(id.to_string());
+            }
+            if let Some(model) = response_obj.get("model").and_then(Value::as_str) {
+                self.current_model = Some(model.to_string());
+            }
+            events.extend(self.ensure_message_start());
+        }
+        // A stream that emitted no content block at all (the gateway put
+        // everything in the terminal response): rebuild the blocks from
+        // response.output (CCS-220).
+        if self.next_content_index == 0 {
+            let rebuilt = responses_to_anthropic(response_obj.clone())
+                .ok()
+                .and_then(|message| message.get("content").cloned())
+                .and_then(|content| match content {
+                    Value::Array(blocks) => Some(blocks),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            for block in &rebuilt {
+                let index = self.allocate_index();
+                if block.get("type").and_then(Value::as_str) == Some("tool_use") {
+                    self.has_tool_use = true;
+                }
+                events.extend(anthropic_block_events(index, block));
+            }
+        }
+        let terminal_status =
+            response_obj
+                .get("status")
+                .and_then(Value::as_str)
+                .or(match event_name {
+                    "response.incomplete" => Some("incomplete"),
+                    "response.completed" => Some("completed"),
+                    _ => None,
+                });
+        let stop_reason = map_responses_stop_reason(
+            terminal_status,
+            self.has_tool_use,
+            response_obj
+                .pointer("/incomplete_details/reason")
+                .and_then(Value::as_str),
+        );
+        // Best effort: close any dangling blocks before message_delta.
+        events.extend(self.close_open_blocks());
+        self.fallback_open_index = None;
+        let usage_json = build_anthropic_usage_from_responses(Some(
+            response_obj.get("usage").unwrap_or(&json!({})),
+        ));
+        log::debug!("[Claude/Responses] >>> Anthropic SSE: message_delta");
+        events.push(build::message_delta(stop_reason, usage_json));
+        log::debug!("[Claude/Responses] >>> Anthropic SSE: message_stop");
+        events.push(build::message_stop());
+        self.terminated = true;
+        events
+    }
+
+    /// Semantic failures can come inside an HTTP 2xx SSE: keep the upstream
+    /// details instead of silently ending.
+    fn on_failure(&mut self, event_name: &str, data: &Value) -> Bytes {
+        let (message, error_type) = responses_error_details(
+            data,
+            if event_name == "response.failed" {
+                "Responses upstream reported response.failed"
+            } else {
+                "Responses upstream emitted an error event"
+            },
+        );
+        self.terminated = true;
+        error_event(&error_type, &message)
+    }
+
+    /// response.output_text.done → the done-only text, then the block stop.
+    fn on_output_text_done(&mut self, data: &Value, done_only_text: Option<String>) -> Vec<Bytes> {
+        let mut events = match done_only_text {
+            Some(text) => self.emit_text(data, &text),
+            None => Vec::new(),
+        };
+        events.extend(self.close_current_text());
+        events
+    }
+
+    fn on_output_item_done(&mut self, data: &Value, unstreamed_parts: Vec<String>) -> Vec<Bytes> {
+        let Some(item) = data.get("item") else {
+            return Vec::new();
+        };
+        match item.get("type").and_then(Value::as_str) {
+            Some("function_call") => self.on_function_call_done(data, item),
+            Some("reasoning") => self.on_reasoning_item_done(data, item),
+            Some("message") => self.on_message_item_done(unstreamed_parts),
+            _ => Vec::new(),
+        }
+    }
+
+    fn on_function_call_done(&mut self, data: &Value, item: &Value) -> Vec<Bytes> {
+        self.has_tool_use = true;
+        let item_id = item
+            .get("id")
+            .and_then(Value::as_str)
+            .or_else(|| data.get("item_id").and_then(Value::as_str));
+        let Some(index) = self
+            .tool_index(data, item_id)
+            .filter(|index| self.open_indices.contains(index))
+        else {
+            return Vec::new();
+        };
+        let mut events = Vec::new();
+        let name = self
+            .tool_name_by_index
+            .get(&index)
+            .map(String::as_str)
+            .unwrap_or("");
+        if !self.tool_had_delta.contains(&index) || name == "Read" {
+            let raw = item
+                .get("arguments")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    self.tool_args_by_index
+                        .get(&index)
+                        .cloned()
+                        .unwrap_or_default()
+                });
+            let arguments = if name == "Read" {
+                sanitize_anthropic_tool_use_input_json(name, &raw)
+            } else {
+                raw
+            };
+            if !arguments.is_empty() {
+                events.push(build::input_json_delta(index, &arguments));
+            }
+        }
+        self.open_indices.remove(&index);
+        events.push(build::block_stop(index));
+        self.forget_tool(index, item_id);
+        events
+    }
+
+    fn on_reasoning_item_done(&mut self, data: &Value, item: &Value) -> Vec<Bytes> {
+        let item_id = item
+            .get("id")
+            .and_then(Value::as_str)
+            .or_else(|| data.get("item_id").and_then(Value::as_str));
+        let known = item_id
+            .and_then(|id| self.reasoning_index_by_item_id.get(id).copied())
+            .or_else(|| {
+                reasoning_item_key(data, Some(item))
+                    .and_then(|key| self.index_by_key.get(&key).copied())
+            });
+        let index = match known {
+            Some(index) => index,
+            None => self.allocate_index(),
+        };
+        self.reasoning_item_by_index.insert(index, item.clone());
+
+        let final_item = self
+            .reasoning_item_by_index
+            .get(&index)
+            .cloned()
+            .unwrap_or_else(|| item.clone());
+        let full_text = reasoning_summary_text(&final_item);
+        let emitted_text = self
+            .reasoning_text_by_index
+            .get(&index)
+            .cloned()
+            .unwrap_or_default();
+        let mut events = Vec::new();
+        if emitted_text.is_empty() && !full_text.is_empty() {
+            events.push(build::thinking_block_start(index));
+            self.open_indices.insert(index);
+            events.push(build::thinking_delta(index, &full_text));
+        }
+
+        let encrypted = final_item
+            .get("encrypted_content")
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.is_empty());
+        if let Some(envelope) = encrypted
+            .then(|| encode_openai_reasoning_item(&final_item))
+            .flatten()
+        {
+            if self.open_indices.contains(&index) {
+                events.push(build::signature_delta(index, &envelope));
+            } else {
+                events.push(build::redacted_thinking_block_start(index, &envelope));
+                self.open_indices.insert(index);
+            }
+        }
+        if self.open_indices.remove(&index) {
+            events.push(build::block_stop(index));
+        }
+        if let Some(id) = item_id {
+            self.reasoning_index_by_item_id.remove(id);
+        }
+        self.reasoning_item_by_index.remove(&index);
+        self.reasoning_text_by_index.remove(&index);
+        events
+    }
+
+    /// Parts sent only in the message's output_item.done, never as deltas or
+    /// done events (CCS-220). An empty text block opened for this message
+    /// takes the first one.
+    fn on_message_item_done(&mut self, unstreamed_parts: Vec<String>) -> Vec<Bytes> {
+        let mut events = Vec::new();
+        for text in unstreamed_parts {
+            let reusable = self.current_text_index.filter(|index| {
+                self.open_indices.contains(index) && !self.text_delta_seen.contains(index)
+            });
+            let index = match reusable {
+                Some(index) => index,
+                None => self.allocate_index(),
+            };
+            events.extend(text_delta_events(index, &text, &mut self.open_indices));
+            self.text_delta_seen.insert(index);
+            self.open_indices.remove(&index);
+            events.push(build::block_stop(index));
+            if self.current_text_index == Some(index) {
+                self.current_text_index = None;
+            }
+            if self.fallback_open_index == Some(index) {
+                self.fallback_open_index = None;
+            }
+        }
+        events
+    }
+}
+
+/// 创建从 Responses API SSE 到 Anthropic SSE 的转换流：只负责缓冲与 SSE 解码，
+/// 事件映射由 [`ResponsesToAnthropicState`] 完成（CCS-298）。
 pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 'static>(
     stream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
     let converted = async_stream::stream! {
         let mut decoder = SseDecoder::new();
-        let mut message_id: Option<String> = None;
-        let mut current_model: Option<String> = None;
-        let mut has_sent_message_start = false;
-        let mut has_tool_use = false;
-        let mut next_content_index: u32 = 0;
-        let mut index_by_key: HashMap<String, u32> = HashMap::new();
-        let mut open_indices: HashSet<u32> = HashSet::new();
-        let mut fallback_open_index: Option<u32> = None;
-        let mut current_text_index: Option<u32> = None;
-        // Text blocks that received text (a delta, or the text of a done event).
-        let mut text_delta_seen: HashSet<u32> = HashSet::new();
-        // Message content parts whose text was emitted ([`text_part_keys`]).
-        let mut text_parts_emitted: HashSet<String> = HashSet::new();
-        let mut tool_index_by_item_id: HashMap<String, u32> = HashMap::new();
-        let mut tool_name_by_index: HashMap<u32, String> = HashMap::new();
-        let mut tool_args_by_index: HashMap<u32, String> = HashMap::new();
-        let mut tool_had_delta: HashSet<u32> = HashSet::new();
-        let mut last_tool_index: Option<u32> = None;
-        let mut reasoning_index_by_item_id: HashMap<String, u32> = HashMap::new();
-        let mut reasoning_item_by_index: HashMap<u32, Value> = HashMap::new();
-        let mut reasoning_text_by_index: HashMap<u32, String> = HashMap::new();
-        let mut legacy_reasoning_index: Option<u32> = None;
-        let mut has_substantive_output = false;
-        let mut terminated = false;
+        let mut state = ResponsesToAnthropicState::default();
 
         // Append an EOF sentinel so the same parser handles a final SSE event that
         // omitted its trailing blank line. The boolean distinguishes the sentinel
@@ -417,1300 +1139,57 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
         tokio::pin!(stream);
 
         while let Some((chunk, is_eof)) = stream.next().await {
-            match chunk {
-                Ok(bytes) => {
-                    decoder.push(&bytes);
+            let bytes = match chunk {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    yield Ok(state.on_transport_error(&e.to_string()));
+                    break;
+                }
+            };
+            decoder.push(&bytes);
 
-                    // A few compatible gateways ignore stream:true and return one
-                    // JSON document. Hold it intact until EOF, including any pretty-
-                    // printed blank lines that would otherwise look like SSE separators.
-                    let looks_like_json = matches!(
-                        decoder
-                            .pending()
-                            .trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}')
-                            .as_bytes()
-                            .first(),
-                        Some(b'{') | Some(b'[')
-                    );
-                    if looks_like_json && !is_eof {
-                        continue;
-                    }
-                    if looks_like_json && is_eof {
-                        match serde_json::from_str::<Value>(decoder.take_remaining().trim()) {
-                            Ok(body) => {
-                                for event in responses_json_to_anthropic_sse(body) {
-                                    yield Ok(event);
-                                }
-                                terminated = true;
-                            }
-                            Err(error) => {
-                                yield Ok(anthropic_error_sse(
-                                    &format!("Invalid JSON response from Responses upstream: {error}"),
-                                    "response_parse_error",
-                                ));
-                                terminated = true;
-                            }
-                        }
-                        continue;
-                    }
-
-                    if is_eof && !decoder.pending().trim().is_empty() {
-                        decoder.push_str("\n\n");
-                    }
-
-                    // SSE 事件由 \n\n 分隔
-                    while let Some(sse_event) = decoder.next_event() {
-                        let Some(data_str) = sse_event.data() else {
-                            continue;
-                        };
-
-                        // 解析 JSON 数据
-                        let data: Value = match serde_json::from_str(&data_str) {
-                            Ok(v) => v,
-                            Err(_) => continue,
-                        };
-
-                        // Official streams use both a named SSE event and `type` in
-                        // the JSON payload. Compatible gateways sometimes omit the
-                        // `event:` line, so fall back to the payload type.
-                        let event_name = sse_event.name(&data);
-
-                        log::debug!("[Claude/Responses] <<< SSE event: {event_name}");
-
-                        // Ignore every event after a terminal response. In particular,
-                        // do not synthesize message_start if a broken gateway emits a
-                        // late delta after response.failed/error.
-                        if terminated {
-                            continue;
-                        }
-
-                        // Some gateways send a text part only on output_text.done or
-                        // refusal.done, without deltas: surface that text instead of
-                        // dropping it (CCS-196, CCS-220).
-                        let done_only_text = match event_name {
-                            "response.output_text.done" => data.get("text"),
-                            "response.refusal.done" => data.get("refusal"),
-                            _ => None,
-                        }
-                            .and_then(Value::as_str)
-                            .filter(|text| !text.is_empty())
-                            .filter(|_| match current_text_index {
-                                Some(index) => !text_delta_seen.contains(&index),
-                                None => !content_part_key(&data)
-                                    .is_some_and(|key| index_by_key.contains_key(&key)),
-                            })
-                            .map(str::to_string);
-                        // ... or only in output_item.done for the message (CCS-220).
-                        let unstreamed_parts = if event_name == "response.output_item.done" {
-                            unstreamed_message_parts(&data, &text_parts_emitted)
-                        } else {
-                            Vec::new()
-                        };
-                        let delta_requires_message_start = done_only_text.is_some()
-                            || !unstreamed_parts.is_empty()
-                            || matches!(
-                            event_name,
-                            "response.output_text.delta"
-                                | "response.refusal.delta"
-                                | "response.function_call_arguments.delta"
-                                | "response.reasoning_summary_text.delta"
-                                | "response.reasoning_text.delta"
-                                | "response.reasoning.delta"
-                        );
-                        if delta_requires_message_start {
-                            has_substantive_output = true;
-                        }
-                        if delta_requires_message_start && !has_sent_message_start {
-                            yield Ok(anthropic_sse(
-                                "message_start",
-                                &json!({
-                                    "type":"message_start",
-                                    "message":{
-                                        "id":super::ensure_message_id(&mut message_id),
-                                        "type":"message",
-                                        "role":"assistant",
-                                        "model":current_model.clone().unwrap_or_default(),
-                                        "usage":{"input_tokens":0,"output_tokens":0}
-                                    }
-                                }),
-                            ));
-                            has_sent_message_start = true;
-                        }
-
-                        match event_name {
-                            // ================================================
-                            // response.created → message_start
-                            // ================================================
-                            "response.created" => {
-                                let response_obj = response_object_from_event(&data);
-                                if let Some(id) = response_obj.get("id").and_then(|i| i.as_str()) {
-                                    message_id = Some(id.to_string());
-                                }
-                                if let Some(model) =
-                                    response_obj.get("model").and_then(|m| m.as_str())
-                                {
-                                    current_model = Some(model.to_string());
-                                }
-
-                                has_sent_message_start = true;
-                                // Build usage with defensive null handling
-                                // Some() wrapper ensures build function always receives valid input
-                                // Fallback to empty object {} if usage field missing, ensuring message_start
-                                // event always has valid usage structure for VSCode Extension compatibility
-                                let start_usage = build_anthropic_usage_from_responses(
-                                    Some(response_obj.get("usage").unwrap_or(&json!({}))),
-                                );
-
-                                let event = json!({
-                                    "type": "message_start",
-                                    "message": {
-                                        "id": super::ensure_message_id(&mut message_id),
-                                        "type": "message",
-                                        "role": "assistant",
-                                        "model": current_model.clone().unwrap_or_default(),
-                                        "usage": start_usage
-                                    }
-                                });
-                                let sse = format!("event: message_start\ndata: {}\n\n",
-                                    serde_json::to_string(&event).unwrap_or_default());
-                                log::debug!("[Claude/Responses] >>> Anthropic SSE: message_start");
-                                yield Ok(Bytes::from(sse));
-                            }
-
-                            // ================================================
-                            // response.content_part.added → content_block_start (text)
-                            // ================================================
-                            "response.content_part.added" => {
-                                // 确保 message_start 已发送
-                                if !has_sent_message_start {
-                                    let start_event = json!({
-                                        "type": "message_start",
-                                        "message": {
-                                            "id": super::ensure_message_id(&mut message_id),
-                                            "type": "message",
-                                            "role": "assistant",
-                                            "model": current_model.clone().unwrap_or_default(),
-                                            "usage": { "input_tokens": 0, "output_tokens": 0 }
-                                        }
-                                    });
-                                    let sse = format!("event: message_start\ndata: {}\n\n",
-                                        serde_json::to_string(&start_event).unwrap_or_default());
-                                    yield Ok(Bytes::from(sse));
-                                    has_sent_message_start = true;
-                                }
-
-                                if let Some(part) = data.get("part") {
-                                    let part_type = part.get("type").and_then(|t| t.as_str());
-                                    if matches!(part_type, Some("output_text") | Some("refusal")) {
-                                        let index = if let Some(index) = current_text_index {
-                                            index
-                                        } else {
-                                            let index = resolve_content_index(
-                                                &data,
-                                                &mut next_content_index,
-                                                &mut index_by_key,
-                                                &mut fallback_open_index,
-                                            );
-                                            current_text_index = Some(index);
-                                            index
-                                        };
-
-                                        if open_indices.contains(&index) {
-                                            continue;
-                                        }
-
-                                        let event = json!({
-                                            "type": "content_block_start",
-                                            "index": index,
-                                            "content_block": {
-                                                "type": "text",
-                                                "text": ""
-                                            }
-                                        });
-                                        let sse = format!("event: content_block_start\ndata: {}\n\n",
-                                            serde_json::to_string(&event).unwrap_or_default());
-                                        yield Ok(Bytes::from(sse));
-                                        open_indices.insert(index);
-                                    }
-                                }
-                            }
-
-                            // ================================================
-                            // response.output_text.delta → content_block_delta (text_delta)
-                            // ================================================
-                            "response.output_text.delta" => {
-                                if let Some(delta) = data.get("delta").and_then(|d| d.as_str()) {
-                                    let index = if let Some(index) = current_text_index {
-                                        index
-                                    } else {
-                                        let index = resolve_content_index(
-                                            &data,
-                                            &mut next_content_index,
-                                            &mut index_by_key,
-                                            &mut fallback_open_index,
-                                        );
-                                        current_text_index = Some(index);
-                                        index
-                                    };
-
-                                    if !open_indices.contains(&index) {
-                                        let start_event = json!({
-                                            "type": "content_block_start",
-                                            "index": index,
-                                            "content_block": {
-                                                "type": "text",
-                                                "text": ""
-                                            }
-                                        });
-                                        let start_sse = format!("event: content_block_start\ndata: {}\n\n",
-                                            serde_json::to_string(&start_event).unwrap_or_default());
-                                        yield Ok(Bytes::from(start_sse));
-                                        open_indices.insert(index);
-                                    }
-                                    let event = json!({
-                                        "type": "content_block_delta",
-                                        "index": index,
-                                        "delta": {
-                                            "type": "text_delta",
-                                            "text": delta
-                                        }
-                                    });
-                                    let sse = format!("event: content_block_delta\ndata: {}\n\n",
-                                        serde_json::to_string(&event).unwrap_or_default());
-                                    yield Ok(Bytes::from(sse));
-                                    text_delta_seen.insert(index);
-                                    text_parts_emitted.extend(text_part_keys(&data));
-                                }
-                            }
-
-                            // ================================================
-                            // response.refusal.delta → content_block_delta (text_delta)
-                            // ================================================
-                            "response.refusal.delta" => {
-                                if let Some(delta) = data.get("delta").and_then(|d| d.as_str()) {
-                                    let index = if let Some(index) = current_text_index {
-                                        index
-                                    } else {
-                                        let index = resolve_content_index(
-                                            &data,
-                                            &mut next_content_index,
-                                            &mut index_by_key,
-                                            &mut fallback_open_index,
-                                        );
-                                        current_text_index = Some(index);
-                                        index
-                                    };
-
-                                    if !open_indices.contains(&index) {
-                                        let start_event = json!({
-                                            "type": "content_block_start",
-                                            "index": index,
-                                            "content_block": {
-                                                "type": "text",
-                                                "text": ""
-                                            }
-                                        });
-                                        let start_sse = format!("event: content_block_start\ndata: {}\n\n",
-                                            serde_json::to_string(&start_event).unwrap_or_default());
-                                        yield Ok(Bytes::from(start_sse));
-                                        open_indices.insert(index);
-                                    }
-
-                                    let event = json!({
-                                        "type": "content_block_delta",
-                                        "index": index,
-                                        "delta": {
-                                            "type": "text_delta",
-                                            "text": delta
-                                        }
-                                    });
-                                    let sse = format!("event: content_block_delta\ndata: {}\n\n",
-                                        serde_json::to_string(&event).unwrap_or_default());
-                                    yield Ok(Bytes::from(sse));
-                                    text_delta_seen.insert(index);
-                                    text_parts_emitted.extend(text_part_keys(&data));
-                                }
-                            }
-
-                            // ================================================
-                            // response.content_part.done → content_block_stop
-                            // ================================================
-                            "response.content_part.done" => {}
-
-                            // ================================================
-                            // response.output_item.added (function_call) → content_block_start (tool_use)
-                            // ================================================
-                            "response.output_item.added" => {
-                                if let Some(item) = data.get("item") {
-                                    let item_type = item.get("type").and_then(|t| t.as_str()).unwrap_or("");
-                                    if item_type == "function_call" {
-                                        has_tool_use = true;
-                                        has_substantive_output = true;
-                                        if let Some(index) = current_text_index.take() {
-                                            if open_indices.remove(&index) {
-                                                let stop_event = json!({
-                                                    "type": "content_block_stop",
-                                                    "index": index
-                                                });
-                                                let stop_sse = format!("event: content_block_stop\ndata: {}\n\n",
-                                                    serde_json::to_string(&stop_event).unwrap_or_default());
-                                                yield Ok(Bytes::from(stop_sse));
-                                            }
-                                            if fallback_open_index == Some(index) {
-                                                fallback_open_index = None;
-                                            }
-                                        }
-                                        // 确保 message_start 已发送
-                                        if !has_sent_message_start {
-                                            let start_event = json!({
-                                                "type": "message_start",
-                                                "message": {
-                                                    "id": super::ensure_message_id(&mut message_id),
-                                                    "type": "message",
-                                                    "role": "assistant",
-                                                    "model": current_model.clone().unwrap_or_default(),
-                                                    "usage": { "input_tokens": 0, "output_tokens": 0 }
-                                                }
-                                            });
-                                            let sse = format!("event: message_start\ndata: {}\n\n",
-                                                serde_json::to_string(&start_event).unwrap_or_default());
-                                            yield Ok(Bytes::from(sse));
-                                            has_sent_message_start = true;
-                                        }
-
-                                        let call_id = item.get("call_id").and_then(|i| i.as_str()).unwrap_or("");
-                                        let name = item.get("name").and_then(|n| n.as_str()).unwrap_or("");
-                                        let index = if let Some(k) = tool_item_key_from_added(&data, item) {
-                                            if let Some(existing) = index_by_key.get(&k).copied() {
-                                                existing
-                                            } else {
-                                                let assigned = next_content_index;
-                                                next_content_index += 1;
-                                                index_by_key.insert(k, assigned);
-                                                assigned
-                                            }
-                                        } else {
-                                            let assigned = next_content_index;
-                                            next_content_index += 1;
-                                            assigned
-                                        };
-                                        if let Some(item_id) = item
-                                            .get("id")
-                                            .and_then(|v| v.as_str())
-                                            .or_else(|| data.get("item_id").and_then(|v| v.as_str()))
-                                        {
-                                            tool_index_by_item_id.insert(item_id.to_string(), index);
-                                        }
-                                        tool_name_by_index.insert(index, name.to_string());
-                                        last_tool_index = Some(index);
-
-                                        if open_indices.contains(&index) {
-                                            continue;
-                                        }
-
-                                        tool_args_by_index.insert(index, String::new());
-
-                                        let event = json!({
-                                            "type": "content_block_start",
-                                            "index": index,
-                                            "content_block": {
-                                                "type": "tool_use",
-                                                "id": call_id,
-                                                "name": name
-                                            }
-                                        });
-                                        let sse = format!("event: content_block_start\ndata: {}\n\n",
-                                            serde_json::to_string(&event).unwrap_or_default());
-                                        yield Ok(Bytes::from(sse));
-                                        open_indices.insert(index);
-                                    } else if item_type == "reasoning" {
-                                        if !has_sent_message_start {
-                                            let start_event = json!({
-                                                "type": "message_start",
-                                                "message": {
-                                                    "id": super::ensure_message_id(&mut message_id),
-                                                    "type": "message",
-                                                    "role": "assistant",
-                                                    "model": current_model.clone().unwrap_or_default(),
-                                                    "usage": { "input_tokens": 0, "output_tokens": 0 }
-                                                }
-                                            });
-                                            let sse = format!("event: message_start\ndata: {}\n\n",
-                                                serde_json::to_string(&start_event).unwrap_or_default());
-                                            yield Ok(Bytes::from(sse));
-                                            has_sent_message_start = true;
-                                        }
-
-                                        let index = if let Some(key) = reasoning_item_key(&data, Some(item)) {
-                                            if let Some(existing) = index_by_key.get(&key).copied() {
-                                                existing
-                                            } else {
-                                                let assigned = next_content_index;
-                                                next_content_index += 1;
-                                                index_by_key.insert(key, assigned);
-                                                assigned
-                                            }
-                                        } else {
-                                            let assigned = next_content_index;
-                                            next_content_index += 1;
-                                            assigned
-                                        };
-                                        if let Some(item_id) = item
-                                            .get("id")
-                                            .and_then(Value::as_str)
-                                            .or_else(|| data.get("item_id").and_then(Value::as_str))
-                                        {
-                                            reasoning_index_by_item_id.insert(item_id.to_string(), index);
-                                        }
-                                        reasoning_item_by_index.insert(index, item.clone());
-                                        reasoning_text_by_index.entry(index).or_default();
-                                    }
-                                    // message type output_item.added is handled via content_part.added
-                                }
-                            }
-
-                            // ================================================
-                            // response.function_call_arguments.delta → content_block_delta (input_json_delta)
-                            // ================================================
-                            "response.function_call_arguments.delta" => {
-                                if let Some(delta) = data.get("delta").and_then(|d| d.as_str()) {
-                                    has_tool_use = true;
-                                    let item_id = data.get("item_id").and_then(|v| v.as_str());
-                                    let index = if let Some(id) = item_id {
-                                        tool_index_by_item_id.get(id).copied()
-                                    } else {
-                                        None
-                                    }
-                                    .or_else(|| {
-                                        tool_item_key_from_event(&data)
-                                            .and_then(|k| index_by_key.get(&k).copied())
-                                    })
-                                    .or(last_tool_index)
-                                    .unwrap_or_else(|| {
-                                        let assigned = next_content_index;
-                                        next_content_index += 1;
-                                        assigned
-                                    });
-
-                                    if let Some(id) = item_id {
-                                        tool_index_by_item_id.insert(id.to_string(), index);
-                                    }
-                                    if let Some(name) = data.get("name").and_then(Value::as_str) {
-                                        tool_name_by_index.insert(index, name.to_string());
-                                    } else {
-                                        tool_name_by_index.entry(index).or_default();
-                                    }
-                                    last_tool_index = Some(index);
-
-                                    if !open_indices.contains(&index) {
-                                        let start_event = json!({
-                                            "type": "content_block_start",
-                                            "index": index,
-                                            "content_block": {
-                                                "type": "tool_use",
-                                                "id": data
-                                                    .get("call_id")
-                                                    .and_then(|v| v.as_str())
-                                                    .or(item_id)
-                                                    .unwrap_or(""),
-                                                "name": data
-                                                    .get("name")
-                                                    .and_then(|v| v.as_str())
-                                                    .unwrap_or("")
-                                            }
-                                        });
-                                        let start_sse = format!("event: content_block_start\ndata: {}\n\n",
-                                            serde_json::to_string(&start_event).unwrap_or_default());
-                                        yield Ok(Bytes::from(start_sse));
-                                        open_indices.insert(index);
-                                    }
-
-                                    tool_args_by_index
-                                        .entry(index)
-                                        .or_default()
-                                        .push_str(delta);
-                                    tool_had_delta.insert(index);
-
-                                    if tool_name_by_index.get(&index).map(String::as_str) == Some("Read") {
-                                        continue;
-                                    }
-
-                                    let event = json!({
-                                        "type": "content_block_delta",
-                                        "index": index,
-                                        "delta": {
-                                            "type": "input_json_delta",
-                                            "partial_json": delta
-                                        }
-                                    });
-                                    let sse = format!("event: content_block_delta\ndata: {}\n\n",
-                                        serde_json::to_string(&event).unwrap_or_default());
-                                    yield Ok(Bytes::from(sse));
-                                }
-                            }
-
-                            // ================================================
-                            // response.function_call_arguments.done → content_block_stop
-                            // ================================================
-                            "response.function_call_arguments.done" => {
-                                has_tool_use = true;
-                                let item_id = data.get("item_id").and_then(|v| v.as_str());
-                                let index = if let Some(id) = item_id {
-                                    tool_index_by_item_id.get(id).copied()
-                                } else {
-                                    None
-                                }
-                                .or_else(|| {
-                                    tool_item_key_from_event(&data)
-                                        .and_then(|k| index_by_key.get(&k).copied())
-                                })
-                                .or(last_tool_index);
-                                if let Some(index) = index {
-                                    if !open_indices.remove(&index) {
-                                        continue;
-                                    }
-                                    if tool_name_by_index.get(&index).map(String::as_str) == Some("Read") {
-                                        let raw = data
-                                            .get("arguments")
-                                            .or_else(|| data.pointer("/item/arguments"))
-                                            .and_then(|v| v.as_str())
-                                            .map(str::to_string)
-                                            .unwrap_or_else(|| {
-                                                tool_args_by_index
-                                                    .get(&index)
-                                                    .cloned()
-                                                    .unwrap_or_default()
-                                            });
-                                        let sanitized = sanitize_anthropic_tool_use_input_json("Read", &raw);
-                                        if !sanitized.is_empty() {
-                                            let event = json!({
-                                                "type": "content_block_delta",
-                                                "index": index,
-                                                "delta": {
-                                                    "type": "input_json_delta",
-                                                    "partial_json": sanitized
-                                                }
-                                            });
-                                            let sse = format!("event: content_block_delta\ndata: {}\n\n",
-                                                serde_json::to_string(&event).unwrap_or_default());
-                                            yield Ok(Bytes::from(sse));
-                                        }
-                                    } else if !tool_had_delta.contains(&index) {
-                                        // Some compatible gateways skip delta events and only
-                                        // provide the complete arguments on the done event.
-                                        if let Some(arguments) = data
-                                            .get("arguments")
-                                            .or_else(|| data.pointer("/item/arguments"))
-                                            .and_then(Value::as_str)
-                                            .filter(|value| !value.is_empty())
-                                        {
-                                            let event = json!({
-                                                "type": "content_block_delta",
-                                                "index": index,
-                                                "delta": {
-                                                    "type": "input_json_delta",
-                                                    "partial_json": arguments
-                                                }
-                                            });
-                                            let sse = format!("event: content_block_delta\ndata: {}\n\n",
-                                                serde_json::to_string(&event).unwrap_or_default());
-                                            yield Ok(Bytes::from(sse));
-                                        }
-                                    }
-                                    let event = json!({
-                                        "type": "content_block_stop",
-                                        "index": index
-                                    });
-                                    let sse = format!("event: content_block_stop\ndata: {}\n\n",
-                                        serde_json::to_string(&event).unwrap_or_default());
-                                    yield Ok(Bytes::from(sse));
-                                    if let Some(item_id) = item_id {
-                                        tool_index_by_item_id.remove(item_id);
-                                    }
-                                    tool_name_by_index.remove(&index);
-                                    tool_args_by_index.remove(&index);
-                                    tool_had_delta.remove(&index);
-                                }
-                            }
-
-                            // ================================================
-                            // response.refusal.done → content_block_stop
-                            // ================================================
-                            "response.refusal.done" => {
-                                if let Some(text) = done_only_text {
-                                    let index = *current_text_index.get_or_insert_with(|| {
-                                        resolve_content_index(
-                                            &data,
-                                            &mut next_content_index,
-                                            &mut index_by_key,
-                                            &mut fallback_open_index,
-                                        )
-                                    });
-                                    for event in text_delta_events(index, &text, &mut open_indices) {
-                                        yield Ok(event);
-                                    }
-                                    text_delta_seen.insert(index);
-                                    text_parts_emitted.extend(text_part_keys(&data));
-                                }
-                                let index = current_text_index.take().or_else(|| {
-                                    let key = content_part_key(&data);
-                                    if let Some(k) = key {
-                                        index_by_key.get(&k).copied()
-                                    } else {
-                                        fallback_open_index
-                                    }
-                                });
-                                if let Some(index) = index {
-                                    if !open_indices.remove(&index) {
-                                        continue;
-                                    }
-                                    let event = json!({
-                                        "type": "content_block_stop",
-                                        "index": index
-                                    });
-                                    let sse = format!("event: content_block_stop\ndata: {}\n\n",
-                                        serde_json::to_string(&event).unwrap_or_default());
-                                    yield Ok(Bytes::from(sse));
-                                    if fallback_open_index == Some(index) {
-                                        fallback_open_index = None;
-                                    }
-                                }
-                            }
-
-                            // ================================================
-                            // Official reasoning text events → thinking_delta.
-                            // response.reasoning.delta is kept as a compatibility alias.
-                            // ================================================
-                            "response.reasoning_summary_text.delta"
-                            | "response.reasoning_text.delta"
-                            | "response.reasoning.delta" => {
-                                if let Some(delta) = data
-                                    .get("delta")
-                                    .or_else(|| data.get("text"))
-                                    .and_then(|d| d.as_str())
-                                {
-                                    if let Some(index) = current_text_index.take() {
-                                        if open_indices.remove(&index) {
-                                            let stop_event = json!({
-                                                "type": "content_block_stop",
-                                                "index": index
-                                            });
-                                            let stop_sse = format!("event: content_block_stop\ndata: {}\n\n",
-                                                serde_json::to_string(&stop_event).unwrap_or_default());
-                                            yield Ok(Bytes::from(stop_sse));
-                                        }
-                                        if fallback_open_index == Some(index) {
-                                            fallback_open_index = None;
-                                        }
-                                    }
-                                    let item_id = data.get("item_id").and_then(Value::as_str);
-                                    let item_key = reasoning_item_key(&data, None);
-                                    let is_keyless = item_id.is_none() && item_key.is_none();
-                                    let index = item_id
-                                        .and_then(|id| reasoning_index_by_item_id.get(id).copied())
-                                        .or_else(|| {
-                                            item_key
-                                                .as_ref()
-                                                .and_then(|key| index_by_key.get(key).copied())
-                                        })
-                                        .or_else(|| {
-                                            is_keyless
-                                                .then_some(legacy_reasoning_index)
-                                                .flatten()
-                                        })
-                                        .unwrap_or_else(|| {
-                                            let assigned = next_content_index;
-                                            next_content_index += 1;
-                                            if let Some(key) = item_key {
-                                                index_by_key.insert(key, assigned);
-                                            }
-                                            if let Some(id) = item_id {
-                                                reasoning_index_by_item_id
-                                                    .insert(id.to_string(), assigned);
-                                            } else if is_keyless {
-                                                legacy_reasoning_index = Some(assigned);
-                                            }
-                                            assigned
-                                        });
-
-                                    if !open_indices.contains(&index) {
-                                        let start_event = json!({
-                                            "type": "content_block_start",
-                                            "index": index,
-                                            "content_block": {
-                                                "type": "thinking",
-                                                "thinking": ""
-                                            }
-                                        });
-                                        let start_sse = format!("event: content_block_start\ndata: {}\n\n",
-                                            serde_json::to_string(&start_event).unwrap_or_default());
-                                        yield Ok(Bytes::from(start_sse));
-                                        open_indices.insert(index);
-                                    }
-
-                                    reasoning_text_by_index
-                                        .entry(index)
-                                        .or_default()
-                                        .push_str(delta);
-
-                                    let event = json!({
-                                        "type": "content_block_delta",
-                                        "index": index,
-                                        "delta": {
-                                            "type": "thinking_delta",
-                                            "thinking": delta
-                                        }
-                                    });
-                                    let sse = format!("event: content_block_delta\ndata: {}\n\n",
-                                        serde_json::to_string(&event).unwrap_or_default());
-                                    yield Ok(Bytes::from(sse));
-                                }
-                            }
-
-                            // ================================================
-                            // Official done events carry the complete visible text. If a
-                            // gateway omitted deltas, emit the text here. The block stays
-                            // open until output_item.done supplies encrypted_content.
-                            // ================================================
-                            "response.reasoning_summary_text.done"
-                            | "response.reasoning_text.done" => {
-                                let item_id = data.get("item_id").and_then(Value::as_str);
-                                let item_key = reasoning_item_key(&data, None);
-                                let index = item_id
-                                    .and_then(|id| reasoning_index_by_item_id.get(id).copied())
-                                    .or_else(|| {
-                                        item_key
-                                            .as_ref()
-                                            .and_then(|key| index_by_key.get(key).copied())
-                                    })
-                                    .or_else(|| {
-                                        (item_id.is_none() && item_key.is_none())
-                                            .then_some(legacy_reasoning_index)
-                                            .flatten()
-                                    });
-                                if let Some(index) = index {
-                                    let already_emitted = reasoning_text_by_index
-                                        .get(&index)
-                                        .is_some_and(|value| !value.is_empty());
-                                    if !already_emitted {
-                                        if let Some(text) = data
-                                            .get("text")
-                                            .and_then(Value::as_str)
-                                            .filter(|value| !value.is_empty())
-                                        {
-                                            if !open_indices.contains(&index) {
-                                                let start_event = json!({
-                                                    "type": "content_block_start",
-                                                    "index": index,
-                                                    "content_block": {"type": "thinking", "thinking": ""}
-                                                });
-                                                let start_sse = format!("event: content_block_start\ndata: {}\n\n",
-                                                    serde_json::to_string(&start_event).unwrap_or_default());
-                                                yield Ok(Bytes::from(start_sse));
-                                                open_indices.insert(index);
-                                            }
-                                            reasoning_text_by_index
-                                                .entry(index)
-                                                .or_default()
-                                                .push_str(text);
-                                            let event = json!({
-                                                "type": "content_block_delta",
-                                                "index": index,
-                                                "delta": {"type": "thinking_delta", "thinking": text}
-                                            });
-                                            let sse = format!("event: content_block_delta\ndata: {}\n\n",
-                                                serde_json::to_string(&event).unwrap_or_default());
-                                            yield Ok(Bytes::from(sse));
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Legacy gateways do not emit output_item.done, so retain the
-                            // old close behavior for their non-standard done event.
-                            "response.reasoning.done" => {
-                                let item_id = data.get("item_id").and_then(Value::as_str);
-                                let item_key = reasoning_item_key(&data, None);
-                                let index = item_id
-                                    .and_then(|id| reasoning_index_by_item_id.get(id).copied())
-                                    .or_else(|| {
-                                        item_key
-                                            .as_ref()
-                                            .and_then(|key| index_by_key.get(key).copied())
-                                    })
-                                    .or_else(|| {
-                                        (item_id.is_none() && item_key.is_none())
-                                            .then_some(legacy_reasoning_index)
-                                            .flatten()
-                                    });
-                                if let Some(index) = index {
-                                    if open_indices.remove(&index) {
-                                        let event = json!({"type": "content_block_stop", "index": index});
-                                        let sse = format!("event: content_block_stop\ndata: {}\n\n",
-                                            serde_json::to_string(&event).unwrap_or_default());
-                                        yield Ok(Bytes::from(sse));
-                                    }
-                                    if legacy_reasoning_index == Some(index) {
-                                        legacy_reasoning_index = None;
-                                    }
-                                }
-                            }
-
-                            // ================================================
-                            // response.completed / response.incomplete → message_delta + message_stop
-                            // ================================================
-                            "response.completed" | "response.incomplete" => {
-                                let response_obj = response_object_from_event(&data);
-                                if matches!(
-                                    response_obj.get("status").and_then(Value::as_str),
-                                    Some("failed" | "cancelled")
-                                ) || response_obj
-                                    .get("error")
-                                    .is_some_and(|error| !error.is_null())
-                                {
-                                    let (message, error_type) = responses_error_details(
-                                        &data,
-                                        "Responses upstream returned a failed terminal response",
-                                    );
-                                    yield Ok(anthropic_error_sse(&message, &error_type));
-                                    terminated = true;
-                                    continue;
-                                }
-                                if !has_sent_message_start {
-                                    if let Some(id) = response_obj.get("id").and_then(Value::as_str) {
-                                        message_id = Some(id.to_string());
-                                    }
-                                    if let Some(model) =
-                                        response_obj.get("model").and_then(Value::as_str)
-                                    {
-                                        current_model = Some(model.to_string());
-                                    }
-                                    yield Ok(anthropic_sse(
-                                        "message_start",
-                                        &json!({
-                                            "type":"message_start",
-                                            "message":{
-                                                "id":super::ensure_message_id(&mut message_id),
-                                                "type":"message",
-                                                "role":"assistant",
-                                                "model":current_model.clone().unwrap_or_default(),
-                                                "usage":{"input_tokens":0,"output_tokens":0}
-                                            }
-                                        }),
-                                    ));
-                                    has_sent_message_start = true;
-                                }
-                                // A stream that emitted no content block at all (the
-                                // gateway put everything in the terminal response):
-                                // rebuild the blocks from response.output (CCS-220).
-                                if next_content_index == 0 {
-                                    let rebuilt = responses_to_anthropic(response_obj.clone())
-                                        .ok()
-                                        .and_then(|message| message.get("content").cloned())
-                                        .and_then(|content| match content {
-                                            Value::Array(blocks) => Some(blocks),
-                                            _ => None,
-                                        })
-                                        .unwrap_or_default();
-                                    for block in &rebuilt {
-                                        let index = next_content_index;
-                                        next_content_index += 1;
-                                        if block.get("type").and_then(Value::as_str) == Some("tool_use") {
-                                            has_tool_use = true;
-                                        }
-                                        for event in anthropic_block_events(u64::from(index), block) {
-                                            yield Ok(event);
-                                        }
-                                    }
-                                }
-                                let terminal_status = response_obj
-                                    .get("status")
-                                    .and_then(Value::as_str)
-                                    .or(match event_name {
-                                        "response.incomplete" => Some("incomplete"),
-                                        "response.completed" => Some("completed"),
-                                        _ => None,
-                                    });
-                                let stop_reason = map_responses_stop_reason(
-                                    terminal_status,
-                                    has_tool_use,
-                                    response_obj
-                                        .pointer("/incomplete_details/reason")
-                                        .and_then(|r| r.as_str()),
-                                );
-
-                                // Best effort: close any dangling blocks before message_delta/message_stop.
-                                if !open_indices.is_empty() {
-                                    let mut remaining: Vec<u32> = open_indices.iter().copied().collect();
-                                    remaining.sort_unstable();
-                                    for index in remaining {
-                                        let stop_event = json!({
-                                            "type": "content_block_stop",
-                                            "index": index
-                                        });
-                                        let stop_sse = format!("event: content_block_stop\ndata: {}\n\n",
-                                            serde_json::to_string(&stop_event).unwrap_or_default());
-                                        yield Ok(Bytes::from(stop_sse));
-                                        open_indices.remove(&index);
-                                    }
-                                }
-                                fallback_open_index = None;
-
-                                // Defensive: Always build usage_json, even if usage field missing
-                                // Some() wrapper with fallback to {} ensures build_anthropic_usage_from_responses
-                                // always receives valid input, preventing null pointer errors in VSCode Extension
-                                let usage_json = build_anthropic_usage_from_responses(
-                                    Some(response_obj.get("usage").unwrap_or(&json!({})))
-                                );
-
-                                // Emit message_delta (with usage + stop_reason)
-                                let delta_event = json!({
-                                    "type": "message_delta",
-                                    "delta": {
-                                        "stop_reason": stop_reason,
-                                        "stop_sequence": null
-                                    },
-                                    "usage": usage_json
-                                });
-                                let sse = format!("event: message_delta\ndata: {}\n\n",
-                                    serde_json::to_string(&delta_event).unwrap_or_default());
-                                log::debug!("[Claude/Responses] >>> Anthropic SSE: message_delta");
-                                yield Ok(Bytes::from(sse));
-
-                                // Emit message_stop
-                                let stop_event = json!({"type": "message_stop"});
-                                let stop_sse = format!("event: message_stop\ndata: {}\n\n",
-                                    serde_json::to_string(&stop_event).unwrap_or_default());
-                                log::debug!("[Claude/Responses] >>> Anthropic SSE: message_stop");
-                                yield Ok(Bytes::from(stop_sse));
-                                terminated = true;
-                            }
-
-                            // ================================================
-                            // Semantic failures can be carried inside an HTTP 2xx SSE.
-                            // Preserve the upstream details instead of silently ending.
-                            // ================================================
-                            "response.failed" | "error" => {
-                                let (message, error_type) = responses_error_details(
-                                    &data,
-                                    if event_name == "response.failed" {
-                                        "Responses upstream reported response.failed"
-                                    } else {
-                                        "Responses upstream emitted an error event"
-                                    },
-                                );
-                                yield Ok(anthropic_error_sse(&message, &error_type));
-                                terminated = true;
-                            }
-
-                            // Lifecycle events that don't need Anthropic counterparts.
-                            // Listed explicitly so new events trigger a match-completeness review.
-                            "response.output_text.done" => {
-                                if let Some(text) = done_only_text {
-                                    let index = *current_text_index.get_or_insert_with(|| {
-                                        resolve_content_index(
-                                            &data,
-                                            &mut next_content_index,
-                                            &mut index_by_key,
-                                            &mut fallback_open_index,
-                                        )
-                                    });
-                                    for event in text_delta_events(index, &text, &mut open_indices) {
-                                        yield Ok(event);
-                                    }
-                                    text_delta_seen.insert(index);
-                                    text_parts_emitted.extend(text_part_keys(&data));
-                                }
-                                if let Some(index) = current_text_index.take() {
-                                    if open_indices.remove(&index) {
-                                        let stop_event = json!({
-                                            "type": "content_block_stop",
-                                            "index": index
-                                        });
-                                        let stop_sse = format!("event: content_block_stop\ndata: {}\n\n",
-                                            serde_json::to_string(&stop_event).unwrap_or_default());
-                                        yield Ok(Bytes::from(stop_sse));
-                                    }
-                                    if fallback_open_index == Some(index) {
-                                        fallback_open_index = None;
-                                    }
-                                }
-                            }
-                            "response.output_item.done" => {
-                                let Some(item) = data.get("item") else {
-                                    continue;
-                                };
-                                match item.get("type").and_then(Value::as_str) {
-                                    Some("function_call") => {
-                                        has_tool_use = true;
-                                        let item_id = item
-                                            .get("id")
-                                            .and_then(Value::as_str)
-                                            .or_else(|| data.get("item_id").and_then(Value::as_str));
-                                        let index = item_id
-                                            .and_then(|id| tool_index_by_item_id.get(id).copied())
-                                            .or_else(|| {
-                                                tool_item_key_from_event(&data)
-                                                    .and_then(|key| index_by_key.get(&key).copied())
-                                            })
-                                            .or(last_tool_index);
-                                        if let Some(index) = index.filter(|value| open_indices.contains(value)) {
-                                            let name = tool_name_by_index
-                                                .get(&index)
-                                                .map(String::as_str)
-                                                .unwrap_or("");
-                                            if !tool_had_delta.contains(&index) || name == "Read" {
-                                                let raw = item
-                                                    .get("arguments")
-                                                    .and_then(Value::as_str)
-                                                    .filter(|value| !value.is_empty())
-                                                    .map(str::to_string)
-                                                    .unwrap_or_else(|| {
-                                                        tool_args_by_index
-                                                            .get(&index)
-                                                            .cloned()
-                                                            .unwrap_or_default()
-                                                    });
-                                                let arguments = if name == "Read" {
-                                                    sanitize_anthropic_tool_use_input_json(name, &raw)
-                                                } else {
-                                                    raw
-                                                };
-                                                if !arguments.is_empty() {
-                                                    let event = json!({
-                                                        "type": "content_block_delta",
-                                                        "index": index,
-                                                        "delta": {
-                                                            "type": "input_json_delta",
-                                                            "partial_json": arguments
-                                                        }
-                                                    });
-                                                    let sse = format!("event: content_block_delta\ndata: {}\n\n",
-                                                        serde_json::to_string(&event).unwrap_or_default());
-                                                    yield Ok(Bytes::from(sse));
-                                                }
-                                            }
-                                            open_indices.remove(&index);
-                                            let event = json!({"type": "content_block_stop", "index": index});
-                                            let sse = format!("event: content_block_stop\ndata: {}\n\n",
-                                                serde_json::to_string(&event).unwrap_or_default());
-                                            yield Ok(Bytes::from(sse));
-                                            if let Some(id) = item_id {
-                                                tool_index_by_item_id.remove(id);
-                                            }
-                                            tool_name_by_index.remove(&index);
-                                            tool_args_by_index.remove(&index);
-                                            tool_had_delta.remove(&index);
-                                        }
-                                    }
-                                    Some("reasoning") => {
-                                        let item_id = item
-                                            .get("id")
-                                            .and_then(Value::as_str)
-                                            .or_else(|| data.get("item_id").and_then(Value::as_str));
-                                        let index = item_id
-                                            .and_then(|id| reasoning_index_by_item_id.get(id).copied())
-                                            .or_else(|| {
-                                                reasoning_item_key(&data, Some(item))
-                                                    .and_then(|key| index_by_key.get(&key).copied())
-                                            })
-                                            .unwrap_or_else(|| {
-                                                let assigned = next_content_index;
-                                                next_content_index += 1;
-                                                assigned
-                                            });
-                                        reasoning_item_by_index.insert(index, item.clone());
-
-                                        let final_item = reasoning_item_by_index
-                                            .get(&index)
-                                            .cloned()
-                                            .unwrap_or_else(|| item.clone());
-                                        let full_text = reasoning_summary_text(&final_item);
-                                        let emitted_text = reasoning_text_by_index
-                                            .get(&index)
-                                            .cloned()
-                                            .unwrap_or_default();
-                                        if emitted_text.is_empty() && !full_text.is_empty() {
-                                            let start_event = json!({
-                                                "type": "content_block_start",
-                                                "index": index,
-                                                "content_block": {"type": "thinking", "thinking": ""}
-                                            });
-                                            let start_sse = format!("event: content_block_start\ndata: {}\n\n",
-                                                serde_json::to_string(&start_event).unwrap_or_default());
-                                            yield Ok(Bytes::from(start_sse));
-                                            open_indices.insert(index);
-                                            let delta_event = json!({
-                                                "type": "content_block_delta",
-                                                "index": index,
-                                                "delta": {"type": "thinking_delta", "thinking": full_text}
-                                            });
-                                            let delta_sse = format!("event: content_block_delta\ndata: {}\n\n",
-                                                serde_json::to_string(&delta_event).unwrap_or_default());
-                                            yield Ok(Bytes::from(delta_sse));
-                                        }
-
-                                        let encrypted = final_item
-                                            .get("encrypted_content")
-                                            .and_then(Value::as_str)
-                                            .is_some_and(|value| !value.is_empty());
-                                        if encrypted {
-                                            if let Some(envelope) = encode_openai_reasoning_item(&final_item) {
-                                                if open_indices.contains(&index) {
-                                                    let signature_event = json!({
-                                                        "type": "content_block_delta",
-                                                        "index": index,
-                                                        "delta": {
-                                                            "type": "signature_delta",
-                                                            "signature": envelope
-                                                        }
-                                                    });
-                                                    let signature_sse = format!("event: content_block_delta\ndata: {}\n\n",
-                                                        serde_json::to_string(&signature_event).unwrap_or_default());
-                                                    yield Ok(Bytes::from(signature_sse));
-                                                } else {
-                                                    let start_event = json!({
-                                                        "type": "content_block_start",
-                                                        "index": index,
-                                                        "content_block": {
-                                                            "type": "redacted_thinking",
-                                                            "data": envelope
-                                                        }
-                                                    });
-                                                    let start_sse = format!("event: content_block_start\ndata: {}\n\n",
-                                                        serde_json::to_string(&start_event).unwrap_or_default());
-                                                    yield Ok(Bytes::from(start_sse));
-                                                    open_indices.insert(index);
-                                                }
-                                            }
-                                        }
-                                        if open_indices.remove(&index) {
-                                            let stop_event = json!({"type": "content_block_stop", "index": index});
-                                            let stop_sse = format!("event: content_block_stop\ndata: {}\n\n",
-                                                serde_json::to_string(&stop_event).unwrap_or_default());
-                                            yield Ok(Bytes::from(stop_sse));
-                                        }
-                                        if let Some(id) = item_id {
-                                            reasoning_index_by_item_id.remove(id);
-                                        }
-                                        reasoning_item_by_index.remove(&index);
-                                        reasoning_text_by_index.remove(&index);
-                                    }
-                                    Some("message") => {
-                                        // Parts sent only here, never as deltas or done events
-                                        // (CCS-220). An empty text block opened for this message
-                                        // takes the first one.
-                                        for text in unstreamed_parts {
-                                            let index = current_text_index
-                                                .filter(|index| {
-                                                    open_indices.contains(index)
-                                                        && !text_delta_seen.contains(index)
-                                                })
-                                                .unwrap_or_else(|| {
-                                                    let assigned = next_content_index;
-                                                    next_content_index += 1;
-                                                    assigned
-                                                });
-                                            for event in text_delta_events(index, &text, &mut open_indices) {
-                                                yield Ok(event);
-                                            }
-                                            text_delta_seen.insert(index);
-                                            open_indices.remove(&index);
-                                            yield Ok(anthropic_sse(
-                                                "content_block_stop",
-                                                &json!({"type": "content_block_stop", "index": index}),
-                                            ));
-                                            if current_text_index == Some(index) {
-                                                current_text_index = None;
-                                            }
-                                            if fallback_open_index == Some(index) {
-                                                fallback_open_index = None;
-                                            }
-                                        }
-                                    }
-                                    _ => {}
-                                }
-                            }
-                            "response.reasoning_summary_part.added"
-                            | "response.reasoning_summary_part.done"
-                            | "response.in_progress" => {}
-
-                            // Any other unknown/future events — silently skip.
-                            _ => {}
-                        }
+            // A few compatible gateways ignore stream:true and return one JSON
+            // document. Hold it intact until EOF, including any pretty-printed
+            // blank lines that would otherwise look like SSE separators.
+            let looks_like_json = matches!(
+                decoder
+                    .pending()
+                    .trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}')
+                    .as_bytes()
+                    .first(),
+                Some(b'{') | Some(b'[')
+            );
+            if looks_like_json {
+                if is_eof {
+                    for event in state.on_json_document(decoder.take_remaining().trim()) {
+                        yield Ok(event);
                     }
                 }
-                Err(e) => {
-                    log::error!("Responses stream error: {e}");
-                    let error_event = json!({
-                        "type": "error",
-                        "error": {
-                            "type": "stream_error",
-                            "message": format!("Stream error: {e}")
-                        }
-                    });
-                    let sse = format!("event: error\ndata: {}\n\n",
-                        serde_json::to_string(&error_event).unwrap_or_default());
-                    yield Ok(Bytes::from(sse));
-                    terminated = true;
-                    break;
+                continue;
+            }
+
+            if is_eof && !decoder.pending().trim().is_empty() {
+                decoder.push_str("\n\n");
+            }
+            while let Some(sse_event) = decoder.next_event() {
+                let Some(data_str) = sse_event.data() else {
+                    continue;
+                };
+                let Ok(data) = serde_json::from_str::<Value>(&data_str) else {
+                    continue;
+                };
+                // Official streams name the SSE event and repeat it as `type`;
+                // gateways that omit the `event:` line fall back to the type.
+                let event_name = sse_event.name(&data);
+                log::debug!("[Claude/Responses] <<< SSE event: {event_name}");
+                for event in state.on_event(event_name, &data) {
+                    yield Ok(event);
                 }
             }
         }
 
-        if !terminated {
-            let has_open_tool = open_indices.iter().any(|index| {
-                tool_name_by_index.contains_key(index) || tool_args_by_index.contains_key(index)
-            });
-            let has_open_reasoning = open_indices.iter().any(|index| {
-                reasoning_item_by_index.contains_key(index)
-                    || reasoning_text_by_index.contains_key(index)
-                    || legacy_reasoning_index == Some(*index)
-            });
-
-            if has_substantive_output && !has_open_tool && !has_open_reasoning {
-                // Text-only partial output is safe to expose as a max-token style
-                // incomplete turn. Close blocks before the terminal events.
-                let mut remaining: Vec<u32> = open_indices.iter().copied().collect();
-                remaining.sort_unstable();
-                for index in remaining {
-                    yield Ok(anthropic_sse(
-                        "content_block_stop",
-                        &json!({"type":"content_block_stop","index":index}),
-                    ));
-                }
-                if !has_sent_message_start {
-                    yield Ok(anthropic_sse(
-                        "message_start",
-                        &json!({
-                            "type":"message_start",
-                            "message":{
-                                "id":super::ensure_message_id(&mut message_id),
-                                "type":"message",
-                                "role":"assistant",
-                                "model":current_model.clone().unwrap_or_default(),
-                                "usage":{"input_tokens":0,"output_tokens":0}
-                            }
-                        }),
-                    ));
-                }
-                yield Ok(anthropic_sse(
-                    "message_delta",
-                    &json!({
-                        "type":"message_delta",
-                        "delta":{"stop_reason":"max_tokens","stop_sequence":null},
-                        "usage":{"input_tokens":0,"output_tokens":0}
-                    }),
-                ));
-                yield Ok(anthropic_sse("message_stop", &json!({"type":"message_stop"})));
-            } else {
-                // A truncated tool/reasoning block cannot be safely finalized: tool
-                // JSON may be partial and thinking may be missing its signature.
-                yield Ok(anthropic_error_sse(
-                    "Responses upstream stream ended before a terminal event",
-                    "stream_truncated",
-                ));
-            }
+        for event in state.on_eof() {
+            yield Ok(event);
         }
     };
     #[cfg(test)]
@@ -1734,6 +1213,105 @@ mod tests {
             super::create_anthropic_sse_stream_from_responses(stream),
             crate::proxy::providers::sse_contract::assert_anthropic_stream_contract,
         )
+    }
+
+    /// The event names of Anthropic SSE frames, in order.
+    fn event_names(frames: &[Bytes]) -> Vec<String> {
+        frames
+            .iter()
+            .map(|frame| {
+                std::str::from_utf8(frame)
+                    .unwrap()
+                    .lines()
+                    .find_map(|line| line.strip_prefix("event: "))
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    // CCS-298: the conversion state is driven directly, without a runtime.
+    #[test]
+    fn state_maps_a_text_turn_without_a_runtime() {
+        let mut state = ResponsesToAnthropicState::default();
+        let mut frames = Vec::new();
+        for (name, data) in [
+            (
+                "response.created",
+                json!({"response": {"id": "resp_1", "model": "gpt-5"}}),
+            ),
+            (
+                "response.output_text.delta",
+                json!({"item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "Hi"}),
+            ),
+            (
+                "response.output_text.done",
+                json!({"item_id": "msg_1", "output_index": 0, "content_index": 0, "text": "Hi"}),
+            ),
+            (
+                "response.completed",
+                json!({"response": {"status": "completed", "usage": {"input_tokens": 3, "output_tokens": 1}}}),
+            ),
+        ] {
+            frames.extend(state.on_event(name, &data));
+        }
+        frames.extend(state.on_eof());
+        assert_eq!(
+            event_names(&frames),
+            [
+                "message_start",
+                "content_block_start",
+                "content_block_delta",
+                "content_block_stop",
+                "message_delta",
+                "message_stop"
+            ]
+        );
+        assert!(std::str::from_utf8(&frames[2])
+            .unwrap()
+            .contains(r#""text":"Hi""#));
+        assert!(
+            state
+                .on_event("response.output_text.delta", &json!({"delta": "late"}))
+                .is_empty(),
+            "nothing follows the terminal event"
+        );
+    }
+
+    #[test]
+    fn state_fails_a_tool_call_cut_off_at_eof() {
+        let mut state = ResponsesToAnthropicState::default();
+        let mut frames = state.on_event(
+            "response.output_item.added",
+            &json!({"output_index": 0, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "shell"}}),
+        );
+        frames.extend(state.on_event(
+            "response.function_call_arguments.delta",
+            &json!({"item_id": "fc_1", "delta": "{\"cmd\""}),
+        ));
+        frames.extend(state.on_eof());
+        assert_eq!(
+            event_names(&frames),
+            [
+                "message_start",
+                "content_block_start",
+                "content_block_delta",
+                "error"
+            ]
+        );
+        assert!(std::str::from_utf8(frames.last().unwrap())
+            .unwrap()
+            .contains("stream_truncated"));
+    }
+
+    #[test]
+    fn state_turns_a_transport_error_into_one_error_event() {
+        let mut state = ResponsesToAnthropicState::default();
+        let frame = state.on_transport_error("connection reset");
+        assert!(std::str::from_utf8(&frame)
+            .unwrap()
+            .contains("Stream error: connection reset"));
+        assert!(state.on_eof().is_empty());
     }
 
     async fn convert_stream_text(input: impl Into<Bytes>) -> String {

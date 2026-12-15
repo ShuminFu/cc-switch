@@ -306,6 +306,121 @@ pub(crate) fn error_event(error_type: &str, message: &str) -> Bytes {
     )
 }
 
+/// Pure builders of single Anthropic SSE events (CCS-298) for converters that
+/// keep their own block state, such as the Responses → Anthropic stream.
+/// Payload keys keep the order that converter has always written: serde_json
+/// preserves insertion order in this crate, so the order is part of the bytes.
+pub(crate) mod build {
+    use super::encode_event;
+    use bytes::Bytes;
+    use serde_json::{json, Value};
+
+    pub(crate) fn message_start(
+        id: impl Into<Value>,
+        model: impl Into<Value>,
+        usage: Value,
+    ) -> Bytes {
+        encode_event(
+            "message_start",
+            &json!({
+                "type": "message_start",
+                "message": {
+                    "id": id.into(),
+                    "type": "message",
+                    "role": "assistant",
+                    "model": model.into(),
+                    "usage": usage
+                }
+            }),
+        )
+    }
+
+    pub(crate) fn block_start(index: u32, content_block: Value) -> Bytes {
+        encode_event(
+            "content_block_start",
+            &json!({
+                "type": "content_block_start",
+                "index": index,
+                "content_block": content_block
+            }),
+        )
+    }
+
+    pub(crate) fn text_block_start(index: u32) -> Bytes {
+        block_start(index, json!({"type": "text", "text": ""}))
+    }
+
+    pub(crate) fn thinking_block_start(index: u32) -> Bytes {
+        block_start(index, json!({"type": "thinking", "thinking": ""}))
+    }
+
+    pub(crate) fn tool_use_block_start(index: u32, id: &str, name: &str) -> Bytes {
+        block_start(index, json!({"type": "tool_use", "id": id, "name": name}))
+    }
+
+    pub(crate) fn redacted_thinking_block_start(index: u32, data: &str) -> Bytes {
+        block_start(index, json!({"type": "redacted_thinking", "data": data}))
+    }
+
+    fn block_delta(index: u32, delta: Value) -> Bytes {
+        encode_event(
+            "content_block_delta",
+            &json!({
+                "type": "content_block_delta",
+                "index": index,
+                "delta": delta
+            }),
+        )
+    }
+
+    pub(crate) fn text_delta(index: u32, text: &str) -> Bytes {
+        block_delta(index, json!({"type": "text_delta", "text": text}))
+    }
+
+    pub(crate) fn input_json_delta(index: u32, partial_json: &str) -> Bytes {
+        block_delta(
+            index,
+            json!({"type": "input_json_delta", "partial_json": partial_json}),
+        )
+    }
+
+    pub(crate) fn thinking_delta(index: u32, thinking: &str) -> Bytes {
+        block_delta(
+            index,
+            json!({"type": "thinking_delta", "thinking": thinking}),
+        )
+    }
+
+    pub(crate) fn signature_delta(index: u32, signature: &str) -> Bytes {
+        block_delta(
+            index,
+            json!({"type": "signature_delta", "signature": signature}),
+        )
+    }
+
+    pub(crate) fn block_stop(index: u32) -> Bytes {
+        encode_event(
+            "content_block_stop",
+            &json!({"type": "content_block_stop", "index": index}),
+        )
+    }
+
+    pub(crate) fn message_delta(stop_reason: impl Into<Value>, usage: Value) -> Bytes {
+        encode_event(
+            "message_delta",
+            &json!({
+                "type": "message_delta",
+                "delta": {"stop_reason": stop_reason.into(), "stop_sequence": null},
+                "usage": usage
+            }),
+        )
+    }
+
+    pub(crate) fn message_stop() -> Bytes {
+        encode_event("message_stop", &json!({"type": "message_stop"}))
+    }
+}
+
 /// Incremental checker of the Anthropic stream protocol invariants:
 /// `message_start` first (or a lone `error`), blocks started once and closed once,
 /// deltas only on open blocks, every block closed before the single `message_delta`,
