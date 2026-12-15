@@ -1,10 +1,34 @@
 use regex::Regex;
+use std::path::PathBuf;
 use std::sync::LazyLock;
 use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 
 use crate::config::write_text_file;
-use crate::openclaw_config::get_openclaw_dir;
+use crate::openclaw_config::get_workspace_dir;
+
+/// The agent workspace as configured by `agents.defaults.workspace` in
+/// openclaw.json (CCS-232).
+fn workspace_dir() -> Result<PathBuf, String> {
+    get_workspace_dir().map_err(|e| e.to_string())
+}
+
+/// Resolved workspace and daily-memory directories, shown in the panel headers.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenClawWorkspaceDirs {
+    pub workspace: String,
+    pub memory: String,
+}
+
+#[tauri::command]
+pub async fn get_openclaw_workspace_dir() -> Result<OpenClawWorkspaceDirs, String> {
+    let workspace = workspace_dir()?;
+    Ok(OpenClawWorkspaceDirs {
+        memory: workspace.join("memory").to_string_lossy().into_owned(),
+        workspace: workspace.to_string_lossy().into_owned(),
+    })
+}
 
 /// Allowed workspace filenames (whitelist for security)
 const ALLOWED_FILES: &[&str] = &[
@@ -58,7 +82,7 @@ pub struct DailyMemoryFileInfo {
 /// List all daily memory files under `workspace/memory/`.
 #[tauri::command]
 pub async fn list_daily_memory_files() -> Result<Vec<DailyMemoryFileInfo>, String> {
-    let memory_dir = get_openclaw_dir().join("workspace").join("memory");
+    let memory_dir = workspace_dir()?.join("memory");
 
     if !memory_dir.exists() {
         return Ok(Vec::new());
@@ -119,10 +143,7 @@ pub async fn list_daily_memory_files() -> Result<Vec<DailyMemoryFileInfo>, Strin
 pub async fn read_daily_memory_file(filename: String) -> Result<Option<String>, String> {
     validate_daily_memory_filename(&filename)?;
 
-    let path = get_openclaw_dir()
-        .join("workspace")
-        .join("memory")
-        .join(&filename);
+    let path = workspace_dir()?.join("memory").join(&filename);
 
     if !path.exists() {
         return Ok(None);
@@ -138,7 +159,7 @@ pub async fn read_daily_memory_file(filename: String) -> Result<Option<String>, 
 pub async fn write_daily_memory_file(filename: String, content: String) -> Result<(), String> {
     validate_daily_memory_filename(&filename)?;
 
-    let memory_dir = get_openclaw_dir().join("workspace").join("memory");
+    let memory_dir = workspace_dir()?.join("memory");
 
     std::fs::create_dir_all(&memory_dir)
         .map_err(|e| format!("Failed to create memory directory: {e}"))?;
@@ -194,7 +215,7 @@ pub struct DailyMemorySearchResult {
 pub async fn search_daily_memory_files(
     query: String,
 ) -> Result<Vec<DailyMemorySearchResult>, String> {
-    let memory_dir = get_openclaw_dir().join("workspace").join("memory");
+    let memory_dir = workspace_dir()?.join("memory");
 
     if !memory_dir.exists() || query.is_empty() {
         return Ok(Vec::new());
@@ -289,10 +310,7 @@ pub async fn search_daily_memory_files(
 pub async fn delete_daily_memory_file(filename: String) -> Result<(), String> {
     validate_daily_memory_filename(&filename)?;
 
-    let path = get_openclaw_dir()
-        .join("workspace")
-        .join("memory")
-        .join(&filename);
+    let path = workspace_dir()?.join("memory").join(&filename);
 
     if path.exists() {
         std::fs::remove_file(&path)
@@ -310,7 +328,7 @@ pub async fn delete_daily_memory_file(filename: String) -> Result<(), String> {
 pub async fn read_workspace_file(filename: String) -> Result<Option<String>, String> {
     validate_filename(&filename)?;
 
-    let path = get_openclaw_dir().join("workspace").join(&filename);
+    let path = workspace_dir()?.join(&filename);
 
     if !path.exists() {
         return Ok(None);
@@ -327,26 +345,26 @@ pub async fn read_workspace_file(filename: String) -> Result<Option<String>, Str
 pub async fn write_workspace_file(filename: String, content: String) -> Result<(), String> {
     validate_filename(&filename)?;
 
-    let workspace_dir = get_openclaw_dir().join("workspace");
+    let dir = workspace_dir()?;
 
     // Ensure workspace directory exists
-    std::fs::create_dir_all(&workspace_dir)
+    std::fs::create_dir_all(&dir)
         .map_err(|e| format!("Failed to create workspace directory: {e}"))?;
 
-    let path = workspace_dir.join(&filename);
+    let path = dir.join(&filename);
 
     write_text_file(&path, &content)
         .map_err(|e| format!("Failed to write workspace file {filename}: {e}"))
 }
 
 /// Open the workspace or memory directory in the system file manager.
-/// `subdir`: "workspace" opens `~/.openclaw/workspace/`,
-///           "memory" opens `~/.openclaw/workspace/memory/`.
+/// `subdir`: "workspace" opens the workspace (`~/.openclaw/workspace/` unless
+///           `agents.defaults.workspace` moves it), "memory" its `memory/`.
 #[tauri::command]
 pub async fn open_workspace_directory(handle: AppHandle, subdir: String) -> Result<bool, String> {
     let dir = match subdir.as_str() {
-        "memory" => get_openclaw_dir().join("workspace").join("memory"),
-        _ => get_openclaw_dir().join("workspace"),
+        "memory" => workspace_dir()?.join("memory"),
+        _ => workspace_dir()?,
     };
 
     if !dir.exists() {
@@ -359,4 +377,86 @@ pub async fn open_workspace_directory(handle: AppHandle, subdir: String) -> Resu
         .map_err(|e| format!("Failed to open directory: {e}"))?;
 
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serial_test::serial;
+    use std::fs;
+
+    fn write_openclaw_config(home: &crate::test_support::TestHome, source: &str) {
+        let dir = home.path().join(".openclaw");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("openclaw.json"), source).unwrap();
+    }
+
+    fn run<T>(future: impl std::future::Future<Output = T>) -> T {
+        tauri::async_runtime::block_on(future)
+    }
+
+    #[test]
+    #[serial]
+    fn workspace_files_follow_agents_defaults_workspace() {
+        let home = crate::test_support::TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        write_openclaw_config(
+            &home,
+            "{ agents: { defaults: { workspace: '~/ws' } }, models: { mode: 'merge', providers: {} } }",
+        );
+        let ws = home.path().join("ws");
+        fs::create_dir_all(&ws).unwrap();
+        fs::write(ws.join("AGENTS.md"), "moved agents").unwrap();
+
+        assert_eq!(
+            run(read_workspace_file("AGENTS.md".into())).unwrap(),
+            Some("moved agents".to_string())
+        );
+        run(write_workspace_file("SOUL.md".into(), "soul".into())).unwrap();
+        assert_eq!(fs::read_to_string(ws.join("SOUL.md")).unwrap(), "soul");
+        run(write_daily_memory_file(
+            "2026-01-02.md".into(),
+            "day".into(),
+        ))
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(ws.join("memory/2026-01-02.md")).unwrap(),
+            "day"
+        );
+        assert_eq!(run(list_daily_memory_files()).unwrap().len(), 1);
+        assert!(!home.path().join(".openclaw/workspace").exists());
+
+        let dirs = run(get_openclaw_workspace_dir()).unwrap();
+        assert_eq!(PathBuf::from(dirs.workspace), ws);
+        assert_eq!(PathBuf::from(dirs.memory), ws.join("memory"));
+    }
+
+    #[test]
+    #[serial]
+    fn workspace_defaults_to_the_openclaw_dir_and_resolves_relative_paths() {
+        let home = crate::test_support::TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let openclaw = home.path().join(".openclaw");
+
+        // No openclaw.json at all, then one without the key.
+        let dirs = run(get_openclaw_workspace_dir()).unwrap();
+        assert_eq!(PathBuf::from(dirs.workspace), openclaw.join("workspace"));
+        write_openclaw_config(
+            &home,
+            "{ agents: { defaults: { model: { primary: 'p/m' } } } }",
+        );
+        run(write_workspace_file("AGENTS.md".into(), "default".into())).unwrap();
+        assert_eq!(
+            fs::read_to_string(openclaw.join("workspace/AGENTS.md")).unwrap(),
+            "default"
+        );
+
+        write_openclaw_config(&home, "{ agents: { defaults: { workspace: 'team-ws' } } }");
+        let dirs = run(get_openclaw_workspace_dir()).unwrap();
+        assert_eq!(PathBuf::from(dirs.workspace), openclaw.join("team-ws"));
+
+        // An unreadable config is reported instead of guessing a directory.
+        write_openclaw_config(&home, "{ agents: ");
+        assert!(run(read_workspace_file("AGENTS.md".into())).is_err());
+    }
 }

@@ -292,6 +292,7 @@ pub(crate) fn invoke_handler(
         crate::commands::get_current_omo_slim_provider_id,
         crate::commands::disable_current_omo_slim,
         // Workspace files (OpenClaw)
+        crate::commands::get_openclaw_workspace_dir,
         crate::commands::read_workspace_file,
         crate::commands::write_workspace_file,
         // Daily memory files (OpenClaw workspace)

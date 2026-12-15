@@ -20,6 +20,7 @@ import {
   type DailyMemoryFileInfo,
   type DailyMemorySearchResult,
 } from "@/lib/api/workspace";
+import { useOpenClawWorkspaceDirs } from "@/hooks/useOpenClawWorkspaceDirs";
 
 interface DailyMemoryPanelProps {
   isOpen: boolean;
@@ -58,6 +59,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
 
   // Delete state
   const [deletingFile, setDeletingFile] = useState<string | null>(null);
+  const workspaceDirs = useOpenClawWorkspaceDirs(isOpen);
 
   // Search state
   const [searchTerm, setSearchTerm] = useState("");
@@ -361,7 +363,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
               onClick={() => workspaceApi.openDirectory("memory")}
               title={t("workspace.openDirectory")}
             >
-              ~/.openclaw/workspace/memory/
+              {workspaceDirs?.memory}
               <FolderOpen className="w-3.5 h-3.5" />
             </p>
             <div className="flex items-center gap-1.5">

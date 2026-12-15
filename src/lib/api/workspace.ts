@@ -17,7 +17,17 @@ export interface DailyMemorySearchResult {
   matchCount: number;
 }
 
+/** Workspace directories as resolved from openclaw.json. */
+export interface OpenClawWorkspaceDirs {
+  workspace: string;
+  memory: string;
+}
+
 export const workspaceApi = {
+  async getDirectories(): Promise<OpenClawWorkspaceDirs> {
+    return invoke<OpenClawWorkspaceDirs>("get_openclaw_workspace_dir");
+  },
+
   async readFile(filename: string): Promise<string | null> {
     return invoke<string | null>("read_workspace_file", { filename });
   },

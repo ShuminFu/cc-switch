@@ -41,6 +41,32 @@ pub fn get_openclaw_config_path() -> PathBuf {
     get_openclaw_dir().join("openclaw.json")
 }
 
+/// 获取 OpenClaw 工作区目录（CCS-232）
+///
+/// 取 openclaw.json 中的 `agents.defaults.workspace`：展开开头的 `~`，相对路径以
+/// OpenClaw 目录为基准；未设置时为 `<openclaw dir>/workspace`。配置文件无法解析时
+/// 返回错误，而不是猜一个 agent 可能并不读取的目录。
+pub fn get_workspace_dir() -> Result<PathBuf, AppError> {
+    let config = read_openclaw_config()?;
+    let configured = config
+        .pointer("/agents/defaults/workspace")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|raw| !raw.is_empty());
+    let openclaw_dir = get_openclaw_dir();
+    Ok(match configured {
+        Some(raw) => {
+            let path = crate::config::resolve_home_relative_path(raw);
+            if path.is_absolute() {
+                path
+            } else {
+                openclaw_dir.join(path)
+            }
+        }
+        None => openclaw_dir.join("workspace"),
+    })
+}
+
 fn default_openclaw_config_value() -> Value {
     json!({
         "models": {

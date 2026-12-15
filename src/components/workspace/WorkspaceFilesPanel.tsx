@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { workspaceApi } from "@/lib/api/workspace";
+import { useOpenClawWorkspaceDirs } from "@/hooks/useOpenClawWorkspaceDirs";
 import WorkspaceFileEditor from "./WorkspaceFileEditor";
 import DailyMemoryPanel from "./DailyMemoryPanel";
 
@@ -59,6 +60,7 @@ const WorkspaceFilesPanel: React.FC = () => {
   const [editorKey, setEditorKey] = useState(0);
   const [fileExists, setFileExists] = useState<Record<string, boolean>>({});
   const [showDailyMemory, setShowDailyMemory] = useState(false);
+  const workspaceDirs = useOpenClawWorkspaceDirs();
 
   const checkFileExistence = async () => {
     const results: Record<string, boolean> = {};
@@ -97,7 +99,7 @@ const WorkspaceFilesPanel: React.FC = () => {
         onClick={() => workspaceApi.openDirectory("workspace")}
         title={t("workspace.openDirectory")}
       >
-        ~/.openclaw/workspace/
+        {workspaceDirs?.workspace}
         <FolderOpen className="w-3.5 h-3.5" />
       </p>
 

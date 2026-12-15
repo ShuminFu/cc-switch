@@ -49,6 +49,10 @@ vi.mock("@/lib/api/workspace", () => ({
       api.searchDailyMemoryFiles(query),
     deleteDailyMemoryFile: vi.fn(async () => {}),
     openDirectory: vi.fn(async () => {}),
+    getDirectories: vi.fn(async () => ({
+      workspace: "/home/test/.openclaw/workspace",
+      memory: "/home/test/.openclaw/workspace/memory",
+    })),
   },
 }));
 

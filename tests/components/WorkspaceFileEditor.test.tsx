@@ -37,6 +37,10 @@ vi.mock("@/lib/api/workspace", () => ({
       writeFile(filename, content),
     openDirectory: vi.fn(async () => {}),
     listDailyMemoryFiles: vi.fn(async () => []),
+    getDirectories: vi.fn(async () => ({
+      workspace: "/home/test/.openclaw/workspace",
+      memory: "/home/test/.openclaw/workspace/memory",
+    })),
   },
 }));
 
