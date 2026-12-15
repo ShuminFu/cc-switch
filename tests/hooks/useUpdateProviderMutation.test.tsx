@@ -3,6 +3,7 @@ import { act, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useUpdateProviderMutation } from "@/lib/query/mutations";
+import { usageScriptKeys } from "@/lib/query/keys";
 import { usageKeys } from "@/lib/query/usage";
 import type { Provider } from "@/types";
 
@@ -88,7 +89,7 @@ describe("useUpdateProviderMutation", () => {
       queryKey: ["providers", "codex"],
     });
     expect(invalidateSpy).toHaveBeenCalledWith({
-      queryKey: usageKeys.script("provider-b", "codex"),
+      queryKey: usageScriptKeys.byProvider("provider-b", "codex"),
     });
     expect(invalidateSpy).not.toHaveBeenCalledWith({
       queryKey: usageKeys.all,
@@ -115,10 +116,10 @@ describe("useUpdateProviderMutation", () => {
       "provider-old",
     );
     expect(invalidateSpy).toHaveBeenCalledWith({
-      queryKey: usageKeys.script("provider-new", "openclaw"),
+      queryKey: usageScriptKeys.byProvider("provider-new", "openclaw"),
     });
     expect(invalidateSpy).toHaveBeenCalledWith({
-      queryKey: usageKeys.script("provider-old", "openclaw"),
+      queryKey: usageScriptKeys.byProvider("provider-old", "openclaw"),
     });
     expect(invalidateSpy).not.toHaveBeenCalledWith({
       queryKey: usageKeys.all,

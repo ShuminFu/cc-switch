@@ -6,7 +6,7 @@ import { copilotGetUsage, copilotGetUsageForAccount } from "@/lib/api/copilot";
 import { resolveManagedAccountId } from "@/lib/authBinding";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { formatUsageDataSummary } from "@/utils/usageDisplay";
-import { subscriptionKeys, usageKeys } from "@/lib/query/keys";
+import { subscriptionKeys, usageScriptKeys } from "@/lib/query/keys";
 import {
   PROVIDER_TYPES,
   TEMPLATE_TYPES,
@@ -69,7 +69,7 @@ export async function runUsageTest({
   queryClient,
   t,
 }: RunUsageTestInput): Promise<void> {
-  const scriptKey = usageKeys.script(provider.id, appId);
+  const scriptKey = usageScriptKeys.byProvider(provider.id, appId);
   try {
     if (template === TEMPLATE_TYPES.OFFICIAL_SUBSCRIPTION) {
       const { subscriptionApi } = await import("@/lib/api/subscription");

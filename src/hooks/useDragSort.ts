@@ -13,7 +13,15 @@ import { useTranslation } from "react-i18next";
 import type { Provider } from "@/types";
 import { providersApi, type AppId } from "@/lib/api";
 import { failoverKeys, providerKeys } from "@/lib/query/keys";
+import type { ProvidersQueryData } from "@/lib/query/queries";
 import { toBcp47 } from "@/i18n/language";
+
+// Module-level so the sensors keep their identity across renders: new
+// options would rebuild every sortable card's listeners (CCS-292).
+const POINTER_SENSOR_OPTIONS = { activationConstraint: { distance: 8 } };
+const KEYBOARD_SENSOR_OPTIONS = {
+  coordinateGetter: sortableKeyboardCoordinates,
+};
 
 export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
   const queryClient = useQueryClient();
@@ -39,12 +47,8 @@ export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
   }, [providers, i18n.language]);
 
   const sensors = useSensors(
-    useSensor(PointerSensor, {
-      activationConstraint: { distance: 8 },
-    }),
-    useSensor(KeyboardSensor, {
-      coordinateGetter: sortableKeyboardCoordinates,
-    }),
+    useSensor(PointerSensor, POINTER_SENSOR_OPTIONS),
+    useSensor(KeyboardSensor, KEYBOARD_SENSOR_OPTIONS),
   );
 
   const handleDragEnd = useCallback(
@@ -70,6 +74,29 @@ export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
         id: provider.id,
         sortIndex: index,
       }));
+
+      // Show the new order at once and put the old one back if the save
+      // fails (CCS-292).
+      const listKey = providerKeys.list(appId);
+      await queryClient.cancelQueries({ queryKey: listKey });
+      const previous = queryClient.getQueryData<ProvidersQueryData>(listKey);
+      if (previous) {
+        const sortIndexById = new Map(
+          updates.map((update) => [update.id, update.sortIndex]),
+        );
+        queryClient.setQueryData<ProvidersQueryData>(listKey, {
+          ...previous,
+          providers: Object.fromEntries(
+            Object.entries(previous.providers).map(([id, provider]) => {
+              const sortIndex = sortIndexById.get(id);
+              return [
+                id,
+                sortIndex === undefined ? provider : { ...provider, sortIndex },
+              ];
+            }),
+          ),
+        });
+      }
 
       try {
         await providersApi.updateSortOrder(updates, appId);
@@ -98,6 +125,9 @@ export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
         );
       } catch (error) {
         console.error("Failed to update provider sort order", error);
+        if (previous) {
+          queryClient.setQueryData<ProvidersQueryData>(listKey, previous);
+        }
         toast.error(
           t("provider.sortUpdateFailed", {
             defaultValue: "排序更新失败",

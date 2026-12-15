@@ -173,7 +173,11 @@ export function ProviderCard({
   const handleDisableAnyOmo = isOmoSlim ? onDisableOmoSlim : onDisableOmo;
   const isAdditiveMode = appId === "opencode" && !isAnyOmo;
 
-  const { data: health } = useProviderHealth(provider.id, appId);
+  // The circuit badge is the only reader, and it shows only for queued
+  // providers while the proxy runs.
+  const { data: health } = useProviderHealth(provider.id, appId, {
+    enabled: isProxyRunning && isInFailoverQueue,
+  });
 
   const fallbackUrlText = t("provider.notConfigured", {
     defaultValue: "未配置接口地址",

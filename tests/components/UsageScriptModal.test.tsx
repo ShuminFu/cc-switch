@@ -5,7 +5,8 @@ import { http, HttpResponse } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import UsageScriptModal from "@/components/UsageScriptModal";
 import type { AppId } from "@/lib/api";
-import type { Provider, UsageScript } from "@/types";
+import { usageKeys, usageScriptKeys } from "@/lib/query/keys";
+import type { Provider, UsageResult, UsageScript } from "@/types";
 import { server } from "../msw/server";
 import { mockInvokeError } from "../msw/unhandledInvokes";
 
@@ -108,7 +109,7 @@ function renderModal(provider: Provider, appId: AppId = "claude") {
     />,
     { wrapper },
   );
-  return { onSave, onClose };
+  return { onSave, onClose, client };
 }
 
 const pick = (name: string) =>
@@ -343,5 +344,36 @@ describe("UsageScriptModal save payloads (CCS-198)", () => {
     );
     const payload = await save(onSave);
     expect(payload.templateType).toBe("general");
+  });
+});
+
+describe("UsageScriptModal test run (CCS-292)", () => {
+  it("stores a successful result under the usageScript key", async () => {
+    const result: UsageResult = {
+      success: true,
+      data: [{ planName: "Pro", remaining: 12, unit: "USD" }],
+    };
+    server.use(
+      http.post("http://tauri.local/testUsageScript", () =>
+        HttpResponse.json(result),
+      ),
+    );
+    const { client } = renderModal(
+      makeProvider({ templateType: "general", code: VALID_CODE }),
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: /usageScript.testScript/ }),
+    );
+
+    await waitFor(() =>
+      expect(
+        client.getQueryData(usageScriptKeys.byProvider("p1", "claude")),
+      ).toEqual(result),
+    );
+    // Nothing under the dashboard root, where the key used to live.
+    expect(
+      client.getQueryData([...usageKeys.all, "p1", "claude"]),
+    ).toBeUndefined();
   });
 });

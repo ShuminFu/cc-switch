@@ -1,9 +1,15 @@
 import type { ReactNode } from "react";
-import { renderHook, act } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { renderHook, act, waitFor } from "@testing-library/react";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
 import { describe, expect, it, vi, beforeEach, afterAll } from "vitest";
 import type { Provider } from "@/types";
 import { useDragSort } from "@/hooks/useDragSort";
+import { providerKeys } from "@/lib/query/keys";
+import type { ProvidersQueryData } from "@/lib/query/queries";
 import i18n from "i18next";
 
 const updateSortOrderMock = vi.fn();
@@ -161,6 +167,56 @@ describe("useDragSort", () => {
     expect(toastErrorMock).toHaveBeenCalledTimes(1);
     expect(toastSuccessMock).not.toHaveBeenCalled();
     expect(consoleErrorSpy).toHaveBeenCalled();
+  });
+
+  it("shows the new order before the save resolves and restores it if the save fails (CCS-292)", async () => {
+    const { wrapper, queryClient } = createWrapper();
+    const listKey = providerKeys.list("claude");
+    const saved: ProvidersQueryData = {
+      providers: mockProviders,
+      currentProviderId: "a",
+    };
+    queryClient.setQueryData(listKey, saved);
+    let rejectSave!: (error: Error) => void;
+    updateSortOrderMock.mockReturnValue(
+      new Promise((_resolve, reject) => {
+        rejectSave = reject;
+      }),
+    );
+
+    // The list comes from the providers query, as in ProvidersView.
+    const { result } = renderHook(
+      () => {
+        const { data } = useQuery({
+          queryKey: listKey,
+          queryFn: async () => saved,
+          staleTime: Infinity,
+        });
+        return useDragSort(data?.providers ?? {}, "claude");
+      },
+      { wrapper },
+    );
+    const order = () => result.current.sortedProviders.map((item) => item.id);
+    expect(order()).toEqual(["b", "a", "c"]);
+
+    let drag!: Promise<void>;
+    act(() => {
+      drag = result.current.handleDragEnd({
+        active: { id: "b" },
+        over: { id: "a" },
+      } as any);
+    });
+
+    await waitFor(() => expect(order()).toEqual(["a", "b", "c"]));
+    expect(updateSortOrderMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      rejectSave(new Error("disk full"));
+      await drag;
+    });
+
+    await waitFor(() => expect(order()).toEqual(["b", "a", "c"]));
+    expect(toastErrorMock).toHaveBeenCalledTimes(1);
   });
 
   it("should not trigger API call when there is no valid target", async () => {

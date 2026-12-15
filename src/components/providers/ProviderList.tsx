@@ -6,6 +6,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import {
+  memo,
   useEffect,
   useMemo,
   useRef,
@@ -161,8 +162,9 @@ export function ProviderList({
   // 故障转移相关
   const { data: isAutoFailoverEnabled } = useAutoFailoverEnabled(appId);
   const { data: failoverQueue } = useFailoverQueue(appId);
-  const addToQueue = useAddToFailoverQueue();
-  const removeFromQueue = useRemoveFromFailoverQueue();
+  // `mutate` is stable; the mutation result object is new on every render.
+  const { mutate: addToFailoverQueue } = useAddToFailoverQueue();
+  const { mutate: removeFromFailoverQueue } = useRemoveFromFailoverQueue();
 
   const isFailoverModeActive =
     isProxyTakeover === true && isAutoFailoverEnabled === true;
@@ -193,12 +195,12 @@ export function ProviderList({
   const handleToggleFailover = useCallback(
     (providerId: string, enabled: boolean) => {
       if (enabled) {
-        addToQueue.mutate({ appType: appId, providerId });
+        addToFailoverQueue({ appType: appId, providerId });
       } else {
-        removeFromQueue.mutate({ appType: appId, providerId });
+        removeFromFailoverQueue({ appType: appId, providerId });
       }
     },
-    [appId, addToQueue, removeFromQueue],
+    [appId, addToFailoverQueue, removeFromFailoverQueue],
   );
 
   const [searchTerm, setSearchTerm] = useState("");
@@ -300,6 +302,16 @@ export function ProviderList({
       );
     });
   }, [searchTerm, sortedProviders]);
+
+  // The same ids keep the same array: a new `items` array changes the
+  // sortable context and re-renders every card (CCS-292).
+  const visibleIdsKey = filteredProviders
+    .map((provider) => provider.id)
+    .join("\u0000");
+  const sortableIds = useMemo(
+    () => (visibleIdsKey === "" ? [] : visibleIdsKey.split("\u0000")),
+    [visibleIdsKey],
+  );
 
   const claudeDesktopStatusMessages = useMemo(() => {
     if (appId !== "claude-desktop" || !claudeDesktopStatus) return [];
@@ -405,7 +417,7 @@ export function ProviderList({
       onDragEnd={handleDragEnd}
     >
       <SortableContext
-        items={filteredProviders.map((provider) => provider.id)}
+        items={sortableIds}
         strategy={verticalListSortingStrategy}
       >
         <div className="space-y-3">
@@ -418,7 +430,7 @@ export function ProviderList({
             const isHermesCurrent =
               appId === "hermes" && hermesCurrentProviderId === provider.id;
             return (
-              <SortableProviderCard
+              <MemoSortableProviderCard
                 key={provider.id}
                 provider={provider}
                 isCurrent={
@@ -451,9 +463,7 @@ export function ProviderList({
                 isAutoFailoverEnabled={isFailoverModeActive}
                 failoverPriority={getFailoverPriority(provider.id)}
                 isInFailoverQueue={isInFailoverQueue(provider.id)}
-                onToggleFailover={(enabled) =>
-                  handleToggleFailover(provider.id, enabled)
-                }
+                onToggleFailover={handleToggleFailover}
                 activeProviderId={activeProviderId}
                 // OpenClaw: default model / Hermes: model.provider === provider.id
                 isDefaultModel={
@@ -461,9 +471,7 @@ export function ProviderList({
                     ? isHermesCurrent
                     : isProviderDefaultModel(provider.id)
                 }
-                onSetAsDefault={
-                  onSetAsDefault ? () => onSetAsDefault(provider) : undefined
-                }
+                onSetAsDefault={onSetAsDefault}
               />
             );
           })}
@@ -598,11 +606,11 @@ interface SortableProviderCardProps {
   isAutoFailoverEnabled: boolean;
   failoverPriority?: number;
   isInFailoverQueue: boolean;
-  onToggleFailover: (enabled: boolean) => void;
+  onToggleFailover: (providerId: string, enabled: boolean) => void;
   activeProviderId?: string;
   // OpenClaw: default model
   isDefaultModel?: boolean;
-  onSetAsDefault?: () => void;
+  onSetAsDefault?: (provider: Provider) => void;
 }
 
 function SortableProviderCard({
@@ -648,9 +656,23 @@ function SortableProviderCard({
     transition,
   };
 
+  // Stable props, so the memoized card skips renders it does not need.
+  const dragHandleProps = useMemo(
+    () => ({ attributes, listeners, isDragging }),
+    [attributes, listeners, isDragging],
+  );
+  const handleToggleFailover = useCallback(
+    (enabled: boolean) => onToggleFailover(provider.id, enabled),
+    [onToggleFailover, provider.id],
+  );
+  const handleSetAsDefault = useMemo(
+    () => (onSetAsDefault ? () => onSetAsDefault(provider) : undefined),
+    [onSetAsDefault, provider],
+  );
+
   return (
     <div ref={setNodeRef} style={style}>
-      <ProviderCard
+      <MemoProviderCard
         provider={provider}
         isCurrent={isCurrent}
         appId={appId}
@@ -664,29 +686,30 @@ function SortableProviderCard({
         onDisableOmo={onDisableOmo}
         onDisableOmoSlim={onDisableOmoSlim}
         onDuplicate={onDuplicate}
-        onConfigureUsage={
-          onConfigureUsage ? (item) => onConfigureUsage(item) : () => undefined
-        }
+        onConfigureUsage={onConfigureUsage ?? noop}
         onOpenWebsite={onOpenWebsite}
         onOpenTerminal={onOpenTerminal}
         onTest={onTest}
         isTesting={isTesting}
         isProxyRunning={isProxyRunning}
         isProxyTakeover={isProxyTakeover}
-        dragHandleProps={{
-          attributes,
-          listeners,
-          isDragging,
-        }}
+        dragHandleProps={dragHandleProps}
         isAutoFailoverEnabled={isAutoFailoverEnabled}
         failoverPriority={failoverPriority}
         isInFailoverQueue={isInFailoverQueue}
-        onToggleFailover={onToggleFailover}
+        onToggleFailover={handleToggleFailover}
         activeProviderId={activeProviderId}
         // OpenClaw: default model
         isDefaultModel={isDefaultModel}
-        onSetAsDefault={onSetAsDefault}
+        onSetAsDefault={handleSetAsDefault}
       />
     </div>
   );
 }
+
+const noop = () => undefined;
+
+// Typing in the search box re-renders the list; a card re-renders only when
+// its own props change (CCS-292).
+const MemoProviderCard = memo(ProviderCard);
+const MemoSortableProviderCard = memo(SortableProviderCard);

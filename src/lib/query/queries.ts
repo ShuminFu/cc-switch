@@ -24,7 +24,7 @@ import {
   providerKeys,
   sessionKeys,
   settingsKeys,
-  usageKeys,
+  usageScriptKeys,
 } from "@/lib/query/keys";
 import i18next from "i18next";
 import { toBcp47 } from "@/i18n/language";
@@ -300,7 +300,7 @@ export const useUsageQuery = (
       : 5 * 60 * 1000; // 默认 5 分钟
 
   const query = useQuery<UsageResult>({
-    queryKey: usageKeys.script(providerId, appId),
+    queryKey: usageScriptKeys.byProvider(providerId, appId),
     queryFn: async () => usageApi.query(providerId, appId),
     enabled: enabled && !!providerId,
     refetchInterval:

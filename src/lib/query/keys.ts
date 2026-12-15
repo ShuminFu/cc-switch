@@ -286,8 +286,6 @@ export const usageKeys = {
   pricing: () => [...usageKeys.all, "pricing"] as const,
   limits: (providerId: string, appType: string) =>
     [...usageKeys.all, "limits", providerId, appType] as const,
-  script: (providerId: string, appType: string) =>
-    [...usageKeys.all, providerId, appType] as const,
   dataSources: () => [...usageKeys.all, "data-sources"] as const,
   credentials: (appType: string, providerId: string, settingsConfig: unknown) =>
     [
@@ -297,6 +295,17 @@ export const usageKeys = {
       providerId,
       JSON.stringify(settingsConfig ?? null),
     ] as const,
+};
+
+/**
+ * Provider usage-script results. Their own root keeps dashboard-wide
+ * `usageKeys.all` invalidations from re-running every provider's script
+ * (external balance requests) when the providers view comes back (CCS-292).
+ */
+export const usageScriptKeys = {
+  all: ["usageScript"] as const,
+  byProvider: (providerId: string, appId: string) =>
+    [...usageScriptKeys.all, providerId, appId] as const,
 };
 
 export const modelsDevKeys = {
@@ -354,6 +363,7 @@ export const QUERY_KEY_ROOTS = [
   "availableProvidersForFailover",
   "autoFailoverEnabled",
   "usage",
+  "usageScript",
   "models-dev-pricing",
   "subscription",
   "copilot",

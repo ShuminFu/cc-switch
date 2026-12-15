@@ -15,12 +15,19 @@ import { getAppLabel, isAppId } from "@/config/appConfig";
 
 /**
  * 获取供应商健康状态
+ *
+ * Polls every 5 s while enabled; pass `enabled: false` where the health is
+ * not shown so idle cards do not keep hitting the database (CCS-292).
  */
-export function useProviderHealth(providerId: string, appType: string) {
+export function useProviderHealth(
+  providerId: string,
+  appType: string,
+  options: { enabled?: boolean } = {},
+) {
   return useQuery({
     queryKey: failoverKeys.providerHealth(providerId, appType),
     queryFn: () => failoverApi.getProviderHealth(providerId, appType),
-    enabled: !!providerId && !!appType,
+    enabled: (options.enabled ?? true) && !!providerId && !!appType,
     refetchInterval: 5000, // 每 5 秒刷新一次
     retry: false,
   });

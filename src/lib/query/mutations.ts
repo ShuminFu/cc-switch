@@ -14,7 +14,7 @@ import {
   invalidateSettings,
   providerKeys,
   sessionKeys,
-  usageKeys,
+  usageScriptKeys,
 } from "@/lib/query/keys";
 
 export const useAddProviderMutation = (appId: AppId) => {
@@ -138,11 +138,11 @@ export const useUpdateProviderMutation = (appId: AppId) => {
     onSuccess: async (provider, variables) => {
       await invalidateAfterProviderChange(queryClient, appId);
       await queryClient.invalidateQueries({
-        queryKey: usageKeys.script(provider.id, appId),
+        queryKey: usageScriptKeys.byProvider(provider.id, appId),
       });
       if (variables.originalId && variables.originalId !== provider.id) {
         await queryClient.invalidateQueries({
-          queryKey: usageKeys.script(variables.originalId, appId),
+          queryKey: usageScriptKeys.byProvider(variables.originalId, appId),
         });
       }
       toast.success(

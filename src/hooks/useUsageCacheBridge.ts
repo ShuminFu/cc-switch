@@ -3,7 +3,7 @@ import type { AppId } from "@/lib/api/types";
 import type { UsageResult } from "@/types";
 import type { SubscriptionQuota } from "@/types/subscription";
 import { useTauriEvent } from "./useTauriEvent";
-import { subscriptionKeys, usageKeys } from "@/lib/query/keys";
+import { subscriptionKeys, usageScriptKeys } from "@/lib/query/keys";
 
 type UsageCacheUpdatedPayload =
   | {
@@ -29,7 +29,7 @@ export function useUsageCacheBridge() {
   useTauriEvent<UsageCacheUpdatedPayload>("usage-cache-updated", (payload) => {
     if (payload.kind === "script") {
       queryClient.setQueryData<UsageResult>(
-        usageKeys.script(payload.providerId, payload.appType),
+        usageScriptKeys.byProvider(payload.providerId, payload.appType),
         payload.data,
       );
     } else if (payload.kind === "subscription") {
