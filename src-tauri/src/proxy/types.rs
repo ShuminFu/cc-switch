@@ -242,6 +242,54 @@ impl From<AppProxyConfig> for FailoverTuning {
     }
 }
 
+impl FailoverTuning {
+    /// Clamped to the ranges the auto-failover panel enforces (CCS-284), so a
+    /// value saved before that check, or sent by another client, cannot take
+    /// effect. A timeout of 0 keeps the forwarder's meaning (no timeout); the
+    /// panel offers it only for the idle timeout.
+    pub fn sanitized(&self) -> Self {
+        let timeout = |value: u32, min: u32, max: u32| {
+            if value == 0 {
+                0
+            } else {
+                value.clamp(min, max)
+            }
+        };
+        let circuit = crate::proxy::circuit_breaker::CircuitBreakerConfig::from(self).sanitized();
+        Self {
+            app_type: self.app_type.clone(),
+            max_retries: self.max_retries.min(10),
+            streaming_first_byte_timeout: timeout(self.streaming_first_byte_timeout, 1, 120),
+            streaming_idle_timeout: timeout(self.streaming_idle_timeout, 60, 600),
+            non_streaming_timeout: timeout(self.non_streaming_timeout, 60, 1200),
+            circuit_failure_threshold: circuit.failure_threshold,
+            circuit_success_threshold: circuit.success_threshold,
+            circuit_timeout_seconds: circuit.timeout_seconds as u32,
+            circuit_error_rate_threshold: circuit.error_rate_threshold,
+            circuit_min_requests: circuit.min_requests,
+        }
+    }
+}
+
+impl AppProxyConfig {
+    /// This configuration with its tuning clamped by [`FailoverTuning::sanitized`].
+    pub fn with_sanitized_tuning(self) -> Self {
+        let tuning = FailoverTuning::from(&self).sanitized();
+        Self {
+            max_retries: tuning.max_retries,
+            streaming_first_byte_timeout: tuning.streaming_first_byte_timeout,
+            streaming_idle_timeout: tuning.streaming_idle_timeout,
+            non_streaming_timeout: tuning.non_streaming_timeout,
+            circuit_failure_threshold: tuning.circuit_failure_threshold,
+            circuit_success_threshold: tuning.circuit_success_threshold,
+            circuit_timeout_seconds: tuning.circuit_timeout_seconds,
+            circuit_error_rate_threshold: tuning.circuit_error_rate_threshold,
+            circuit_min_requests: tuning.circuit_min_requests,
+            ..self
+        }
+    }
+}
+
 /// 整流器配置
 ///
 /// 存储在 settings 表中
@@ -427,6 +475,91 @@ impl LogConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tuning(values: [u32; 4]) -> FailoverTuning {
+        let [max_retries, first_byte, idle, non_streaming] = values;
+        FailoverTuning {
+            app_type: "claude".to_string(),
+            max_retries,
+            streaming_first_byte_timeout: first_byte,
+            streaming_idle_timeout: idle,
+            non_streaming_timeout: non_streaming,
+            circuit_failure_threshold: 8,
+            circuit_success_threshold: 3,
+            circuit_timeout_seconds: 90,
+            circuit_error_rate_threshold: 0.7,
+            circuit_min_requests: 15,
+        }
+    }
+
+    fn timing(tuning: &FailoverTuning) -> [u32; 4] {
+        [
+            tuning.max_retries,
+            tuning.streaming_first_byte_timeout,
+            tuning.streaming_idle_timeout,
+            tuning.non_streaming_timeout,
+        ]
+    }
+
+    /// CCS-284: the panel's ranges (retries 0-10, first byte 1-120 s, idle 0 or
+    /// 60-600 s, non-streaming 60-1200 s) hold for any saved or stored value.
+    #[test]
+    fn sanitized_tuning_clamps_to_the_panel_ranges() {
+        assert_eq!(
+            timing(&tuning([11, 121, 1, 59]).sanitized()),
+            [10, 120, 60, 60]
+        );
+        assert_eq!(
+            timing(&tuning([10, 120, 59, 1201]).sanitized()),
+            [10, 120, 60, 1200]
+        );
+        assert_eq!(
+            timing(&tuning([0, 1, 601, 60]).sanitized()),
+            [0, 1, 600, 60]
+        );
+        // 0 keeps meaning "no timeout"; in-range values are unchanged.
+        assert_eq!(timing(&tuning([6, 0, 0, 0]).sanitized()), [6, 0, 0, 0]);
+        assert_eq!(
+            timing(&tuning([6, 90, 180, 600]).sanitized()),
+            [6, 90, 180, 600]
+        );
+
+        let mut circuit = tuning([3, 60, 120, 600]);
+        circuit.circuit_failure_threshold = 0;
+        circuit.circuit_min_requests = 500;
+        circuit.circuit_error_rate_threshold = 2.0;
+        let circuit = circuit.sanitized();
+        assert_eq!(circuit.circuit_failure_threshold, 1);
+        assert_eq!(circuit.circuit_min_requests, 100);
+        assert_eq!(circuit.circuit_error_rate_threshold, 1.0);
+        assert_eq!(circuit.circuit_success_threshold, 3);
+        assert_eq!(circuit.circuit_timeout_seconds, 90);
+    }
+
+    #[test]
+    fn app_config_sanitizes_its_tuning_and_keeps_its_flags() {
+        let config = AppProxyConfig {
+            app_type: "codex".to_string(),
+            enabled: true,
+            auto_failover_enabled: true,
+            max_retries: 50,
+            streaming_first_byte_timeout: 60,
+            streaming_idle_timeout: 30,
+            non_streaming_timeout: 600,
+            circuit_failure_threshold: 4,
+            circuit_success_threshold: 2,
+            circuit_timeout_seconds: 60,
+            circuit_error_rate_threshold: 0.6,
+            circuit_min_requests: 1,
+        }
+        .with_sanitized_tuning();
+        assert_eq!(config.app_type, "codex");
+        assert!(config.enabled && config.auto_failover_enabled);
+        assert_eq!(config.max_retries, 10);
+        assert_eq!(config.streaming_idle_timeout, 60);
+        assert_eq!(config.circuit_min_requests, 5);
+        assert_eq!(config.non_streaming_timeout, 600);
+    }
 
     #[test]
     fn test_rectifier_config_default_enabled() {

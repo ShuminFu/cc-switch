@@ -205,7 +205,11 @@ impl ConfigSnapshotCache {
         // (run_db_blocking), so a busy database (an import, a restore) does not
         // stall the requests and log writes that share those workers.
         let db = &self.db;
-        let app_config = db.get_proxy_config_for_app(app_type).await?;
+        // A tuning stored out of range (before CCS-284) takes effect clamped.
+        let app_config = db
+            .get_proxy_config_for_app(app_type)
+            .await?
+            .with_sanitized_tuning();
         let (rectifier_config, optimizer_config, copilot_optimizer_config, all_providers) =
             run_db_blocking(|| -> Result<_, AppError> {
                 Ok((
@@ -364,5 +368,28 @@ mod tests {
         db.save_provider("claude", &renamed).unwrap();
         let snapshot = cache.get("claude").await.unwrap();
         assert_eq!(snapshot.failover_providers[0].name, "Renamed");
+    }
+
+    /// CCS-284: a tuning stored before the ranges were enforced takes effect
+    /// clamped, both for requests and for the breakers built from the snapshot.
+    #[tokio::test]
+    #[serial]
+    async fn out_of_range_stored_tuning_takes_effect_clamped() {
+        let _home = TestHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.max_retries = 50;
+        config.streaming_idle_timeout = 20;
+        config.circuit_failure_threshold = 0;
+        db.update_proxy_config_for_app(config.into()).await.unwrap();
+
+        let snapshot = ConfigSnapshotCache::new(db.clone())
+            .get("claude")
+            .await
+            .unwrap();
+        assert_eq!(snapshot.app_config.max_retries, 10);
+        assert_eq!(snapshot.app_config.streaming_idle_timeout, 60);
+        assert_eq!(snapshot.app_config.circuit_failure_threshold, 1);
+        assert_eq!(snapshot.app_config.non_streaming_timeout, 600);
     }
 }

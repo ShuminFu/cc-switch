@@ -119,8 +119,10 @@ pub async fn get_proxy_config_for_app(
     app_type: String,
 ) -> Result<AppProxyConfig, String> {
     let db = &state.db;
+    // The values that take effect: a tuning stored out of range is clamped (CCS-284).
     db.get_proxy_config_for_app(&app_type)
         .await
+        .map(AppProxyConfig::with_sanitized_tuning)
         .map_err(|e| e.to_string())
 }
 
@@ -133,11 +135,19 @@ pub async fn update_proxy_config_for_app(
     state: tauri::State<'_, AppState>,
     config: FailoverTuning,
 ) -> Result<(), String> {
-    let db = &state.db;
+    save_failover_tuning(&state, config).await
+}
+
+/// Store the tuning clamped to the auto-failover panel's ranges (CCS-284), so
+/// no client can save a value outside them, and hot-apply its breaker part.
+async fn save_failover_tuning(state: &AppState, config: FailoverTuning) -> Result<(), String> {
+    let config = config.sanitized();
     let app_type = config.app_type.clone();
     let circuit_config = CircuitBreakerConfig::from(&config);
 
-    db.update_proxy_config_for_app(config)
+    state
+        .db
+        .update_proxy_config_for_app(config)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -332,6 +342,7 @@ pub async fn update_circuit_breaker_config(
     config: CircuitBreakerConfig,
 ) -> Result<(), String> {
     let db = &state.db;
+    let config = config.sanitized();
 
     // 1. 更新数据库配置
     db.update_circuit_breaker_config(&config)
@@ -358,4 +369,35 @@ pub async fn get_circuit_breaker_stats(
         .proxy_service
         .get_circuit_breaker_stats(&provider_id, &app_type)
         .await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::database::Database;
+    use std::sync::Arc;
+
+    /// CCS-284: whatever a client sends, the stored tuning stays in the ranges
+    /// the auto-failover panel enforces.
+    #[tokio::test]
+    async fn tuning_saves_are_clamped_to_the_panel_ranges() {
+        let db = Arc::new(Database::memory().expect("memory db"));
+        let state = AppState::new(db.clone());
+        let mut tuning = FailoverTuning::from(db.get_proxy_config_for_app("claude").await.unwrap());
+        tuning.max_retries = 100;
+        tuning.streaming_idle_timeout = 5;
+        tuning.non_streaming_timeout = 5000;
+        tuning.circuit_min_requests = 0;
+
+        save_failover_tuning(&state, tuning).await.unwrap();
+
+        let stored = db.get_proxy_config_for_app("claude").await.unwrap();
+        assert_eq!(stored.max_retries, 10);
+        assert_eq!(stored.streaming_idle_timeout, 60);
+        assert_eq!(stored.non_streaming_timeout, 1200);
+        assert_eq!(stored.circuit_min_requests, 5);
+        // In-range values and the state flags are kept.
+        assert_eq!(stored.streaming_first_byte_timeout, 90);
+        assert!(!stored.enabled);
+    }
 }

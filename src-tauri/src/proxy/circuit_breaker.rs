@@ -78,6 +78,20 @@ impl From<&crate::proxy::types::FailoverTuning> for CircuitBreakerConfig {
     }
 }
 
+impl CircuitBreakerConfig {
+    /// Clamped to the ranges the settings panels enforce (CCS-284), so a value
+    /// saved before that check, or sent by another client, cannot take effect.
+    pub fn sanitized(&self) -> Self {
+        Self {
+            failure_threshold: self.failure_threshold.clamp(1, 20),
+            success_threshold: self.success_threshold.clamp(1, 10),
+            timeout_seconds: self.timeout_seconds.min(300),
+            error_rate_threshold: self.error_rate_threshold.clamp(0.0, 1.0),
+            min_requests: self.min_requests.clamp(5, 100),
+        }
+    }
+}
+
 impl Default for CircuitBreakerConfig {
     fn default() -> Self {
         Self {
@@ -625,6 +639,60 @@ pub struct CircuitBreakerStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sanitized_config_stays_in_the_panel_ranges() {
+        let low = CircuitBreakerConfig {
+            failure_threshold: 0,
+            success_threshold: 0,
+            timeout_seconds: 0,
+            error_rate_threshold: -0.5,
+            min_requests: 4,
+        }
+        .sanitized();
+        assert_eq!(
+            (
+                low.failure_threshold,
+                low.success_threshold,
+                low.timeout_seconds
+            ),
+            (1, 1, 0)
+        );
+        assert_eq!((low.error_rate_threshold, low.min_requests), (0.0, 5));
+
+        let high = CircuitBreakerConfig {
+            failure_threshold: 21,
+            success_threshold: 11,
+            timeout_seconds: 301,
+            error_rate_threshold: 1.5,
+            min_requests: 101,
+        }
+        .sanitized();
+        assert_eq!(
+            (
+                high.failure_threshold,
+                high.success_threshold,
+                high.timeout_seconds
+            ),
+            (20, 10, 300)
+        );
+        assert_eq!((high.error_rate_threshold, high.min_requests), (1.0, 100));
+
+        let default = CircuitBreakerConfig::default();
+        let kept = default.sanitized();
+        assert_eq!(
+            (
+                kept.failure_threshold,
+                kept.timeout_seconds,
+                kept.min_requests
+            ),
+            (
+                default.failure_threshold,
+                default.timeout_seconds,
+                default.min_requests
+            )
+        );
+    }
 
     #[tokio::test]
     async fn test_circuit_breaker_closed_to_open() {
