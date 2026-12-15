@@ -13,6 +13,21 @@ import type {
 import { queryKeys } from "@/lib/query/keys";
 
 type PollingState = "idle" | "polling" | "success" | "error";
+
+/**
+ * The polling interval to use after a device-flow `slow_down` answer, or null
+ * if `message` is not one. RFC 8628: add 5 s; adopt the server's interval
+ * (`slow_down (interval=N)`) plus the usual 3 s buffer when it is longer.
+ */
+export function slowDownInterval(
+  message: string,
+  currentMs: number,
+): number | null {
+  if (!message.includes("slow_down")) return null;
+  const match = /interval=(\d+)/.exec(message);
+  const serverMs = match ? (Number(match[1]) + 3) * 1000 : 0;
+  return Math.max(currentMs + 5000, serverMs);
+}
 type LoginRequest = {
   targetAccountId?: string;
   generation: number;
@@ -31,9 +46,9 @@ export function useManagedAuth(
     useState<ManagedAuthDeviceCodeResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const pollingIntervalRef = useRef<ReturnType<typeof setInterval> | null>(
-    null,
-  );
+  // One timer at a time: the next poll is scheduled only after the previous
+  // one returned, so slow polls never queue up (CCS-077).
+  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pollingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const flowGenerationRef = useRef(0);
   const activeDeviceCodeRef = useRef<string | null>(null);
@@ -57,9 +72,9 @@ export function useManagedAuth(
   });
 
   const stopPolling = useCallback(() => {
-    if (pollingIntervalRef.current) {
-      clearInterval(pollingIntervalRef.current);
-      pollingIntervalRef.current = null;
+    if (pollTimerRef.current) {
+      clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
     }
     if (pollingTimeoutRef.current) {
       clearTimeout(pollingTimeoutRef.current);
@@ -141,7 +156,7 @@ export function useManagedAuth(
 
       // Add a small buffer on top of GitHub's suggested interval to avoid
       // hitting slow_down responses too aggressively during device polling.
-      const interval = Math.max((response.interval || 5) + 3, 8) * 1000;
+      let interval = Math.max((response.interval || 5) + 3, 8) * 1000;
       const expiresAt = Date.now() + response.expires_in * 1000;
 
       const pollOnce = async () => {
@@ -178,10 +193,10 @@ export function useManagedAuth(
         } catch (e) {
           if (request.generation !== flowGenerationRef.current) return;
           const errorMessage = e instanceof Error ? e.message : String(e);
-          if (
-            !errorMessage.includes("pending") &&
-            !errorMessage.includes("slow_down")
-          ) {
+          const nextInterval = slowDownInterval(errorMessage, interval);
+          if (nextInterval !== null) {
+            interval = nextInterval;
+          } else if (!errorMessage.includes("pending")) {
             stopPolling();
             activeDeviceCodeRef.current = null;
             void cancelBackendFlow(response.device_code);
@@ -199,7 +214,15 @@ export function useManagedAuth(
         }
       };
 
-      pollingIntervalRef.current = setInterval(pollOnce, interval);
+      // Self-rescheduling poll: never more than one request in flight.
+      const pollAndReschedule = async () => {
+        pollTimerRef.current = null;
+        await pollOnce();
+        if (request.generation !== flowGenerationRef.current) return;
+        pollTimerRef.current = setTimeout(() => {
+          void pollAndReschedule();
+        }, interval);
+      };
       pollingTimeoutRef.current = setTimeout(() => {
         if (request.generation !== flowGenerationRef.current) return;
         stopPolling();
@@ -209,7 +232,7 @@ export function useManagedAuth(
         setPollingState("error");
         setError("Device code expired. Please try again.");
       }, response.expires_in * 1000);
-      void pollOnce();
+      void pollAndReschedule();
     },
     onError: (e, request) => {
       if (request.generation !== flowGenerationRef.current) return;

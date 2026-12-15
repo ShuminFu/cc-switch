@@ -11,6 +11,9 @@ use tauri::State;
 use tokio::sync::RwLock;
 
 /// Copilot 认证状态
+///
+/// Every `CopilotAuthManager` method takes `&self`, so commands take only the
+/// shared (read) lock, never across-I/O exclusive access (CCS-077).
 pub struct CopilotAuthState(pub Arc<RwLock<CopilotAuthManager>>);
 
 // ==================== 设备码流程 ====================
@@ -41,7 +44,7 @@ pub async fn copilot_poll_for_auth(
     github_domain: Option<String>,
     state: State<'_, CopilotAuthState>,
 ) -> Result<bool, String> {
-    let auth_manager = state.0.write().await;
+    let auth_manager = state.0.read().await;
     match auth_manager
         .poll_for_token(&device_code, github_domain.as_deref())
         .await
@@ -51,9 +54,10 @@ pub async fn copilot_poll_for_auth(
             Ok(true)
         }
         Ok(None) => Ok(false),
-        Err(crate::proxy::providers::copilot_auth::CopilotAuthError::AuthorizationPending) => {
-            Ok(false)
-        }
+        Err(
+            crate::proxy::providers::copilot_auth::CopilotAuthError::AuthorizationPending
+            | crate::proxy::providers::copilot_auth::CopilotAuthError::SlowDown(_),
+        ) => Ok(false),
         Err(e) => {
             log::error!("[CopilotAuth] 轮询失败: {e}");
             Err(e.to_string())
@@ -70,15 +74,16 @@ pub async fn copilot_poll_for_account(
     github_domain: Option<String>,
     state: State<'_, CopilotAuthState>,
 ) -> Result<Option<GitHubAccount>, String> {
-    let auth_manager = state.0.write().await;
+    let auth_manager = state.0.read().await;
     match auth_manager
         .poll_for_token(&device_code, github_domain.as_deref())
         .await
     {
         Ok(account) => Ok(account),
-        Err(crate::proxy::providers::copilot_auth::CopilotAuthError::AuthorizationPending) => {
-            Ok(None)
-        }
+        Err(
+            crate::proxy::providers::copilot_auth::CopilotAuthError::AuthorizationPending
+            | crate::proxy::providers::copilot_auth::CopilotAuthError::SlowDown(_),
+        ) => Ok(None),
         Err(e) => {
             log::error!("[CopilotAuth] 轮询失败: {e}");
             Err(e.to_string())
@@ -104,7 +109,7 @@ pub async fn copilot_remove_account(
     account_id: String,
     state: State<'_, CopilotAuthState>,
 ) -> Result<(), String> {
-    let auth_manager = state.0.write().await;
+    let auth_manager = state.0.read().await;
     auth_manager
         .remove_account(&account_id)
         .await
@@ -118,7 +123,7 @@ pub async fn copilot_set_default_account(
     account_id: String,
     state: State<'_, CopilotAuthState>,
 ) -> Result<(), String> {
-    let auth_manager = state.0.write().await;
+    let auth_manager = state.0.read().await;
     auth_manager
         .set_default_account(&account_id)
         .await
@@ -148,7 +153,7 @@ pub async fn copilot_is_authenticated(state: State<'_, CopilotAuthState>) -> Res
 #[tauri::command]
 #[specta::specta]
 pub async fn copilot_logout(state: State<'_, CopilotAuthState>) -> Result<(), String> {
-    let auth_manager = state.0.write().await;
+    let auth_manager = state.0.read().await;
     auth_manager.clear_auth().await.map_err(|e| e.to_string())
 }
 

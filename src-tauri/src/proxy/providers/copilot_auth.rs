@@ -114,6 +114,27 @@ impl CachedCopilotModels {
     }
 }
 
+/// Map a device-flow `error` from the OAuth token endpoint.
+fn device_flow_error(
+    error: &str,
+    interval: Option<u64>,
+    description: Option<String>,
+) -> CopilotAuthError {
+    match error {
+        "authorization_pending" => CopilotAuthError::AuthorizationPending,
+        // RFC 8628: keep polling, at the interval GitHub sent (or 5 s slower
+        // when it sent none); CCS-077.
+        "slow_down" => CopilotAuthError::SlowDown(interval.unwrap_or(0)),
+        "expired_token" => CopilotAuthError::ExpiredToken,
+        "access_denied" => CopilotAuthError::AccessDenied,
+        _ => CopilotAuthError::NetworkError(format!(
+            "{}: {}",
+            error,
+            description.unwrap_or_default()
+        )),
+    }
+}
+
 /// 判断是否为 GitHub Enterprise Server（非 github.com）
 fn is_ghes(domain: &str) -> bool {
     domain != DEFAULT_GITHUB_DOMAIN
@@ -253,6 +274,11 @@ pub enum CopilotAuthError {
     #[error("等待用户授权中")]
     AuthorizationPending,
 
+    /// GitHub asked the device flow to poll more slowly; carries the new
+    /// interval in seconds (CCS-077). The text is matched by the frontend.
+    #[error("slow_down (interval={0})")]
+    SlowDown(u64),
+
     #[error("用户拒绝授权")]
     AccessDenied,
 
@@ -319,9 +345,11 @@ struct GitHubOAuthResponse {
     scope: Option<String>,
     error: Option<String>,
     error_description: Option<String>,
+    /// New minimum polling interval sent with `slow_down`.
+    interval: Option<u64>,
 }
 
-crate::secrets::debug_redacted!(GitHubOAuthResponse { token_type, scope, error, error_description } secret { access_token });
+crate::secrets::debug_redacted!(GitHubOAuthResponse { token_type, scope, error, error_description, interval } secret { access_token });
 
 /// Copilot Token
 #[derive(Clone, Serialize, Deserialize)]
@@ -352,6 +380,15 @@ impl CopilotToken {
 /// blackholed auth endpoint.
 pub(crate) const TOKEN_REFRESH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Per-request timeout for the other control-plane calls (device flow,
+/// user, models, usage, endpoint; CCS-077 / B4-06).
+pub(crate) const CONTROL_PLANE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// After a transient (network, 5xx) token refresh failure, waiters and later
+/// requests do not retry the refresh for this long; they use the cached
+/// token while it is still valid, or fail fast (CCS-077 / P3-10).
+pub(crate) const TRANSIENT_REFRESH_BACKOFF: std::time::Duration =
+    std::time::Duration::from_secs(30);
 /// Copilot Token API 响应
 #[derive(Deserialize)]
 struct CopilotTokenResponse {
@@ -494,6 +531,8 @@ pub struct CopilotAuthManager {
     /// Negative cache of GitHub tokens rejected by the Copilot token exchange
     /// (PROV-09): `account_id -> (github_token, rejected_at)`.
     token_failures: Arc<RwLock<HashMap<String, (String, std::time::Instant)>>>,
+    /// Last transient token refresh failure per account (CCS-077 / P3-10).
+    transient_refresh_failures: Arc<RwLock<HashMap<String, std::time::Instant>>>,
     /// Serializes "snapshot + write" of the store file (CCS-060), so a save
     /// holding an older snapshot never overwrites a newer one.
     storage_lock: Arc<Mutex<()>>,
@@ -531,6 +570,7 @@ impl CopilotAuthManager {
             pending_migration: Arc::new(RwLock::new(None)),
             migration_error: Arc::new(RwLock::new(None)),
             token_failures: Arc::new(RwLock::new(HashMap::new())),
+            transient_refresh_failures: Arc::new(RwLock::new(HashMap::new())),
             storage_lock: Arc::new(Mutex::new(())),
             token_vault,
         };
@@ -701,6 +741,7 @@ impl CopilotAuthManager {
                 ("client_id", github_client_id(&domain)),
                 ("scope", "read:user"),
             ])
+            .timeout(CONTROL_PLANE_TIMEOUT)
             .send()
             .await?;
 
@@ -746,6 +787,7 @@ impl CopilotAuthManager {
                 ("device_code", device_code),
                 ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
             ])
+            .timeout(CONTROL_PLANE_TIMEOUT)
             .send()
             .await?;
 
@@ -756,17 +798,11 @@ impl CopilotAuthManager {
 
         // 检查错误
         if let Some(error) = oauth_response.error {
-            return match error.as_str() {
-                "authorization_pending" => Err(CopilotAuthError::AuthorizationPending),
-                "slow_down" => Err(CopilotAuthError::AuthorizationPending),
-                "expired_token" => Err(CopilotAuthError::ExpiredToken),
-                "access_denied" => Err(CopilotAuthError::AccessDenied),
-                _ => Err(CopilotAuthError::NetworkError(format!(
-                    "{}: {}",
-                    error,
-                    oauth_response.error_description.unwrap_or_default()
-                ))),
-            };
+            return Err(device_flow_error(
+                &error,
+                oauth_response.interval,
+                oauth_response.error_description,
+            ));
         }
 
         // 获取 access_token
@@ -871,6 +907,18 @@ impl CopilotAuthManager {
             return Err(CopilotAuthError::GitHubTokenInvalid);
         }
 
+        // P3-10: a refresh that just failed transiently is shared with every
+        // waiter queued behind it (and later requests) for the backoff window,
+        // instead of each of them retrying against a hanging endpoint.
+        if self.refresh_recently_failed(account_id).await {
+            if let Some(token) = self.cached_unexpired_token(account_id).await {
+                return Ok(token);
+            }
+            return Err(CopilotAuthError::CopilotTokenFetchFailed(
+                "token refresh failed recently, retrying later".to_string(),
+            ));
+        }
+
         // 刷新 Copilot token
         match self
             .fetch_copilot_token_with_github_token(&github_token, account_id, &domain)
@@ -878,6 +926,10 @@ impl CopilotAuthManager {
         {
             Ok(_) => {
                 self.token_failures.write().await.remove(account_id);
+                self.transient_refresh_failures
+                    .write()
+                    .await
+                    .remove(account_id);
             }
             Err(CopilotAuthError::GitHubTokenInvalid) => {
                 self.token_failures.write().await.insert(
@@ -894,6 +946,10 @@ impl CopilotAuthManager {
                 return Err(CopilotAuthError::GitHubTokenInvalid);
             }
             Err(error) => {
+                self.transient_refresh_failures
+                    .write()
+                    .await
+                    .insert(account_id.to_string(), std::time::Instant::now());
                 // PERF-44: a transient refresh failure inside the refresh
                 // buffer must not reject requests the cached token can serve.
                 if let Some(token) = self.cached_unexpired_token(account_id).await {
@@ -911,6 +967,16 @@ impl CopilotAuthManager {
         tokens.get(account_id).map(|t| t.token.clone()).ok_or(
             CopilotAuthError::CopilotTokenFetchFailed("刷新后仍无令牌".to_string()),
         )
+    }
+
+    /// Whether a transient refresh failure for `account_id` is within
+    /// [`TRANSIENT_REFRESH_BACKOFF`].
+    async fn refresh_recently_failed(&self, account_id: &str) -> bool {
+        self.transient_refresh_failures
+            .read()
+            .await
+            .get(account_id)
+            .is_some_and(|at| at.elapsed() < TRANSIENT_REFRESH_BACKOFF)
     }
 
     /// Cached Copilot token for `account_id` if it has not actually expired yet.
@@ -998,6 +1064,23 @@ impl CopilotAuthManager {
         status: u16,
         body: Option<&str>,
     ) -> bool {
+        if status == 401 {
+            // B4-08: the upstream rejected the cached Copilot token (revoked
+            // or expired early); drop it so the next request refreshes.
+            let account_id = match account_id {
+                Some(id) => Some(id.to_string()),
+                None => self.resolve_default_account_id().await,
+            };
+            let Some(account_id) = account_id else {
+                return false;
+            };
+            return self
+                .copilot_tokens
+                .write()
+                .await
+                .remove(&account_id)
+                .is_some();
+        }
         if !is_model_not_supported_error(status, body) {
             return false;
         }
@@ -1044,6 +1127,7 @@ impl CopilotAuthManager {
             .header("editor-plugin-version", COPILOT_PLUGIN_VERSION)
             .header("user-agent", COPILOT_USER_AGENT)
             .header("x-github-api-version", COPILOT_API_VERSION)
+            .timeout(CONTROL_PLANE_TIMEOUT)
             .send()
             .await?;
 
@@ -1134,6 +1218,7 @@ impl CopilotAuthManager {
             .header("editor-plugin-version", COPILOT_PLUGIN_VERSION)
             .header("user-agent", COPILOT_USER_AGENT)
             .header("x-github-api-version", COPILOT_API_VERSION)
+            .timeout(CONTROL_PLANE_TIMEOUT)
             .send()
             .await?;
 
@@ -1248,6 +1333,7 @@ impl CopilotAuthManager {
             .header("editor-plugin-version", COPILOT_PLUGIN_VERSION)
             .header("user-agent", COPILOT_USER_AGENT)
             .header("x-github-api-version", COPILOT_API_VERSION)
+            .timeout(CONTROL_PLANE_TIMEOUT)
             .send()
             .await?;
 
@@ -1480,6 +1566,7 @@ impl CopilotAuthManager {
             .header("User-Agent", COPILOT_USER_AGENT)
             .header("Editor-Version", COPILOT_EDITOR_VERSION)
             .header("Editor-Plugin-Version", COPILOT_PLUGIN_VERSION)
+            .timeout(CONTROL_PLANE_TIMEOUT)
             .send()
             .await?;
 
@@ -1800,6 +1887,7 @@ mod tests {
                     scope: None,
                     error: None,
                     error_description: None,
+                    interval: None,
                 }
             ),
         ];
@@ -2778,5 +2866,141 @@ mod tests {
 
         let account = GitHubAccount::from(&data);
         assert_eq!(account.id, "company.ghe.com:99999");
+    }
+
+    // ---- CCS-077 ----
+
+    async fn seed_copilot_token(manager: &CopilotAuthManager, account_id: &str, expires_in: i64) {
+        manager.copilot_tokens.write().await.insert(
+            account_id.to_string(),
+            CopilotToken {
+                token: format!("tok-{account_id}"),
+                expires_at: chrono::Utc::now().timestamp() + expires_in,
+            },
+        );
+    }
+
+    #[test]
+    fn ccs077_slow_down_carries_the_new_interval() {
+        let response: GitHubOAuthResponse =
+            serde_json::from_str(r#"{"error":"slow_down","interval":20}"#).unwrap();
+        let error = device_flow_error(
+            response.error.as_deref().unwrap(),
+            response.interval,
+            response.error_description,
+        );
+        assert!(matches!(error, CopilotAuthError::SlowDown(20)));
+        // The frontend reads the interval from this text.
+        assert_eq!(error.to_string(), "slow_down (interval=20)");
+        assert!(matches!(
+            device_flow_error("authorization_pending", None, None),
+            CopilotAuthError::AuthorizationPending
+        ));
+    }
+
+    /// CCS-077: a device-flow poll stalled on a server that never answers
+    /// must not block the proxy's token reads on another task.
+    #[tokio::test]
+    async fn ccs077_stalled_poll_does_not_block_token_reads() {
+        let temp_dir = tempdir().unwrap();
+        let manager = CopilotAuthManager::new(temp_dir.path().to_path_buf());
+        seed_copilot_token(&manager, "acct", 3600).await;
+        let state = Arc::new(crate::commands::CopilotAuthState(Arc::new(RwLock::new(
+            manager,
+        ))));
+
+        // Accepts connections and never answers (the TLS handshake stalls).
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((sock, _)) = listener.accept().await {
+                held.push(sock);
+            }
+        });
+
+        let poll_state = state.clone();
+        let poll = tokio::spawn(async move {
+            crate::commands::poll_copilot_account(
+                &poll_state,
+                "device-code",
+                Some(&format!("127.0.0.1:{port}")),
+            )
+            .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(!poll.is_finished(), "the mock poll is still pending");
+
+        // What the forwarder does for every Copilot request.
+        let token = tokio::time::timeout(std::time::Duration::from_millis(10), async {
+            state
+                .0
+                .read()
+                .await
+                .get_valid_token_for_account("acct")
+                .await
+        })
+        .await
+        .expect("token read acquired the lock within 10 ms")
+        .expect("cached token");
+        assert_eq!(token, "tok-acct");
+        assert!(!poll.is_finished());
+        poll.abort();
+        server.abort();
+    }
+
+    /// P3-10: once a refresh failed transiently, requests in the backoff
+    /// window do not retry it: they use the still-valid cached token or fail
+    /// fast without a network call.
+    #[tokio::test]
+    async fn ccs077_transient_refresh_failure_is_shared_for_the_backoff_window() {
+        let temp_dir = tempdir().unwrap();
+        let manager = CopilotAuthManager::new(temp_dir.path().to_path_buf());
+        manager
+            .accounts
+            .write()
+            .await
+            .insert("acct".to_string(), stress_account(1, "gh-token"));
+        manager
+            .transient_refresh_failures
+            .write()
+            .await
+            .insert("acct".to_string(), std::time::Instant::now());
+
+        // Expiring soon but still valid: served from the cache.
+        seed_copilot_token(&manager, "acct", 30).await;
+        let token = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            manager.get_valid_token_for_account("acct"),
+        )
+        .await
+        .expect("no network wait")
+        .expect("cached token");
+        assert_eq!(token, "tok-acct");
+
+        // Expired: fails fast instead of refreshing again.
+        seed_copilot_token(&manager, "acct", -10).await;
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            manager.get_valid_token_for_account("acct"),
+        )
+        .await
+        .expect("no network wait");
+        assert!(matches!(
+            result,
+            Err(CopilotAuthError::CopilotTokenFetchFailed(_))
+        ));
+    }
+
+    /// B4-08: an upstream 401 drops the cached Copilot token.
+    #[tokio::test]
+    async fn ccs077_upstream_401_invalidates_the_cached_token() {
+        let temp_dir = tempdir().unwrap();
+        let manager = CopilotAuthManager::new(temp_dir.path().to_path_buf());
+        seed_copilot_token(&manager, "acct", 3600).await;
+        assert!(!manager.note_upstream_error(Some("acct"), 403, None).await);
+        assert!(manager.copilot_tokens.read().await.contains_key("acct"));
+        assert!(manager.note_upstream_error(Some("acct"), 401, None).await);
+        assert!(!manager.copilot_tokens.read().await.contains_key("acct"));
     }
 }

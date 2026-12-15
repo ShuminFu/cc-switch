@@ -1,8 +1,11 @@
 import type { ReactNode } from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { useManagedAuth } from "@/components/providers/forms/hooks/useManagedAuth";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  slowDownInterval,
+  useManagedAuth,
+} from "@/components/providers/forms/hooks/useManagedAuth";
 import { CODEX_OAUTH_DUPLICATE_ACCOUNT_ERROR } from "@/lib/api/auth";
 
 const apiMocks = vi.hoisted(() => ({
@@ -276,5 +279,74 @@ describe("useManagedAuth", () => {
     await waitFor(() =>
       expect(toastMocks.success).toHaveBeenCalledWith("Account removed"),
     );
+  });
+
+  describe("device-code polling (CCS-077)", () => {
+    const deviceCode = {
+      provider: "github_copilot",
+      device_code: "device-1",
+      user_code: "ABCD-EFGH",
+      verification_uri: "https://example.com/device",
+      expires_in: 900,
+      interval: 5,
+    };
+
+    beforeEach(() => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("never has more than one poll in flight", async () => {
+      apiMocks.authStartLogin.mockResolvedValue(deviceCode);
+      apiMocks.authPollForAccount.mockImplementation(
+        () => new Promise(() => {}),
+      );
+      const { result } = renderHook(() => useManagedAuth("github_copilot"), {
+        wrapper: createWrapper(),
+      });
+
+      act(() => result.current.addAccount());
+      await waitFor(() =>
+        expect(apiMocks.authPollForAccount).toHaveBeenCalledTimes(1),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(120_000);
+      });
+      expect(apiMocks.authPollForAccount).toHaveBeenCalledTimes(1);
+    });
+
+    it("slow_down lengthens the polling interval", async () => {
+      apiMocks.authStartLogin.mockResolvedValue(deviceCode);
+      apiMocks.authPollForAccount
+        .mockRejectedValueOnce(new Error("slow_down (interval=20)"))
+        .mockResolvedValue(null);
+      const { result } = renderHook(() => useManagedAuth("github_copilot"), {
+        wrapper: createWrapper(),
+      });
+
+      act(() => result.current.addAccount());
+      await waitFor(() =>
+        expect(apiMocks.authPollForAccount).toHaveBeenCalledTimes(1),
+      );
+      // The normal interval would be 8 s; the server asked for 20 s (+3 s).
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      expect(apiMocks.authPollForAccount).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(9_000);
+      });
+      expect(apiMocks.authPollForAccount).toHaveBeenCalledTimes(2);
+      expect(result.current.pollingState).toBe("polling");
+    });
+
+    it("computes the slow_down interval", () => {
+      expect(slowDownInterval("authorization_pending", 8000)).toBeNull();
+      expect(slowDownInterval("slow_down", 8000)).toBe(13_000);
+      expect(slowDownInterval("slow_down (interval=20)", 8000)).toBe(23_000);
+      expect(slowDownInterval("slow_down (interval=5)", 30_000)).toBe(35_000);
+    });
   });
 });

@@ -167,20 +167,7 @@ pub async fn auth_poll_for_account(
     let auth_provider = ensure_auth_provider(&auth_provider)?;
     match auth_provider {
         AUTH_PROVIDER_GITHUB_COPILOT => {
-            let auth_manager = copilot_state.0.write().await;
-            match auth_manager
-                .poll_for_token(&device_code, github_domain.as_deref())
-                .await
-            {
-                Ok(account) => {
-                    let default_account_id = auth_manager.get_status().await.default_account_id;
-                    Ok(account.map(|account| {
-                        map_account(auth_provider, account, default_account_id.as_deref())
-                    }))
-                }
-                Err(CopilotAuthError::AuthorizationPending) => Ok(None),
-                Err(e) => Err(e.to_string()),
-            }
+            poll_copilot_account(&copilot_state, &device_code, github_domain.as_deref()).await
         }
         AUTH_PROVIDER_CODEX_OAUTH => {
             let auth_manager = &codex_state.0;
@@ -204,7 +191,9 @@ pub async fn auth_poll_for_account(
             }
         }
         AUTH_PROVIDER_XAI_OAUTH => {
-            let auth_manager = xai_state.0.write().await;
+            // Shared lock only: the poll is network I/O and must not block
+            // the proxy's token reads (CCS-077).
+            let auth_manager = xai_state.0.read().await;
             match auth_manager.poll_for_token(&device_code).await {
                 Ok(account) => {
                     let default_account_id = auth_manager.get_status().await.default_account_id;
@@ -216,6 +205,36 @@ pub async fn auth_poll_for_account(
             }
         }
         _ => unreachable!(),
+    }
+}
+
+/// One Copilot device-flow poll. Holds only a shared lock on the manager
+/// (every manager method takes `&self`), so a slow or stalled poll never
+/// blocks the proxy's token reads (CCS-077). `slow_down` is returned as an
+/// error whose text carries the new interval; the frontend keeps polling and
+/// adopts it.
+pub(crate) async fn poll_copilot_account(
+    copilot_state: &CopilotAuthState,
+    device_code: &str,
+    github_domain: Option<&str>,
+) -> Result<Option<ManagedAuthAccount>, String> {
+    let auth_manager = copilot_state.0.read().await;
+    match auth_manager
+        .poll_for_token(device_code, github_domain)
+        .await
+    {
+        Ok(account) => {
+            let default_account_id = auth_manager.get_status().await.default_account_id;
+            Ok(account.map(|account| {
+                map_account(
+                    AUTH_PROVIDER_GITHUB_COPILOT,
+                    account,
+                    default_account_id.as_deref(),
+                )
+            }))
+        }
+        Err(CopilotAuthError::AuthorizationPending) => Ok(None),
+        Err(e) => Err(e.to_string()),
     }
 }
 
@@ -355,7 +374,7 @@ pub async fn auth_remove_account(
     let auth_provider = ensure_auth_provider(&auth_provider)?;
     match auth_provider {
         AUTH_PROVIDER_GITHUB_COPILOT => {
-            let auth_manager = copilot_state.0.write().await;
+            let auth_manager = copilot_state.0.read().await;
             auth_manager
                 .remove_account(&account_id)
                 .await
@@ -365,7 +384,7 @@ pub async fn auth_remove_account(
             remove_codex_oauth_account_with_switch_lock(app_state.inner(), &account_id).await
         }
         AUTH_PROVIDER_XAI_OAUTH => {
-            let auth_manager = xai_state.0.write().await;
+            let auth_manager = xai_state.0.read().await;
             auth_manager
                 .remove_account(&account_id)
                 .await
@@ -405,7 +424,7 @@ pub async fn auth_set_default_account(
     let auth_provider = ensure_auth_provider(&auth_provider)?;
     match auth_provider {
         AUTH_PROVIDER_GITHUB_COPILOT => {
-            let auth_manager = copilot_state.0.write().await;
+            let auth_manager = copilot_state.0.read().await;
             auth_manager
                 .set_default_account(&account_id)
                 .await
@@ -419,7 +438,7 @@ pub async fn auth_set_default_account(
                 .map_err(|e| e.to_string())
         }
         AUTH_PROVIDER_XAI_OAUTH => {
-            let auth_manager = xai_state.0.write().await;
+            let auth_manager = xai_state.0.read().await;
             auth_manager
                 .set_default_account(&account_id)
                 .await
@@ -440,12 +459,12 @@ pub async fn auth_logout(
     let auth_provider = ensure_auth_provider(&auth_provider)?;
     match auth_provider {
         AUTH_PROVIDER_GITHUB_COPILOT => {
-            let auth_manager = copilot_state.0.write().await;
+            let auth_manager = copilot_state.0.read().await;
             auth_manager.clear_auth().await.map_err(|e| e.to_string())
         }
         AUTH_PROVIDER_CODEX_OAUTH => logout_codex_oauth_with_switch_lock(app_state.inner()).await,
         AUTH_PROVIDER_XAI_OAUTH => {
-            let auth_manager = xai_state.0.write().await;
+            let auth_manager = xai_state.0.read().await;
             auth_manager.clear_auth().await.map_err(|e| e.to_string())
         }
         _ => unreachable!(),

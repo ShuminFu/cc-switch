@@ -371,6 +371,11 @@ crate::secrets::debug_redacted!(ManagedTokenBundle { chatgpt_account_id, last_re
 /// retried, so parallel requests do not stampede the auth server (PROV-09).
 const REFRESH_FAILURE_BACKOFF: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
+/// After a transient (network, timeout, 5xx) refresh failure, waiters and
+/// later requests do not retry the refresh for this long; they use the
+/// cached token while it is still valid, or fail fast (CCS-077 / P3-10).
+const TRANSIENT_REFRESH_BACKOFF: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// A refresh token that was rejected, and when.
 #[derive(Clone)]
 struct RefreshFailure {
@@ -402,6 +407,8 @@ pub struct CodexOAuthManager {
     /// Negative cache of rejected refresh tokens per account (PROV-09). Keyed
     /// by the token value so a fresh login is never blocked by an old failure.
     refresh_failures: Arc<RwLock<HashMap<String, RefreshFailure>>>,
+    /// Last transient refresh failure per account (CCS-077 / P3-10).
+    transient_refresh_failures: Arc<RwLock<HashMap<String, std::time::Instant>>>,
     storage_path: PathBuf,
     /// 持久化串行锁：`save_to_disk` 与 `clear_auth` 的「快照+写盘/删文件」都在此锁内
     /// 完成。此前由外层 `RwLock<CodexOAuthManager>` 的写锁隐式串行化；去掉外层锁后
@@ -410,6 +417,8 @@ pub struct CodexOAuthManager {
     /// OAuth token endpoint; overridable so the networked flows can be tested
     /// against a local mock server (PROV-28).
     token_url: String,
+    /// Per-request timeout of the refresh call (tests shorten it).
+    refresh_timeout: Duration,
     /// Refresh tokens in the OS keychain (CCS-038).
     token_vault: crate::secrets::oauth_tokens::OAuthTokenVault,
 }
@@ -439,9 +448,11 @@ impl CodexOAuthManager {
             target_login_generations: Arc::new(RwLock::new(HashMap::new())),
             next_target_login_generation: AtomicU64::new(0),
             refresh_failures: Arc::new(RwLock::new(HashMap::new())),
+            transient_refresh_failures: Arc::new(RwLock::new(HashMap::new())),
             storage_path,
             storage_lock: Arc::new(Mutex::new(())),
             token_url: OAUTH_TOKEN_URL.to_string(),
+            refresh_timeout: OAUTH_HTTP_TIMEOUT,
             token_vault,
         };
 
@@ -746,7 +757,7 @@ impl CodexOAuthManager {
     ) -> Result<OAuthTokenResponse, CodexOAuthError> {
         let response = crate::proxy::http_client::get()
             .post(&self.token_url)
-            .timeout(OAUTH_HTTP_TIMEOUT)
+            .timeout(self.refresh_timeout)
             .header("Content-Type", "application/x-www-form-urlencoded")
             .header("User-Agent", CODEX_USER_AGENT)
             .form(&[
@@ -960,8 +971,24 @@ impl CodexOAuthManager {
                 account_id = crate::secrets::log_id(account_id)
             );
             Err(CodexOAuthError::RefreshTokenInvalid)
+        } else if self.refresh_recently_failed(account_id).await {
+            // P3-10: a refresh that just failed transiently is shared with
+            // every waiter queued behind it for the backoff window, instead of
+            // each of them retrying against a hanging endpoint.
+            Err(CodexOAuthError::TokenFetchFailed(
+                "token refresh failed recently, retrying later".to_string(),
+            ))
         } else {
             let result = self.refresh_with_token(&refresh_token).await;
+            if matches!(
+                result,
+                Err(CodexOAuthError::NetworkError(_) | CodexOAuthError::TokenFetchFailed(_))
+            ) {
+                self.transient_refresh_failures
+                    .write()
+                    .await
+                    .insert(account_id.to_string(), std::time::Instant::now());
+            }
             if matches!(result, Err(CodexOAuthError::RefreshTokenInvalid)) {
                 self.record_refresh_failure(account_id, &refresh_token)
                     .await;
@@ -1025,6 +1052,10 @@ impl CodexOAuthManager {
             Ok(tokens) => tokens,
         };
         self.refresh_failures.write().await.remove(account_id);
+        self.transient_refresh_failures
+            .write()
+            .await
+            .remove(account_id);
 
         let obtained_at_ms = chrono::Utc::now().timestamp_millis();
 
@@ -1462,6 +1493,16 @@ impl CodexOAuthManager {
                 failure.refresh_token == refresh_token
                     && failure.at.elapsed() < REFRESH_FAILURE_BACKOFF
             })
+    }
+
+    /// Whether a transient refresh failure for `account_id` is within
+    /// [`TRANSIENT_REFRESH_BACKOFF`].
+    async fn refresh_recently_failed(&self, account_id: &str) -> bool {
+        self.transient_refresh_failures
+            .read()
+            .await
+            .get(account_id)
+            .is_some_and(|at| at.elapsed() < TRANSIENT_REFRESH_BACKOFF)
     }
 
     /// 获取默认账号的有效 token
@@ -2513,6 +2554,34 @@ mod tests {
                 obtained_at_ms: chrono::Utc::now().timestamp_millis(),
             },
         );
+    }
+
+    /// CCS-077 / P3-10: with a token endpoint that hangs, 5 concurrent
+    /// requests make exactly one refresh attempt in the backoff window; the
+    /// waiters queued behind it share its failure instead of retrying.
+    #[tokio::test]
+    async fn ccs077_hanging_token_endpoint_gets_one_refresh_per_backoff_window() {
+        let (url, hits) = mock_token_server(
+            200,
+            r#"{"access_token":"at-new","refresh_token":"rt-new","expires_in":3600}"#,
+            std::time::Duration::from_secs(30),
+        )
+        .await;
+        let (_dir, mut manager) = manager_with_account(url).await;
+        manager.refresh_timeout = std::time::Duration::from_millis(200);
+        let manager = Arc::new(manager);
+
+        let results = futures::future::join_all((0..5).map(|_| {
+            let manager = manager.clone();
+            async move { manager.get_valid_token_for_account("acct").await }
+        }))
+        .await;
+        assert!(results.iter().all(|r| r.is_err()), "no token available");
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "one refresh attempt");
+
+        // A later request inside the window does not retry either.
+        assert!(manager.get_valid_token_for_account("acct").await.is_err());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
