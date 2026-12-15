@@ -64,4 +64,22 @@ describe("scripts/check-repo.mjs", () => {
       ),
     ).toEqual([["Context7 API key"], []]);
   });
+
+  it("flags a base64-encoded Context7 key at every alignment", () => {
+    // Built at runtime so this file never contains an encoded key prefix.
+    const fake = "ctx7sk-" + "0".repeat(8) + "-" + "0".repeat(4);
+    const encoded = ["", "x", "xy"].map((pad) =>
+      Buffer.from(`["--api-key","${pad}${fake}"]`).toString("base64"),
+    );
+    expect(
+      evalWith(
+        `[...${JSON.stringify(encoded)}.map((s) => m.findLeakedKeys(s)), m.findLeakedKeys(${JSON.stringify(Buffer.from("no key here").toString("base64"))})]`,
+      ),
+    ).toEqual([
+      ["base64-encoded Context7 API key"],
+      ["base64-encoded Context7 API key"],
+      ["base64-encoded Context7 API key"],
+      [],
+    ]);
+  });
 });

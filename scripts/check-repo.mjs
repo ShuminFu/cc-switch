@@ -305,8 +305,15 @@ function checkSponsorTables(errors) {
 
 // CCS-030: a real Context7 key (`ctx7sk-` + UUID) was once committed in an
 // example deep link. Placeholders such as `ctx7sk-<redacted>` do not match.
+// Deep links carry it base64-encoded in `config=`, so the three base64
+// alignments of `ctx7sk-` are flagged too. The `[x]` classes keep this file
+// from matching its own patterns.
 export const LEAKED_KEY_PATTERNS = [
   { name: "Context7 API key", source: "ctx7sk-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}" },
+  {
+    name: "base64-encoded Context7 API key",
+    source: "Y3R4N3Nr[L]|N0eDdza[y]|jdHg3c2s[t]",
+  },
 ];
 
 /** Names of the leaked-key patterns found in `text`. */
