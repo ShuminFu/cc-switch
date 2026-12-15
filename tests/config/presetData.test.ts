@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import geminiPresetData from "@/config/presets/gemini.json";
 import {
   geminiPresetSchema,
   loadPresetTable,
@@ -7,18 +6,17 @@ import {
 } from "@/config/presets/schema";
 import { geminiProviderPresets } from "@/config/geminiProviderPresets";
 
-describe("presets as data (FE-ARCH-34)", () => {
+describe("preset table validation (FE-ARCH-34)", () => {
+  // The Gemini table lives in upstream's TypeScript shape again (CCS-045), so
+  // upstream preset changes merge without conflicts; the schema still checks
+  // it.
   it("the shipped Gemini table validates without issues", () => {
     const { presets, issues } = validatePresetTable(
       geminiPresetSchema,
-      geminiPresetData,
+      geminiProviderPresets,
     );
     expect(issues).toEqual([]);
-    expect(presets).toHaveLength(geminiPresetData.length);
-  });
-
-  it("geminiProviderPresets is the validated JSON table", () => {
-    expect(geminiProviderPresets).toEqual(geminiPresetData);
+    expect(presets).toEqual(geminiProviderPresets);
     const names = geminiProviderPresets.map((p) => p.name);
     expect(new Set(names).size).toBe(names.length);
   });
