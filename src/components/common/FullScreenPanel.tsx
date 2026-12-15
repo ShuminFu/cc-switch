@@ -206,6 +206,8 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
       if (event.key === "Tab") {
         // A layer inside the panel may already have moved focus.
         if (event.defaultPrevented) return;
+        // A Tab during IME composition belongs to the IME (as in isImeEnter).
+        if (event.isComposing || event.keyCode === 229) return;
         if (openPanelStack[openPanelStack.length - 1] !== panelId) return;
         if (containerRef.current) trapTabKey(event, containerRef.current);
         return;

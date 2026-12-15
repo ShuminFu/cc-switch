@@ -146,6 +146,27 @@ describe("FullScreenPanel focus trap (CCS-294)", () => {
     expect(document.activeElement).toBe(save);
   });
 
+  it.each([
+    ["isComposing", { isComposing: true }],
+    ["keyCode 229", { keyCode: 229 }],
+  ])(
+    "leaves a Tab that is part of IME composition alone (%s, CCS-294 follow-up)",
+    (_label, init) => {
+      render(<PanelOverBackground />);
+      const save = screen.getByRole("button", { name: "save" });
+      save.focus();
+
+      expect(fireEvent.keyDown(save, { key: "Tab", ...init })).toBe(true);
+      expect(document.activeElement).toBe(save);
+
+      // The same Tab outside composition wraps to the first element.
+      expect(fireEvent.keyDown(save, { key: "Tab" })).toBe(false);
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "common.back" }),
+      );
+    },
+  );
+
   it("never moves focus to the background with Tab or Shift+Tab", async () => {
     const user = userEvent.setup();
     render(<PanelOverBackground />);
