@@ -637,14 +637,9 @@ fn remove_dir_all_if_exists(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TestHome;
     use rusqlite::Connection;
-    use std::sync::{Mutex, OnceLock};
     use tempfile::tempdir;
-
-    fn opencode_env_lock() -> &'static Mutex<()> {
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(()))
-    }
 
     fn create_sqlite_schema(conn: &Connection) {
         conn.execute_batch(
@@ -792,11 +787,11 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn scan_sessions_sqlite_reads_temp_database() {
-        let _guard = opencode_env_lock().lock().expect("lock");
+        let mut home = TestHome::new();
         let temp = tempdir().expect("tempdir");
-        let mut xdg_env = crate::test_support::EnvVarGuard::new();
-        xdg_env
+        home.env()
             .set("XDG_DATA_HOME", temp.path())
             .remove("OPENCODE_DB");
 
@@ -819,7 +814,6 @@ mod tests {
         drop(conn);
 
         let sessions = scan_sessions_sqlite();
-        drop(xdg_env);
 
         assert_eq!(sessions.len(), 2);
         assert_eq!(sessions[0].session_id, "ses_2");
@@ -901,11 +895,11 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn delete_session_sqlite_removes_session() {
-        let _guard = opencode_env_lock().lock().expect("lock");
+        let mut home = TestHome::new();
         let temp = tempdir().expect("tempdir");
-        let mut xdg_env = crate::test_support::EnvVarGuard::new();
-        xdg_env
+        home.env()
             .set("XDG_DATA_HOME", temp.path())
             .remove("OPENCODE_DB");
 
@@ -962,15 +956,14 @@ mod tests {
         assert_eq!(remaining_sessions, 0);
         assert_eq!(remaining_messages, 0);
         assert_eq!(remaining_parts, 0);
-        drop(xdg_env);
     }
 
     #[test]
+    #[serial_test::serial]
     fn delete_session_sqlite_rejects_foreign_db_path() {
-        let _guard = opencode_env_lock().lock().expect("lock");
+        let mut home = TestHome::new();
         let temp = tempdir().expect("tempdir");
-        let mut xdg_env = crate::test_support::EnvVarGuard::new();
-        xdg_env
+        home.env()
             .set("XDG_DATA_HOME", temp.path())
             .remove("OPENCODE_DB");
 
@@ -992,18 +985,18 @@ mod tests {
         let source = format!("sqlite:{}:ses_1", db_path.display());
         let err = delete_session_sqlite("ses_1", &source).expect_err("should reject foreign db");
         assert!(err.contains("expected OpenCode database"));
-        drop(xdg_env);
     }
 
     #[test]
+    #[serial_test::serial]
     fn opencode_db_points_the_session_browser_at_its_database() {
-        let _guard = opencode_env_lock().lock().expect("lock");
+        let mut home = TestHome::new();
         let temp = tempdir().expect("tempdir");
         let custom_db = temp.path().join("custom").join("opencode.sqlite");
         std::fs::create_dir_all(custom_db.parent().expect("parent")).expect("create custom dir");
         // Nothing is at the default location; only OPENCODE_DB has sessions.
-        let mut env = crate::test_support::EnvVarGuard::new();
-        env.set("XDG_DATA_HOME", temp.path().join("xdg"))
+        home.env()
+            .set("XDG_DATA_HOME", temp.path().join("xdg"))
             .set("OPENCODE_DB", &custom_db);
 
         let conn = Connection::open(&custom_db).expect("open sqlite db");
@@ -1032,15 +1025,14 @@ mod tests {
 
         assert!(delete_session_sqlite("ses_1", &source).expect("delete session"));
         assert!(scan_sessions().is_empty());
-        drop(env);
     }
 
     #[test]
+    #[serial_test::serial]
     fn load_messages_rejects_a_sqlite_reference_to_another_database() {
-        let _guard = opencode_env_lock().lock().expect("lock");
+        let mut home = TestHome::new();
         let temp = tempdir().expect("tempdir");
-        let mut xdg_env = crate::test_support::EnvVarGuard::new();
-        xdg_env
+        home.env()
             .set("XDG_DATA_HOME", temp.path())
             .remove("OPENCODE_DB");
 
@@ -1072,6 +1064,5 @@ mod tests {
         let err = crate::session_manager::load_messages("opencode", &other_source)
             .expect_err("another database is rejected");
         assert!(err.contains("expected OpenCode database"), "{err}");
-        drop(xdg_env);
     }
 }
