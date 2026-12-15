@@ -219,6 +219,12 @@ pub(crate) const SETTING_KEYS: &[SettingKey] = &[
         Json,
         "Key names removed by the Gemini common-config scrub (no values).",
     ),
+    key(
+        crate::proxy::routing::ROUTING_SETTINGS_KEY,
+        Synced,
+        Json,
+        "Per-app proxy routing strategy, sticky sessions and concurrency limits (PROXY-19).",
+    ),
     family(
         "common_config_",
         Synced,
@@ -309,6 +315,7 @@ mod tests {
             crate::services::budget::BUDGET_ENFORCEMENT_KEY,
             crate::services::project_binding::PROJECT_BINDINGS_KEY,
             super::super::dao::proxy::PROXY_ACCESS_TOKEN_SETTING_KEY,
+            crate::proxy::routing::ROUTING_SETTINGS_KEY,
             "gemini_common_config_credentials_scrubbed_v1",
             "gemini_common_config_scrub_audit_v1",
             "claude_desktop_gateway_token",
