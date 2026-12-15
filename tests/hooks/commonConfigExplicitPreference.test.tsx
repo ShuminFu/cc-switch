@@ -199,3 +199,92 @@ describe("providers without the flag still infer it (CCS-244)", () => {
     expect(result.current.useCommonConfig).toBe(false);
   });
 });
+
+describe("providers without the flag re-infer it after config edits (CCS-244 follow-up)", () => {
+  it("Claude: off without the snippet, on once the config contains it", async () => {
+    const withoutSnippet = { env: claudeSettings.env };
+    const onConfigChange = vi.fn();
+    const { result, rerender } = renderHook(
+      ({ config }: { config: string }) =>
+        useCommonConfigSnippet({
+          settingsConfig: config,
+          onConfigChange,
+          initialData: { settingsConfig: withoutSnippet },
+          initialEnabled: undefined,
+        }),
+      { initialProps: { config: JSON.stringify(withoutSnippet, null, 2) } },
+    );
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    await settle();
+    expect(result.current.useCommonConfig).toBe(false);
+
+    rerender({ config: claudeConfig });
+    await settle();
+    expect(result.current.useCommonConfig).toBe(true);
+    expect(onConfigChange).not.toHaveBeenCalled();
+  });
+
+  it("Codex: off without the snippet, on once the config contains it", async () => {
+    const withoutSnippet = 'model = "gpt-5"\n';
+    const onConfigChange = vi.fn();
+    const { result, rerender } = renderHook(
+      ({ config }: { config: string }) =>
+        useCodexCommonConfig({
+          codexConfig: config,
+          onConfigChange,
+          initialData: { settingsConfig: { config: withoutSnippet } },
+          initialEnabled: undefined,
+        }),
+      { initialProps: { config: withoutSnippet } },
+    );
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    await settle();
+    expect(result.current.useCommonConfig).toBe(false);
+
+    rerender({ config: codexConfig });
+    await settle();
+    expect(result.current.useCommonConfig).toBe(true);
+    expect(onConfigChange).not.toHaveBeenCalled();
+  });
+
+  it("Gemini: off without the snippet, on once the env contains it", async () => {
+    const withoutSnippet = { GEMINI_API_KEY: "g-key" };
+    const onEnvChange = vi.fn();
+    const { result, rerender } = renderHook(
+      ({ env }: { env: string }) =>
+        useGeminiCommonConfig({
+          envValue: env,
+          onEnvChange,
+          envStringToObj,
+          envObjToString,
+          initialData: { settingsConfig: { env: withoutSnippet } },
+          initialEnabled: undefined,
+        }),
+      { initialProps: { env: envObjToString(withoutSnippet) } },
+    );
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    await settle();
+    expect(result.current.useCommonConfig).toBe(false);
+
+    rerender({ env: envObjToString(geminiEnv) });
+    await settle();
+    expect(result.current.useCommonConfig).toBe(true);
+    expect(onEnvChange).not.toHaveBeenCalled();
+  });
+
+  it("Codex: the comment-only default snippet is never inferred as on", async () => {
+    getCommonConfigSnippetMock.mockImplementation(async (app: string) =>
+      app === "codex"
+        ? "# Common Codex config\n# Add your common TOML configuration here"
+        : SNIPPETS[app],
+    );
+    const { result, rerender } = renderCodex(undefined);
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    await settle();
+    expect(result.current.useCommonConfig).toBe(false);
+
+    rerender({ config: `${codexConfig}\n[history]\npersistence = "none"\n` });
+    await settle();
+    expect(result.current.useCommonConfig).toBe(false);
+  });
+});

@@ -48,6 +48,16 @@ const deepRemove = (
   });
 };
 
+/**
+ * Whether a parsed common-config snippet sets anything. A snippet with no keys
+ * (e.g. the comment-only Codex default) or only empty tables changes nothing,
+ * so no config can be said to "contain" it.
+ */
+const snippetSetsValues = (snippet: unknown): boolean =>
+  isPlainObject(snippet)
+    ? Object.values(snippet).some(snippetSetsValues)
+    : true;
+
 const isSubset = (target: any, source: any): boolean => {
   if (isPlainObject(source)) {
     if (!isPlainObject(target)) return false;
@@ -149,7 +159,7 @@ export const hasCommonConfigSnippet = (
     if (!snippetString.trim()) return false;
     const config = jsonString ? JSON.parse(jsonString) : {};
     const snippet = JSON.parse(snippetString);
-    if (!isPlainObject(snippet)) return false;
+    if (!isPlainObject(snippet) || !snippetSetsValues(snippet)) return false;
     return isSubset(config, snippet);
   } catch (err) {
     return false;
@@ -361,8 +371,9 @@ export const hasTomlCommonConfigSnippet = (
   if (!snippetString.trim()) return false;
 
   try {
-    const config = parseToml(normalizeTomlText(tomlString || ""));
     const snippet = parseToml(normalizeTomlText(snippetString));
+    if (!snippetSetsValues(snippet)) return false;
+    const config = parseToml(normalizeTomlText(tomlString || ""));
     return isSubset(config, snippet);
   } catch {
     // Fallback to text-based matching if TOML parsing fails
