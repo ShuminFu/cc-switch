@@ -1,15 +1,20 @@
+import { parse as parseToml } from "smol-toml";
 import { describe, expect, it } from "vitest";
 import {
   extractCodexBaseUrl,
   extractCodexExperimentalBearerToken,
   extractCodexModelName,
   extractCodexTopLevelInt,
+  extractCodexWireApi,
   isCodexGoalModeEnabled,
+  isCodexRemoteCompactionEnabled,
   removeCodexTopLevelField,
   setCodexBaseUrl,
   setCodexGoalMode,
   setCodexModelName,
+  setCodexRemoteCompaction,
   setCodexTopLevelInt,
+  setCodexWireApi,
   updateCodexExperimentalBearerToken,
 } from "@/utils/providerConfigUtils";
 
@@ -445,5 +450,193 @@ describe("Codex TOML utils", () => {
     ].join("\n");
 
     expect(extractCodexExperimentalBearerToken(input)).toBe("top-level-key");
+  });
+});
+
+describe("hand-edited Codex table headers (CCS-255)", () => {
+  const headerLines = (text: string) =>
+    text.split("\n").filter((line) => /^\s*\[/.test(line));
+  const parse = (text: string) => parseToml(text) as Record<string, any>;
+
+  it.each([
+    ["a trailing comment", "[model_providers.custom] # my gateway"],
+    ["spaces inside the brackets", "[ model_providers.custom ]"],
+  ])(
+    "setCodexBaseUrl updates base_url in place under a header with %s",
+    (_label, header) => {
+      const input = [
+        'model_provider = "custom"',
+        'model = "gpt-5.4"',
+        "",
+        header,
+        'name = "custom"',
+        'base_url = "https://old.example/v1"',
+        'wire_api = "responses"',
+        "",
+      ].join("\n");
+
+      const output = setCodexBaseUrl(input, "https://new.example/v1");
+
+      expect(output).toBe(
+        input.replace("https://old.example/v1", "https://new.example/v1"),
+      );
+      expect(headerLines(output)).toEqual([header]);
+      const parsed = parse(output);
+      expect(Object.keys(parsed.model_providers)).toEqual(["custom"]);
+      expect(parsed.model_providers.custom.base_url).toBe(
+        "https://new.example/v1",
+      );
+      expect(extractCodexBaseUrl(output)).toBe("https://new.example/v1");
+    },
+  );
+
+  it("setCodexBaseUrl updates the table of a quoted provider id in place", () => {
+    const input = [
+      'model_provider = "my.gw"',
+      "",
+      '[model_providers."my.gw"]',
+      'name = "My gateway"',
+      'base_url = "https://old.example/v1"',
+      "",
+    ].join("\n");
+
+    expect(extractCodexBaseUrl(input)).toBe("https://old.example/v1");
+
+    const output = setCodexBaseUrl(input, "https://new.example/v1");
+
+    expect(output).toBe(
+      input.replace("https://old.example/v1", "https://new.example/v1"),
+    );
+    const parsed = parse(output);
+    expect(Object.keys(parsed.model_providers)).toEqual(["my.gw"]);
+    expect(parsed.model_providers["my.gw"].base_url).toBe(
+      "https://new.example/v1",
+    );
+    expect(extractCodexBaseUrl(output)).toBe("https://new.example/v1");
+  });
+
+  it("quotes a provider id that is not a bare key when it adds the table", () => {
+    const input = ['model_provider = "my.gw"', 'model = "gpt-5.4"', ""].join(
+      "\n",
+    );
+
+    const output = setCodexBaseUrl(input, "https://new.example/v1");
+
+    expect(output).toContain(
+      '[model_providers."my.gw"]\nbase_url = "https://new.example/v1"',
+    );
+    expect(parse(output).model_providers["my.gw"].base_url).toBe(
+      "https://new.example/v1",
+    );
+    expect(setCodexBaseUrl(output, "https://next.example/v1")).toBe(
+      output.replace("https://new.example/v1", "https://next.example/v1"),
+    );
+  });
+
+  it("keeps a single provider table when wire_api, the token and the name change", () => {
+    const header = "[ model_providers.custom ] # my gateway";
+    const input = [
+      'model_provider = "custom"',
+      "",
+      header,
+      'name = "custom"',
+      'base_url = "https://example.com/v1"',
+      'wire_api = "responses"',
+      'experimental_bearer_token = "old-key"',
+      "",
+    ].join("\n");
+
+    const withChat = setCodexWireApi(input, "chat");
+    const withToken = updateCodexExperimentalBearerToken(withChat, "new-key");
+    const output = setCodexRemoteCompaction(withToken, true, "custom");
+
+    expect(headerLines(output)).toEqual([header]);
+    expect(parse(output).model_providers).toEqual({
+      custom: {
+        name: "OpenAI",
+        base_url: "https://example.com/v1",
+        wire_api: "chat",
+        experimental_bearer_token: "new-key",
+      },
+    });
+    expect(extractCodexWireApi(output)).toBe("chat");
+    expect(isCodexRemoteCompactionEnabled(output)).toBe(true);
+  });
+
+  it("setCodexGoalMode reuses a spaced, commented [features] header", () => {
+    const input = [
+      'model_provider = "custom"',
+      "",
+      "[ features ] # experiments",
+      "experimental_resume = true",
+      "",
+    ].join("\n");
+
+    const output = setCodexGoalMode(input, true);
+
+    expect(headerLines(output)).toEqual(["[ features ] # experiments"]);
+    expect(parse(output).features).toEqual({
+      experimental_resume: true,
+      goals: true,
+    });
+  });
+
+  it("ends the provider table at an [[array]] header", () => {
+    const input = [
+      'model_provider = "custom"',
+      "",
+      "[model_providers.custom]",
+      'name = "custom"',
+      "",
+      "[[extras]]",
+      'note = "kept"',
+      "",
+    ].join("\n");
+
+    const output = setCodexBaseUrl(input, "https://new.example/v1");
+
+    const parsed = parse(output);
+    expect(parsed.model_providers.custom).toEqual({
+      name: "custom",
+      base_url: "https://new.example/v1",
+    });
+    expect(parsed.extras).toEqual([{ note: "kept" }]);
+  });
+
+  it.each(["sk-$&-x", "sk-$'-$`-$1-$$"])(
+    "updateCodexExperimentalBearerToken writes a token with replacement patterns unchanged (case %#)",
+    (token) => {
+      const input = [
+        'model_provider = "thirdparty"',
+        "",
+        "[model_providers.thirdparty]",
+        'experimental_bearer_token = "old-key" # vendor token',
+        "",
+      ].join("\n");
+
+      const updated = updateCodexExperimentalBearerToken(input, token);
+
+      expect(updated).toContain(
+        `experimental_bearer_token = "${token}" # vendor token`,
+      );
+      expect(extractCodexExperimentalBearerToken(updated)).toBe(token);
+    },
+  );
+
+  it("setCodexRemoteCompaction writes a provider name containing $& unchanged", () => {
+    const input = [
+      'model_provider = "custom"',
+      "",
+      "[model_providers.custom]",
+      'name = "OpenAI" # remote compaction',
+      'base_url = "https://example.com/v1"',
+      "",
+    ].join("\n");
+    const name = "Acme $& $' $1 Co";
+
+    const output = setCodexRemoteCompaction(input, false, name);
+
+    expect(output).toContain(`name = "${name}" # remote compaction`);
+    expect(parse(output).model_providers.custom.name).toBe(name);
   });
 });

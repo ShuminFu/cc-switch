@@ -384,7 +384,10 @@ export const hasTomlCommonConfigSnippet = (
 
 // ========== Codex base_url utils ==========
 
-const TOML_SECTION_HEADER_PATTERN = /^\s*\[([^\]\r\n]+)\]\s*$/;
+// A bracketed line that is not a valid header (e.g. while the user is typing)
+// still ends the table above it, as it always has; see parseTomlTableHeader.
+const TOML_LOOSE_SECTION_HEADER_PATTERN = /^\s*\[([^\]\r\n]+)\]\s*$/;
+const TOML_BARE_KEY_PATTERN = /^[A-Za-z0-9_-]+$/;
 const TOML_BASE_URL_PATTERN =
   /^\s*base_url\s*=\s*(?:"((?:\\.|[^"\\\r\n])*)"|'([^'\r\n]*)')\s*(?:#.*)?$/;
 const TOML_EXPERIMENTAL_BEARER_TOKEN_PATTERN =
@@ -429,6 +432,11 @@ interface TomlAssignmentMatch {
   index: number;
   sectionName?: string;
   value: string;
+}
+
+interface TomlTableHeader {
+  isArray: boolean;
+  name: string;
 }
 
 // Placeholder for empty lines inside multi-line strings while blank runs are
@@ -479,6 +487,76 @@ const finalizeTomlText = (lines: string[]): string => {
     .join("");
 };
 
+/** One key segment as TOML text: bare when allowed, otherwise quoted. */
+const formatTomlKey = (key: string): string =>
+  TOML_BARE_KEY_PATTERN.test(key) ? key : tomlBasicString(key);
+
+const skipTomlInlineSpace = (text: string, index: number): number => {
+  let next = index;
+  while (text[next] === " " || text[next] === "\t") next += 1;
+  return next;
+};
+
+/**
+ * Reads the dotted key that starts at `start`, splitting on unquoted dots and
+ * unquoting each segment: `a . "b.c"` and `a.'b.c'` both give ["a", "b.c"].
+ */
+const readTomlDottedKey = (
+  text: string,
+  start: number,
+): { end: number; segments: string[] } | undefined => {
+  const segments: string[] = [];
+  let index = start;
+  for (;;) {
+    index = skipTomlInlineSpace(text, index);
+    const quote = text[index];
+    if (quote === '"' || quote === "'") {
+      let close = index + 1;
+      while (close < text.length && text[close] !== quote) {
+        close += quote === '"' && text[close] === "\\" ? 2 : 1;
+      }
+      if (close >= text.length) return undefined;
+      const raw = text.slice(index + 1, close);
+      segments.push(quote === '"' ? unescapeTomlBasicString(raw) : raw);
+      index = close + 1;
+    } else {
+      const bare = /^[A-Za-z0-9_-]+/.exec(text.slice(index));
+      if (!bare) return undefined;
+      segments.push(bare[0]);
+      index += bare[0].length;
+    }
+    index = skipTomlInlineSpace(text, index);
+    if (text[index] !== ".") return { end: index, segments };
+    index += 1;
+  }
+};
+
+/**
+ * Parses a `[table]` or `[[array]]` header line. Spaces inside the brackets,
+ * quoted segments and a trailing comment are allowed, and the name is
+ * normalised with formatTomlKey so it compares equal to the names we build
+ * (`[ "model_providers" . 'my.gw' ] # x` is `model_providers."my.gw"`).
+ */
+const parseTomlTableHeader = (line: string): TomlTableHeader | undefined => {
+  const open = /^\s*\[(\[?)/.exec(line);
+  if (!open) return undefined;
+
+  const isArray = open[1] === "[";
+  const close = isArray ? "]]" : "]";
+  const key = readTomlDottedKey(line, open[0].length);
+  if (
+    key &&
+    line.startsWith(close, key.end) &&
+    /^\s*(?:#.*)?\s*$/.test(line.slice(key.end + close.length))
+  ) {
+    return { isArray, name: key.segments.map(formatTomlKey).join(".") };
+  }
+
+  // Not a valid key: the raw text never equals a normalised name.
+  const loose = line.match(TOML_LOOSE_SECTION_HEADER_PATTERN);
+  return loose ? { isArray: false, name: loose[1] } : undefined;
+};
+
 const getTomlSectionRange = (
   lines: string[],
   sectionName: string,
@@ -486,13 +564,14 @@ const getTomlSectionRange = (
   let headerLineIndex = -1;
 
   for (let index = 0; index < lines.length; index += 1) {
-    const match = lines[index].match(TOML_SECTION_HEADER_PATTERN);
-    if (!match) {
+    const header = parseTomlTableHeader(lines[index]);
+    if (!header) {
       continue;
     }
 
     if (headerLineIndex === -1) {
-      if (match[1] === sectionName) {
+      // [[array]] headers end the table above but are never the one we want.
+      if (!header.isArray && header.name === sectionName) {
         headerLineIndex = index;
       }
       continue;
@@ -517,8 +596,8 @@ const getTomlSectionRange = (
 };
 
 const getTopLevelEndIndex = (lines: string[]): number => {
-  const firstSectionIndex = lines.findIndex((line) =>
-    TOML_SECTION_HEADER_PATTERN.test(line),
+  const firstSectionIndex = lines.findIndex(
+    (line) => parseTomlTableHeader(line) !== undefined,
   );
   return firstSectionIndex === -1 ? lines.length : firstSectionIndex;
 };
@@ -558,11 +637,15 @@ const getCodexModelProviderName = (configText: string): string | undefined => {
   return providerName || undefined;
 };
 
+// Ids that are not bare keys (e.g. "my.gw") are quoted, as in the header.
+const codexProviderSectionName = (providerName: string): string =>
+  `model_providers.${formatTomlKey(providerName)}`;
+
 const getCodexProviderSectionName = (
   configText: string,
 ): string | undefined => {
   const providerName = getCodexModelProviderName(configText);
-  return providerName ? `model_providers.${providerName}` : undefined;
+  return providerName ? codexProviderSectionName(providerName) : undefined;
 };
 
 const isCustomCodexModelProviderId = (providerName: string): boolean => {
@@ -575,7 +658,7 @@ const getCodexCustomProviderSectionName = (
 ): string | undefined => {
   const providerName = getCodexModelProviderName(configText);
   return providerName && isCustomCodexModelProviderId(providerName)
-    ? `model_providers.${providerName}`
+    ? codexProviderSectionName(providerName)
     : undefined;
 };
 
@@ -644,9 +727,9 @@ const findTomlAssignments = (
   let currentSectionName: string | undefined;
 
   lines.forEach((line, index) => {
-    const sectionMatch = line.match(TOML_SECTION_HEADER_PATTERN);
-    if (sectionMatch) {
-      currentSectionName = sectionMatch[1];
+    const header = parseTomlTableHeader(line);
+    if (header) {
+      currentSectionName = header.name;
       return;
     }
 
@@ -1096,9 +1179,11 @@ export const setCodexRemoteCompaction = (
     );
 
     if (nameLine !== -1) {
+      // A function replacer: "$&" or "$1" in the name must stay literal.
       lines[nameLine] = lines[nameLine].replace(
         TOML_PROVIDER_NAME_REPLACE_PATTERN,
-        `$1${tomlBasicString(replacementName)}$2`,
+        (_line, prefix: string, suffix: string) =>
+          `${prefix}${tomlBasicString(replacementName)}${suffix}`,
       );
       return finalizeTomlText(lines);
     }
@@ -1293,7 +1378,8 @@ export const updateCodexExperimentalBearerToken = (
     )
       ? existingLine.replace(
           TOML_EXPERIMENTAL_BEARER_TOKEN_REPLACE_PATTERN,
-          `$1"${escaped}"$2`,
+          (_line, prefix: string, suffix: string) =>
+            `${prefix}"${escaped}"${suffix}`,
         )
       : `experimental_bearer_token = "${escaped}"`;
   }
