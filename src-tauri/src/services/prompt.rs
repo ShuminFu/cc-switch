@@ -113,6 +113,82 @@ impl PromptService {
         }
     }
 
+    /// Before a save overwrites or clears the live prompt file, keep content
+    /// that was edited outside cc-switch (CCS-065):
+    /// - the prompt being saved is the one that owns the file and its content
+    ///   is unchanged (pure toggle-off, rename): the live text becomes its
+    ///   content;
+    /// - another enabled prompt owns the file: the live text goes into it;
+    /// - otherwise (the content was edited in the same save, or no prompt owns
+    ///   the file): a disabled backup prompt holds the live text, unless a
+    ///   prompt already has exactly that content.
+    ///
+    /// Nothing happens when the file is missing, empty, or still holds what
+    /// cc-switch last wrote.
+    fn backfill_live_before_overwrite(
+        state: &AppState,
+        app: &AppType,
+        incoming: &mut Prompt,
+    ) -> Result<(), AppError> {
+        let target_path = prompt_file_path(app)?;
+        let Ok(live) = std::fs::read_to_string(&target_path) else {
+            return Ok(());
+        };
+        if live.trim().is_empty() {
+            return Ok(());
+        }
+        let mut prompts = state.db.get_prompts(app.as_str())?;
+        let owner_id = prompts.values().find(|p| p.enabled).map(|p| p.id.clone());
+        let owner = owner_id.as_ref().and_then(|id| prompts.get(id));
+        if !Self::live_edited_externally(state, app, &live, owner) {
+            return Ok(());
+        }
+        let timestamp = get_unix_timestamp()?;
+
+        match owner_id {
+            Some(id) if id == incoming.id => {
+                let stored_content = prompts.get(&id).map(|p| p.content.as_str());
+                if stored_content == Some(incoming.content.as_str()) {
+                    log::info!("回填外部修改的 live 提示词到 {id}");
+                    incoming.content = live;
+                    incoming.updated_at = Some(timestamp);
+                    return Ok(());
+                }
+            }
+            Some(id) => {
+                if let Some(owner) = prompts.get_mut(&id) {
+                    log::info!("回填外部修改的 live 提示词到 {id}");
+                    owner.content = live;
+                    owner.updated_at = Some(timestamp);
+                    state.db.save_prompt(app.as_str(), owner)?;
+                    return Ok(());
+                }
+            }
+            None => {}
+        }
+
+        let already_kept = incoming.content.trim() == live.trim()
+            || prompts.values().any(|p| p.content.trim() == live.trim());
+        if already_kept {
+            return Ok(());
+        }
+        let backup_id = unique_prompt_id("backup");
+        let backup = Prompt {
+            id: backup_id.clone(),
+            name: format!(
+                "原始提示词 {}",
+                chrono::Local::now().format("%Y-%m-%d %H:%M")
+            ),
+            content: live,
+            description: Some("自动备份的原始提示词".to_string()),
+            enabled: false,
+            created_at: Some(timestamp),
+            updated_at: Some(timestamp),
+        };
+        log::info!("回填外部修改的 live 提示词，创建备份: {backup_id}");
+        state.db.save_prompt(app.as_str(), &backup)
+    }
+
     pub fn get_prompts(
         state: &AppState,
         app: AppType,
@@ -133,17 +209,23 @@ impl PromptService {
             return upsert_pi_prompt(state, id, prompt);
         }
 
+        let mut prompt = prompt;
         // 检查是否为已启用的提示词
         let is_enabled = prompt.enabled;
         // Only a prompt that was enabled before this save "owns" the live
         // file. Saving a prompt that was already disabled (adding the first
         // prompt as disabled, or importing the live file) must never touch the
         // user's existing CLAUDE.md / AGENTS.md.
-        let was_enabled = state
-            .db
-            .get_prompts(app.as_str())?
-            .get(&prompt.id)
-            .is_some_and(|p| p.enabled);
+        let stored = state.db.get_prompts(app.as_str())?;
+        let was_enabled = stored.get(&prompt.id).is_some_and(|p| p.enabled);
+        let others_enabled = stored.values().any(|p| p.enabled && p.id != prompt.id);
+
+        // CCS-065: this save is about to overwrite (enabled) or clear (last
+        // enabled prompt switched off) the live file. Keep edits made outside
+        // cc-switch (Claude Code's # memory, an editor) first.
+        if is_enabled || (was_enabled && !others_enabled) {
+            Self::backfill_live_before_overwrite(state, &app, &mut prompt)?;
+        }
 
         if is_enabled {
             // 启用提示词：先写文件再保存 DB，文件写入失败时 DB 不变 (SVC-39)
