@@ -1,4 +1,10 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import {
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { ProxyPanel } from "@/components/proxy/ProxyPanel";
 import { isLoopbackListenAddress } from "@/components/proxy/listenAddress";
@@ -263,6 +269,36 @@ describe("ProxyPanel while running", () => {
     renderPanel();
     expect(screen.getByRole("alert")).toHaveTextContent(
       "proxy.panel.exposedWarning",
+    );
+  });
+
+  it("leads from the warning to the caller token row (CCS-295)", async () => {
+    status = baseStatus({ running: true, address: "0.0.0.0" });
+    renderPanel();
+    const scrollIntoView = vi.fn();
+    const row = screen.getByRole("group", {
+      name: "proxy.settings.fields.callerToken.label",
+    });
+    row.scrollIntoView = scrollIntoView;
+
+    fireEvent.click(
+      within(screen.getByRole("alert")).getByRole("button", {
+        name: "proxy.panel.showCallerToken",
+      }),
+    );
+
+    expect(document.activeElement).toBe(row);
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+    // The token's own controls are inside the focused row.
+    expect(
+      within(row).getByRole("button", {
+        name: "proxy.settings.fields.callerToken.rotate",
+      }),
+    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("proxy-caller-token-masked"),
+      ).not.toHaveTextContent("…"),
     );
   });
 

@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   Activity,
   Clock,
@@ -68,6 +68,16 @@ export function ProxyPanel({
     address: string;
     port: number;
   } | null>(null);
+
+  // The exposed-bind warning's action brings the caller token row into view
+  // and focuses it (CCS-295).
+  const callerTokenRef = useRef<HTMLDivElement>(null);
+  const showCallerToken = () => {
+    const row = callerTokenRef.current;
+    if (!row) return;
+    row.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    row.focus({ preventScroll: true });
+  };
 
   // 同步全局配置到本地状态
   useEffect(() => {
@@ -388,12 +398,21 @@ export function ProxyPanel({
                     className="mt-3 flex items-start gap-2 rounded-md border border-yellow-500/40 bg-yellow-500/10 px-3 py-2 text-xs text-yellow-700 dark:text-yellow-300"
                   >
                     <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                    <span>
-                      {t("proxy.panel.exposedWarning", {
-                        address: status.address,
-                        port: status.port,
-                      })}
-                    </span>
+                    <div className="space-y-1">
+                      <p>
+                        {t("proxy.panel.exposedWarning", {
+                          address: status.address,
+                          port: status.port,
+                        })}
+                      </p>
+                      <button
+                        type="button"
+                        className="font-medium underline underline-offset-2 hover:no-underline"
+                        onClick={showCallerToken}
+                      >
+                        {t("proxy.panel.showCallerToken")}
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -479,7 +498,7 @@ export function ProxyPanel({
                     disabled={updateGlobalConfig.isPending}
                   />
                 </div>
-                <CallerTokenRow />
+                <CallerTokenRow rowRef={callerTokenRef} />
               </div>
 
               {/* [6] Provider queues */}

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type Ref } from "react";
 import { Copy, Loader2, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -17,7 +17,8 @@ export function maskCallerToken(token: string): string {
   return `${prefix}${secret.slice(0, 4)}••••${secret.slice(-4)}`;
 }
 
-export function CallerTokenRow() {
+/** `rowRef` lets the exposed-bind warning focus the row (CCS-295). */
+export function CallerTokenRow({ rowRef }: { rowRef?: Ref<HTMLDivElement> }) {
   const { t } = useTranslation();
   const [token, setToken] = useState<string | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -80,11 +81,15 @@ export function CallerTokenRow() {
 
   return (
     <div
+      ref={rowRef}
       id="proxy-caller-token"
-      className="mt-2 rounded-md border border-border bg-background/60 px-3 py-2 space-y-2"
+      role="group"
+      aria-labelledby="proxy-caller-token-label"
+      tabIndex={-1}
+      className="mt-2 rounded-md border border-border bg-background/60 px-3 py-2 space-y-2 outline-none focus:ring-2 focus:ring-primary/60"
     >
       <div className="space-y-0.5">
-        <Label className="text-sm font-medium">
+        <Label id="proxy-caller-token-label" className="text-sm font-medium">
           {t("proxy.settings.fields.callerToken.label")}
         </Label>
         <p className="text-xs text-muted-foreground">

@@ -2716,7 +2716,8 @@
         "successRate": "Success Rate",
         "uptime": "Uptime"
       },
-      "exposedWarning": "The router is listening on {{address}}:{{port}} and is reachable from other devices on your network. They can use your configured providers if they obtain the caller token, or freely if unauthenticated callers are allowed."
+      "exposedWarning": "The router is listening on {{address}}:{{port}} and is reachable from other devices on your network. They can use your configured providers if they obtain the caller token, or freely if unauthenticated callers are allowed. Rotate the token if it may have leaked.",
+      "showCallerToken": "Show caller token"
     },
     "settings": {
       "title": "Routing Service Settings",
