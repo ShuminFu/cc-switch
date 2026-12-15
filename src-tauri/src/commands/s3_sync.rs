@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use tauri::State;
 
 use crate::commands::sync_support::{
-    attach_warning, post_sync_warning_from_result, run_post_import_sync,
+    attach_warning, post_sync_warning_from_result, run_post_restore_sync, PreRestoreState,
 };
 use crate::error::AppError;
 use crate::services::s3_sync as s3_sync_service;
@@ -106,28 +106,43 @@ pub async fn s3_sync_upload(state: State<'_, AppState>) -> Result<Value, String>
 
 #[tauri::command]
 pub async fn s3_sync_download(state: State<'_, AppState>) -> Result<Value, String> {
-    let db = state.db.clone();
-    let state_for_sync = (*state).clone();
     let mut settings = require_enabled_s3_settings()?;
     let _auto_sync_suppression = crate::services::s3_auto_sync::AutoSyncSuppressionGuard::new();
+    download_and_resync(&state, &mut settings).await
+}
 
-    let sync_result = run_with_s3_lock(s3_sync_service::download(&db, &mut settings)).await;
-    let mut result = map_sync_result(sync_result, |error| {
-        persist_sync_error(&mut settings, error, "manual")
+/// Download and apply the remote snapshot, then re-project the live configs and
+/// remove the MCP servers and additive-app providers the snapshot dropped, like
+/// every other restore path (CCS-205).
+pub(crate) async fn download_and_resync(
+    state: &AppState,
+    settings: &mut S3SyncSettings,
+) -> Result<Value, String> {
+    let db = state.db.clone();
+    let sync_result = run_with_s3_lock(async {
+        // Recorded under the sync lock, right before the snapshot replaces the database.
+        let before = PreRestoreState::capture(state);
+        let result = s3_sync_service::download(&db, settings).await?;
+        Ok((result, before))
+    })
+    .await;
+    let (result, before) = map_sync_result(sync_result, |error| {
+        persist_sync_error(settings, error, "manual")
     })?;
 
     // Post-download sync is best-effort: snapshot restore has already succeeded.
+    let state_for_sync = state.clone();
     let warning = post_sync_warning_from_result(
-        tauri::async_runtime::spawn_blocking(move || run_post_import_sync(&state_for_sync))
-            .await
-            .map_err(|e| e.to_string()),
+        tauri::async_runtime::spawn_blocking(move || {
+            run_post_restore_sync(&state_for_sync, before)
+        })
+        .await
+        .map_err(|e| e.to_string()),
     );
     if let Some(msg) = warning.as_ref() {
         log::warn!("[S3] post-download sync warning: {msg}");
     }
-    result = attach_warning(result, warning);
-
-    Ok(result)
+    Ok(attach_warning(result, warning))
 }
 
 #[tauri::command]

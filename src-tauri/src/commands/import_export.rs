@@ -1,13 +1,13 @@
 #![allow(non_snake_case)]
 
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::State;
 use tauri_plugin_dialog::DialogExt;
 
 use crate::commands::sync_support::{
-    attach_warning, post_sync_warning_from_result, run_post_import_sync,
-    success_payload_with_warning,
+    attach_warning, post_sync_warning_from_result, run_post_restore_sync,
+    success_payload_with_warning, PreRestoreState,
 };
 use crate::database::backup::BackupEntry;
 use crate::database::Database;
@@ -46,17 +46,26 @@ pub async fn import_config_from_file(
 ) -> Result<Value, String> {
     let app_state = (*state).clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let path_buf = PathBuf::from(&filePath);
-        let backup_id = app_state.db.import_sql(&path_buf)?;
-        let warning = post_sync_warning_from_result(Ok(run_post_import_sync(&app_state)));
-        if let Some(msg) = warning.as_ref() {
-            log::warn!("[Import] post-import sync warning: {msg}");
-        }
-        Ok::<_, AppError>(success_payload_with_warning(backup_id, warning))
+        import_sql_and_resync(&app_state, &PathBuf::from(&filePath))
     })
     .await
     .map_err(|e| format!("导入配置失败: {e}"))?
     .map_err(|e: AppError| e.to_string())
+}
+
+/// 导入 SQL 备份后把数据库重新投影到 live 配置，并移除导入数据里已不存在的
+/// MCP 服务器与追加模式供应商（与恢复 .db 备份、云同步下载共用同一收尾，CCS-205）。
+///
+/// Returns `{ success, message, backupId, warning? }`; a failed live re-sync does
+/// not fail the import (the DB is already replaced) but is reported as `warning`.
+pub fn import_sql_and_resync(state: &AppState, path: &Path) -> Result<Value, AppError> {
+    let before = PreRestoreState::capture(state);
+    let backup_id = state.db.import_sql(path)?;
+    let warning = post_sync_warning_from_result(Ok(run_post_restore_sync(state, before)));
+    if let Some(msg) = warning.as_ref() {
+        log::warn!("[Import] post-import sync warning: {msg}");
+    }
+    Ok(success_payload_with_warning(backup_id, warning))
 }
 
 #[tauri::command]
@@ -171,46 +180,10 @@ pub fn restore_db_backup_and_resync(state: &AppState, filename: &str) -> Result<
     let _webdav_suppression = crate::services::webdav_auto_sync::AutoSyncSuppressionGuard::new();
     let _s3_suppression = crate::services::s3_auto_sync::AutoSyncSuppressionGuard::new();
 
-    // 记录恢复前的 MCP 服务器：恢复后不再存在的服务器需要从 live 配置中移除，
-    // 否则 sync_all_enabled 只投影数据库中已知的服务器，它们会一直残留生效。
-    let mcp_before = crate::services::McpService::get_all_servers(state).unwrap_or_default();
-    // 同理：追加模式应用（OpenCode/OpenClaw/Hermes）的 live 文件会保留恢复后已不存在的供应商。
-    let additive_before =
-        crate::services::ProviderService::managed_additive_provider_ids(state).unwrap_or_default();
-
+    // 恢复后不再存在的 MCP 服务器与追加模式供应商要从 live 配置中移除（CCS-146）
+    let before = PreRestoreState::capture(state);
     let safety_backup_id = state.db.restore_from_backup(filename)?;
-
-    let mut failures: Vec<String> = Vec::new();
-    if let Err(err) = run_post_import_sync(state) {
-        failures.push(err.to_string());
-    }
-    match crate::services::McpService::get_all_servers(state) {
-        Ok(mcp_after) => {
-            for (id, server) in &mcp_before {
-                if mcp_after.contains_key(id) {
-                    continue;
-                }
-                if let Err(err) =
-                    crate::services::McpService::remove_server_from_live(state, server)
-                {
-                    failures.push(format!("MCP {id}: {err}"));
-                }
-            }
-        }
-        Err(err) => failures.push(err.to_string()),
-    }
-    failures.extend(
-        crate::services::ProviderService::remove_dropped_additive_providers_from_live(
-            state,
-            &additive_before,
-        ),
-    );
-    let sync_result = if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(AppError::Message(failures.join("; ")))
-    };
-    let warning = post_sync_warning_from_result(Ok(sync_result));
+    let warning = post_sync_warning_from_result(Ok(run_post_restore_sync(state, before)));
     if let Some(msg) = warning.as_ref() {
         log::warn!("[Backup] post-restore live sync warning: {msg}");
     }
