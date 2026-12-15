@@ -7,7 +7,6 @@
     "core:default",
     "opener:allow-open-url",
     "opener:allow-default-urls",
-    "updater:default",
     "log:default",
     "core:window:allow-set-skip-taskbar",
     "core:window:allow-start-dragging",

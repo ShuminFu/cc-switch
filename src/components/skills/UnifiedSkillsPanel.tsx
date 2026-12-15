@@ -48,6 +48,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { showError } from "@/lib/errors/showError";
 
 const IMPORT_SKILLS_APP_IDS = SKILLS_APP_IDS.filter((app) => app !== "pi");
 
@@ -272,7 +273,7 @@ const UnifiedSkillsPanel = React.forwardRef<
     try {
       await toggleAppMutation.mutateAsync({ id, app, enabled });
     } catch (error) {
-      toast.error(t("common.error"), { description: String(error) });
+      showError({ title: t("common.error"), error });
     } finally {
       endWrite();
     }
@@ -368,7 +369,7 @@ const UnifiedSkillsPanel = React.forwardRef<
             );
           }
         } catch (error) {
-          toast.error(t("common.error"), { description: String(error) });
+          showError({ title: t("common.error"), error });
         } finally {
           endWrite();
         }
@@ -386,7 +387,7 @@ const UnifiedSkillsPanel = React.forwardRef<
       }
       setImportDialogOpen(true);
     } catch (error) {
-      toast.error(t("common.error"), { description: String(error) });
+      showError({ title: t("common.error"), error });
     } finally {
       endWrite();
     }
@@ -401,7 +402,7 @@ const UnifiedSkillsPanel = React.forwardRef<
         closeButton: true,
       });
     } catch (error) {
-      toast.error(t("common.error"), { description: String(error) });
+      showError({ title: t("common.error"), error });
     } finally {
       endWrite();
     }
@@ -438,7 +439,7 @@ const UnifiedSkillsPanel = React.forwardRef<
         );
       }
     } catch (error) {
-      toast.error(t("skills.installFailed"), { description: String(error) });
+      showError({ title: t("skills.installFailed"), error });
     } finally {
       endWrite();
     }
@@ -464,7 +465,7 @@ const UnifiedSkillsPanel = React.forwardRef<
         });
       }
     } catch (error) {
-      toast.error(t("common.error"), { description: String(error) });
+      showError({ title: t("common.error"), error });
     } finally {
       checkUpdatesLockRef.current = false;
     }
@@ -478,7 +479,7 @@ const UnifiedSkillsPanel = React.forwardRef<
         closeButton: true,
       });
     } catch (error) {
-      toast.error(t("skills.updateFailed"), { description: String(error) });
+      showError({ title: t("skills.updateFailed"), error });
     } finally {
       endWrite();
     }
@@ -529,7 +530,7 @@ const UnifiedSkillsPanel = React.forwardRef<
       await refetchSkillBackups({ throwOnError: true });
     } catch (error) {
       setRestoreDialogOpen(false);
-      toast.error(t("common.error"), { description: String(error) });
+      showError({ title: t("common.error"), error });
     } finally {
       endWrite();
     }
@@ -550,9 +551,7 @@ const UnifiedSkillsPanel = React.forwardRef<
         },
       );
     } catch (error) {
-      toast.error(t("skills.restoreFromBackup.failed"), {
-        description: String(error),
-      });
+      showError({ title: t("skills.restoreFromBackup.failed"), error });
     } finally {
       endWrite();
     }
@@ -608,8 +607,9 @@ const UnifiedSkillsPanel = React.forwardRef<
             ) {
               setConfirmDialog(null);
             }
-            toast.error(t("skills.restoreFromBackup.deleteFailed"), {
-              description: String(deleteError),
+            showError({
+              title: t("skills.restoreFromBackup.deleteFailed"),
+              error: deleteError,
             });
           } else {
             setConfirmDialog(null);

@@ -23,6 +23,9 @@ import { AppCountBar } from "@/components/common/AppCountBar";
 import { AppToggleGroup } from "@/components/common/AppToggleGroup";
 import { ListItemRow } from "@/components/common/ListItemRow";
 import { ManagementListSearch } from "@/components/common/ManagementListSearch";
+import { McpSyncSkipBadges } from "./McpSyncSkipBadges";
+import { useMcpSyncSkips } from "@/lib/query/adapters";
+import { showError } from "@/lib/errors/showError";
 
 function getMcpSearchText(id: string, server: McpServer): string {
   const spec = server.server ?? {};
@@ -82,6 +85,7 @@ const UnifiedMcpPanel = React.forwardRef<
   const bulkToggleAppMutation = useBulkToggleMcpApp();
   const deleteServerMutation = useDeleteMcpServer();
   const importMutation = useImportMcpFromApps();
+  const { data: syncSkips } = useMcpSyncSkips();
 
   const mutationPending =
     toggleAppMutation.isPending ||
@@ -167,7 +171,7 @@ const UnifiedMcpPanel = React.forwardRef<
     try {
       await toggleAppMutation.mutateAsync({ serverId, app, enabled });
     } catch (error) {
-      toast.error(t("common.error"), { description: String(error) });
+      showError({ title: t("common.error"), error });
     } finally {
       endWrite();
     }
@@ -235,7 +239,7 @@ const UnifiedMcpPanel = React.forwardRef<
         });
       }
     } catch (error) {
-      toast.error(t("common.error"), { description: String(error) });
+      showError({ title: t("common.error"), error });
     } finally {
       endWrite();
     }
@@ -259,7 +263,7 @@ const UnifiedMcpPanel = React.forwardRef<
           setConfirmDialog(null);
           toast.success(t("common.success"), { closeButton: true });
         } catch (error) {
-          toast.error(t("common.error"), { description: String(error) });
+          showError({ title: t("common.error"), error });
         } finally {
           endWrite();
         }
@@ -283,6 +287,8 @@ const UnifiedMcpPanel = React.forwardRef<
         pendingApp={pendingApp}
         disabled={interactionBlocked}
       />
+
+      <McpSyncSkipBadges skips={syncSkips} />
 
       <ManagementListSearch
         value={searchQuery}

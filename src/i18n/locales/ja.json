@@ -201,6 +201,37 @@
       "label": "プロバイダーを絞り込む",
       "all": "すべて",
       "inQueue": "フェイルオーバーキュー内"
+    },
+    "health": {
+      "checkAll": "すべてチェック（{{count}}）",
+      "checkFailed": "チェック失敗",
+      "description": "各プロバイダーのエンドポイントへの到達性と、ローカルルーティングで発生した失敗です。",
+      "failures": "{{count}} 回連続で失敗",
+      "lastSuccess": "{{time}} に正常",
+      "noTraffic": "ルーティングされたリクエストなし",
+      "notCheckable": "公式：プローブ対象外",
+      "notChecked": "未チェック",
+      "open": "プロバイダーの状態…",
+      "title": "プロバイダーの状態"
+    },
+    "importPicker": {
+      "alreadyAdded": "すでにリストにあります",
+      "description": "アプリの現在の設定ファイルで定義されているプロバイダーです。CC Switch に追加するものを選択してください。",
+      "done": "{{count}} 件のプロバイダーをインポートしました",
+      "failed": "{{count}} 件のプロバイダーをインポートした後に失敗しました",
+      "import": "選択項目をインポート（{{count}}）",
+      "none": "ライブ設定にプロバイダーが見つかりません。",
+      "open": "ライブ設定からプロバイダーを選択…",
+      "readFailed": "ライブ設定を読み込めませんでした。",
+      "title": "ライブ設定からインポート"
+    },
+    "preview": {
+      "description": "{{name}} に切り替えたときにライブ設定ファイルへ書き込まれる内容です。切り替えるまで何も書き込まれません。",
+      "failed": "プレビューを計算できませんでした：{{error}}",
+      "newFile": "新規ファイル",
+      "noChanges": "切り替えてもライブファイルは変更されません。",
+      "title": "変更をプレビュー",
+      "unsupported": "このアプリではまだプレビューを利用できません。"
     }
   },
   "claudeCode": {
@@ -263,7 +294,8 @@
         "active": "Claude Desktop ローカルルーティングは起動中です - {{address}}:{{port}}",
         "inactive": "モデルマッピングや形式変換が必要なプロバイダー向けに Claude Desktop ローカルルーティングを起動します。設定アドレス: {{address}}:{{port}}"
       },
-      "stopBlockedByTakeover": "別のアプリがプロキシテイクオーバーを使用しています。設定で該当アプリのテイクオーバーを無効にしてから、ローカルルーティングを停止してください。"
+      "stopBlockedByTakeover": "別のアプリがプロキシテイクオーバーを使用しています。設定で該当アプリのテイクオーバーを無効にしてから、ローカルルーティングを停止してください。",
+      "stopBlockedByDesktop": "Claude Desktop はまだローカルルーティング経由でリクエストを送信しています。先に Claude Desktop を直接接続のプロバイダーに切り替えてから、ローカルルーティングを停止してください。"
     }
   },
   "notifications": {
@@ -1021,7 +1053,25 @@
       "placeholder": "設定を検索…",
       "shortcut": "設定を検索"
     },
-    "preserveCodexOfficialAuthOnSwitchDefaultOnDescription": "デフォルトでオン。ローカルルーティングが無効な場合のサードパーティ切替を制御します。ルーティング接管中は常に Codex の公式ログインを保持します。"
+    "preserveCodexOfficialAuthOnSwitchDefaultOnDescription": "デフォルトでオン。ローカルルーティングが無効な場合のサードパーティ切替を制御します。ルーティング接管中は常に Codex の公式ログインを保持します。",
+    "codexHistoryBackups": {
+      "confirmMessage": "Codex 履歴移行で作成されたバックアップ（{{size}}）を削除します。セッションには影響しません。",
+      "confirmTitle": "Codex 履歴バックアップを削除しますか？",
+      "empty": "ディスク上にバックアップはありません。",
+      "includeLedger": "復元台帳（{{size}}）も削除します。削除後は、履歴の統合をオフにしても元の履歴を復元できなくなります。",
+      "purge": "バックアップを削除",
+      "purgeFailed": "Codex 履歴バックアップの削除に失敗しました",
+      "purged": "Codex 履歴バックアップ {{size}} を削除しました",
+      "title": "履歴移行のバックアップ",
+      "usage": "ディスク使用量 {{total}}：削除可能 {{purgeable}}、復元台帳 {{ledger}}。"
+    },
+    "configDirSource": {
+      "default": "デフォルト",
+      "env": "{{var}} 環境変数",
+      "inUse": "使用中：{{path}}（{{source}}）",
+      "missing": "ディレクトリはまだ存在しません",
+      "override": "cc-switch の設定"
+    }
   },
   "apps": {
     "claude": "Claude",
@@ -2401,6 +2451,10 @@
         "name": "@upstash/context7-mcp",
         "description": "最新のライブラリドキュメントとコード例を提供する Context7 ドキュメント検索ツール。キー設定で上限が拡張されます"
       }
+    },
+    "syncSkip": {
+      "badge": "{{app}}：未同期",
+      "hint": "{{app}} は同期されていません：設定ディレクトリ {{dir}} が存在しません。{{app}} を一度起動してから、サーバーを再度切り替えてください。"
     }
   },
   "prompts": {
@@ -2493,7 +2547,9 @@
     "applySuccess": "プロジェクトを適用しました",
     "applyFailed": "プロジェクトの適用に失敗しました: {{detail}}",
     "applyWarnings": "プロジェクトを適用しました（警告 {{warningCount}} 件）：\n{{details}}",
-    "clearSuccess": "プロジェクトを使用しない状態に切り替えました"
+    "clearSuccess": "プロジェクトを使用しない状態に切り替えました",
+    "previewMcp": "{{count}} 個の MCP",
+    "previewTitle": "適用すると有効になります：{{summary}}"
   },
   "projects": {
     "missingProfile": "（削除されたプロジェクト）",
@@ -3345,7 +3401,43 @@
       "lastError": "最新のエラー：{{error}}",
       "lastRequestAt": "最新のリクエスト：{{time}}",
       "openDetail": "{{time}} のリクエスト {{status}} {{model}}",
-      "title": "最近のリクエスト"
+      "title": "最近のリクエスト",
+      "tabAttempts": "プロバイダー試行",
+      "tabLog": "リクエストログ",
+      "view": "リクエスト表示"
+    },
+    "discover": {
+      "open": "ローカルルーティングとフェイルオーバー"
+    },
+    "flightRecorder": {
+      "aborted": "中断",
+      "copied": "最近のリクエストを JSON Lines としてコピーしました",
+      "copyFailed": "最近のリクエストのコピーに失敗しました",
+      "empty": "プロキシ起動以降のリクエストはありません",
+      "export": "JSON Lines としてコピー",
+      "fail": "失敗",
+      "failover": "フェイルオーバー済み",
+      "hint": "プロキシ起動以降、各リクエストが試行したすべてのプロバイダーです。メモリ内にのみ保持されます。",
+      "ok": "OK",
+      "served": "応答済み",
+      "skipped": "スキップ"
+    },
+    "routing": {
+      "description": "リクエストがキュー内のどのプロバイダーを最初に試すかを決めます。フェイルオーバーは引き続きキューの残りを順に試します。",
+      "maxConcurrent": "プロバイダーごとの最大同時リクエスト数（0 = 無制限）。ビジーなプロバイダーはスキップされます",
+      "saveFailed": "ルーティング設定の保存に失敗しました",
+      "saved": "ルーティング設定を保存しました",
+      "sticky": "スティッキーセッション",
+      "stickyHint": "会話を最初のリクエストを処理したプロバイダーに固定し、プロンプトキャッシュを有効に保ちます。",
+      "stickyTtl": "最終使用後の固定期間（秒、0 = デフォルト）",
+      "strategy": {
+        "priority": "優先順位",
+        "roundRobin": "ラウンドロビン",
+        "weighted": "重み付け"
+      },
+      "strategyLabel": "ルーティング戦略",
+      "title": "ルーティング",
+      "weightsHint": "重みが大きいほど最初に試される頻度が高くなります。0 は最初に試されないことを意味します。"
     }
   },
   "streamCheck": {
