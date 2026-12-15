@@ -114,23 +114,29 @@ export function EnvWarningBanner({
       }
 
       const backupInfo = await deleteEnvVars(conflictsToDelete);
+      const skipped = backupInfo.skipped ?? [];
 
-      toast.success(t("env.delete.success"), {
-        description: t("env.backup.location", {
-          path: backupInfo.backupPath,
-        }),
-        duration: 10000,
-        closeButton: true,
-        // One-click rollback from the backup the delete just wrote (FE-UI-54).
-        action: {
-          label: t("env.delete.undo", { defaultValue: "Undo" }),
-          onClick: () => void handleUndo(backupInfo.backupPath),
-        },
-      });
+      // CCS-096: a delete that removed nothing (every selected variable comes
+      // from the process environment) is not a success.
+      const removedAny =
+        (backupInfo.conflicts ?? []).length > 0 || skipped.length === 0;
+      if (removedAny) {
+        toast.success(t("env.delete.success"), {
+          description: t("env.backup.location", {
+            path: backupInfo.backupPath,
+          }),
+          duration: 10000,
+          closeButton: true,
+          // One-click rollback from the backup the delete just wrote (FE-UI-54).
+          action: {
+            label: t("env.delete.undo", { defaultValue: "Undo" }),
+            onClick: () => void handleUndo(backupInfo.backupPath),
+          },
+        });
+      }
 
       // Process-environment variables cannot be removed by cc-switch (SVC-48):
       // say which ones are left and where to remove them.
-      const skipped = backupInfo.skipped ?? [];
       if (skipped.length > 0) {
         toast.warning(
           t("env.delete.skippedTitle", {

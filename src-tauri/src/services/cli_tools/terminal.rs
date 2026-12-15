@@ -843,23 +843,8 @@ pub(crate) fn launch_windows_terminal(
     let terminal = preferred.as_deref().unwrap_or("cmd");
 
     let bat_file = temp_dir.join(format!("cc_switch_claude_{}.bat", launch_file_suffix()));
-    let config_path_for_batch = escape_windows_batch_value(&config_file.to_string_lossy());
-    let cwd_command = build_windows_cwd_command(cwd);
-
-    let content = format!(
-        "@echo off
-{cwd_command}
-echo Using provider-specific claude config:
-echo {}
-claude --settings \"{}\"
-del \"{}\" >nul 2>&1
-del \"%~f0\" >nul 2>&1
-",
-        config_path_for_batch,
-        config_path_for_batch,
-        config_path_for_batch,
-        cwd_command = cwd_command,
-    );
+    let cwd = cwd.map(|dir| dir.to_string_lossy().into_owned());
+    let content = build_windows_provider_batch(&config_file.to_string_lossy(), cwd.as_deref())?;
 
     std::fs::write(&bat_file, &content).map_err(|e| format!("写入批处理文件失败: {e}"))?;
 
@@ -907,21 +892,57 @@ pub(crate) fn is_windows_unc_path(path: &str) -> bool {
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub(crate) fn build_windows_cwd_command_str(path: &str) -> String {
-    let escaped = escape_windows_batch_value(path);
+pub(crate) fn build_windows_cwd_command_str(path: &str) -> Result<String, String> {
+    let escaped = escape_windows_batch_quoted(path)?;
 
-    if is_windows_unc_path(path) {
+    Ok(if is_windows_unc_path(path) {
         // `cmd.exe` cannot make a UNC path current via `cd`; `pushd` maps it first.
         format!("pushd \"{escaped}\" || exit /b 1\r\n")
     } else {
         format!("cd /d \"{escaped}\" || exit /b 1\r\n")
-    }
+    })
 }
 
-#[cfg(target_os = "windows")]
-pub(crate) fn build_windows_cwd_command(cwd: Option<&Path>) -> String {
-    cwd.map(|dir| build_windows_cwd_command_str(&dir.to_string_lossy()))
-        .unwrap_or_default()
+/// First line of every generated .bat (CCS-096): switch the console to
+/// UTF-8 before cmd.exe reads the following lines, which are written as
+/// UTF-8 (CJK user names and project paths).
+pub(crate) const WINDOWS_BATCH_UTF8_PRELUDE: &str = "@chcp 65001 >nul\r\n";
+
+/// The .bat that runs `claude` with the provider config in a Windows
+/// terminal. Values inside double quotes only get `%` doubled (a caret is
+/// literal there); the unquoted `echo` keeps the caret escaper.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn build_windows_provider_batch(
+    config_path: &str,
+    cwd: Option<&str>,
+) -> Result<String, String> {
+    let cwd_command = match cwd {
+        Some(dir) => build_windows_cwd_command_str(dir)?,
+        None => String::new(),
+    };
+    let quoted = escape_windows_batch_quoted(config_path)?;
+    let echoed = escape_windows_batch_value(config_path);
+    Ok(format!(
+        "{WINDOWS_BATCH_UTF8_PRELUDE}@echo off
+{cwd_command}
+echo Using provider-specific claude config:
+echo {echoed}
+claude --settings \"{quoted}\"
+del \"{quoted}\" >nul 2>&1
+del \"%~f0\" >nul 2>&1
+"
+    ))
+}
+
+/// Escape a value placed inside double quotes in a .bat line (CCS-096):
+/// only `%` needs doubling there. A literal `"` would end the quoting and
+/// cannot occur in a Windows path, so it is refused.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn escape_windows_batch_quoted(value: &str) -> Result<String, String> {
+    if value.contains('"') {
+        return Err(format!("路径包含双引号，无法用于批处理: {value}"));
+    }
+    Ok(value.replace('%', "%%"))
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -1104,7 +1125,7 @@ read -r _
 
         let bat_file = temp_dir.join(format!("cc_switch_{}_{}.bat", label, pid));
         let content = format!(
-            "@echo off\r\necho [cc-switch] Starting: {label}\r\necho.\r\n{cmd}\r\necho.\r\necho [cc-switch] Command exited. Press any key to close.\r\npause >nul\r\ndel \"%~f0\" >nul 2>&1\r\n",
+            "{WINDOWS_BATCH_UTF8_PRELUDE}@echo off\r\necho [cc-switch] Starting: {label}\r\necho.\r\n{cmd}\r\necho.\r\necho [cc-switch] Command exited. Press any key to close.\r\npause >nul\r\ndel \"%~f0\" >nul 2>&1\r\n",
             label = label,
             cmd = command_line,
         );

@@ -2593,14 +2593,14 @@ fn applescript_builders_safely_quote_special_paths() {
 
 #[test]
 fn build_windows_cwd_command_str_uses_cd_for_drive_paths() {
-    let command = build_windows_cwd_command_str(r"C:\work\repo");
+    let command = build_windows_cwd_command_str(r"C:\work\repo").unwrap();
 
     assert_eq!(command, "cd /d \"C:\\work\\repo\" || exit /b 1\r\n");
 }
 
 #[test]
 fn build_windows_cwd_command_str_uses_pushd_for_unc_paths() {
-    let command = build_windows_cwd_command_str(r"\\wsl$\Ubuntu\home\coder\repo");
+    let command = build_windows_cwd_command_str(r"\\wsl$\Ubuntu\home\coder\repo").unwrap();
 
     assert_eq!(
         command,
@@ -2610,10 +2610,64 @@ fn build_windows_cwd_command_str_uses_pushd_for_unc_paths() {
 
 #[test]
 fn build_windows_cwd_command_str_escapes_batch_metacharacters() {
-    let command = build_windows_cwd_command_str(r"\\server\share\100%&(test)");
+    let command = build_windows_cwd_command_str(r"\\server\share\100%&(test)").unwrap();
 
+    // CCS-096: inside double quotes cmd.exe treats `^` literally, so only `%`
+    // is doubled.
     assert_eq!(
         command,
-        "pushd \"\\\\server\\share\\100%%^&^(test^)\" || exit /b 1\r\n"
+        "pushd \"\\\\server\\share\\100%%&(test)\" || exit /b 1\r\n"
     );
+    assert_eq!(
+        build_windows_cwd_command_str(r"C:\a&b (x86)\中文").unwrap(),
+        "cd /d \"C:\\a&b (x86)\\中文\" || exit /b 1\r\n"
+    );
+    assert!(build_windows_cwd_command_str(r#"C:\a"b"#).is_err());
+}
+
+/// CCS-096: the provider .bat sets the UTF-8 code page first, quotes the
+/// config path verbatim (only `%` doubled) and caret-escapes the echo.
+#[test]
+fn windows_provider_batch_quotes_paths_verbatim_and_sets_utf8() {
+    let bat = build_windows_provider_batch(
+        r"C:\Users\张三 & (x)\.cc-switch\tmp\claude_p_1.json",
+        Some(r"D:\项目\100%"),
+    )
+    .unwrap();
+    assert!(bat.starts_with("@chcp 65001 >nul\r\n@echo off"), "{bat}");
+    assert!(
+        bat.contains("cd /d \"D:\\项目\\100%%\" || exit /b 1"),
+        "{bat}"
+    );
+    assert!(bat
+        .contains("claude --settings \"C:\\Users\\张三 & (x)\\.cc-switch\\tmp\\claude_p_1.json\""));
+    assert!(bat.contains("del \"C:\\Users\\张三 & (x)\\.cc-switch\\tmp\\claude_p_1.json\""));
+    assert!(bat.contains("echo C:\\Users\\张三 ^& ^(x^)\\.cc-switch"));
+    assert!(windows_lifecycle_batch("@echo off\r\nexit /b 0\r\n")
+        .starts_with("@chcp 65001 >nul\r\n@echo off"));
+}
+
+/// CCS-096: cmd.exe really changes into a directory whose name holds
+/// `&`, `(`, `)` and CJK characters with the generated line.
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_cwd_line_enters_directory_with_metacharacters() {
+    use std::os::windows::process::CommandExt;
+    let temp = tempfile::tempdir().expect("tempdir");
+    let dir = temp.path().join("a&b (x) 中文");
+    std::fs::create_dir_all(&dir).unwrap();
+    let bat = temp.path().join("cd_test.bat");
+    let content = format!(
+        "{WINDOWS_BATCH_UTF8_PRELUDE}@echo off\r\n{}type nul > marker.txt\r\n",
+        build_windows_cwd_command_str(&dir.to_string_lossy()).unwrap()
+    );
+    std::fs::write(&bat, content).unwrap();
+    let status = std::process::Command::new("cmd")
+        .arg("/C")
+        .arg(&bat)
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .expect("run cmd");
+    assert!(status.success());
+    assert!(dir.join("marker.txt").exists(), "cd did not enter {dir:?}");
 }

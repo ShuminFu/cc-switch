@@ -86,8 +86,9 @@ pub(crate) fn run_tool_lifecycle_silently(command_line: &str, label: &str) -> Re
     use std::process::Command;
 
     let bat_file =
-        std::env::temp_dir().join(format!("cc_switch_{}_{}.bat", label, std::process::id()));
-    std::fs::write(&bat_file, command_line).map_err(|e| format!("写入批处理文件失败: {e}"))?;
+        std::env::temp_dir().join(format!("cc_switch_{}_{}.bat", label, launch_file_suffix()));
+    std::fs::write(&bat_file, windows_lifecycle_batch(command_line))
+        .map_err(|e| format!("写入批处理文件失败: {e}"))?;
 
     let output = Command::new("cmd")
         .arg("/C")
@@ -97,6 +98,13 @@ pub(crate) fn run_tool_lifecycle_silently(command_line: &str, label: &str) -> Re
     let _ = std::fs::remove_file(&bat_file);
 
     finish_lifecycle_output(&output.map_err(|e| format!("启动安装进程失败: {e}"))?)
+}
+
+/// Contents of the silent lifecycle .bat: the UTF-8 code page first
+/// (CCS-096), so paths with CJK characters in `command_line` resolve.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn windows_lifecycle_batch(command_line: &str) -> String {
+    format!("{WINDOWS_BATCH_UTF8_PRELUDE}{command_line}")
 }
 
 /// 把子进程退出结果转成 `Result`：成功返回 `Ok`；失败提取 stderr（空则回退 stdout）

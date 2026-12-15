@@ -15,6 +15,46 @@ fn get_macos_app_bundle_path(exe_path: &std::path::Path) -> Option<std::path::Pa
     }
 }
 
+/// The `Exec=` program of the Linux autostart entry (CCS-096). An AppImage
+/// runs from a mount point that changes on every start, so the entry must
+/// name the AppImage file itself (`$APPIMAGE`). The value is quoted per the
+/// Desktop Entry spec, because the `auto-launch` crate writes it verbatim.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn linux_autostart_exec(
+    exe_path: &std::path::Path,
+    appimage: Option<std::ffi::OsString>,
+) -> String {
+    let program = appimage
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| exe_path.to_path_buf());
+    desktop_entry_exec_quote(&program.to_string_lossy())
+}
+
+/// Quote one Exec argument (Desktop Entry spec, "The Exec key"): inside
+/// double quotes `"`, `` ` ``, `$` and `\` take a backslash, and the string
+/// escape rule then doubles every backslash; `%` is doubled because it starts
+/// a field code.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn desktop_entry_exec_quote(arg: &str) -> String {
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    for c in arg.chars() {
+        match c {
+            '"' | '`' | '$' => {
+                out.push_str("\\\\");
+                out.push(c);
+            }
+            '\\' => out.push_str("\\\\\\\\"),
+            '%' => out.push_str("%%"),
+            '\n' | '\r' => out.push(' '),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// 初始化 AutoLaunch 实例
 fn get_auto_launch() -> Result<AutoLaunch, AppError> {
     let app_name = "CC Switch";
@@ -25,15 +65,21 @@ fn get_auto_launch() -> Result<AutoLaunch, AppError> {
     #[cfg(target_os = "macos")]
     let app_path = get_macos_app_bundle_path(&exe_path).unwrap_or(exe_path);
 
-    #[cfg(not(target_os = "macos"))]
-    let app_path = exe_path;
+    #[cfg(target_os = "linux")]
+    let app_path = linux_autostart_exec(&exe_path, std::env::var_os("APPIMAGE"));
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let app_path = exe_path.to_string_lossy().into_owned();
+
+    #[cfg(target_os = "macos")]
+    let app_path = app_path.to_string_lossy().into_owned();
 
     // 使用 AutoLaunchBuilder 消除平台差异
     // macOS: 使用 AppleScript 方式（默认），需要 .app bundle 路径
     // Windows/Linux: 使用注册表/XDG autostart
     let auto_launch = AutoLaunchBuilder::new()
         .set_app_name(app_name)
-        .set_app_path(&app_path.to_string_lossy())
+        .set_app_path(&app_path)
         .build()
         .map_err(|e| AppError::Message(format!("创建 AutoLaunch 失败: {e}")))?;
 
@@ -72,6 +118,33 @@ pub fn is_auto_launch_enabled() -> Result<bool, AppError> {
 mod tests {
     #[allow(unused_imports)]
     use super::*;
+
+    /// CCS-096: with `APPIMAGE` set, autostart points at the AppImage file,
+    /// not the transient mount, and the path is quoted for the entry.
+    #[test]
+    fn linux_autostart_uses_appimage_path_quoted() {
+        let mount = std::path::Path::new("/tmp/.mount_CCSwiXYZ/usr/bin/cc-switch");
+        assert_eq!(
+            linux_autostart_exec(
+                mount,
+                Some("/home/me/My Apps/CC Switch_3.20.AppImage".into())
+            ),
+            "\"/home/me/My Apps/CC Switch_3.20.AppImage\""
+        );
+        assert_eq!(
+            linux_autostart_exec(mount, None),
+            "\"/tmp/.mount_CCSwiXYZ/usr/bin/cc-switch\""
+        );
+        // A relative or empty APPIMAGE is ignored.
+        assert_eq!(
+            linux_autostart_exec(mount, Some("".into())),
+            "\"/tmp/.mount_CCSwiXYZ/usr/bin/cc-switch\""
+        );
+        assert_eq!(
+            desktop_entry_exec_quote(r#"/a/$x "q" `b` \c 100%"#),
+            r#""/a/\\$x \\"q\\" \\`b\\` \\\\c 100%%""#
+        );
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

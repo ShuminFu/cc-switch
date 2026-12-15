@@ -131,6 +131,8 @@ describe("EnvWarningBanner", () => {
     expect(toastMock.warning.mock.calls[0][0]).toContain(
       "could not be removed",
     );
+    // CCS-096: nothing was removed, so there is no success toast.
+    expect(toastMock.success).not.toHaveBeenCalled();
   });
 
   it("shows no skipped warning when every variable was removed", async () => {
