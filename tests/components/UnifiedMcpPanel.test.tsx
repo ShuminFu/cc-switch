@@ -43,6 +43,10 @@ vi.mock("@/hooks/useMcp", () => ({
   useImportMcpFromApps: () => ({ mutateAsync: mocks.importServers }),
 }));
 
+vi.mock("@/lib/query/adapters", () => ({
+  useMcpSyncSkips: () => ({ data: [] }),
+}));
+
 vi.mock("@/components/mcp/McpFormModal", () => ({
   default: () => null,
 }));

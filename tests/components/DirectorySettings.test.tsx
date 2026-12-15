@@ -104,6 +104,7 @@ describe("DirectorySettings resolved sources (get_app_config_dirs)", () => {
           opencode: "",
           openclaw: "",
           hermes: "",
+          pi: "",
         }}
         onAppConfigChange={vi.fn()}
         onBrowseAppConfig={noop}

@@ -201,6 +201,37 @@
       "label": "篩選供應商",
       "all": "全部",
       "inQueue": "在故障轉移佇列中"
+    },
+    "health": {
+      "checkAll": "全部檢查（{{count}}）",
+      "checkFailed": "檢查失敗",
+      "description": "各供應商端點的可連線性，以及本地路由記錄到的失敗情況。",
+      "failures": "連續失敗 {{count}} 次",
+      "lastSuccess": "{{time}} 正常",
+      "noTraffic": "無路由請求",
+      "notCheckable": "官方：不探測",
+      "notChecked": "尚未檢查",
+      "open": "供應商健康狀態…",
+      "title": "供應商健康狀態"
+    },
+    "importPicker": {
+      "alreadyAdded": "已在清單中",
+      "description": "該應用程式目前設定檔中定義的供應商。選擇要新增到 CC Switch 的項目。",
+      "done": "已匯入 {{count}} 個供應商",
+      "failed": "匯入 {{count}} 個供應商後失敗",
+      "import": "匯入所選（{{count}}）",
+      "none": "即時設定中找不到供應商。",
+      "open": "從即時設定中選擇供應商…",
+      "readFailed": "無法讀取即時設定。",
+      "title": "從即時設定匯入"
+    },
+    "preview": {
+      "description": "切換到 {{name}} 時將寫入即時設定檔的內容。切換前不會寫入任何內容。",
+      "failed": "無法產生預覽：{{error}}",
+      "newFile": "新檔案",
+      "noChanges": "切換不會變更任何即時檔案。",
+      "title": "預覽變更",
+      "unsupported": "此應用程式尚不支援預覽。"
     }
   },
   "claudeCode": {
@@ -263,7 +294,8 @@
         "active": "Claude Desktop 本地路由已開啟 - {{address}}:{{port}}",
         "inactive": "開啟 Claude Desktop 本地路由，用於需要模型對應或格式轉換的供應商。目前設定位址：{{address}}:{{port}}"
       },
-      "stopBlockedByTakeover": "其他應用正在使用代理接管。請先在設定中關閉對應應用接管，再停止本機路由。"
+      "stopBlockedByTakeover": "其他應用正在使用代理接管。請先在設定中關閉對應應用接管，再停止本機路由。",
+      "stopBlockedByDesktop": "Claude Desktop 仍透過本地路由傳送請求。請先將 Claude Desktop 切換到直連供應商，再停止本地路由。"
     }
   },
   "notifications": {
@@ -1021,7 +1053,25 @@
       "placeholder": "搜尋設定…",
       "shortcut": "搜尋設定"
     },
-    "preserveCodexOfficialAuthOnSwitchDefaultOnDescription": "預設開啟。控制未開啟本機路由時切換第三方供應商的行為；路由接管期間一律保留 Codex 官方登入。"
+    "preserveCodexOfficialAuthOnSwitchDefaultOnDescription": "預設開啟。控制未開啟本機路由時切換第三方供應商的行為；路由接管期間一律保留 Codex 官方登入。",
+    "codexHistoryBackups": {
+      "confirmMessage": "這將刪除 Codex 歷史遷移時建立的備份（{{size}}）。你的工作階段不受影響。",
+      "confirmTitle": "刪除 Codex 歷史備份？",
+      "empty": "磁碟上沒有備份。",
+      "includeLedger": "同時刪除還原記錄（{{size}}）。刪除後關閉歷史統一將無法再還原原始歷史。",
+      "purge": "刪除備份",
+      "purgeFailed": "刪除 Codex 歷史備份失敗",
+      "purged": "已刪除 {{size}} 的 Codex 歷史備份",
+      "title": "歷史遷移備份",
+      "usage": "磁碟佔用 {{total}}：{{purgeable}} 可安全刪除，{{ledger}} 為還原記錄。"
+    },
+    "configDirSource": {
+      "default": "預設",
+      "env": "{{var}} 環境變數",
+      "inUse": "使用中：{{path}}（{{source}}）",
+      "missing": "目錄尚不存在",
+      "override": "cc-switch 設定"
+    }
   },
   "apps": {
     "claude": "Claude",
@@ -2401,6 +2451,10 @@
         "name": "@upstash/context7-mcp",
         "description": "Context7 文件搜尋工具，提供最新的函式庫文件和程式碼範例，設定 key 會有更高限額"
       }
+    },
+    "syncSkip": {
+      "badge": "{{app}}：未同步",
+      "hint": "{{app}} 未同步：其設定目錄 {{dir}} 不存在。請先執行一次 {{app}}，再重新切換該伺服器。"
     }
   },
   "prompts": {
@@ -2493,7 +2547,9 @@
     "applySuccess": "專案已套用",
     "applyFailed": "套用專案失敗: {{detail}}",
     "applyWarnings": "專案已套用，{{warningCount}} 條警告：\n{{details}}",
-    "clearSuccess": "已切換為不使用專案"
+    "clearSuccess": "已切換為不使用專案",
+    "previewMcp": "{{count}} 個 MCP",
+    "previewTitle": "套用後將啟用：{{summary}}"
   },
   "projects": {
     "missingProfile": "（已刪除的專案）",
@@ -3345,7 +3401,43 @@
       "lastError": "最近錯誤：{{error}}",
       "lastRequestAt": "最近請求：{{time}}",
       "openDetail": "{{time}} 的請求 {{status}} {{model}}",
-      "title": "最近請求"
+      "title": "最近請求",
+      "tabAttempts": "供應商嘗試",
+      "tabLog": "請求日誌",
+      "view": "請求檢視"
+    },
+    "discover": {
+      "open": "本地路由與故障轉移"
+    },
+    "flightRecorder": {
+      "aborted": "已中止",
+      "copied": "最近請求已複製為 JSON Lines",
+      "copyFailed": "複製最近請求失敗",
+      "empty": "代理啟動以來尚無請求",
+      "export": "複製為 JSON Lines",
+      "fail": "失敗",
+      "failover": "已故障轉移",
+      "hint": "代理啟動以來每個請求嘗試過的所有供應商。僅保存在記憶體中。",
+      "ok": "成功",
+      "served": "已回應",
+      "skipped": "已略過"
+    },
+    "routing": {
+      "description": "請求優先嘗試佇列中的哪個供應商。故障轉移仍會依序嘗試佇列中的其餘供應商。",
+      "maxConcurrent": "每個供應商的最大並行請求數（0 = 不限）；忙碌的供應商將被略過",
+      "saveFailed": "儲存路由設定失敗",
+      "saved": "路由設定已儲存",
+      "sticky": "黏性工作階段",
+      "stickyHint": "讓同一對話維持在處理其首個請求的供應商上，以保持提示快取有效。",
+      "stickyTtl": "最後使用後的固定時長（秒，0 = 預設）",
+      "strategy": {
+        "priority": "優先順序",
+        "roundRobin": "輪詢",
+        "weighted": "加權"
+      },
+      "strategyLabel": "路由策略",
+      "title": "路由",
+      "weightsHint": "權重越高，越常被優先嘗試。0 表示從不優先。"
     }
   },
   "streamCheck": {

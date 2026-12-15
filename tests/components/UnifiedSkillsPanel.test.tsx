@@ -633,9 +633,12 @@ describe("UnifiedSkillsPanel", () => {
     expect(refetchSkillBackupsMock).toHaveBeenCalledWith({
       throwOnError: true,
     });
-    expect(toastErrorMock).toHaveBeenCalledWith("Error", {
-      description: "Error: refresh failed",
-    });
+    // showError (DOCS-19): the detail without the "Error:" prefix, plus a
+    // "Copy details" action.
+    expect(toastErrorMock).toHaveBeenCalledWith(
+      "Error",
+      expect.objectContaining({ description: "refresh failed" }),
+    );
     expect(screen.queryByText("Restore From Backup")).not.toBeInTheDocument();
   });
 
@@ -756,7 +759,8 @@ describe("UnifiedSkillsPanel", () => {
       expect(toastErrorMock).toHaveBeenCalledTimes(1);
       expect(toastErrorMock).toHaveBeenCalledWith(
         "Failed to delete skill backup",
-        { description: "undefined" },
+        // showError omits an empty detail instead of printing "undefined".
+        expect.objectContaining({ description: undefined }),
       );
     });
     expect(toastSuccessMock).not.toHaveBeenCalled();

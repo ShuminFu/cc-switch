@@ -607,7 +607,10 @@ const UnifiedSkillsPanel = React.forwardRef<
             ) {
               setConfirmDialog(null);
             }
-            showError({ title: t("skills.restoreFromBackup.deleteFailed"), error: deleteError });
+            showError({
+              title: t("skills.restoreFromBackup.deleteFailed"),
+              error: deleteError,
+            });
           } else {
             setConfirmDialog(null);
             toast.success(

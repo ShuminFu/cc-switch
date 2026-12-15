@@ -25,9 +25,9 @@ export function useUpsertMcpServer() {
     // The database is updated before live configs are synchronized, so an
     // error can still leave a persisted change that the list must reflect.
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.mcp.all });
       // Writes report skips only for the apps touched; refetch the full list.
-      queryClient.invalidateQueries({ queryKey: queryKeys.mcp.syncSkips });
+      void queryClient.refetchQueries({ queryKey: queryKeys.mcp.syncSkips });
+      return queryClient.invalidateQueries({ queryKey: queryKeys.mcp.all });
     },
   });
 }
@@ -49,9 +49,9 @@ export function useBulkToggleMcpApp() {
         mcpApi.toggleApp(serverId, app, enabled),
       ),
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.mcp.all });
       // Writes report skips only for the apps touched; refetch the full list.
-      queryClient.invalidateQueries({ queryKey: queryKeys.mcp.syncSkips });
+      void queryClient.refetchQueries({ queryKey: queryKeys.mcp.syncSkips });
+      return queryClient.invalidateQueries({ queryKey: queryKeys.mcp.all });
     },
   });
 }
@@ -74,9 +74,9 @@ export function useToggleMcpApp() {
     // The backend may update the database before a live-config write fails.
     // Always refresh so the UI reflects the persisted state after an error.
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.mcp.all });
       // Writes report skips only for the apps touched; refetch the full list.
-      queryClient.invalidateQueries({ queryKey: queryKeys.mcp.syncSkips });
+      void queryClient.refetchQueries({ queryKey: queryKeys.mcp.syncSkips });
+      return queryClient.invalidateQueries({ queryKey: queryKeys.mcp.all });
     },
   });
 }
@@ -91,9 +91,9 @@ export function useDeleteMcpServer() {
     // Deletion reaches the database before live-config cleanup, so refresh
     // after both success and failure to avoid operating on a removed entry.
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.mcp.all });
       // Writes report skips only for the apps touched; refetch the full list.
-      queryClient.invalidateQueries({ queryKey: queryKeys.mcp.syncSkips });
+      void queryClient.refetchQueries({ queryKey: queryKeys.mcp.syncSkips });
+      return queryClient.invalidateQueries({ queryKey: queryKeys.mcp.all });
     },
   });
 }
@@ -108,9 +108,9 @@ export function useImportMcpFromApps() {
     // 后端是 best-effort 导入：部分应用失败会返回错误，但其余应用的
     // 服务器已经入库，失败时也要刷新列表。
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.mcp.all });
       // Writes report skips only for the apps touched; refetch the full list.
-      queryClient.invalidateQueries({ queryKey: queryKeys.mcp.syncSkips });
+      void queryClient.refetchQueries({ queryKey: queryKeys.mcp.syncSkips });
+      return queryClient.invalidateQueries({ queryKey: queryKeys.mcp.all });
     },
   });
 }

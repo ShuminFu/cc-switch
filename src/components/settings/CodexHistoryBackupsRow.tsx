@@ -118,7 +118,7 @@ export function CodexHistoryBackupsRow() {
         confirmText={t("settings.codexHistoryBackups.purge", {
           defaultValue: "Delete backups",
         })}
-        isPending={purge.isPending}
+        pending={purge.isPending}
         onConfirm={(includeLedger) => void handlePurge(includeLedger)}
         onCancel={() => setConfirmOpen(false)}
       />
