@@ -383,8 +383,11 @@ pub fn delete_session(storage: &Path, path: &Path, session_id: &str) -> Result<b
 }
 
 /// Delete a session from the OpenCode SQLite database.
-pub fn delete_session_sqlite(session_id: &str, source: &str) -> Result<bool, String> {
-    let (db_path, ref_session_id) = parse_sqlite_source(source)
+/// Parse a `sqlite:` source reference and require it to name OpenCode's own
+/// database, as both load and delete do (CCS-235). Returns the canonical
+/// database path and the session ID.
+pub(crate) fn resolve_sqlite_source(source: &str) -> Result<(PathBuf, String), String> {
+    let (db_path, session_id) = parse_sqlite_source(source)
         .ok_or_else(|| format!("Invalid SQLite source reference: {source}"))?;
     let db_path = db_path
         .canonicalize()
@@ -392,14 +395,18 @@ pub fn delete_session_sqlite(session_id: &str, source: &str) -> Result<bool, Str
     let expected_db_path = get_opencode_db_path()
         .canonicalize()
         .map_err(|e| format!("Failed to canonicalize expected OpenCode database path: {e}"))?;
+    if db_path != expected_db_path {
+        return Err("SQLite path does not match expected OpenCode database".to_string());
+    }
+    Ok((db_path, session_id))
+}
 
+pub fn delete_session_sqlite(session_id: &str, source: &str) -> Result<bool, String> {
+    let (db_path, ref_session_id) = resolve_sqlite_source(source)?;
     if ref_session_id != session_id {
         return Err(format!(
             "OpenCode SQLite session ID mismatch: expected {session_id}, found {ref_session_id}"
         ));
-    }
-    if db_path != expected_db_path {
-        return Err("SQLite path does not match expected OpenCode database".to_string());
     }
 
     let conn =
@@ -979,6 +986,44 @@ mod tests {
         let source = format!("sqlite:{}:ses_1", db_path.display());
         let err = delete_session_sqlite("ses_1", &source).expect_err("should reject foreign db");
         assert!(err.contains("expected OpenCode database"));
+        drop(xdg_env);
+    }
+
+    #[test]
+    fn load_messages_rejects_a_sqlite_reference_to_another_database() {
+        let _guard = opencode_env_lock().lock().expect("lock");
+        let temp = tempdir().expect("tempdir");
+        let mut xdg_env = crate::test_support::EnvVarGuard::new();
+        xdg_env.set("XDG_DATA_HOME", temp.path());
+
+        let base_dir = temp.path().join("opencode");
+        std::fs::create_dir_all(&base_dir).expect("create base dir");
+        let own_db = base_dir.join("opencode.db");
+        let other_db = temp.path().join("other.db");
+        for db_path in [&own_db, &other_db] {
+            let conn = Connection::open(db_path).expect("open sqlite db");
+            create_sqlite_schema(&conn);
+            conn.execute_batch(
+                r#"INSERT INTO session (id, title, directory, time_created, time_updated)
+                       VALUES ('ses_1', 'Session', '/tmp/project', 1000, 3000);
+                   INSERT INTO message (id, session_id, time_created, data)
+                       VALUES ('msg_1', 'ses_1', 1000, '{"role":"user"}');
+                   INSERT INTO part (id, session_id, message_id, time_created, data)
+                       VALUES ('prt_1', 'ses_1', 'msg_1', 1000, '{"type":"text","text":"Hello"}');"#,
+            )
+            .expect("insert session");
+        }
+
+        let own_source = format!("sqlite:{}:ses_1", own_db.display());
+        let messages = crate::session_manager::load_messages("opencode", &own_source)
+            .expect("load from the OpenCode database");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].content, "Hello");
+
+        let other_source = format!("sqlite:{}:ses_1", other_db.display());
+        let err = crate::session_manager::load_messages("opencode", &other_source)
+            .expect_err("another database is rejected");
+        assert!(err.contains("expected OpenCode database"), "{err}");
         drop(xdg_env);
     }
 }

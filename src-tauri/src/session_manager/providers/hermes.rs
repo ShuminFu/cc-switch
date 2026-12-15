@@ -261,8 +261,11 @@ pub fn load_messages_sqlite(source: &str) -> Result<Vec<SessionMessage>, String>
 }
 
 /// Delete a session from the Hermes SQLite database.
-pub fn delete_session_sqlite(session_id: &str, source: &str) -> Result<bool, String> {
-    let (db_path, ref_session_id) = parse_sqlite_source(source)
+/// Parse a `sqlite:` source reference and require it to name Hermes' own
+/// state database, as both load and delete do (CCS-235). Returns the
+/// canonical database path and the session ID.
+pub(crate) fn resolve_sqlite_source(source: &str) -> Result<(PathBuf, String), String> {
+    let (db_path, session_id) = parse_sqlite_source(source)
         .ok_or_else(|| format!("Invalid SQLite source reference: {source}"))?;
     let db_path = db_path
         .canonicalize()
@@ -270,14 +273,18 @@ pub fn delete_session_sqlite(session_id: &str, source: &str) -> Result<bool, Str
     let expected_db_path = get_hermes_db_path()
         .canonicalize()
         .map_err(|e| format!("Failed to canonicalize expected Hermes database path: {e}"))?;
+    if db_path != expected_db_path {
+        return Err("SQLite path does not match expected Hermes database".to_string());
+    }
+    Ok((db_path, session_id))
+}
 
+pub fn delete_session_sqlite(session_id: &str, source: &str) -> Result<bool, String> {
+    let (db_path, ref_session_id) = resolve_sqlite_source(source)?;
     if ref_session_id != session_id {
         return Err(format!(
             "Hermes SQLite session ID mismatch: expected {session_id}, found {ref_session_id}"
         ));
-    }
-    if db_path != expected_db_path {
-        return Err("SQLite path does not match expected Hermes database".to_string());
     }
 
     let conn =
@@ -695,6 +702,30 @@ mod tests {
 
     fn count(conn: &Connection, sql: &str) -> i64 {
         conn.query_row(sql, [], |row| row.get(0)).unwrap()
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn load_messages_reads_only_the_hermes_state_database() {
+        let (home, source, conn) = hermes_state_db(true);
+        conn.execute_batch(
+            "INSERT INTO sessions (id, started_at) VALUES ('s1', 1700000000);
+             INSERT INTO messages (session_id, role, content) VALUES ('s1', 'user', 'hi');",
+        )
+        .unwrap();
+        drop(conn);
+        let other = home.path().join("other.db");
+        std::fs::copy(home.path().join("hermes-home").join("state.db"), &other).unwrap();
+
+        let messages = crate::session_manager::load_messages("hermes", &source)
+            .expect("load from the Hermes state database");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].content, "hi");
+
+        let other_source = format!("sqlite:{}#s1", other.display());
+        let err = crate::session_manager::load_messages("hermes", &other_source)
+            .expect_err("another database is rejected");
+        assert!(err.contains("expected Hermes database"), "{err}");
     }
 
     #[test]

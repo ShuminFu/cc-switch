@@ -101,23 +101,29 @@ pub fn load_messages(provider_id: &str, source_path: &str) -> Result<Vec<Session
 }
 
 fn load_all_messages(provider_id: &str, source_path: &str) -> Result<Vec<SessionMessage>, String> {
-    // SQLite sessions use a "sqlite:" prefixed source_path
+    // SQLite sessions use a "sqlite:" prefixed source_path. Like delete, load
+    // only reads the provider's own database (CCS-235).
     if provider_id == "opencode" && source_path.starts_with("sqlite:") {
+        opencode::resolve_sqlite_source(source_path)?;
         return opencode::load_messages_sqlite(source_path);
     }
     if provider_id == "hermes" && source_path.starts_with("sqlite:") {
+        hermes::resolve_sqlite_source(source_path)?;
         return hermes::load_messages_sqlite(source_path);
     }
 
-    let path = Path::new(source_path);
+    // Any other source must lie under the provider's session roots; it is
+    // checked before anything is opened (CCS-235).
+    let roots = provider_roots(provider_id)?;
+    let (_, path) = validate_source(provider_id, Path::new(source_path), &roots)?;
     match provider_id {
-        "codex" => codex::load_messages(path),
-        "claude" => claude::load_messages(path),
-        "opencode" => opencode::load_messages(path),
-        "openclaw" => openclaw::load_messages(path),
-        "gemini" => gemini::load_messages(path),
-        "grokbuild" => grokbuild::load_messages(path),
-        "hermes" => hermes::load_messages(path),
+        "codex" => codex::load_messages(&path),
+        "claude" => claude::load_messages(&path),
+        "opencode" => opencode::load_messages(&path),
+        "openclaw" => openclaw::load_messages(&path),
+        "gemini" => gemini::load_messages(&path),
+        "grokbuild" => grokbuild::load_messages(&path),
+        "hermes" => hermes::load_messages(&path),
         _ => Err(format!("Unsupported provider: {provider_id}")),
     }
 }
@@ -155,6 +161,26 @@ fn delete_session_with_roots(
     source_path: &Path,
     roots: &[PathBuf],
 ) -> Result<bool, String> {
+    let (root, source) = validate_source(provider_id, source_path, roots)?;
+    match provider_id {
+        "codex" => codex::delete_session(&root, &source, session_id),
+        "claude" => claude::delete_session(&root, &source, session_id),
+        "opencode" => opencode::delete_session(&root, &source, session_id),
+        "openclaw" => openclaw::delete_session(&root, &source, session_id),
+        "gemini" => gemini::delete_session(&root, &source, session_id),
+        "grokbuild" => grokbuild::delete_session(&root, &source, session_id),
+        "hermes" => hermes::delete_session(&root, &source, session_id),
+        _ => Err(format!("Unsupported provider: {provider_id}")),
+    }
+}
+
+/// Resolve `source_path` (symlinks included) and require it to lie under one
+/// of the provider's session roots. Returns the canonical root and source.
+fn validate_source(
+    provider_id: &str,
+    source_path: &Path,
+    roots: &[PathBuf],
+) -> Result<(PathBuf, PathBuf), String> {
     let validated_source = canonicalize_existing_path(source_path, "session source")?;
 
     let mut saw_existing_root = false;
@@ -166,22 +192,7 @@ fn delete_session_with_roots(
         saw_existing_root = true;
         let validated_root = canonicalize_existing_path(root, "session root")?;
         if validated_source.starts_with(&validated_root) {
-            return match provider_id {
-                "codex" => codex::delete_session(&validated_root, &validated_source, session_id),
-                "claude" => claude::delete_session(&validated_root, &validated_source, session_id),
-                "opencode" => {
-                    opencode::delete_session(&validated_root, &validated_source, session_id)
-                }
-                "openclaw" => {
-                    openclaw::delete_session(&validated_root, &validated_source, session_id)
-                }
-                "gemini" => gemini::delete_session(&validated_root, &validated_source, session_id),
-                "grokbuild" => {
-                    grokbuild::delete_session(&validated_root, &validated_source, session_id)
-                }
-                "hermes" => hermes::delete_session(&validated_root, &validated_source, session_id),
-                _ => Err(format!("Unsupported provider: {provider_id}")),
-            };
+            return Ok((validated_root, validated_source));
         }
     }
 
@@ -523,5 +534,70 @@ mod tests {
             payload.len()
         );
         assert_eq!(payload.matches("\"truncated\":true").count(), 1);
+    }
+
+    fn claude_line(text: &str) -> String {
+        format!(
+            "{}\n",
+            serde_json::json!({"message": {"role": "user", "content": text}})
+        )
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn load_messages_reads_only_sources_under_the_provider_roots() {
+        let home = crate::test_support::TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let project = home.path().join(".claude").join("projects").join("p");
+        std::fs::create_dir_all(&project).expect("create project dir");
+        let inside = project.join("inside.jsonl");
+        std::fs::write(&inside, claude_line("inside")).expect("write inside");
+        let outside_dir = home.path().join("outside");
+        std::fs::create_dir_all(&outside_dir).expect("create outside dir");
+        let outside = outside_dir.join("session.jsonl");
+        std::fs::write(&outside, claude_line("secret")).expect("write outside");
+
+        let loaded = load_messages("claude", &inside.to_string_lossy()).expect("load inside");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].content, "inside");
+
+        let err = load_messages("claude", &outside.to_string_lossy())
+            .expect_err("a file outside ~/.claude/projects is rejected");
+        assert!(err.contains("outside provider roots"), "{err}");
+        // `..` is resolved before the check, so this cannot climb out.
+        let climbing = project
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("outside")
+            .join("session.jsonl");
+        let err = load_messages("claude", &climbing.to_string_lossy())
+            .expect_err("a path climbing out of the root is rejected");
+        assert!(err.contains("outside provider roots"), "{err}");
+        let err = load_messages("unknown", &inside.to_string_lossy())
+            .expect_err("an unknown provider is rejected");
+        assert!(err.contains("Unsupported provider"), "{err}");
+
+        #[cfg(unix)]
+        {
+            let link = project.join("link.jsonl");
+            std::os::unix::fs::symlink(&outside, &link).expect("symlink");
+            let err = load_messages("claude", &link.to_string_lossy())
+                .expect_err("a symlink out of the root is rejected");
+            assert!(err.contains("outside provider roots"), "{err}");
+
+            // Opening a FIFO for reading blocks until a writer shows up, so
+            // this returns promptly only if the path is rejected unopened.
+            let fifo = outside_dir.join("pipe.jsonl");
+            let status = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .expect("run mkfifo");
+            assert!(status.success(), "mkfifo failed");
+            let source = fifo.to_string_lossy().to_string();
+            let err = load_promptly(move || load_messages("claude", &source))
+                .expect_err("the FIFO is rejected");
+            assert!(err.contains("outside provider roots"), "{err}");
+        }
     }
 }
