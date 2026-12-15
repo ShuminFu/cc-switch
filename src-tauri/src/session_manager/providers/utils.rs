@@ -275,6 +275,33 @@ mod tests {
     use serde_json::json;
     use std::io::Write;
 
+    /// CCS-023 (test ported from cray 9926bcc5b): the tail window can start
+    /// inside a multi-byte UTF-8 character (common in CJK sessions); the tail
+    /// lines must survive. Already fixed here by the lossy tail decode.
+    #[test]
+    fn read_head_tail_lines_survives_seek_into_multibyte_char() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("session.jsonl");
+        let mut file = File::create(&path).expect("create");
+        let filler = "中".repeat(10_000);
+        writeln!(file, "{{\"head\":\"{filler}x\"}}").expect("write filler");
+        writeln!(file, "{{\"n\":1}}").expect("write line 1");
+        writeln!(file, "{{\"n\":2}}").expect("write line 2");
+        drop(file);
+
+        let len = std::fs::metadata(&path).expect("meta").len();
+        assert!(len > TAIL_WINDOW_INITIAL);
+        let bytes = std::fs::read(&path).expect("read");
+        assert!(
+            std::str::from_utf8(&bytes[(len - TAIL_WINDOW_INITIAL) as usize..]).is_err(),
+            "the tail window must start inside a multi-byte char"
+        );
+
+        let (head, tail) = read_head_tail_lines(&path, 1, 2).expect("read head/tail");
+        assert_eq!(head.len(), 1);
+        assert_eq!(tail, vec!["{\"n\":1}".to_string(), "{\"n\":2}".to_string()]);
+    }
+
     fn write_lines(lines: &[String]) -> tempfile::NamedTempFile {
         let mut file = tempfile::NamedTempFile::new().expect("tempfile");
         for line in lines {
