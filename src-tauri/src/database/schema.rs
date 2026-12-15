@@ -318,6 +318,14 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         up: Database::migrate_v28_to_v29,
         applied: Some(Database::openclaw_skills_present),
     },
+    Migration {
+        version: 30,
+        name: "sync_row_upgrade_stamps_reset",
+        checksum: "ddeeee75b2b990404c39a1f8ec5ac06dc00b2fa2ea112629d38fd2f8511e0082",
+        breaks_sync: false,
+        up: Database::migrate_v29_to_v30,
+        applied: Some(Database::sync_row_upgrade_stamps_reset),
+    },
 ];
 
 /// PR #1 旧 fork 构建（旧编号 v16..v27）中出现过、但尚未（或不再）注册的迁移名称。
@@ -1143,6 +1151,11 @@ impl Database {
             return Ok(false);
         }
         Ok(true)
+    }
+
+    /// v30：没有行仍带着 v24 升级时打上的时间戳
+    fn sync_row_upgrade_stamps_reset(conn: &Connection) -> Result<bool, AppError> {
+        super::sync_rows::upgrade_stamps_reset(conn)
     }
 
     /// v29：skills.enabled_openclaw 列存在
@@ -2570,6 +2583,14 @@ impl Database {
         Ok(())
     }
 
+    /// v29 → v30 (CCS-084): rows stamped with the upgrade time by v24 get
+    /// `sync_updated_at = 0`, so the device upgraded last does not win every
+    /// future last-writer-wins comparison; only real edits carry a time.
+    /// Data only, no schema change.
+    fn migrate_v29_to_v30(conn: &Connection) -> Result<(), AppError> {
+        super::sync_rows::reset_upgrade_stamps(conn)
+    }
+
     /// v23 → v24 (DB-20, first increment): per-row `sync_rev` /
     /// `sync_updated_at` (Unix ms) on the synced entity tables and a local
     /// `sync_tombstones` table recording deletions, maintained by the app's
@@ -3085,7 +3106,7 @@ mod tests {
                 SCHEMA_VERSION,
                 crate::services::sync_protocol::DB_COMPAT_VERSION
             ),
-            (29, 7),
+            (30, 7),
             "SCHEMA_VERSION changed without reviewing DB_COMPAT_VERSION (or vice versa)"
         );
         assert_eq!(

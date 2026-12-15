@@ -2176,6 +2176,14 @@ fn drop_columns(conn: &Connection, table: &str, columns: &[&str]) {
 /// `create_tables` stay in place, as they did in real installations).
 fn undo_migration(conn: &Connection, version: i32) {
     match version {
+        30 => {
+            // Data only (CCS-084): nothing to drop, the row stamps stay reset.
+            conn.execute(
+                "DELETE FROM schema_migrations WHERE name = 'sync_row_upgrade_stamps_reset'",
+                [],
+            )
+            .expect("undo v30 ledger row");
+        }
         29 => {
             drop_columns(conn, "skills", &["enabled_openclaw"]);
             conn.execute(
@@ -2953,6 +2961,8 @@ fn old_fork_database_is_repaired_by_name() {
         assert_eq!(*version, migration.version as i64, "{}", migration.name);
         let expected = match migration.version {
             16..=18 => "repaired",
+            // v30 postdates the old fork: it runs normally.
+            30 => "migrated",
             _ => "legacy_fork",
         };
         assert_eq!(source, expected, "{}", migration.name);
@@ -2964,7 +2974,7 @@ fn old_fork_database_is_repaired_by_name() {
             "{name}"
         );
     }
-    assert_eq!(ledger.len(), OLD_FORK_LEDGER_NAMES.len() + 3);
+    assert_eq!(ledger.len(), OLD_FORK_LEDGER_NAMES.len() + 4);
 
     // Upstream v16 ran by name: Codex session usage is rebuilt by upstream's importer.
     assert_eq!(

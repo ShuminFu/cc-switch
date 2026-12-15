@@ -603,6 +603,27 @@ mod tests {
         worker.await.unwrap();
     }
 
+    /// CCS-084: creating a profile or editing model pricing enqueues an
+    /// upload; device-local tables do not.
+    #[test]
+    #[serial]
+    fn profile_and_model_pricing_writes_enqueue_an_upload() {
+        let (tx, mut rx) = channel::<ChangeSignal>(8);
+        for table in [
+            "profiles",
+            "model_pricing",
+            "proxy_request_logs",
+            "session_log_sync",
+        ] {
+            notify_db_changed_with(Some(&tx), table);
+        }
+        let mut tables = Vec::new();
+        while let Ok((table, _)) = rx.try_recv() {
+            tables.push(table);
+        }
+        assert_eq!(tables, ["profiles", "model_pricing"]);
+    }
+
     #[tokio::test]
     #[serial]
     async fn change_during_suppression_uploads_once_after_guard_drops() {

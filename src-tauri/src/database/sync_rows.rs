@@ -5,8 +5,18 @@
 //! (Unix milliseconds), and deletions are recorded in the device-local
 //! `sync_tombstones` table. Both are maintained by the app's own triggers, so
 //! every write path (DAO, migrations, services) is covered without touching
-//! each call site. A later increment can merge snapshots row by row (higher
-//! `sync_updated_at` wins, tombstones delete) without another schema change.
+//! each call site.
+//!
+//! Nothing consumes the row versions or the tombstones yet (CCS-084): sync
+//! still replaces whole snapshots. A row merge needs an approved design first
+//! (a hybrid logical clock with a device-id tie-break instead of wall-clock
+//! `sync_updated_at` and per-device `sync_rev`, tombstone export, and a
+//! retention that does not resurrect rows on devices that were offline for
+//! longer than [`TOMBSTONE_RETENTION_DAYS`]). Until then:
+//! - rows stamped by the upgrade carry `sync_updated_at = 0` (v30), so the
+//!   device upgraded last does not win every comparison;
+//! - after a sync import or a backup restore, tombstones of rows that are
+//!   live again are dropped ([`purge_tombstones_of_live_rows`]).
 //!
 //! Wire compatibility: the columns are part of the existing table dumps and
 //! the tombstone table is neither exported nor synced. Fork snapshots already
@@ -36,6 +46,114 @@ const VERSIONED_TABLES: &[(&str, &str)] = &[
     ("skills", "r.id"),
     ("profiles", "r.id"),
 ];
+
+/// Drop the tombstones of rows that exist (CCS-084). A sync import or a
+/// backup restore replaces the database without firing the insert triggers,
+/// so a restored provider would otherwise keep the tombstone of its earlier
+/// deletion beside it.
+pub(crate) fn purge_tombstones_of_live_rows(conn: &Connection) -> Result<usize, AppError> {
+    if !Database::table_exists(conn, TOMBSTONE_TABLE)? {
+        return Ok(0);
+    }
+    let mut purged = 0;
+    for (table, key) in VERSIONED_TABLES {
+        if !Database::table_exists(conn, table)? {
+            continue;
+        }
+        purged += conn
+            .execute(
+                &format!(
+                    "DELETE FROM {TOMBSTONE_TABLE} WHERE table_name = '{table}'
+                     AND row_key IN (SELECT {key} FROM \"{table}\" r)"
+                ),
+                [],
+            )
+            .map_err(db_err("清理已恢复行的删除墓碑失败"))?;
+    }
+    Ok(purged)
+}
+
+/// Ledger name of the migration that added the row versions (v24).
+const ROW_VERSIONS_MIGRATION: &str = "sync_row_versions_and_tombstones";
+
+/// Unix-ms window in which the v24 upgrade stamped existing rows: the
+/// minutes before its ledger entry was written. `None` unless v24 really ran
+/// on this database (`migrated`): a backfilled or baseline entry (a fresh
+/// database, an imported dump) is written at import time and says nothing
+/// about when the rows were stamped.
+fn upgrade_stamp_window(conn: &Connection) -> Result<Option<(i64, i64)>, AppError> {
+    if !Database::table_exists(conn, super::schema::MIGRATION_LEDGER_TABLE)? {
+        return Ok(None);
+    }
+    let applied_at: Option<i64> = conn
+        .query_row(
+            &format!(
+                "SELECT applied_at FROM {} WHERE name = ?1 AND source = 'migrated'",
+                super::schema::MIGRATION_LEDGER_TABLE
+            ),
+            [ROW_VERSIONS_MIGRATION],
+            |row| row.get(0),
+        )
+        .ok();
+    Ok(applied_at.map(|secs| (secs * 1000 - 10 * 60 * 1000, secs * 1000 + 1000)))
+}
+
+/// v30 (CCS-084): rows the v24 upgrade stamped with the upgrade time get
+/// `sync_updated_at = 0`, so only real edits carry a time. Rows stamped by
+/// the upgrade are the ones still at revision 1 with a time inside the
+/// upgrade window. The update triggers are dropped around the reset (they
+/// would stamp the time again) and recreated.
+pub(crate) fn reset_upgrade_stamps(conn: &Connection) -> Result<(), AppError> {
+    let Some((from, to)) = upgrade_stamp_window(conn)? else {
+        return Ok(());
+    };
+    for (table, _) in VERSIONED_TABLES {
+        if !Database::table_exists(conn, table)?
+            || !Database::has_column(conn, table, "sync_updated_at")?
+        {
+            continue;
+        }
+        conn.execute_batch(&format!("DROP TRIGGER IF EXISTS trg_sync_{table}_update"))
+            .map_err(db_err("删除行版本触发器失败"))?;
+        conn.execute(
+            &format!(
+                "UPDATE \"{table}\" SET sync_updated_at = 0
+                 WHERE sync_rev = 1 AND sync_updated_at BETWEEN ?1 AND ?2"
+            ),
+            [from, to],
+        )
+        .map_err(db_err("重置升级时间戳失败"))?;
+    }
+    create_row_version_triggers(conn)
+}
+
+/// v30 probe: no row still carries an upgrade stamp.
+pub(crate) fn upgrade_stamps_reset(conn: &Connection) -> Result<bool, AppError> {
+    let Some((from, to)) = upgrade_stamp_window(conn)? else {
+        return Ok(true);
+    };
+    for (table, _) in VERSIONED_TABLES {
+        if !Database::table_exists(conn, table)?
+            || !Database::has_column(conn, table, "sync_updated_at")?
+        {
+            continue;
+        }
+        let stamped: bool = conn
+            .query_row(
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM \"{table}\"
+                     WHERE sync_rev = 1 AND sync_updated_at BETWEEN ?1 AND ?2)"
+                ),
+                [from, to],
+                |row| row.get(0),
+            )
+            .map_err(db_err("读取升级时间戳失败"))?;
+        if stamped {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
 
 /// Current Unix time in milliseconds, as an SQL expression.
 const NOW_MS_SQL: &str = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)";
@@ -345,6 +463,7 @@ mod tests {
     /// the existing tables and no tombstone table, and an import keeps this
     /// device's tombstones and re-creates the triggers.
     #[test]
+    #[serial_test::serial]
     fn sync_snapshot_round_trip_keeps_versions_and_local_tombstones() -> Result<(), AppError> {
         let remote = Database::memory()?;
         {
@@ -393,6 +512,82 @@ mod tests {
             8,
             "triggers are active after the import"
         );
+        Ok(())
+    }
+
+    fn set_version(db: &Database, id: &str, rev: i64, at: i64) {
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE providers SET sync_rev = ?2, sync_updated_at = ?3 WHERE id = ?1",
+            rusqlite::params![id, rev, at],
+        )
+        .unwrap();
+    }
+
+    /// CCS-084 (v30): rows stamped by a real v24 upgrade lose the upgrade
+    /// time; edited rows, rows outside the upgrade window and databases whose
+    /// v24 entry was only backfilled keep theirs; later edits stamp the time.
+    #[test]
+    fn v30_resets_only_the_stamps_of_the_v24_upgrade() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let upgraded_at: i64 = 1_750_000_000; // seconds, as in the ledger
+        let stamp = upgraded_at * 1000 - 500;
+        {
+            let conn = lock_conn!(db.conn);
+            for id in ["stamped", "edited", "later"] {
+                conn.execute(
+                    "INSERT INTO providers (id, app_type, name, settings_config) VALUES (?1, 'claude', 'X', '{}')",
+                    [id],
+                )?;
+            }
+            conn.execute_batch("DROP TRIGGER IF EXISTS trg_sync_providers_update")?;
+            conn.execute(
+                &format!(
+                    "UPDATE {} SET applied_at = ?1, source = 'backfilled' WHERE name = ?2",
+                    crate::database::schema::MIGRATION_LEDGER_TABLE
+                ),
+                rusqlite::params![upgraded_at, ROW_VERSIONS_MIGRATION],
+            )?;
+        }
+        set_version(&db, "stamped", 1, stamp);
+        set_version(&db, "edited", 2, stamp);
+        set_version(&db, "later", 1, upgraded_at * 1000 + 60_000);
+
+        let q =
+            |id: &str| format!("SELECT sync_rev, sync_updated_at FROM providers WHERE id = '{id}'");
+        // A backfilled v24 entry (fresh database, imported dump) is no evidence.
+        {
+            let conn = lock_conn!(db.conn);
+            assert!(upgrade_stamps_reset(&conn)?);
+            reset_upgrade_stamps(&conn)?;
+        }
+        assert_eq!(version(&db, &q("stamped")), (1, stamp));
+
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute(
+                &format!(
+                    "UPDATE {} SET source = 'migrated' WHERE name = ?1",
+                    crate::database::schema::MIGRATION_LEDGER_TABLE
+                ),
+                [ROW_VERSIONS_MIGRATION],
+            )?;
+            assert!(!upgrade_stamps_reset(&conn)?);
+            reset_upgrade_stamps(&conn)?;
+            assert!(upgrade_stamps_reset(&conn)?);
+        }
+        assert_eq!(version(&db, &q("stamped")), (1, 0));
+        assert_eq!(version(&db, &q("edited")), (2, stamp));
+        assert_eq!(version(&db, &q("later")), (1, upgraded_at * 1000 + 60_000));
+
+        // The update trigger is back: a real edit stamps the time again.
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute("UPDATE providers SET name = 'Y' WHERE id = 'stamped'", [])?;
+        }
+        let (rev, at) = version(&db, &q("stamped"));
+        assert_eq!(rev, 2);
+        assert!(at > 1_600_000_000_000, "ms timestamp: {at}");
         Ok(())
     }
 

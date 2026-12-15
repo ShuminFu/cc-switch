@@ -94,9 +94,9 @@ fn import_authorizer(context: rusqlite::hooks::AuthContext<'_>) -> rusqlite::hoo
 /// columns are kept from the importing device (see the device-scoped keys in
 /// [`super::setting_keys::SETTING_KEYS`] and [`PROXY_CONFIG_DEVICE_COLUMNS`]).
 ///
-/// Only the classification test reads it: the import authorizer bounds the
-/// staging file itself rather than a table allow-list.
-#[cfg_attr(not(test), allow(dead_code))]
+/// It also decides which table writes trigger an auto-sync upload
+/// (CCS-084, [`crate::services::sync_protocol::should_trigger_auto_sync_for_table`]),
+/// so export, import and auto-sync cannot drift apart.
 pub(crate) const SYNC_SYNCED_TABLES: &[&str] = &[
     "providers",
     "provider_endpoints",
@@ -685,6 +685,8 @@ impl Database {
         // can create missing tables and accidentally make a truncated file look valid.
         Self::validate_imported_schema(&temp_conn)?;
 
+        // The file's triggers must not fire while migrations rewrite rows.
+        Self::drop_all_triggers(&temp_conn)?;
         // 补齐缺失表/索引并执行迁移
         Self::create_tables_on_conn(&temp_conn)?;
         Self::apply_schema_migrations_on_conn(&temp_conn)?;
@@ -730,6 +732,8 @@ impl Database {
             Self::adapt_imported_secrets(Some(&main_conn), &temp_conn)?;
             // DB-01: the dump ran with foreign_keys=OFF; drop orphan rows.
             Self::enforce_foreign_keys(&temp_conn)?;
+            // CCS-084: no tombstone may sit beside a row that is live again.
+            super::sync_rows::purge_tombstones_of_live_rows(&temp_conn)?;
             let backup = Backup::new(&temp_conn, &mut main_conn)
                 .map_err(|e| AppError::Database(e.to_string()))?;
             Self::complete_backup(&backup, "替换主数据库")?;
@@ -757,6 +761,20 @@ impl Database {
     /// `restore_device_local_state` writes them into staging. Views are kept:
     /// without INSTEAD OF triggers they have no side effects.
     pub(crate) fn drop_untrusted_triggers(conn: &Connection) -> Result<(), AppError> {
+        Self::drop_all_triggers(conn)?;
+        Self::create_request_logs_dedup_triggers_if_supported(conn)?;
+        // DB-20: the row-version triggers are app-owned too (no-op before v24).
+        super::sync_rows::create_row_version_triggers(conn)?;
+        // DB-14: the integer-cost triggers are app-owned as well; recreating them
+        // also recomputes `total_cost_nanos` from the imported decimal text.
+        super::cost_nanos::ensure_cost_nanos_triggers(conn)?;
+        Ok(())
+    }
+
+    /// Drops every trigger of an imported or restored file before the app's
+    /// migrations run on it: a migration that rewrites rows (v30) must not
+    /// fire the file's own triggers.
+    fn drop_all_triggers(conn: &Connection) -> Result<(), AppError> {
         let names: Vec<String> = {
             let mut stmt = conn
                 .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'")
@@ -774,12 +792,6 @@ impl Database {
             )
             .map_err(|e| AppError::Database(format!("删除触发器 {name} 失败: {e}")))?;
         }
-        Self::create_request_logs_dedup_triggers_if_supported(conn)?;
-        // DB-20: the row-version triggers are app-owned too (no-op before v24).
-        super::sync_rows::create_row_version_triggers(conn)?;
-        // DB-14: the integer-cost triggers are app-owned as well; recreating them
-        // also recomputes `total_cost_nanos` from the imported decimal text.
-        super::cost_nanos::ensure_cost_nanos_triggers(conn)?;
         Ok(())
     }
 
@@ -2073,6 +2085,8 @@ impl Database {
         Self::validate_sqlite_integrity(&staging_conn)?;
         Self::validate_imported_schema(&staging_conn)?;
         Self::ensure_incremental_auto_vacuum_on_conn(&staging_conn)?;
+        // The backup's triggers must not fire while migrations rewrite rows.
+        Self::drop_all_triggers(&staging_conn)?;
         Self::create_tables_on_conn(&staging_conn)?;
         Self::apply_schema_migrations_on_conn(&staging_conn)?;
         super::canonical_schema::canonicalize_app_tables(&staging_conn)?;
@@ -2104,6 +2118,8 @@ impl Database {
             Self::adapt_imported_secrets(Some(&main_conn), &staging_conn)?;
             // DB-01: drop orphan rows before the copy goes live.
             Self::enforce_foreign_keys(&staging_conn)?;
+            // CCS-084: a restored row drops the tombstone of its deletion.
+            super::sync_rows::purge_tombstones_of_live_rows(&staging_conn)?;
             before_replace(safety_backup.as_deref())?;
             let backup = Backup::new(&staging_conn, &mut main_conn)
                 .map_err(|e| AppError::Database(e.to_string()))?;
@@ -2714,6 +2730,7 @@ mod tests {
     /// hashes and repo-check caches are device-local (registry scope): not
     /// exported, and an import keeps the local values.
     #[test]
+    #[serial]
     fn sync_keeps_registry_device_keys_local() -> Result<(), AppError> {
         // The sync import writes a safety backup under the home dir; use a
         // per-thread home so a parallel test's HOME guard cannot remove it.
@@ -3483,6 +3500,7 @@ mod tests {
     /// DB-12: invalid UTF-8 in a TEXT column neither fails the export nor is
     /// altered by an export/import round trip; the file export streams.
     #[test]
+    #[serial]
     fn export_keeps_invalid_utf8_text_and_streams_to_file() -> Result<(), AppError> {
         let source = Database::memory()?;
         seed_provider(&source, "p1");
@@ -3528,6 +3546,7 @@ mod tests {
     /// temp-file + rename path runs; the content checks hold either way.
     #[cfg(unix)]
     #[test]
+    #[serial]
     fn export_sql_falls_back_to_in_place_write_when_dir_is_not_writable() -> Result<(), AppError> {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let source = Database::memory()?;
@@ -3569,6 +3588,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn sql_import_rejects_insert_into_unknown_table() -> Result<(), AppError> {
         let sql = exported_sql_with("INSERT INTO \"not_an_app_table\" VALUES (1);")?;
         let target = Database::memory()?;
@@ -3588,6 +3608,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn sql_import_drops_orphan_rows_that_violate_foreign_keys() -> Result<(), AppError> {
         let sql = exported_sql_with(
             "INSERT INTO \"provider_endpoints\" (provider_id, app_type, url, added_at) \
@@ -3611,6 +3632,7 @@ mod tests {
 
     /// DB-35: rows written by other writers while a sync import runs are kept.
     #[test]
+    #[serial]
     fn sync_import_keeps_rows_written_concurrently() -> Result<(), AppError> {
         let remote_db = Database::memory()?;
         seed_provider(&remote_db, "remote-provider");
@@ -5329,6 +5351,92 @@ mod tests {
         let local_token = target.get_or_create_proxy_access_token()?;
         target.restore_from_backup("hostile.db")?;
         assert_only_canonical_triggers_and_no_leak("restore", &target, &local_token)?;
+        Ok(())
+    }
+
+    fn tombstone_keys(db: &Database) -> Vec<String> {
+        let mut keys: Vec<String> = db
+            .sync_tombstones_since(0)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.row_key)
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    /// CCS-084: a sync import that brings a deleted row back drops its
+    /// tombstone; tombstones of rows that stay deleted are kept.
+    #[test]
+    #[serial]
+    fn sync_import_drops_tombstones_of_rows_that_are_live_again() -> Result<(), AppError> {
+        let _test_home = TestHomeGuard::new();
+        let remote = Database::memory()?;
+        {
+            let conn = crate::database::lock_conn!(remote.conn);
+            conn.execute(
+                "INSERT INTO providers (id, app_type, name, settings_config) VALUES ('back', 'claude', 'B', '{}')",
+                [],
+            )?;
+        }
+        let sql = remote.export_sql_string_for_sync()?;
+
+        let local = Database::memory()?;
+        {
+            let conn = crate::database::lock_conn!(local.conn);
+            for id in ["back", "gone"] {
+                conn.execute(
+                    "INSERT INTO providers (id, app_type, name, settings_config) VALUES (?1, 'claude', 'X', '{}')",
+                    [id],
+                )?;
+                conn.execute("DELETE FROM providers WHERE id = ?1", [id])?;
+            }
+        }
+        assert_eq!(tombstone_keys(&local), ["claude/back", "claude/gone"]);
+
+        local.import_sql_string_for_sync(&sql)?;
+        assert_eq!(tombstone_keys(&local), ["claude/gone"]);
+        Ok(())
+    }
+
+    /// CCS-084: a restored backup that brings a deleted provider back drops
+    /// its tombstone, so no tombstone shares its key with a live row.
+    #[test]
+    #[serial]
+    fn restore_drops_tombstones_of_rows_that_are_live_again() -> Result<(), AppError> {
+        let _test_home = TestHomeGuard::new();
+        let backup_dir = crate::config::get_app_config_dir().join("backups");
+        std::fs::create_dir_all(&backup_dir).map_err(|e| AppError::io(&backup_dir, e))?;
+        let backup_path = backup_dir.join("with-provider.db");
+        {
+            let source = Database::memory()?;
+            seed_provider(&source, "back");
+            let conn = crate::database::lock_conn!(source.conn);
+            conn.execute(
+                "VACUUM INTO ?1",
+                [backup_path.to_string_lossy().to_string()],
+            )?;
+        }
+
+        let target = Database::memory()?;
+        seed_provider(&target, "back");
+        seed_provider(&target, "gone");
+        {
+            let conn = crate::database::lock_conn!(target.conn);
+            conn.execute("DELETE FROM providers WHERE id IN ('back', 'gone')", [])?;
+        }
+        assert_eq!(target.sync_tombstones_since(0)?.len(), 2);
+
+        target.restore_from_backup("with-provider.db")?;
+        assert_eq!(
+            query_i64(
+                &target,
+                "SELECT COUNT(*) FROM sync_tombstones t JOIN providers p
+                 ON t.table_name = 'providers' AND t.row_key = p.app_type || '/' || p.id"
+            ),
+            0,
+            "no tombstone shares its key with a live row"
+        );
         Ok(())
     }
 
