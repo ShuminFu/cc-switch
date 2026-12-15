@@ -5,8 +5,10 @@
 # app (hard-coded test keys, fixture URLs, static HTML data).
 #
 # paths-ignore cannot exclude Rust inline `#[cfg(test)]` modules inside
-# production files; alerts there are triaged and dismissed in the Security
-# tab until a SARIF filter step is added.
+# production files or sibling `tests.rs` modules; codeql.yml drops those
+# results with scripts/ci/filter-sarif.mjs before upload. Production false
+# positives are dismissed in the Security tab with a reason that cites CCS-026
+# (see docs/security/codeql.md).
 name: cc-switch CodeQL config
 
 queries:
