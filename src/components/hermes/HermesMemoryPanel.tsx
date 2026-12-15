@@ -29,6 +29,8 @@ interface MemoryTabPaneProps {
   /** Unsaved edits, or undefined when the user has not typed in this tab. */
   draft: string | undefined;
   onDraftChange: (kind: HermesMemoryKind, content: string) => void;
+  /** Called after `content` was written to disk. */
+  onSaved: (kind: HermesMemoryKind, content: string) => void;
 }
 
 const MemoryTabPane: React.FC<MemoryTabPaneProps> = ({
@@ -39,19 +41,21 @@ const MemoryTabPane: React.FC<MemoryTabPaneProps> = ({
   isLoading,
   draft,
   onDraftChange,
+  onSaved,
 }) => {
   const { t } = useTranslation();
   const darkMode = useDarkMode();
   const saveMutation = useSaveHermesMemory();
   const toggleMutation = useToggleHermesMemoryEnabled();
   const loaded = savedContent !== undefined;
-  // Once the user types, the draft owns the content: later refetches (e.g.
-  // after a successful save) must not clobber it until they click Save again.
+  // Once the user types, the draft owns the content until it is saved:
+  // refetches must not clobber unsaved edits.
   const content = draft ?? savedContent ?? "";
 
   const handleSave = async () => {
     try {
       await saveMutation.mutateAsync({ kind, content });
+      onSaved(kind, content);
       toast.success(t("hermes.memory.saveSuccess"));
     } catch {
       // useSaveHermesMemory already surfaces a localized error toast.
@@ -162,6 +166,18 @@ const HermesMemoryPanel: React.FC = () => {
     [],
   );
 
+  // The file now holds the saved text, so drop the draft and let later
+  // refetches (e.g. an external Hermes write) reach the editor again. A draft
+  // the user kept typing in during the save stays.
+  const handleSaved = useCallback((kind: HermesMemoryKind, content: string) => {
+    setDrafts((prev) => {
+      if (prev[kind] !== content) return prev;
+      const next = { ...prev };
+      delete next[kind];
+      return next;
+    });
+  }, []);
+
   const memoryLimit = limits?.memory ?? 2200;
   const userLimit = limits?.user ?? 1375;
   const memoryEnabled = limits?.memoryEnabled ?? true;
@@ -207,6 +223,7 @@ const HermesMemoryPanel: React.FC = () => {
             isLoading={memoryQuery.isLoading}
             draft={drafts.memory}
             onDraftChange={handleDraftChange}
+            onSaved={handleSaved}
           />
         </TabsContent>
         <TabsContent value="user" className="flex-1 px-6 pb-4 mt-4">
@@ -218,6 +235,7 @@ const HermesMemoryPanel: React.FC = () => {
             isLoading={userQuery.isLoading}
             draft={drafts.user}
             onDraftChange={handleDraftChange}
+            onSaved={handleSaved}
           />
         </TabsContent>
       </Tabs>

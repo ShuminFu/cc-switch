@@ -2,7 +2,12 @@ import React, { useRef, useEffect } from "react";
 import { EditorView, basicSetup } from "codemirror";
 import { markdown } from "@codemirror/lang-markdown";
 import { oneDark } from "@codemirror/theme-one-dark";
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import {
+  Annotation,
+  Compartment,
+  EditorState,
+  type Extension,
+} from "@codemirror/state";
 import { placeholder as placeholderExt } from "@codemirror/view";
 import { useDarkMode } from "@/hooks/useDarkMode";
 
@@ -57,6 +62,10 @@ const lightTheme = EditorView.theme(
   },
   { dark: false },
 );
+
+// Marks the transaction that copies a new `value` prop into the editor, so
+// it is not reported back through onChange as if the user had typed it.
+const externalValueSync = Annotation.define<boolean>();
 
 // 只读模式：禁止编辑并隐藏光标和高亮行
 const readOnlyExtension = (readOnly: boolean): Extension =>
@@ -125,7 +134,10 @@ const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
         compartments.placeholder.of(placeholderExtension()),
         compartments.theme.of(darkMode ? oneDark : lightTheme),
         EditorView.updateListener.of((update) => {
-          if (update.docChanged && !update.state.readOnly) {
+          const editedByUser = update.transactions.some(
+            (tr) => tr.docChanged && !tr.annotation(externalValueSync),
+          );
+          if (editedByUser && !update.state.readOnly) {
             onChangeRef.current?.(update.state.doc.toString());
           }
         }),
@@ -177,6 +189,7 @@ const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
           to: viewRef.current.state.doc.length,
           insert: value,
         },
+        annotations: externalValueSync.of(true),
       });
       viewRef.current.dispatch(transaction);
     }

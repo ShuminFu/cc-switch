@@ -85,6 +85,20 @@ describe("CodeMirror editor wrappers (CCS-176)", () => {
     expect(second).toHaveBeenCalledWith("# ab");
   });
 
+  it("MarkdownEditor does not report a new value prop as an edit (CCS-266 follow-up)", () => {
+    const onChange = vi.fn();
+    const { container, rerender } = render(
+      <MarkdownEditor value="# a" onChange={onChange} />,
+    );
+
+    rerender(<MarkdownEditor value="# from disk" onChange={onChange} />);
+    expect(getView(container).state.doc.toString()).toBe("# from disk");
+    expect(onChange).not.toHaveBeenCalled();
+
+    typeAtEnd(getView(container), "!");
+    expect(onChange).toHaveBeenCalledWith("# from disk!");
+  });
+
   it("keeps the same EditorView and undo history across a theme toggle", async () => {
     const onChange = vi.fn();
     const { container, rerender } = render(
