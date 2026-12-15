@@ -132,7 +132,20 @@ fn object_requires_parameters_json_schema(obj: &Map<String, Value>) -> bool {
                     return true;
                 }
             }
-            "format" | "title" | "description" | "nullable" | "enum" | "maxItems" | "minItems"
+            // Gemini `Schema.enum` is a list of strings for STRING schemas
+            // only; any other enum needs the JSON Schema channel (CCS-058).
+            "enum" => {
+                let string_type = obj
+                    .get("type")
+                    .is_none_or(|schema_type| schema_type.as_str() == Some("string"));
+                let string_values = value
+                    .as_array()
+                    .is_some_and(|values| values.iter().all(Value::is_string));
+                if !string_type || !string_values {
+                    return true;
+                }
+            }
+            "format" | "title" | "description" | "nullable" | "maxItems" | "minItems"
             | "required" | "minProperties" | "maxProperties" | "minLength" | "maxLength"
             | "pattern" | "example" | "propertyOrdering" | "default" | "minimum" | "maximum" => {}
             "properties" => {
@@ -393,7 +406,8 @@ mod tests {
     }
 
     /// PROV-27: nullable type arrays and `$ref`/`$defs` need the JSON Schema
-    /// channel; `enum` on a non-string stays in the restricted channel.
+    /// channel. Gemini's `Schema.enum` only takes strings, so an integer
+    /// enum goes through `parametersJsonSchema` too (CCS-058).
     #[test]
     fn nullable_type_array_and_refs_use_json_schema_channel() {
         let nullable = build_gemini_function_parameters(json!({
@@ -413,10 +427,28 @@ mod tests {
             "type": "object",
             "properties": {"level": {"type": "integer", "enum": [1, 2, 3]}}
         }));
-        let GeminiFunctionParameters::Schema(schema) = int_enum else {
-            panic!("expected restricted Schema channel");
+        let GeminiFunctionParameters::JsonSchema(schema) = int_enum else {
+            panic!("expected parametersJsonSchema channel for an integer enum");
         };
         assert_eq!(schema["properties"]["level"]["enum"], json!([1, 2, 3]));
+
+        let untyped_mixed_enum = build_gemini_function_parameters(json!({
+            "type": "object",
+            "properties": {"mode": {"enum": ["a", 1]}}
+        }));
+        assert!(matches!(
+            untyped_mixed_enum,
+            GeminiFunctionParameters::JsonSchema(_)
+        ));
+
+        let string_enum = build_gemini_function_parameters(json!({
+            "type": "object",
+            "properties": {"mode": {"type": "string", "enum": ["a", "b"]}}
+        }));
+        let GeminiFunctionParameters::Schema(schema) = string_enum else {
+            panic!("a string enum stays in the restricted Schema channel");
+        };
+        assert_eq!(schema["properties"]["mode"]["enum"], json!(["a", "b"]));
     }
 
     #[test]
