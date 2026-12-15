@@ -285,6 +285,15 @@ pub fn responses_to_chat_completions_with_reasoning(
     if let Some(input) = body.get("input") {
         append_responses_input_as_chat_messages(input, &mut messages, &tool_context)?;
     }
+    // CCS-074: the "tool call" reasoning_content placeholder is only for
+    // providers that require reasoning_content on tool-call turns (Kimi,
+    // DeepSeek, ...). Generic Chat upstreams never get the field invented.
+    if reasoning_config
+        .and_then(|config| config.output_format.as_deref())
+        .is_some_and(|format| format == "reasoning_content")
+    {
+        backfill_tool_call_reasoning_placeholders(&mut messages);
+    }
     let messages = collapse_system_messages_to_head(messages);
     result["messages"] = json!(messages);
 
@@ -317,6 +326,16 @@ pub fn responses_to_chat_completions_with_reasoning(
         result["tool_choice"] = responses_tool_choice_to_chat(tool_choice, &tool_context);
     }
 
+    // CCS-074: Responses structured outputs (`text.format`) → Chat
+    // `response_format`. A Chat-native `response_format` passed through below
+    // still wins.
+    if let Some(response_format) = body
+        .pointer("/text/format")
+        .and_then(responses_text_format_to_chat_response_format)
+    {
+        result["response_format"] = response_format;
+    }
+
     for key in EXTRA_CHAT_PASSTHROUGH_FIELDS {
         if let Some(value) = body.get(*key) {
             result[*key] = value.clone();
@@ -344,6 +363,25 @@ pub fn responses_to_chat_completions_with_reasoning(
     super::transform::inject_openai_stream_include_usage(&mut result);
 
     Ok(result)
+}
+
+/// Responses `text.format` → Chat `response_format`: `json_schema` moves its
+/// `name`/`schema`/`strict`/`description` under `json_schema`, `json_object`
+/// maps as is, and the default `text` format needs no field.
+fn responses_text_format_to_chat_response_format(format: &Value) -> Option<Value> {
+    match format.get("type").and_then(Value::as_str)? {
+        "json_schema" => {
+            let mut json_schema = serde_json::Map::new();
+            for key in ["name", "schema", "strict", "description"] {
+                if let Some(value) = format.get(key).filter(|value| !value.is_null()) {
+                    json_schema.insert(key.to_string(), value.clone());
+                }
+            }
+            Some(json!({ "type": "json_schema", "json_schema": json_schema }))
+        }
+        "json_object" => Some(json!({ "type": "json_object" })),
+        _ => None,
+    }
 }
 
 pub(crate) fn apply_reasoning_options(
@@ -656,7 +694,6 @@ fn append_responses_input_as_chat_messages(
         last_assistant_index,
         &mut pending_reasoning,
     );
-    backfill_tool_call_reasoning_placeholders(messages);
     Ok(())
 }
 
@@ -1847,11 +1884,101 @@ mod tests {
     }
 
     fn convert_test_input(items: Vec<Value>) -> Value {
-        responses_to_chat_completions(json!({
-            "model": "kimi-k3",
-            "input": items
-        }))
+        responses_to_chat_completions_with_reasoning(
+            json!({
+                "model": "kimi-k3",
+                "input": items
+            }),
+            Some(&reasoning_content_output_config()),
+        )
         .unwrap()
+    }
+
+    /// A provider that requires `reasoning_content` on tool-call turns
+    /// (Kimi/DeepSeek style); only these get the "tool call" placeholder.
+    fn reasoning_content_output_config() -> CodexChatReasoningConfig {
+        CodexChatReasoningConfig {
+            supports_thinking: None,
+            supports_effort: None,
+            thinking_param: None,
+            effort_param: None,
+            effort_value_mode: None,
+            output_format: Some("reasoning_content".to_string()),
+            effort_levels: None,
+        }
+    }
+
+    /// CCS-074: Responses structured outputs map to Chat `response_format`.
+    #[test]
+    fn responses_request_to_chat_maps_text_format_to_response_format() {
+        let schema = json!({
+            "type": "object",
+            "properties": {"answer": {"type": "string"}},
+            "required": ["answer"],
+            "additionalProperties": false
+        });
+        let result = responses_to_chat_completions(json!({
+            "model": "gpt-5",
+            "input": "hi",
+            "text": {"format": {
+                "type": "json_schema",
+                "name": "answer_schema",
+                "schema": schema,
+                "strict": true
+            }}
+        }))
+        .unwrap();
+        assert_eq!(
+            result["response_format"],
+            json!({
+                "type": "json_schema",
+                "json_schema": {"name": "answer_schema", "schema": schema, "strict": true}
+            })
+        );
+
+        let result = responses_to_chat_completions(json!({
+            "model": "gpt-5",
+            "input": "hi",
+            "text": {"format": {"type": "json_object"}}
+        }))
+        .unwrap();
+        assert_eq!(result["response_format"], json!({"type": "json_object"}));
+
+        let result = responses_to_chat_completions(json!({
+            "model": "gpt-5",
+            "input": "hi",
+            "text": {"format": {"type": "text"}, "verbosity": "low"}
+        }))
+        .unwrap();
+        assert!(result.get("response_format").is_none());
+    }
+
+    /// CCS-074: without a provider reasoning config, no assistant message
+    /// gets an invented `reasoning_content` placeholder.
+    #[test]
+    fn responses_request_to_chat_without_reasoning_config_adds_no_placeholder() {
+        let result = responses_to_chat_completions(json!({
+            "model": "gpt-5",
+            "input": [
+                test_function_call("call_1"),
+                test_function_output("call_1", json!("done")),
+            ]
+        }))
+        .unwrap();
+        let messages = result_messages(&result);
+        assert_eq!(message_roles(&result), vec!["assistant", "tool"]);
+        assert!(messages
+            .iter()
+            .all(|message| message.get("reasoning_content").is_none()));
+
+        let with_config = convert_test_input(vec![
+            test_function_call("call_1"),
+            test_function_output("call_1", json!("done")),
+        ]);
+        assert_eq!(
+            result_messages(&with_config)[0]["reasoning_content"],
+            "tool call"
+        );
     }
 
     fn result_messages(result: &Value) -> &[Value] {
@@ -2089,7 +2216,11 @@ mod tests {
             }]
         });
 
-        let result = responses_to_chat_completions(input).unwrap();
+        let result = responses_to_chat_completions_with_reasoning(
+            input,
+            Some(&reasoning_content_output_config()),
+        )
+        .unwrap();
         let messages = result["messages"].as_array().unwrap();
 
         assert_eq!(messages[0]["role"], "user");
@@ -3080,7 +3211,11 @@ mod tests {
             ]
         });
 
-        let result = responses_to_chat_completions(input).unwrap();
+        let result = responses_to_chat_completions_with_reasoning(
+            input,
+            Some(&reasoning_content_output_config()),
+        )
+        .unwrap();
         let messages = result["messages"].as_array().unwrap();
 
         assert_eq!(messages[0]["role"], "assistant");

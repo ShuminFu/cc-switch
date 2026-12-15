@@ -25,8 +25,9 @@ with a transform error instead of being silently changed).
 | `stop_sequences` | mapped (`stop`) | dropped (not supported by Responses) | mapped (`generationConfig.stopSequences`) |
 | `stream` | mapped (plus `stream_options.include_usage`) | mapped | selects `streamGenerateContent` |
 | `thinking`, `output_config.effort` | mapped (`reasoning_effort`, or the provider's vendor reasoning form) | mapped (`reasoning.effort`, `reasoning.summary: "auto"`) | mapped (`generationConfig.thinkingConfig`) |
-| `tools` | mapped (`function` tools; `BatchTool` dropped; schema sanitized; a missing or null `description` is omitted, never sent as `null`) | mapped (same as Chat) | mapped (`functionDeclarations`; schema sanitized) |
-| `tool_choice` | mapped (`any` becomes `required`; `disable_parallel_tool_use` becomes `parallel_tool_calls: false`) | mapped (same as Chat) | mapped (`functionCallingConfig`); unknown values are an error |
+| `tools` | mapped (`function` tools; schema sanitized; a missing, null or empty `description` is omitted, never sent as `null`) | mapped (same as Chat) | mapped (`functionDeclarations`; schema sanitized; a non-string `enum` selects `parametersJsonSchema`) |
+| Anthropic server tools (a `type` other than `custom`: `web_search_*`, `web_fetch_*`, `code_execution_*`, `bash_*`, `text_editor_*`, `computer_*`, `memory_*`, `BatchTool`) | dropped (logged at debug; never sent as a parameterless function) | `web_search_*` mapped to the hosted `web_search` tool; the others dropped | `BatchTool` dropped; others mapped as functions |
+| `tool_choice` | mapped (`any` becomes `required`; `disable_parallel_tool_use` becomes `parallel_tool_calls: false`; a forced dropped server tool becomes `auto`, and is omitted when no tools remain) | mapped (same as Chat; a forced dropped server tool becomes `auto`) | mapped (`functionCallingConfig`); unknown values are an error |
 | `metadata`, `service_tier`, `container`, `mcp_servers` | dropped | dropped (Codex OAuth fast mode sets `service_tier` itself) | dropped |
 
 ### Content blocks
@@ -40,6 +41,14 @@ with a transform error instead of being silently changed).
 | `tool_use` | mapped (`tool_calls`) | mapped (`function_call` item) | mapped (`functionCall`); synthesized ids are not forwarded |
 | `tool_result` | mapped (`role: tool` message; a string stays a string, a block list without media stays the legacy canonical-JSON string for prompt-cache stability, pinned by the `anthropic_chat_request_tool_use_roundtrip` golden; media moved to a follow-up user message; `is_error` prefixes `[error]`) | mapped (`function_call_output`; `is_error` adds a marker) | mapped (`functionResponse`; `is_error` uses the `error` key; returned images/PDFs follow as `inlineData` parts) |
 | `thinking` / `redacted_thinking` | replayed as `reasoning_content` for providers that need it, otherwise dropped | the cc-switch reasoning envelope is restored as the original `reasoning` item; other thinking is dropped | dropped; a `ccswitch-gemini-thought-v1` envelope restores `thoughtSignature`s |
+| assistant history (Gemini) | | | always converted from the client's own content; the shadow store adds `thoughtSignature`s only for matching tool-call ids, or for a text-only turn whose recorded text is identical (turns are recorded only for a client-provided session id) |
+
+## Codex (Responses request) → OpenAI Chat
+
+| Responses field | Chat |
+|---|---|
+| `text.format` | mapped to `response_format` (`json_schema` keeps `name`, `schema`, `strict`, `description` under `json_schema`; `json_object` as is; `text` omitted). A Chat-native `response_format` in the body wins. |
+| tool-call turns without reasoning | get a `reasoning_content: "tool call"` placeholder only when the provider's reasoning output format is `reasoning_content` (Kimi, DeepSeek, ...); otherwise no `reasoning_content` is invented |
 
 ## Upstream response → client
 
