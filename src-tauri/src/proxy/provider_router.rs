@@ -183,6 +183,12 @@ impl ProviderRouter {
         self.snapshots.build_count()
     }
 
+    /// How many times the caller token and allow flag were loaded from SQLite.
+    #[cfg(test)]
+    pub(crate) fn caller_auth_load_count(&self) -> usize {
+        self.snapshots.caller_auth_load_count()
+    }
+
     /// The in-memory configuration snapshot for `app_type`.
     pub async fn config_snapshot(
         &self,

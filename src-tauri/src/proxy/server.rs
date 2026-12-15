@@ -777,6 +777,14 @@ mod tests {
         panic!("no provider_health row for {provider_id}");
     }
 
+    /// Snapshot rebuilds and caller-auth loads so far: both read SQLite.
+    fn cache_reloads(state: &ProxyState) -> (usize, usize) {
+        (
+            state.provider_router.snapshot_build_count(),
+            state.provider_router.caller_auth_load_count(),
+        )
+    }
+
     /// CCS-208 / CCS-125: once the caller token and the configuration are in
     /// memory, a proxied request runs no SQLite statement. The CCS-125 target is
     /// at most 3 statements before the upstream call with failover on.
@@ -821,6 +829,9 @@ mod tests {
                 200
             );
             activity.take();
+            // A cache can also reload without a generation change: the snapshot's
+            // age limit, or another test switching the process-wide current provider.
+            let reloads = cache_reloads(&fx.state);
 
             let mut per_request = Vec::new();
             let mut entries = Vec::new();
@@ -835,8 +846,9 @@ mod tests {
             }
             if crate::proxy::config_snapshot::generation() != generation
                 || crate::database::provider_health_epoch() != health_epoch
+                || cache_reloads(&fx.state) != reloads
             {
-                // Another test changed a database meanwhile and the caches reloaded.
+                // The caches reloaded meanwhile (another test changed a database).
                 continue;
             }
             assert!(

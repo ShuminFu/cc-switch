@@ -93,6 +93,8 @@ pub struct ConfigSnapshotCache {
     caller_auth: RwLock<Option<CachedCallerAuth>>,
     #[cfg(test)]
     builds: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    caller_auth_loads: std::sync::atomic::AtomicUsize,
 }
 
 impl ConfigSnapshotCache {
@@ -104,6 +106,8 @@ impl ConfigSnapshotCache {
             caller_auth: RwLock::new(None),
             #[cfg(test)]
             builds: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            caller_auth_loads: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -123,6 +127,8 @@ impl ConfigSnapshotCache {
             }
         }
 
+        #[cfg(test)]
+        self.caller_auth_loads.fetch_add(1, Ordering::SeqCst);
         let built_generation = generation();
         let settings = Arc::new(run_db_blocking(|| CallerAuthSettings::load(&self.db))?);
         *self.caller_auth.write().unwrap_or_else(|e| e.into_inner()) = Some(CachedCallerAuth {
@@ -244,6 +250,11 @@ impl ConfigSnapshotCache {
     #[cfg(test)]
     pub(crate) fn build_count(&self) -> usize {
         self.builds.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn caller_auth_load_count(&self) -> usize {
+        self.caller_auth_loads.load(Ordering::SeqCst)
     }
 }
 
