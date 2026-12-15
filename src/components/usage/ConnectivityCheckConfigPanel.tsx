@@ -46,11 +46,9 @@ export function ConnectivityCheckConfigPanel() {
   }
 
   async function handleSave() {
-    // 解析数字，空值使用默认值
-    const parseNum = (val: string, defaultVal: number) => {
-      const n = parseInt(val);
-      return isNaN(n) ? defaultVal : n;
-    };
+    // 解析数字，空值使用默认值；"2.5" 等非整数不截断，由下方范围检查拒绝
+    const parseNum = (val: string, defaultVal: number) =>
+      val.trim() === "" ? defaultVal : Number(val);
     const parsed: StreamCheckConfig = {
       timeoutSecs: parseNum(config.timeoutSecs, 8),
       maxRetries: parseNum(config.maxRetries, 1),
@@ -65,7 +63,10 @@ export function ConnectivityCheckConfigPanel() {
       ["degradedThresholdMs", t("streamCheck.degradedThreshold"), 1000, 30000],
     ];
     const errors = ranges
-      .filter(([key, , min, max]) => parsed[key] < min || parsed[key] > max)
+      .filter(([key, , min, max]) => {
+        const value = parsed[key];
+        return !Number.isInteger(value) || value < min || value > max;
+      })
       .map(([, label, min, max]) => `${label}: ${min}-${max}`);
     if (errors.length > 0) {
       toast.error(

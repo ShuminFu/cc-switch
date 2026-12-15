@@ -55,6 +55,10 @@ describe("ConnectivityCheckConfigPanel ranges (CCS-284)", () => {
     ["maxRetries", "6"],
     ["degradedThresholdMs", "999"],
     ["degradedThresholdMs", "30001"],
+    // Non-integers are rejected, not truncated (CCS-284 follow-up)
+    ["timeoutSecs", "8.5"],
+    ["maxRetries", "2.5"],
+    ["degradedThresholdMs", "6000.5"],
   ] as const)("rejects %s = %s without saving", async (field, value) => {
     await renderPanel();
 
