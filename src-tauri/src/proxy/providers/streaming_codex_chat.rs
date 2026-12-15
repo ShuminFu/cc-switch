@@ -2,7 +2,8 @@
 
 use super::codex_responses_sse as sse;
 use super::{
-    codex_chat_common::{error_event_message, extract_reasoning_field_text},
+    chat_chunk::{ChatChunkView, ChatToolCallDelta},
+    codex_chat_common::error_event_message,
     transform_codex_chat::{
         chat_error_to_response_error, chat_usage_to_responses_usage,
         custom_tool_input_from_chat_arguments, response_id_from_chat_id,
@@ -132,109 +133,61 @@ impl ChatToResponsesState {
 
     fn handle_chat_chunk(&mut self, chunk: &Value) -> Vec<Bytes> {
         let mut events = Vec::new();
+        let view = ChatChunkView::new(None, chunk);
 
         // id/model/created are pinned from the first chunk that carries a
-        // non-empty value before response.created, and never change afterwards
-        // (an Azure prelude chunk has "id": "").
+        // real value (an Azure prelude chunk has "id": ""); the id only before
+        // response.created, and none of them changes afterwards.
         if !self.response_started {
-            if let Some(id) = chunk
-                .get("id")
-                .and_then(|v| v.as_str())
-                .filter(|id| !id.is_empty())
-            {
+            if let Some(id) = view.envelope("id").and_then(Value::as_str) {
                 self.response_id = response_id_from_chat_id(Some(id));
             }
         }
         if self.model.is_empty() {
-            if let Some(model) = chunk.get("model").and_then(|v| v.as_str()) {
+            if let Some(model) = view.envelope("model").and_then(Value::as_str) {
                 self.model = model.to_string();
             }
         }
         if self.created_at == 0 {
-            if let Some(created) = chunk.get("created").and_then(|v| v.as_u64()) {
+            if let Some(created) = view.envelope("created").and_then(Value::as_u64) {
                 self.created_at = created;
             }
         }
 
         events.extend(self.ensure_response_started());
 
-        if let Some(usage) = chunk.get("usage").filter(|v| !v.is_null()) {
+        if let Some(usage) = view.usage() {
             self.latest_usage = Some(chat_usage_to_responses_usage(Some(usage)));
         }
 
-        let Some(choice) = chunk
-            .get("choices")
-            .and_then(|v| v.as_array())
-            .and_then(|choices| choices.first())
-        else {
+        let Some(choice) = view.first_choice() else {
             return events;
         };
         self.saw_choice = true;
 
-        // payload 选择（与 handlers::chat_sse_to_response_value 一致，C3）：非空 delta
-        // 优先；假流式中转把完整 chat.completion 包成单帧时只有 message 快照（可能附带
-        // 空 delta:{}），此时改用 message；都没有内容时退回空 delta（纯收尾块）。
-        // 已流式输出过内容后再到的 message 快照不再采用：事件已发出无法撤回，
-        // 采用会把同一内容重复输出一遍（混合形态双计）。
-        let delta_nonempty = choice
-            .get("delta")
-            .and_then(|d| d.as_object())
-            .is_some_and(|o| !o.is_empty());
-        let payload = if delta_nonempty {
-            choice.get("delta")
-        } else if !self.has_substantive_output() {
-            choice.get("message").or_else(|| choice.get("delta"))
-        } else {
-            choice.get("delta")
-        };
-
-        if let Some(payload) = payload {
-            if let Some(reasoning) = chat_delta_reasoning_text(payload) {
+        // payload 选择与聚合器共用（chat_chunk，C3）。已流式输出过内容后再到的
+        // message 快照不再采用：事件已发出无法撤回，采用会把同一内容重复输出一遍
+        // （混合形态双计）。
+        if let Some(payload) = choice.payload(!self.has_substantive_output()) {
+            if let Some(reasoning) = payload.reasoning() {
                 events.extend(self.push_reasoning_delta(&reasoning));
                 self.append_reasoning_to_active_tools(&reasoning);
             }
 
-            let content = chat_payload_visible_text(payload);
+            let content = payload.visible_text();
             if !content.is_empty() {
                 events.extend(self.push_content_delta(&content));
             }
 
-            let tool_calls: Vec<(usize, Value)> =
-                if let Some(tool_calls) = payload.get("tool_calls").and_then(|v| v.as_array()) {
-                    // 缺 index 时退到所在数组中的位置：同一 delta 内的并行调用按 0
-                    // 处理会合并成一个调用、arguments 拼成非法 JSON
-                    tool_calls
-                        .iter()
-                        .enumerate()
-                        .map(|(pos, tool_call)| (pos, tool_call.clone()))
-                        .collect()
-                } else if let Some(function_call) =
-                    payload.get("function_call").filter(|v| !v.is_null())
-                {
-                    // legacy function_call（已弃用但仍有中转回传）→ index 0 的合成 tool_call（C17）
-                    vec![(
-                        0,
-                        json!({
-                            "index": 0,
-                            "id": function_call.get("id").cloned().unwrap_or(Value::Null),
-                            "type": "function",
-                            "function": function_call,
-                        }),
-                    )]
-                } else {
-                    Vec::new()
-                };
-
+            let tool_calls = payload.tool_calls();
             if !tool_calls.is_empty() {
                 events.extend(self.flush_inline_think_at_boundary());
                 let reasoning_for_tool_call = self.current_reasoning_text();
                 events.extend(self.finalize_reasoning());
-                for (pos, tool_call) in &tool_calls {
-                    events.extend(self.push_tool_call_delta(
-                        tool_call,
-                        *pos,
-                        reasoning_for_tool_call.as_deref(),
-                    ));
+                for tool_call in tool_calls {
+                    events.extend(
+                        self.push_tool_call_delta(tool_call, reasoning_for_tool_call.as_deref()),
+                    );
                 }
             }
         }
@@ -242,7 +195,7 @@ impl ChatToResponsesState {
         // finish_reason 首个非 null 即锁定（与聚合器、streaming.rs 一致）：尾块的
         // "stop" 不能覆盖先到的 "length" / "tool_calls"
         if self.finish_reason.is_none() {
-            if let Some(finish_reason) = choice.get("finish_reason").and_then(|v| v.as_str()) {
+            if let Some(finish_reason) = choice.finish_reason().and_then(Value::as_str) {
                 self.finish_reason = Some(finish_reason.to_string());
             }
         }
@@ -452,32 +405,15 @@ impl ChatToResponsesState {
 
     fn push_tool_call_delta(
         &mut self,
-        tool_call: &Value,
-        fallback_index: usize,
+        tool_call: ChatToolCallDelta,
         reasoning: Option<&str>,
     ) -> Vec<Bytes> {
-        let chat_index = tool_call
-            .get("index")
-            .and_then(|v| v.as_u64())
-            .map(|v| v as usize)
-            .unwrap_or(fallback_index);
-        let id_delta = tool_call
-            .get("id")
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
-        let function = tool_call.get("function").unwrap_or(&Value::Null);
-        let name_delta = function
-            .get("name")
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
-        // message 快照常把 arguments 作对象回传（OpenAI 兼容偏差，C16）：序列化后使用
-        let args_delta = match function.get("arguments") {
-            Some(Value::String(args)) => args.clone(),
-            Some(v @ (Value::Object(_) | Value::Array(_))) => {
-                serde_json::to_string(v).unwrap_or_default()
-            }
-            _ => String::new(),
-        };
+        let ChatToolCallDelta {
+            index: chat_index,
+            id: id_delta,
+            name: name_delta,
+            arguments: args_delta,
+        } = tool_call;
 
         let mut output_index = None;
         let mut item_id = String::new();
@@ -485,15 +421,11 @@ impl ChatToResponsesState {
 
         {
             let state = self.tools.entry(chat_index).or_default();
-            if let Some(ref id) = id_delta {
-                if !id.is_empty() {
-                    state.call_id.clone_from(id);
-                }
+            if let Some(id) = id_delta {
+                state.call_id = id;
             }
-            if let Some(ref name) = name_delta {
-                if !name.is_empty() {
-                    state.name.clone_from(name);
-                }
+            if let Some(name) = name_delta {
+                state.name = name;
             }
             if !args_delta.is_empty() {
                 state.arguments.push_str(&args_delta);
@@ -837,33 +769,6 @@ impl ChatToResponsesState {
     }
 }
 
-fn chat_delta_reasoning_text(delta: &Value) -> Option<String> {
-    extract_reasoning_field_text(delta)
-}
-
-/// delta / message 中的可见文本：content（字符串或 text/refusal 分片数组）加上
-/// refusal 字符串。refusal 是 OpenAI 的拒绝形态，漏读会让拒绝变成空内容假成功（C15）。
-fn chat_payload_visible_text(payload: &Value) -> String {
-    let mut text = String::new();
-    match payload.get("content") {
-        Some(Value::String(content)) => text.push_str(content),
-        Some(Value::Array(parts)) => {
-            for part in parts {
-                if let Some(part_text) = part.get("text").and_then(|t| t.as_str()) {
-                    text.push_str(part_text);
-                } else if let Some(refusal) = part.get("refusal").and_then(|r| r.as_str()) {
-                    text.push_str(refusal);
-                }
-            }
-        }
-        _ => {}
-    }
-    if let Some(refusal) = payload.get("refusal").and_then(|r| r.as_str()) {
-        text.push_str(refusal);
-    }
-    text
-}
-
 enum ThinkPrefixDecision {
     NeedMore,
     Reasoning,
@@ -1121,23 +1026,19 @@ fn json_document_candidate(input: &str) -> Option<&str> {
 /// 错误对象经 chat_error_to_response_error 构造，保留 type、code（字符串或数值，
 /// 含 base_resp.status_code）与 param，Codex 才能按 code 做针对性处理。
 fn chat_sse_chunk_error(event_name: Option<&str>, chunk: &Value) -> Option<Value> {
-    let error_value = chunk.get("error").filter(|e| !e.is_null());
-    let is_error_event = event_name.is_some_and(|name| name.eq_ignore_ascii_case("error"));
-    let message = error_value
-        .and_then(error_event_message)
-        .or_else(|| is_error_event.then(|| error_event_message(chunk)).flatten());
+    let view = ChatChunkView::new(event_name, chunk);
+    let is_error_event = view.is_error_event();
+    let message = view.error_message();
 
     // MiniMax 等的 base_resp 信封：status_code 非 0 即错误（成功块常带 status_code 0）
-    let base_resp_failed = chunk
-        .pointer("/base_resp/status_code")
-        .and_then(Value::as_i64)
-        .is_some_and(|code| code != 0);
-
-    if !is_error_event && message.is_none() && !base_resp_failed {
+    if !is_error_event && message.is_none() && !view.base_resp_failed() {
         return None;
     }
 
-    let source = error_value.filter(|e| e.is_object()).unwrap_or(chunk);
+    let source = view
+        .error_field()
+        .filter(|e| e.is_object())
+        .unwrap_or(chunk);
     let mut error = chat_error_to_response_error(Some(source))
         .get("error")
         .cloned()

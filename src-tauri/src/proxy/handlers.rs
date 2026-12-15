@@ -18,7 +18,7 @@ use super::{
     },
     handler_context::RequestContext,
     providers::{
-        codex_chat_common::{error_event_message, extract_reasoning_field_text},
+        chat_chunk::{envelope_value_meaningful, ChatChunkView, ChatToolCallDelta},
         codex_chat_history::record_responses_sse_stream,
         get_adapter, get_claude_api_format,
         streaming::create_anthropic_sse_stream,
@@ -1983,6 +1983,7 @@ fn sse_block_parts(block: &str) -> Option<(String, String)> {
 /// text/event-stream，header 检查（is_sse）失效。聚合后喂给既有非流转换器
 /// （Claude 侧 openai_to_anthropic、Codex 侧 chat_completion_to_response_with_context），
 /// 客户端拿到的仍是合法 JSON，非流语义不变。
+/// 每个 chunk 经 chat_chunk::ChatChunkView 读取，与 Codex 流式转换器共用（CCS-297）。
 /// 增量合并语义与 providers/streaming.rs 对齐：tool_calls 按 delta.index 定位，
 /// id/name 出现即覆盖、arguments 字符串拼接；reasoning 各形态（reasoning_content /
 /// reasoning / reasoning_details）经 codex_chat_common 公共提取器并入同一累加器；
@@ -2031,17 +2032,16 @@ fn chat_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
                 }
             };
 
+            let view = ChatChunkView::new(Some(event_name), &chunk);
             // `event: error` 事件：错误由事件名标记，data 体未必有 error 键（直接是
             // 错误对象）。即便此前已聚合完整 choice 也要据此判失败，否则会把网关的
             // 配额/限流错误伪装成成功（C18）。
-            if event_name.eq_ignore_ascii_case("error") {
-                let message = chunk
-                    .get("error")
-                    .and_then(error_event_message)
-                    .or_else(|| error_event_message(&chunk))
+            if view.is_error_event() {
+                let message = view
+                    .error_message()
                     .unwrap_or_else(|| "upstream error event in SSE stream".to_string());
-                let error = chunk
-                    .get("error")
+                let error = view
+                    .error_field()
                     .filter(|error| error.is_object())
                     .unwrap_or(&chunk);
                 return Err(ProxyError::upstream_failure(
@@ -2054,15 +2054,13 @@ fn chat_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
             // 网关把错误作为普通 data chunk 下发（{"error":{...}}）：仅在 error 含
             // 可报告消息时判失败。空对象 / 空消息 / null / false 等占位形状（部分
             // OpenAI 兼容网关每 chunk 都带）不能据此误杀成功流（C12）。
-            if let Some(error) = chunk.get("error").filter(|e| !e.is_null()) {
-                if let Some(message) = error_event_message(error) {
-                    return Err(ProxyError::upstream_failure(
-                        error,
-                        None,
-                        &message,
-                        Default::default(),
-                    ));
-                }
+            if let (Some(error), Some(message)) = (view.error_field(), view.error_message()) {
+                return Err(ProxyError::upstream_failure(
+                    error,
+                    None,
+                    &message,
+                    Default::default(),
+                ));
             }
 
             // 首个"有意义"的值锁定 envelope。Azure 的 content-filter 前置块带
@@ -2073,25 +2071,18 @@ fn chat_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
                 (&mut model, "model"),
             ] {
                 if slot.is_null() {
-                    if let Some(v) = chunk.get(key).filter(|v| envelope_value_meaningful(v)) {
+                    if let Some(v) = view.envelope(key) {
                         *slot = v.clone();
                     }
                 }
             }
             // OpenAI 语义：usage 只在最终 chunk 非 null
-            if let Some(u) = chunk.get("usage").filter(|u| !u.is_null()) {
+            if let Some(u) = view.usage() {
                 usage = u.clone();
             }
 
             // 代理上下文只存在单选择（n=1），仅聚合 index==0 的 choice
-            let Some(choice) = chunk
-                .get("choices")
-                .and_then(|c| c.as_array())
-                .and_then(|arr| {
-                    arr.iter()
-                        .find(|ch| ch.get("index").and_then(|i| i.as_u64()).unwrap_or(0) == 0)
-                })
-            else {
+            let Some(choice) = view.choice_zero() else {
                 return Ok(());
             };
 
@@ -2103,72 +2094,30 @@ fn chat_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
             // finish_reason 首个非 null 即锁定（对齐 streaming.rs 的 first-wins：
             // 多 finish_reason 上游的尾块 "stop" 不能覆盖先到的 "tool_calls"）
             if finish_reason.is_null() {
-                if let Some(fr) = choice.get("finish_reason").filter(|v| !v.is_null()) {
+                if let Some(fr) = choice.finish_reason() {
                     finish_reason = fr.clone();
                 }
             }
-            // payload 选择：正常增量走 delta；但假流式中转会把完整 chat.completion
-            // 包成单事件（message 而非 delta），有的还附带空 delta:{}。delta 为空对象
-            // 且存在 message 时改用 message 快照（覆盖此前累计的增量，防混合形态双计），
-            // 否则内容被静默丢弃、完成性守卫又被其 finish_reason 击穿 → 空内容假成功（C3）。
-            let delta_nonempty = choice
-                .get("delta")
-                .and_then(|d| d.as_object())
-                .is_some_and(|o| !o.is_empty());
-            let (payload, is_full_message) = if delta_nonempty {
-                (choice.get("delta").unwrap(), false)
-            } else if let Some(message) = choice.get("message") {
-                (message, true)
-            } else if let Some(delta) = choice.get("delta") {
-                // 空 delta 且无 message：正常的纯 finish_reason 收尾块
-                (delta, false)
-            } else {
+            // payload 选择：正常增量走 delta；假流式中转把完整 chat.completion 包成
+            // 单事件（message 快照，可能附带空 delta:{}）时改用 message 快照，并覆盖
+            // 此前累计的增量，防混合形态双计（C3）。空 delta 且无 message 是正常的
+            // 纯 finish_reason 收尾块。
+            let Some(payload) = choice.payload(true) else {
                 return Ok(());
             };
-            if is_full_message {
+            if payload.is_message {
                 content.clear();
                 reasoning_content.clear();
                 tool_calls.clear();
             }
-            match payload.get("content") {
-                Some(Value::String(text)) => content.push_str(text),
-                Some(Value::Array(parts)) => {
-                    for part in parts {
-                        if let Some(text) = part.get("text").and_then(|t| t.as_str()) {
-                            content.push_str(text);
-                        } else if let Some(refusal) = part.get("refusal").and_then(|r| r.as_str()) {
-                            content.push_str(refusal);
-                        }
-                    }
-                }
-                _ => {}
-            }
-            // refusal：OpenAI 官方拒绝形态（delta.refusal / message.refusal 字符串）。
-            // 两个下游转换器都把 refusal 当可见内容，漏读会让拒绝响应变空消息假成功（C15）。
-            if let Some(refusal) = payload.get("refusal").and_then(|r| r.as_str()) {
-                content.push_str(refusal);
-            }
-            // reasoning 字段穷举提取直接复用 codex_chat_common（reasoning_content >
-            // reasoning 字符串/对象 > reasoning_details），避免第三份手写实现漏档：
-            // MiMo/OpenRouter 等只发 reasoning_details 的 provider 否则会丢思考内容
-            if let Some(text) = extract_reasoning_field_text(payload) {
+            // 可见文本含 refusal（C15）；reasoning 各形态经 codex_chat_common 提取；
+            // legacy function_call 当作 index 0 的 tool_call（C17），见 chat_chunk。
+            content.push_str(&payload.visible_text());
+            if let Some(text) = payload.reasoning() {
                 reasoning_content.push_str(&text);
             }
-            if let Some(deltas) = payload.get("tool_calls").and_then(|t| t.as_array()) {
-                for (pos, tc) in deltas.iter().enumerate() {
-                    merge_tool_call_delta(&mut tool_calls, tc, pos);
-                }
-            } else if let Some(fc) = payload.get("function_call").filter(|v| !v.is_null()) {
-                // legacy function_call（2023 弃用但仍有中转回传）→ 当单个 tool_call。
-                // 两个下游转换器都支持 function_call，漏读会让 finish_reason
-                // "function_call"→stop_reason "tool_use" 却零工具块、卡死 agent 循环（C17）。
-                let synthetic = json!({
-                    "index": 0,
-                    "id": fc.get("id").and_then(|v| v.as_str()).unwrap_or(""),
-                    "type": "function",
-                    "function": fc,
-                });
-                merge_tool_call_delta(&mut tool_calls, &synthetic, 0);
+            for call in payload.tool_calls() {
+                merge_tool_call_delta(&mut tool_calls, call);
             }
             Ok(())
         };
@@ -2259,68 +2208,29 @@ fn chat_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
     Ok(response)
 }
 
-/// envelope 字段是否"有意义"：过滤 null、空串与数值 0（含浮点 0.0——Azure
-/// content-filter 前置块的占位值），避免占位值抢先冻结 id/model/created。
-fn envelope_value_meaningful(v: &Value) -> bool {
-    match v {
-        Value::Null => false,
-        Value::String(s) => !s.is_empty(),
-        Value::Number(n) => n.as_f64() != Some(0.0),
-        _ => true,
-    }
-}
-
 /// 合并单条 tool_calls 增量到按 index 聚合的 BTreeMap：OpenAI 流式把 id/name 放
-/// 首个增量、arguments 分片下发，按 delta.index 定位目标；缺 index 时退到所在数组
-/// 中的位置（message 形态的完整 tool_calls 常不带 index，按 0 会互相覆盖）。
+/// 首个增量、arguments 分片下发。缺 index 时的位置回退与对象形 arguments 的
+/// 序列化（C16）见 chat_chunk。
 fn merge_tool_call_delta(
     tool_calls: &mut std::collections::BTreeMap<usize, Value>,
-    delta: &Value,
-    fallback_index: usize,
+    delta: ChatToolCallDelta,
 ) {
-    let index = delta
-        .get("index")
-        .and_then(|i| i.as_u64())
-        .map(|i| i as usize)
-        .unwrap_or(fallback_index);
-    let target = tool_calls.entry(index).or_insert_with(|| {
+    let target = tool_calls.entry(delta.index).or_insert_with(|| {
         json!({
             "id": "",
             "type": "function",
             "function": {"name": "", "arguments": ""}
         })
     });
-    if let Some(v) = delta
-        .get("id")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-    {
-        target["id"] = json!(v);
+    if let Some(id) = delta.id {
+        target["id"] = json!(id);
     }
-    if let Some(func) = delta.get("function") {
-        if let Some(name) = func
-            .get("name")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-        {
-            target["function"]["name"] = json!(name);
-        }
-        // arguments：string 直接拼接；object/array 序列化后拼接——非流 message
-        // 快照常把 arguments 作对象回传（OpenAI 兼容偏差），只认 string 会丢参数
-        // 致工具空输入执行（C16）
-        match func.get("arguments") {
-            Some(Value::String(args)) => {
-                if let Some(existing) = target["function"]["arguments"].as_str() {
-                    target["function"]["arguments"] = json!(format!("{existing}{args}"));
-                }
-            }
-            Some(v @ (Value::Object(_) | Value::Array(_))) => {
-                let serialized = serde_json::to_string(v).unwrap_or_default();
-                if let Some(existing) = target["function"]["arguments"].as_str() {
-                    target["function"]["arguments"] = json!(format!("{existing}{serialized}"));
-                }
-            }
-            _ => {}
+    if let Some(name) = delta.name {
+        target["function"]["name"] = json!(name);
+    }
+    if !delta.arguments.is_empty() {
+        if let Some(existing) = target["function"]["arguments"].as_str() {
+            target["function"]["arguments"] = json!(format!("{existing}{}", delta.arguments));
         }
     }
 }
@@ -3966,5 +3876,276 @@ mod route_error_tests {
         assert_eq!(status, 400);
         assert_eq!(body["type"], "error");
         assert_eq!(body["error"]["type"], "invalid_request_error");
+    }
+}
+
+/// CCS-297: one fixture corpus through both Chat Completions readers. The
+/// buffered path (a JSON body as is, an SSE body through the aggregator, then
+/// the non-stream converter) and the streaming converter must give Codex the
+/// same answer: the same status and output items, or the same error message.
+/// Not in it yet: indented `data:` lines (C4), which only the aggregator reads
+/// (its frame parsing is lenient, the converter's is not).
+#[cfg(test)]
+mod chat_reader_corpus_tests {
+    use super::chat_sse_to_response_value;
+    use crate::proxy::providers::streaming_codex_chat::create_responses_sse_stream_from_chat_with_context;
+    use crate::proxy::providers::transform_codex_chat::{
+        chat_completion_to_response_with_context, CodexToolContext,
+    };
+    use crate::proxy::ProxyError;
+    use bytes::Bytes;
+    use futures::StreamExt;
+    use serde_json::{json, Value};
+
+    fn sse(frames: &[&str]) -> String {
+        frames
+            .iter()
+            .map(|frame| format!("data: {frame}\n\n"))
+            .collect()
+    }
+
+    fn fixtures() -> Vec<(&'static str, String)> {
+        vec![
+            (
+                "text deltas",
+                sse(&[
+                    r#"{"id":"c1","model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"Hel"}}]}"#,
+                    r#"{"id":"c1","choices":[{"index":0,"delta":{"content":"lo"},"finish_reason":"stop"}]}"#,
+                    "[DONE]",
+                ]),
+            ),
+            (
+                "placeholder errors (C12)",
+                sse(&[
+                    r#"{"id":"c1","error":null,"choices":[{"index":0,"delta":{"content":"a"}}]}"#,
+                    r#"{"id":"c1","error":{},"choices":[{"index":0,"delta":{"content":"b"}}]}"#,
+                    r#"{"id":"c1","error":{"message":""},"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
+                    "[DONE]",
+                ]),
+            ),
+            (
+                "message-shaped chunk (C3)",
+                sse(&[
+                    r#"{"id":"c1","choices":[{"index":0,"delta":{},"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}"#,
+                    "[DONE]",
+                ]),
+            ),
+            (
+                "content parts",
+                sse(&[
+                    r#"{"choices":[{"index":0,"delta":{"content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]},"finish_reason":"stop"}]}"#,
+                    "[DONE]",
+                ]),
+            ),
+            (
+                "refusal (C15)",
+                sse(&[
+                    r#"{"choices":[{"index":0,"delta":{"refusal":"I can't help with that."},"finish_reason":"stop"}]}"#,
+                    "[DONE]",
+                ]),
+            ),
+            (
+                "reasoning_details",
+                sse(&[
+                    r#"{"choices":[{"index":0,"delta":{"reasoning_details":[{"type":"reasoning.text","text":"think"}]}}]}"#,
+                    r#"{"choices":[{"index":0,"delta":{"content":"done"},"finish_reason":"stop"}]}"#,
+                    "[DONE]",
+                ]),
+            ),
+            (
+                "legacy function_call (C17)",
+                sse(&[
+                    r#"{"choices":[{"index":0,"delta":{"function_call":{"name":"get_weather","arguments":"{\"city\":\"Paris\"}"}},"finish_reason":"function_call"}]}"#,
+                    "[DONE]",
+                ]),
+            ),
+            (
+                "missing tool index",
+                sse(&[
+                    r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"id":"call_a","type":"function","function":{"name":"a","arguments":"{}"}},{"id":"call_b","type":"function","function":{"name":"b","arguments":"{\"x\":1}"}}]},"finish_reason":"tool_calls"}]}"#,
+                    "[DONE]",
+                ]),
+            ),
+            (
+                "argument fragments",
+                sse(&[
+                    r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_a","type":"function","function":{"name":"a","arguments":"{\"x\""}}]}}]}"#,
+                    r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":":1}"}}]}}]}"#,
+                    r#"{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}"#,
+                    "[DONE]",
+                ]),
+            ),
+            (
+                "object arguments in a message snapshot (C16)",
+                sse(&[
+                    r#"{"choices":[{"index":0,"delta":{},"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_a","type":"function","function":{"name":"a","arguments":{"x":1}}}]},"finish_reason":"tool_calls"}]}"#,
+                    "[DONE]",
+                ]),
+            ),
+            (
+                "final frame without a trailing blank line",
+                format!(
+                    "{}data: {}",
+                    sse(&[r#"{"choices":[{"index":0,"delta":{"content":"hi"}}]}"#]),
+                    r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#
+                ),
+            ),
+            (
+                "JSON body",
+                r#"{"id":"c1","object":"chat.completion","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}"#
+                    .to_string(),
+            ),
+            (
+                "error event after a complete choice (C18)",
+                format!(
+                    "{}event: error\ndata: {}\n\n",
+                    sse(&[r#"{"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}"#]),
+                    r#"{"error":{"message":"quota exceeded","type":"rate_limit_error"}}"#
+                ),
+            ),
+            (
+                "error data chunk",
+                sse(&[r#"{"error":{"message":"bad key","type":"invalid_request_error"}}"#]),
+            ),
+            (
+                "byte order mark",
+                format!(
+                    "\u{feff}{}",
+                    sse(&[r#"{"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}"#, "[DONE]"])
+                ),
+            ),
+            (
+                "huge tool index (C1)",
+                sse(&[
+                    r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":4000000000,"id":"call_a","type":"function","function":{"name":"a","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#,
+                    "[DONE]",
+                ]),
+            ),
+            (
+                "no choices",
+                sse(&[r#"{"id":"c1","usage":{"prompt_tokens":1}}"#, "[DONE]"]),
+            ),
+        ]
+    }
+
+    /// What Codex gets: the status and each output item's text or call.
+    fn outcome(response: &Value) -> Value {
+        let items: Vec<Value> = response["output"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|item| {
+                let texts = |key: &str| -> String {
+                    item[key]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|part| part["text"].as_str())
+                        .collect()
+                };
+                match item["type"].as_str() {
+                    Some("message") => json!({ "message": texts("content") }),
+                    Some("reasoning") => json!({ "reasoning": texts("summary") }),
+                    Some("function_call") => {
+                        json!({ "call": item["name"], "arguments": item["arguments"] })
+                    }
+                    _ => item.clone(),
+                }
+            })
+            .collect();
+        json!({ "status": response["status"], "output": items })
+    }
+
+    fn error_message(error: ProxyError) -> String {
+        match error {
+            ProxyError::UpstreamFailure { message, .. } | ProxyError::TransformError(message) => {
+                message
+            }
+            other => other.to_string(),
+        }
+    }
+
+    fn buffered(body: &str) -> Result<Value, String> {
+        let chat = match serde_json::from_str::<Value>(body) {
+            Ok(chat) => chat,
+            Err(_) => chat_sse_to_response_value(body).map_err(error_message)?,
+        };
+        chat_completion_to_response_with_context(chat, &CodexToolContext::default())
+            .map(|response| outcome(&response))
+            .map_err(error_message)
+    }
+
+    async fn streamed(body: &str) -> Result<Value, String> {
+        let upstream =
+            futures::stream::iter([Ok::<_, std::io::Error>(Bytes::from(body.to_string()))]);
+        let frames: Vec<Bytes> = create_responses_sse_stream_from_chat_with_context(
+            upstream,
+            CodexToolContext::default(),
+        )
+        .map(|frame| frame.expect("frame"))
+        .collect()
+        .await;
+        let text = String::from_utf8(frames.concat()).expect("utf-8");
+        let terminal = text
+            .split("\n\n")
+            .filter_map(|block| block.lines().find_map(|line| line.strip_prefix("data: ")))
+            .filter_map(|data| serde_json::from_str::<Value>(data).ok())
+            .find(|event| {
+                matches!(
+                    event["type"].as_str(),
+                    Some("response.completed" | "response.incomplete" | "response.failed")
+                )
+            })
+            .expect("a terminal event");
+        if terminal["type"] == "response.failed" {
+            return Err(terminal["response"]["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string());
+        }
+        Ok(outcome(&terminal["response"]))
+    }
+
+    fn expected(name: &str) -> Result<Value, String> {
+        let message =
+            |text: &str| Ok(json!({ "status": "completed", "output": [{ "message": text }] }));
+        let calls = |calls: &[(&str, &str)]| {
+            let output: Vec<Value> = calls
+                .iter()
+                .map(|(call, arguments)| json!({ "call": call, "arguments": arguments }))
+                .collect();
+            Ok(json!({ "status": "completed", "output": output }))
+        };
+        match name {
+            "text deltas" => message("Hello"),
+            "placeholder errors (C12)" | "content parts" => message("ab"),
+            "message-shaped chunk (C3)"
+            | "final frame without a trailing blank line"
+            | "JSON body"
+            | "byte order mark" => message("hi"),
+            "refusal (C15)" => message("I can't help with that."),
+            "reasoning_details" => Ok(json!({
+                "status": "completed",
+                "output": [{ "reasoning": "think" }, { "message": "done" }]
+            })),
+            "legacy function_call (C17)" => calls(&[("get_weather", r#"{"city":"Paris"}"#)]),
+            "missing tool index" => calls(&[("a", "{}"), ("b", r#"{"x":1}"#)]),
+            "huge tool index (C1)" => calls(&[("a", "{}")]),
+            "argument fragments" | "object arguments in a message snapshot (C16)" => {
+                calls(&[("a", r#"{"x":1}"#)])
+            }
+            "error event after a complete choice (C18)" => Err("quota exceeded".to_string()),
+            "error data chunk" => Err("bad key".to_string()),
+            "no choices" => Err("No chat completion choices in upstream SSE".to_string()),
+            other => panic!("no expected outcome for {other}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn chat_fixture_corpus_reads_the_same_buffered_and_streamed() {
+        for (name, body) in fixtures() {
+            assert_eq!(buffered(&body), expected(name), "{name}: buffered");
+            assert_eq!(streamed(&body).await, expected(name), "{name}: streamed");
+        }
     }
 }
