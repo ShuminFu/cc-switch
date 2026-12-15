@@ -8,8 +8,9 @@ are described in [docs/security/key-management.md](docs/security/key-management.
 
 Pushing a `vX.Y.Z` tag runs, in order:
 
-1. **preflight**: refuses tags that are not on `main`; tags with a hyphen (`v3.18.0-rc.1`) become
-   prereleases, all others full releases.
+1. **preflight**: refuses tags that are not on `main` and tags that do not match the version in
+   `package.json`, `tauri.conf.json` and `Cargo.toml`; tags with a hyphen (`v3.18.0-rc.1`) are
+   marked as prereleases for good.
 2. **verify**: the whole CI workflow (`ci.yml`) on the tagged commit, including the
    version/tag consistency check.
 3. **release** (5 legs: Windows x64/ARM64, Linux x64/ARM64, macOS Universal): build, sign
@@ -19,8 +20,12 @@ Pushing a `vX.Y.Z` tag runs, in order:
    verifies every signature against the pubkey in `tauri.conf.json`, renders the GitHub release
    body from `docs/release-notes/vX.Y.Z-en.md`, and produces the SBOM and `SHA256SUMS`.
 5. **publish-release**: attests provenance for every file, creates a draft release with all
-   assets, checks every `latest.json` URL is an asset, publishes it (as latest, or as a
-   prerelease), and polls the updater endpoint until it serves the new version.
+   assets, checks every `latest.json` URL is an asset, and publishes it **as a prerelease**. The
+   in-app updater does not see it yet: shipping it is the promotion step under "After publishing".
+
+A second run for the same tag (a re-dispatch, a retry) queues behind the running one instead of
+cancelling it. Branch dry runs name their assets after the branch with `/` replaced
+(`CC-Switch-claude-x-macOS.dmg`).
 
 **Rehearse first**: Actions → Release → Run workflow on `main` (`dry_run: true`, optionally
 `sign: true`) runs everything except publishing.
@@ -77,8 +82,16 @@ dominated by the macOS universal build and notarization.
 ### 5. After publishing
 
 - [ ] Open the release page: assets, `SHA256SUMS`, SBOM and body look right.
-- [ ] `curl -sL https://github.com/farion1231/cc-switch/releases/latest/download/latest.json | jq .version`
-      shows the new version (the workflow already checks this).
+- [ ] **Promote** a stable tag from your own account (the release page's "Set as the latest
+      release", or `gh release edit vX.Y.Z --prerelease=false --latest`). Do not use a workflow's
+      `GITHUB_TOKEN` for this: events it causes do not start other workflows. The `released`
+      event runs `sync-r2.yml`, which mirrors the assets and `latest.json` to `dl.ccswitch.io`
+      (the updater's first endpoint) and **fails unless every updater endpoint serves vX.Y.Z**
+      (`scripts/ci/check-updater-endpoints.mjs`). If it fails, re-run it from Actions → Sync
+      release to R2 → Run workflow with the tag.
+- [ ] `curl -sL https://dl.ccswitch.io/latest.json | jq .version` and
+      `curl -sL https://github.com/farion1231/cc-switch/releases/latest/download/latest.json | jq .version`
+      both show the new version (the sync workflow already checks this).
 - [ ] An installed older build offers the update (Settings → About → Check for updates).
 - [ ] Package channels. None of them is automated yet (CI-22); each needs its maintainer's
       account:

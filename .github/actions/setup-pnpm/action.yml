@@ -7,6 +7,12 @@ description: >-
   same toolchain the same way (CI-25).
 
 inputs:
+  cache:
+    description: >-
+      Restore and save the pnpm store cache. release.yml turns it off so a
+      signing build never consumes a cache written by another run (CCS-027).
+    required: false
+    default: "true"
   install:
     description: Run `pnpm install --frozen-lockfile` after setup
     required: false
@@ -38,11 +44,13 @@ runs:
         pnpm --version
 
     - name: Get pnpm store directory
+      if: inputs.cache == 'true'
       id: pnpm-store
       shell: bash
       run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
 
     - name: Cache pnpm store
+      if: inputs.cache == 'true'
       uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
       with:
         path: ${{ steps.pnpm-store.outputs.path }}

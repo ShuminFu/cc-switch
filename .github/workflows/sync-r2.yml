@@ -16,12 +16,34 @@
 # newer GitHub releases. That is why this sync hard-fails on the official
 # repo when the R2 secrets are missing, instead of silently skipping.
 #
+# After publishing, the run checks that every updater endpoint this
+# repository serves (dl.ccswitch.io and its own releases/latest) returns the
+# synced tag, and fails otherwise (scripts/ci/check-updater-endpoints.mjs,
+# CCS-027).
+#
+# release.yml publishes every tag as a prerelease with GITHUB_TOKEN, which
+# cannot start this workflow; the maintainer's promotion does. A workflow that
+# promotes with GITHUB_TOKEN must call this one through `workflow_call`.
+#
 # Required secrets: R2_ACCOUNT_ID / R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY
 name: Sync release to R2
 
 on:
   release:
     types: [released]
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag to sync (e.g. v3.18.0)"
+        required: true
+        type: string
+    secrets:
+      R2_ACCOUNT_ID:
+        required: false
+      R2_ACCESS_KEY_ID:
+        required: false
+      R2_SECRET_ACCESS_KEY:
+        required: false
   # Manual recovery/backfill: re-sync any existing release tag.
   workflow_dispatch:
     inputs:
@@ -122,7 +144,11 @@ jobs:
         if: steps.r2.outputs.configured == 'true' && steps.latest.outputs.is_latest == 'true'
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          sparse-checkout: scripts
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            src-tauri/tauri.conf.json
+          sparse-checkout-cone-mode: false
 
       - name: Download release assets
         if: steps.r2.outputs.configured == 'true'
@@ -164,6 +190,7 @@ jobs:
             --endpoint-url "$R2_ENDPOINT"
 
       - name: Publish root manifests to R2
+        id: publish
         if: steps.r2.outputs.configured == 'true' && steps.latest.outputs.is_latest == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -203,6 +230,16 @@ jobs:
             --content-type "application/json" \
             --cache-control "public, max-age=300" \
             --endpoint-url "$R2_ENDPOINT"
+          echo "published=true" >> "$GITHUB_OUTPUT"
+
+      # The updater stops at the first endpoint whose manifest parses: fail
+      # the run if any endpoint this repository serves is not on $TAG yet
+      # (retries cover the 300 s edge cache).
+      - name: Verify updater endpoints serve this release
+        if: steps.publish.outputs.published == 'true'
+        env:
+          OWNED_PREFIXES: ${{ env.R2_PUBLIC_BASE_URL }}/ https://github.com/${{ github.repository }}/
+        run: node scripts/ci/check-updater-endpoints.mjs "$TAG" src-tauri/tauri.conf.json
 
       - name: Prune old versions
         if: steps.r2.outputs.configured == 'true' && steps.latest.outputs.is_latest == 'true'

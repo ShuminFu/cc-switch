@@ -7,8 +7,10 @@ name: Deploy GitHub Pages
 # stays the same.
 #
 # One-time switch for maintainers: Settings → Pages → Build and deployment →
-# Source: "GitHub Actions". Until then this workflow's deploy step fails
-# harmlessly and the branch-root site keeps serving.
+# Source: "GitHub Actions", then set the repository variable
+# PAGES_ENABLED=true (Settings → Secrets and variables → Actions → Variables).
+# Until then the deploy job is skipped, so pushes to main do not produce a
+# failing run, and the branch-root site keeps serving (CCS-027).
 
 on:
   push:
@@ -57,6 +59,7 @@ jobs:
 
   deploy:
     needs: build
+    if: vars.PAGES_ENABLED == 'true'
     runs-on: ubuntu-latest
     permissions:
       pages: write

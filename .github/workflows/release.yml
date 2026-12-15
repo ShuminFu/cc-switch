@@ -50,7 +50,10 @@ permissions:
 
 concurrency:
   group: release-${{ github.ref_name }}
-  cancel-in-progress: true
+  # A tag release is never cancelled by a second run for the same tag: it
+  # queues behind the running one (CCS-027). Branch dry runs still supersede
+  # each other.
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   preflight:
@@ -60,6 +63,7 @@ jobs:
       publish: ${{ steps.mode.outputs.publish }}
       prerelease: ${{ steps.mode.outputs.prerelease }}
       require_signing: ${{ steps.mode.outputs.require_signing }}
+      asset_version: ${{ steps.mode.outputs.asset_version }}
     steps:
       - name: Resolve mode
         id: mode
@@ -90,12 +94,18 @@ jobs:
           if [ "$SIGN" = "true" ]; then
             require_signing=true
           fi
+          # The version part of every asset name (CC-Switch-<asset_version>-…).
+          # The tag itself on tag runs; on branch dry runs the ref name with
+          # anything outside [A-Za-z0-9._-] replaced, so `claude/x` gives
+          # `claude-x` instead of a path separator (CCS-027).
+          asset_version=$(printf '%s' "$GITHUB_REF_NAME" | tr -c 'A-Za-z0-9._-' '-')
           {
             echo "publish=$publish"
             echo "prerelease=$prerelease"
             echo "require_signing=$require_signing"
+            echo "asset_version=$asset_version"
           } >> "$GITHUB_OUTPUT"
-          echo "publish=$publish prerelease=$prerelease require_signing=$require_signing ref=$GITHUB_REF"
+          echo "publish=$publish prerelease=$prerelease require_signing=$require_signing asset_version=$asset_version ref=$GITHUB_REF"
 
       - name: Checkout (full history)
         if: steps.mode.outputs.publish == 'true'
@@ -116,6 +126,24 @@ jobs:
           fi
           echo "Tagged commit $commit is on main"
 
+      # Fail before anything is built when the tag and the app version
+      # disagree: installed clients would loop on such an update (CCS-027).
+      # scripts/bump-version.mjs keeps the three files in step.
+      - name: Require the tag to match the app version
+        if: steps.mode.outputs.publish == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          want="${GITHUB_REF_NAME#v}"
+          pkg=$(jq -r .version package.json)
+          conf=$(jq -r .version src-tauri/tauri.conf.json)
+          cargo=$(sed -n 's/^version = "\(.*\)"$/\1/p' src-tauri/Cargo.toml | head -n 1)
+          echo "tag=$want package.json=$pkg tauri.conf.json=$conf Cargo.toml=$cargo"
+          if [ "$pkg" != "$want" ] || [ "$conf" != "$want" ] || [ "$cargo" != "$want" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match the app version (package.json $pkg, tauri.conf.json $conf, Cargo.toml $cargo). Run scripts/bump-version.mjs and re-tag."
+            exit 1
+          fi
+
   verify:
     name: CI on release commit
     needs: preflight
@@ -134,6 +162,7 @@ jobs:
       contents: read
     env:
       REQUIRE_SIGNING: ${{ needs.preflight.outputs.require_signing }}
+      ASSET_VERSION: ${{ needs.preflight.outputs.asset_version }}
     strategy:
       fail-fast: false
       matrix:
@@ -191,9 +220,13 @@ jobs:
           $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
       # Node from .node-version, pnpm from package.json (corepack on Windows
-      # ARM64), cached store, `pnpm install --frozen-lockfile` (CI-25).
+      # ARM64), `pnpm install --frozen-lockfile` (CI-25). No pnpm-store cache
+      # in signing builds: a cache written by a PR run must not feed a
+      # release (CCS-027).
       - name: Setup Node.js, pnpm and frontend deps
         uses: ./.github/actions/setup-pnpm
+        with:
+          cache: "false"
 
       # TEST-41: the `verify` job (ci.yml) never runs on ARM64, so the ARM64
       # release runners execute the Rust and frontend suites themselves before
@@ -493,7 +526,7 @@ jobs:
         run: |
           set -euxo pipefail
           mkdir -p release-assets
-          VERSION="${GITHUB_REF_NAME}"  # e.g., v3.5.0
+          VERSION="${ASSET_VERSION}"  # e.g., v3.5.0; sanitized ref name on branch dry runs
 
           # Locate bundle artifacts
           TAR_GZ=""; APP_PATH=""
@@ -659,7 +692,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
-          $VERSION = $env:GITHUB_REF_NAME  # e.g., v3.5.0
+          $VERSION = $env:ASSET_VERSION  # e.g., v3.5.0; sanitized ref name on branch dry runs
           $isArm64 = $env:WINDOWS_RELEASE_ARCH -eq 'arm64'
           $requireSig = $env:TAURI_UPDATER_SIGNING -eq 'true'
           $targetRoot = if ($isArm64) { 'src-tauri/target/aarch64-pc-windows-msvc/release' } else { 'src-tauri/target/release' }
@@ -742,7 +775,7 @@ jobs:
         run: |
           set -euxo pipefail
           mkdir -p release-assets
-          VERSION="${GITHUB_REF_NAME}"  # e.g., v3.5.0
+          VERSION="${ASSET_VERSION}"  # e.g., v3.5.0; sanitized ref name on branch dry runs
           # Updater artifact: AppImage + .sig (the .sig is mandatory when updater signing is on)
           APPIMAGE=$(find src-tauri/target/release/bundle -name "*.AppImage" | head -1 || true)
           if [ -z "$APPIMAGE" ]; then
@@ -784,7 +817,7 @@ jobs:
           ARCH: ${{ matrix.arch || 'x86_64' }}
         run: |
           set -euo pipefail
-          bash scripts/ci/smoke-deb.sh "release-assets/CC-Switch-${GITHUB_REF_NAME}-Linux-${ARCH}.deb"
+          bash scripts/ci/smoke-deb.sh "release-assets/CC-Switch-${ASSET_VERSION}-Linux-${ARCH}.deb"
 
       # Which tool versions produced this build, for reproducibility (CI-47).
       - name: Record build tool versions
@@ -870,6 +903,7 @@ jobs:
       contents: read
     env:
       REQUIRE_SIGNING: ${{ needs.preflight.outputs.require_signing }}
+      ASSET_VERSION: ${{ needs.preflight.outputs.asset_version }}
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -948,12 +982,12 @@ jobs:
 
           # updater platform key -> asset file name. Every entry is mandatory.
           declare -A assets=(
-            [darwin-aarch64]="CC-Switch-${TAG}-macOS.tar.gz"
-            [darwin-x86_64]="CC-Switch-${TAG}-macOS.tar.gz"
-            [windows-x86_64]="CC-Switch-${TAG}-Windows.msi"
-            [windows-aarch64]="CC-Switch-${TAG}-Windows-arm64.msi"
-            [linux-x86_64]="CC-Switch-${TAG}-Linux-x86_64.AppImage"
-            [linux-aarch64]="CC-Switch-${TAG}-Linux-arm64.AppImage"
+            [darwin-aarch64]="CC-Switch-${ASSET_VERSION}-macOS.tar.gz"
+            [darwin-x86_64]="CC-Switch-${ASSET_VERSION}-macOS.tar.gz"
+            [windows-x86_64]="CC-Switch-${ASSET_VERSION}-Windows.msi"
+            [windows-aarch64]="CC-Switch-${ASSET_VERSION}-Windows-arm64.msi"
+            [linux-x86_64]="CC-Switch-${ASSET_VERSION}-Linux-x86_64.AppImage"
+            [linux-aarch64]="CC-Switch-${ASSET_VERSION}-Linux-arm64.AppImage"
           )
 
           jq -n --arg version "$VERSION" --rawfile notes release-extras/updater-notes.txt --arg pub_date "$PUB_DATE" \
@@ -1049,7 +1083,7 @@ jobs:
         with:
           path: .
           format: cyclonedx-json
-          output-file: release-extras/CC-Switch-${{ github.ref_name }}-sbom.cdx.json
+          output-file: release-extras/CC-Switch-${{ needs.preflight.outputs.asset_version }}-sbom.cdx.json
           upload-artifact: false
           upload-release-assets: false
 

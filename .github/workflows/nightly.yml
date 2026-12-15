@@ -63,9 +63,13 @@ jobs:
           S3_TEST_BUCKET: ${{ secrets.S3_TEST_BUCKET }}
           S3_TEST_ENDPOINT: ${{ secrets.S3_TEST_ENDPOINT }}
         shell: bash
+        # The tests need AK, SK and BUCKET; ENDPOINT is optional (empty means
+        # AWS) and REGION defaults to us-east-1 (services/s3.rs). Guarding on
+        # ENDPOINT skipped real AWS setups and ran half-configured ones into
+        # `expect` panics (CCS-027).
         run: |
-          if [ -z "$S3_TEST_ENDPOINT" ]; then
-            echo "::notice::S3_TEST_* secrets not configured; skipping live S3 tests"
+          if [ -z "$S3_TEST_AK" ] || [ -z "$S3_TEST_SK" ] || [ -z "$S3_TEST_BUCKET" ]; then
+            echo "::notice::S3_TEST_AK / S3_TEST_SK / S3_TEST_BUCKET not configured; skipping live S3 tests"
             exit 0
           fi
           cargo test --manifest-path src-tauri/Cargo.toml --locked --lib services::s3 -- --ignored
@@ -77,8 +81,8 @@ jobs:
   tauri-smoke:
     name: Tauri binary smoke (tauri-driver, Linux)
     runs-on: ubuntu-22.04
-    # New job: report, do not block, until it has been green for a week.
-    continue-on-error: true
+    # No continue-on-error: a failure must show as a red nightly run, not a
+    # green one with a buried annotation (CCS-027). Nightly never blocks PRs.
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -107,8 +111,10 @@ jobs:
           key: smoke-${{ runner.os }}-cargo-${{ hashFiles('src-tauri/Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: smoke-${{ runner.os }}-cargo-
 
+      # Pinned: an unpinned install picks up new releases (3.x is in alpha)
+      # and turns the smoke test red for reasons outside this repository.
       - name: Install tauri-driver
-        run: cargo install tauri-driver --locked
+        run: cargo install tauri-driver --version 2.2.0 --locked
 
       - name: Build debug app (no bundle)
         run: pnpm tauri build --debug --no-bundle
