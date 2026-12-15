@@ -59,6 +59,7 @@ pub(crate) use dao::proxy::{
     validate_cost_multiplier, validate_pricing_source, PRICING_SOURCE_REQUEST,
     PRICING_SOURCE_RESPONSE,
 };
+pub(crate) use dao::usage_rollup::usage_rollup_watermark;
 pub use dao::FailoverQueueItem;
 pub use dao::Profile;
 pub(crate) use read_pool::ReadConn;

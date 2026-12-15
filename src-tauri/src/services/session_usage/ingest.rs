@@ -211,6 +211,13 @@ pub(crate) fn write_session_usage_row(
         return Ok(WriteOutcome::Skipped);
     }
     if !exists {
+        // CCS-069: details older than the rollup watermark were pruned (and
+        // counted in the rollups); a row that old is a re-read, not new usage.
+        if crate::database::usage_rollup_watermark(conn)?
+            .is_some_and(|watermark| row.created_at < watermark)
+        {
+            return Ok(WriteOutcome::Skipped);
+        }
         let dedup_key = DedupKey {
             app_type: source.app_type,
             model: &row.model,

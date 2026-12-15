@@ -127,6 +127,13 @@ pub(crate) const SETTING_KEYS: &[SettingKey] = &[
         "Usage history retention of this device (DB-25).",
     ),
     key(
+        super::dao::usage_rollup::USAGE_ROLLUP_WATERMARK_KEY,
+        Device,
+        Scalar,
+        "Unix time before which usage details were rolled up and pruned on this device; \
+         session importers skip rows older than it (CCS-069).",
+    ),
+    key(
         super::sync_rows::STREAM_CHECK_RETENTION_DAYS_KEY,
         Device,
         Scalar,

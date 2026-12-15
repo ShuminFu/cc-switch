@@ -8,6 +8,28 @@ use crate::services::sql_helpers::{fresh_input_sql, INPUT_TOKEN_SEMANTICS_FRESH}
 use crate::services::usage_stats::effective_usage_log_filter;
 use chrono::{Duration, Local, TimeZone};
 
+/// `settings` key holding the latest rollup cutoff (unix seconds) after which
+/// detail rows were pruned (CCS-069).
+///
+/// Pruning deletes the `request_id` anchors the session importers dedup on. A
+/// resumed Gemini chat or OpenCode session re-reads its old messages, which
+/// would then be inserted again and counted twice (once in the rollup, once as
+/// details, and permanently after the next rollup). Session rows older than
+/// this watermark are therefore skipped. Unset on a fresh database, so the
+/// first import still takes the full history.
+pub(crate) const USAGE_ROLLUP_WATERMARK_KEY: &str = "usage_rollup_watermark";
+
+/// The stored rollup watermark, if any.
+pub(crate) fn usage_rollup_watermark(conn: &rusqlite::Connection) -> Result<Option<i64>, AppError> {
+    use rusqlite::OptionalExtension;
+    let value: Option<Option<String>> = conn
+        .prepare_cached("SELECT value FROM settings WHERE key = ?1")
+        .and_then(|mut stmt| stmt.query_row([USAGE_ROLLUP_WATERMARK_KEY], |row| row.get(0)))
+        .optional()
+        .map_err(|e| AppError::Database(format!("读取用量汇总水位失败: {e}")))?;
+    Ok(value.flatten().and_then(|v| v.trim().parse::<i64>().ok()))
+}
+
 /// Compute the rollup/prune cutoff aligned to a local-day boundary.
 ///
 /// Anything strictly older than the returned timestamp will be aggregated into
@@ -188,6 +210,17 @@ impl Database {
                 [cutoff],
             )
             .map_err(|e| AppError::Database(format!("Pruning old logs failed: {e}")))?;
+
+        // CCS-069: remember how far details were pruned, in the same
+        // savepoint, so importers do not re-insert pruned session rows.
+        if deleted > 0 {
+            let watermark = usage_rollup_watermark(conn)?.map_or(cutoff, |old| old.max(cutoff));
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+                rusqlite::params![USAGE_ROLLUP_WATERMARK_KEY, watermark.to_string()],
+            )
+            .map_err(|e| AppError::Database(format!("Saving the rollup watermark failed: {e}")))?;
+        }
 
         Ok(deleted as u64)
     }

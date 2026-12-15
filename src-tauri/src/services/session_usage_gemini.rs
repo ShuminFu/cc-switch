@@ -348,6 +348,58 @@ mod tests {
         Ok(())
     }
 
+    /// `(requests, input, output, cost)` of the dashboard summary over all time.
+    fn summary(db: &Database) -> (u64, u64, u64, String) {
+        let s = db.get_usage_summary(None, None, None, None, None).unwrap();
+        (
+            s.total_requests,
+            s.total_input_tokens,
+            s.total_output_tokens,
+            s.total_cost,
+        )
+    }
+
+    fn detail_rows(db: &Database) -> i64 {
+        let conn = db.conn.lock().unwrap();
+        conn.query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// CCS-069: a fresh database imports old chats in full; after the details
+    /// are rolled up and pruned, resuming (touching) the chat imports nothing
+    /// again, and the summary is identical before and after the next rollup.
+    #[test]
+    fn test_resumed_chat_is_not_reimported_after_rollup() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempfile::tempdir().unwrap();
+        let file = write_session(
+            tmp.path(),
+            vec![
+                gemini_message(Some("m1"), 100, 5, 0, 0, "2020-01-02T10:00:00Z"),
+                gemini_message(Some("m2"), 200, 9, 0, 0, "2020-01-02T11:00:00Z"),
+            ],
+        );
+        // Fresh database: no watermark, the full history is imported once.
+        assert_eq!(sync_gemini_dir(&db, tmp.path())?.imported, 2);
+        let before = summary(&db);
+        assert_eq!(before.0, 2);
+
+        assert_eq!(db.rollup_and_prune(30)?, 2);
+        assert_eq!(detail_rows(&db), 0);
+        assert_eq!(summary(&db), before, "rollup keeps the totals");
+
+        // The user resumes the chat: the file changes, old messages stay.
+        force_resync(&db, &file);
+        let resumed = sync_gemini_dir(&db, tmp.path())?;
+        assert_eq!((resumed.imported, resumed.skipped), (0, 2));
+        assert_eq!(detail_rows(&db), 0, "no pruned message comes back");
+        assert_eq!(summary(&db), before);
+
+        db.rollup_and_prune(30)?;
+        assert_eq!(summary(&db), before, "the next rollup adds nothing");
+        Ok(())
+    }
+
     #[test]
     fn test_messages_without_id_do_not_collide() -> Result<(), AppError> {
         // SESS-42：同一会话里两条无 id 的 gemini 消息应导入 2 行。

@@ -397,6 +397,60 @@ mod tests {
         Ok(())
     }
 
+    /// CCS-069: after the session's messages are rolled up and pruned, bumping
+    /// the session's time_updated (resuming it) re-selects the old messages,
+    /// which must not be inserted again.
+    #[test]
+    fn test_resumed_session_is_not_reimported_after_rollup() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = opencode_fixture(tmp.path());
+        // Make the message old enough to be rolled up.
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            let old = serde_json::json!({
+                "role": "assistant",
+                "cost": 0.5,
+                "tokens": { "input": 1000, "output": 200, "reasoning": 50 },
+                "modelID": "m",
+                "time": { "created": 1_577_959_200_000i64, "completed": 1_577_959_210_000i64 }
+            })
+            .to_string();
+            conn.execute("UPDATE message SET data = ?1 WHERE id = 'm1'", [old])
+                .unwrap();
+        }
+
+        assert_eq!(sync_opencode_db(&db, &path)?.imported, 1);
+        let totals = |db: &Database| {
+            let s = db.get_usage_summary(None, None, None, None, None).unwrap();
+            (s.total_requests, s.total_output_tokens, s.total_cost)
+        };
+        let before = totals(&db);
+        assert_eq!(db.rollup_and_prune(30)?, 1);
+
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "UPDATE session SET time_updated = 500 WHERE id = 's1';
+                 UPDATE message SET time_updated = 500 WHERE id = 'm1';",
+            )
+            .unwrap();
+        }
+        update_sync_state(&db, &path.to_string_lossy(), 0, 0)?;
+        let resumed = sync_opencode_db(&db, &path)?;
+        assert_eq!(resumed.imported, 0, "pruned message is not re-imported");
+        let details: i64 = db.conn.lock().unwrap().query_row(
+            "SELECT COUNT(*) FROM proxy_request_logs",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(details, 0);
+        assert_eq!(totals(&db), before);
+        db.rollup_and_prune(30)?;
+        assert_eq!(totals(&db), before);
+        Ok(())
+    }
+
     #[test]
     fn test_open_opencode_db_is_read_only() {
         let tmp = tempfile::tempdir().unwrap();
