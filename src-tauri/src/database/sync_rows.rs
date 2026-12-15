@@ -78,9 +78,10 @@ const ROW_VERSIONS_MIGRATION: &str = "sync_row_versions_and_tombstones";
 
 /// Unix-ms window in which the v24 upgrade stamped existing rows: the
 /// minutes before its ledger entry was written. `None` unless v24 really ran
-/// on this database (`migrated`): a backfilled or baseline entry (a fresh
-/// database, an imported dump) is written at import time and says nothing
-/// about when the rows were stamped.
+/// on this database: `migrated`, or `legacy_fork` (an old fork build ran it
+/// as its v22; the converted ledger keeps that build's `applied_at`). A
+/// backfilled or baseline entry (a fresh database, an imported dump) is
+/// written at import time and says nothing about when the rows were stamped.
 fn upgrade_stamp_window(conn: &Connection) -> Result<Option<(i64, i64)>, AppError> {
     if !Database::table_exists(conn, super::schema::MIGRATION_LEDGER_TABLE)? {
         return Ok(None);
@@ -88,7 +89,8 @@ fn upgrade_stamp_window(conn: &Connection) -> Result<Option<(i64, i64)>, AppErro
     let applied_at: Option<i64> = conn
         .query_row(
             &format!(
-                "SELECT applied_at FROM {} WHERE name = ?1 AND source = 'migrated'",
+                "SELECT applied_at FROM {} WHERE name = ?1
+                 AND source IN ('migrated', 'legacy_fork')",
                 super::schema::MIGRATION_LEDGER_TABLE
             ),
             [ROW_VERSIONS_MIGRATION],
@@ -529,6 +531,18 @@ mod tests {
     /// v24 entry was only backfilled keep theirs; later edits stamp the time.
     #[test]
     fn v30_resets_only_the_stamps_of_the_v24_upgrade() -> Result<(), AppError> {
+        v30_resets_upgrade_stamps_for_source("migrated")
+    }
+
+    /// Review B07: an old fork database's ledger entry is converted to
+    /// `legacy_fork` with the original `applied_at`; its upgrade stamps are
+    /// reset too.
+    #[test]
+    fn v30_resets_the_stamps_of_an_old_fork_upgrade() -> Result<(), AppError> {
+        v30_resets_upgrade_stamps_for_source("legacy_fork")
+    }
+
+    fn v30_resets_upgrade_stamps_for_source(source: &str) -> Result<(), AppError> {
         let db = Database::memory()?;
         let upgraded_at: i64 = 1_750_000_000; // seconds, as in the ledger
         let stamp = upgraded_at * 1000 - 500;
@@ -567,10 +581,10 @@ mod tests {
             let conn = lock_conn!(db.conn);
             conn.execute(
                 &format!(
-                    "UPDATE {} SET source = 'migrated' WHERE name = ?1",
+                    "UPDATE {} SET source = ?2 WHERE name = ?1",
                     crate::database::schema::MIGRATION_LEDGER_TABLE
                 ),
-                [ROW_VERSIONS_MIGRATION],
+                [ROW_VERSIONS_MIGRATION, source],
             )?;
             assert!(!upgrade_stamps_reset(&conn)?);
             reset_upgrade_stamps(&conn)?;
