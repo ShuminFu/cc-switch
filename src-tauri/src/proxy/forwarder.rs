@@ -6,7 +6,7 @@
 //! (budget check → breaker permit → transform → send → validate → record), with
 //! at most one same-provider rectifier retry, until one serves the request.
 
-use super::circuit_breaker::HalfOpenPermit;
+use super::circuit_breaker::{HalfOpenPermit, PermitUse};
 use super::flight_recorder;
 use super::hyper_client::ProxyResponse;
 use super::pipeline::{
@@ -123,6 +123,15 @@ pub(crate) struct StreamHealthReporter {
     provider_name: String,
     app_type: String,
     reported: bool,
+    /// Whether the breaker/health result is still to be recorded (a HalfOpen
+    /// probe records it when the headers arrive).
+    record_breaker: bool,
+    /// Time to response headers, fed to least-latency only once the stream
+    /// completed (CCS-075).
+    latency: std::time::Duration,
+    /// Flight record of this request, marked failed on a mid-stream failure.
+    flight_record_id: Option<u64>,
+    request_started: std::time::Instant,
 }
 
 impl StreamHealthReporter {
@@ -135,12 +144,36 @@ impl StreamHealthReporter {
             return;
         }
         self.reported = true;
-        if !success {
+        if success {
+            // PRODUCT-13: a provider that sends headers fast and then stalls is
+            // not ranked by its header time (CCS-075).
+            self.router
+                .routing()
+                .record_latency(&self.app_type, &self.provider_id, self.latency);
+        } else {
+            let message = error.as_deref().unwrap_or("unknown");
             self.metrics.set_last_error(format!(
-                "Provider {} 流式响应中断: {}",
+                "Provider {} 流式响应中断: {message}",
                 self.provider_name,
-                error.as_deref().unwrap_or("unknown")
             ));
+            // CCS-075: the request was counted as served when the headers
+            // arrived; it was not.
+            self.metrics.record_stream_failure(
+                &self.app_type,
+                &self.provider_id,
+                &self.provider_name,
+            );
+            if let Some(id) = self.flight_record_id {
+                flight_recorder::global().mark_stream_failed(
+                    id,
+                    &self.provider_id,
+                    &flight_recorder::error_excerpt(message),
+                    self.request_started.elapsed().as_millis() as u64,
+                );
+            }
+        }
+        if !self.record_breaker {
+            return;
         }
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;
@@ -241,6 +274,10 @@ pub struct RequestForwarder {
     /// `max_attempts = max_retries + 1`，所以 max_retries=0 表示仅尝试一家、
     /// max_retries=3（默认）表示最多 4 家。loop 同时受 providers.len() 自然限制。
     max_attempts: usize,
+    /// Set by [`Self::forward`] when the request-side body transform failed:
+    /// nothing reached the provider, so the attempt does not count against
+    /// its breaker or health (CCS-075 / B2-07).
+    request_transform_failed: std::sync::atomic::AtomicBool,
 }
 
 impl RequestForwarder {
@@ -283,6 +320,7 @@ impl RequestForwarder {
             timeouts: settings.timeouts,
             // max_retries 是「失败后重试次数」语义，attempt 上限 = retries + 1。
             max_attempts: (settings.max_retries as usize).saturating_add(1),
+            request_transform_failed: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -338,12 +376,12 @@ impl RequestForwarder {
         &self,
         provider_id: &str,
         app_type: &str,
-        used_half_open_permit: bool,
+        used_half_open_permit: PermitUse,
     ) {
-        if used_half_open_permit {
+        if used_half_open_permit.is_probe() {
             if let Err(e) = self
                 .router
-                .record_result(provider_id, app_type, true, true, None)
+                .record_result(provider_id, app_type, used_half_open_permit, true, None)
                 .await
             {
                 log::warn!(
@@ -372,17 +410,28 @@ impl RequestForwarder {
     ///
     /// HalfOpen 探测与非流式响应立即记录（与旧行为一致）；普通流式响应返回
     /// [`StreamHealthReporter`]，把结果延迟到流结束再记（PROXY-09）。
+    ///
+    /// Every SSE response gets a reporter (CCS-075): a mid-stream failure
+    /// also corrects the request counters and the flight record, and the
+    /// least-latency sample is taken only when the stream completed. For a
+    /// HalfOpen probe the breaker result is still recorded right away.
     async fn record_success_or_defer(
         &self,
         provider: &Provider,
         app_type: &str,
-        used_half_open_permit: bool,
+        used_half_open_permit: PermitUse,
         response_is_sse: bool,
+        latency: std::time::Duration,
     ) -> Option<StreamHealthReporter> {
-        if used_half_open_permit || !response_is_sse {
+        if !response_is_sse {
             self.record_success_result(&provider.id, app_type, used_half_open_permit)
                 .await;
             return None;
+        }
+        let record_breaker = !used_half_open_permit.is_probe();
+        if !record_breaker {
+            self.record_success_result(&provider.id, app_type, used_half_open_permit)
+                .await;
         }
         Some(StreamHealthReporter {
             router: self.router.clone(),
@@ -391,6 +440,10 @@ impl RequestForwarder {
             provider_name: provider.name.clone(),
             app_type: app_type.to_string(),
             reported: false,
+            record_breaker,
+            latency,
+            flight_record_id: None,
+            request_started: std::time::Instant::now(),
         })
     }
 
@@ -438,7 +491,7 @@ impl RequestForwarder {
             request_span,
         )
         .await;
-        flight_recorder::global().record(flight_recorder::RequestRecord {
+        let record_id = flight_recorder::global().record(flight_recorder::RequestRecord {
             id: 0,
             app_type: app_type.as_str().to_string(),
             method: method_name,
@@ -451,6 +504,10 @@ impl RequestForwarder {
         });
         // Err 路径：guard 在函数 scope 内随返回值落地时自动 drop。
         result.map(|mut fr| {
+            if let Some(reporter) = fr.stream_health.as_mut() {
+                reporter.flight_record_id = Some(record_id);
+                reporter.request_started = request_started;
+            }
             guard.stream_health = fr.stream_health.take();
             guard._routing_permit = fr.routing_permit.take();
             fr.connection_guard = Some(guard);
@@ -613,13 +670,13 @@ impl RequestForwarder {
                 matches!(outcome, AttemptOutcome::Served { .. }),
                 attempt_started.elapsed(),
             );
-            if matches!(outcome, AttemptOutcome::Served { .. }) {
-                // PRODUCT-13: feed the least-latency strategy.
-                self.router.routing().record_latency(
-                    app_type_str,
-                    &provider.id,
-                    attempt_started.elapsed(),
-                );
+            let attempt_latency = attempt_started.elapsed();
+            if matches!(&outcome, AttemptOutcome::Served { response, .. } if !response.is_sse()) {
+                // PRODUCT-13: feed the least-latency strategy. Streams feed it
+                // from their reporter once they completed (CCS-075).
+                self.router
+                    .routing()
+                    .record_latency(app_type_str, &provider.id, attempt_latency);
             }
             attempts.push(attempt_record(
                 provider,
@@ -641,6 +698,7 @@ impl RequestForwarder {
                             claude_api_format,
                             outbound_model,
                             last_error.is_some(),
+                            attempt_latency,
                         )
                         .await;
                     result.routing_permit = routing_permit;
@@ -788,7 +846,7 @@ impl RequestForwarder {
                 // The rectifier matched but nothing could be rewritten: the request
                 // is invalid for every provider. Neutral release (client problem).
                 self.router
-                    .release_permit_neutral(&provider.id, app_type_str, permit.take())
+                    .release_permit_neutral(&provider.id, app_type_str, permit.take_use())
                     .await;
                 return AttemptOutcome::Abort { error };
             }
@@ -858,6 +916,29 @@ impl RequestForwarder {
         after_rectifier: Option<RectifierKind>,
         (attempted, total): (usize, usize),
     ) -> AttemptOutcome {
+        // CCS-075 / B2-07: the request transform rejected the body before
+        // anything was sent. The next provider may accept it, but this one's
+        // breaker and health are not touched (neutral release).
+        if self
+            .request_transform_failed
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            self.router
+                .release_permit_neutral(&provider.id, app_type_str, permit.take_use())
+                .await;
+            self.metrics.set_last_error(format!(
+                "Provider {} 请求转换失败: {}",
+                provider.name, error
+            ));
+            log::warn!(
+                "[{app_type_str}] request transform failed for provider {}: {error}",
+                provider.id
+            );
+            return AttemptOutcome::Failover {
+                error,
+                carried_body: None,
+            };
+        }
         // NonRetryable / ClientAbort are client-side problems every provider would
         // reject: they must not pollute the breaker or health (neutral release).
         match self.categorize_proxy_error(&error, provider) {
@@ -867,7 +948,7 @@ impl RequestForwarder {
                     .record_result(
                         &provider.id,
                         app_type_str,
-                        permit.take(),
+                        permit.take_use(),
                         false,
                         Some(error.to_string()),
                     )
@@ -891,7 +972,7 @@ impl RequestForwarder {
             }
             ErrorCategory::NonRetryable | ErrorCategory::ClientAbort => {
                 self.router
-                    .release_permit_neutral(&provider.id, app_type_str, permit.take())
+                    .release_permit_neutral(&provider.id, app_type_str, permit.take_use())
                     .await;
                 AttemptOutcome::Abort { error }
             }
@@ -909,6 +990,7 @@ impl RequestForwarder {
         claude_api_format: Option<String>,
         outbound_model: Option<String>,
         after_failover: bool,
+        latency: std::time::Duration,
     ) -> ForwardResult {
         if let Some(format) = claude_api_format.as_deref().filter(|f| *f != "anthropic") {
             self.push_trace(
@@ -920,7 +1002,13 @@ impl RequestForwarder {
         // 普通闭合熔断状态异步记录，避免阻塞流式首包返回；HalfOpen 探测同步等待，
         // 保证 permit 与熔断状态及时释放。
         let stream_health = self
-            .record_success_or_defer(provider, app_type_str, permit.take(), response.is_sse())
+            .record_success_or_defer(
+                provider,
+                app_type_str,
+                permit.take_use(),
+                response.is_sse(),
+                latency,
+            )
             .await;
         self.current_providers.write().await.insert(
             app_type_str.to_string(),
@@ -980,6 +1068,8 @@ impl RequestForwarder {
             adapter,
             client_body,
         } = *request;
+        self.request_transform_failed
+            .store(false, std::sync::atomic::Ordering::SeqCst);
 
         // Route.
         let base_url = adapter.extract_base_url(provider)?;
@@ -1042,7 +1132,11 @@ impl RequestForwarder {
                 claude_api_format.as_deref(),
                 needs_transform,
             )
-            .await?;
+            .await
+            .inspect_err(|_| {
+                self.request_transform_failed
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            })?;
         let mut request_body = transformed.body;
         // PROV-23: Mistral / Ollama Chat quirks, detected from the upstream URL.
         let url_path = target.url.split('?').next().unwrap_or_default();
@@ -1894,6 +1988,7 @@ mod tests {
                 0,
             ),
             max_attempts: 1,
+            request_transform_failed: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -2366,6 +2461,214 @@ mod tests {
         assert!(contains_thinking_block(&body));
     }
 
+    /// CCS-075: headers and a partial SSE stream, then a connection reset.
+    /// The request must end up counted as failed: flight record, request
+    /// counters, per-provider attempt counters, and no least-latency sample.
+    #[tokio::test]
+    async fn mid_stream_reset_is_counted_as_a_failure() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let head = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_ccs075\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-test\",\"content\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hel\"}}\n\n",
+        );
+        let app = axum::Router::new().fallback(move || async move {
+            let chunks: Vec<Result<Bytes, std::io::Error>> = vec![
+                Ok(Bytes::from_static(head.as_bytes())),
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionReset,
+                    "mock upstream reset",
+                )),
+            ];
+            let stream = futures::stream::iter(chunks).then(|item| async move {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                item
+            });
+            axum::response::Response::builder()
+                .status(200)
+                .header("content-type", "text/event-stream")
+                .body(axum::body::Body::from_stream(stream))
+                .unwrap()
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let forwarder = test_forwarder(Duration::from_secs(5), Duration::from_secs(5));
+        let provider = claude_provider("ccs075-reset", &format!("http://{addr}"));
+        let body = json!({
+            "model": "claude-test",
+            "max_tokens": 16,
+            "stream": true,
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+        let mut result = match forwarder
+            .forward_with_retry(
+                &AppType::Claude,
+                http::Method::POST,
+                "/v1/messages",
+                &body,
+                headers,
+                Extensions::new(),
+                vec![provider.clone()],
+            )
+            .await
+        {
+            Ok(result) => result,
+            Err(err) => panic!("headers arrived, expected a served stream: {}", err.error),
+        };
+        assert!(forwarder.metrics.snapshot().success_rate >= 100.0);
+
+        let stream = crate::proxy::response_processor::create_logged_passthrough_stream(
+            result.response.bytes_stream(),
+            "test",
+            None,
+            crate::proxy::handler_context::StreamingTimeoutConfig {
+                first_byte_timeout: 0,
+                idle_timeout: 0,
+            },
+            result.connection_guard.take(),
+            crate::proxy::handler_config::StreamErrorFormat::Anthropic,
+        );
+        let out: Vec<_> = stream.collect().await;
+        let text: String = out
+            .into_iter()
+            .map(|c| String::from_utf8_lossy(&c.unwrap()).into_owned())
+            .collect();
+        assert!(text.contains("event: error"), "{text}");
+
+        let status = forwarder.metrics.snapshot();
+        assert_eq!(status.failed_requests, 1);
+        assert_eq!(status.success_requests, 0);
+        assert!(status.success_rate < 100.0);
+        let prometheus = forwarder.metrics.render_prometheus(&[], &[]);
+        assert!(prometheus.contains("ccswitch_proxy_requests_failed_total 1"));
+        assert!(prometheus.contains("ccswitch_proxy_stream_failures_total 1"));
+
+        let record = flight_recorder::global()
+            .recent()
+            .into_iter()
+            .find(|r| r.attempts.iter().any(|a| a.provider_id == "ccs075-reset"))
+            .expect("flight record");
+        assert!(!record.success);
+        let served = record.attempts.last().unwrap();
+        assert!(
+            served
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("interrupted")),
+            "{served:?}"
+        );
+        assert!(record.trace.iter().any(|t| t.kind == "streamFailure"));
+
+        assert_eq!(
+            forwarder
+                .router
+                .routing()
+                .latency_ms("claude", "ccs075-reset"),
+            None,
+            "a broken stream must not feed least-latency"
+        );
+    }
+
+    /// CCS-075: a completed stream feeds least-latency with its header time.
+    #[tokio::test]
+    async fn completed_stream_feeds_least_latency() {
+        let forwarder = test_forwarder(Duration::from_secs(5), Duration::from_secs(5));
+        let provider = claude_provider("ccs075-ok", "http://127.0.0.1:9");
+        let response = ProxyResponse::streamed(
+            StatusCode::OK,
+            sse_headers(),
+            futures::stream::iter(vec![Ok::<Bytes, std::io::Error>(Bytes::from_static(
+                b"data: {}\n\n",
+            ))]),
+        );
+        let reporter = forwarder
+            .record_success_or_defer(
+                &provider,
+                "claude",
+                PermitUse::None,
+                response.is_sse(),
+                Duration::from_millis(120),
+            )
+            .await
+            .expect("deferred");
+        assert_eq!(
+            forwarder.router.routing().latency_ms("claude", "ccs075-ok"),
+            None
+        );
+        reporter.report(true, None);
+        assert_eq!(
+            forwarder.router.routing().latency_ms("claude", "ccs075-ok"),
+            Some(120.0)
+        );
+    }
+
+    /// CCS-075 / B2-07: a body the request transform rejects never reaches
+    /// the provider, so its breaker and provider_health stay untouched.
+    #[tokio::test]
+    async fn request_transform_failure_leaves_breaker_and_health_alone() {
+        let db = Arc::new(Database::memory().expect("memory db"));
+        let mut forwarder = test_forwarder(Duration::from_secs(5), Duration::from_secs(5));
+        forwarder.router = Arc::new(ProviderRouter::new(db.clone()));
+        let mut provider = claude_provider("ccs075-transform", "http://127.0.0.1:9");
+        provider.meta = Some(crate::provider::ProviderMeta {
+            api_format: Some("gemini_native".to_string()),
+            ..Default::default()
+        });
+        // Gemini conversion refuses a non-string, non-array system prompt.
+        let body = json!({
+            "model": "claude-test",
+            "max_tokens": 16,
+            "system": 42,
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let result = forwarder
+            .forward_with_retry_inner(
+                &AppType::Claude,
+                http::Method::POST,
+                "/v1/messages",
+                &body,
+                HeaderMap::new(),
+                Extensions::new(),
+                vec![provider.clone()],
+                &mut Vec::new(),
+            )
+            .await;
+        let err = match result {
+            Ok(_) => panic!("the transform must fail"),
+            Err(err) => err.error,
+        };
+        assert!(matches!(err, ProxyError::TransformError(_)), "{err}");
+        let stats = forwarder
+            .router
+            .get_circuit_breaker_stats(&provider.id, "claude")
+            .await;
+        assert!(
+            stats
+                .as_ref()
+                .is_none_or(|s| s.total_requests == 0 && s.failed_requests == 0),
+            "{stats:?}"
+        );
+        let health = db
+            .get_provider_health(&provider.id, "claude")
+            .await
+            .unwrap();
+        assert!(health.is_healthy);
+        assert_eq!(health.consecutive_failures, 0);
+        assert!(health.last_failure_at.is_none());
+    }
+
     #[tokio::test]
     async fn key_pool_rotates_on_429_without_provider_failover() {
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -2479,7 +2782,13 @@ mod tests {
         .chain(futures::stream::pending());
         let response = ProxyResponse::streamed(StatusCode::OK, sse_headers(), upstream);
         let reporter = forwarder
-            .record_success_or_defer(provider, "claude", false, response.is_sse())
+            .record_success_or_defer(
+                provider,
+                "claude",
+                PermitUse::None,
+                response.is_sse(),
+                std::time::Duration::ZERO,
+            )
             .await;
         assert!(reporter.is_some(), "streamed success must be deferred");
         let mut guard = ActiveConnectionGuard::acquire(forwarder.metrics.clone());
@@ -2566,14 +2875,26 @@ mod tests {
         // Dropping the reporter without an explicit outcome (client abort) keeps
         // the old "success" semantics.
         let reporter = forwarder
-            .record_success_or_defer(&provider, "claude", false, response.is_sse())
+            .record_success_or_defer(
+                &provider,
+                "claude",
+                PermitUse::None,
+                response.is_sse(),
+                std::time::Duration::ZERO,
+            )
             .await;
         drop(reporter);
 
         // Non-SSE responses are recorded immediately, no reporter.
         let json = ProxyResponse::buffered(StatusCode::OK, HeaderMap::new(), Bytes::new());
         assert!(forwarder
-            .record_success_or_defer(&provider, "claude", false, json.is_sse())
+            .record_success_or_defer(
+                &provider,
+                "claude",
+                PermitUse::None,
+                json.is_sse(),
+                std::time::Duration::ZERO
+            )
             .await
             .is_none());
 

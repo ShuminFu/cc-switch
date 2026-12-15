@@ -74,6 +74,8 @@ pub struct ProxyMetrics {
     success_requests: AtomicU64,
     failed_requests: AtomicU64,
     failover_count: AtomicU64,
+    /// Served requests whose stream failed after the headers (CCS-075).
+    stream_failures: AtomicU64,
     detail: Mutex<Detail>,
     /// Per `(app_type, provider_id)` attempt counters and latency histogram.
     providers: Mutex<BTreeMap<(String, String), ProviderCounters>>,
@@ -131,6 +133,28 @@ impl ProxyMetrics {
                 self.detail().last_error = Some(bound_last_error(&error));
             }
         }
+    }
+
+    /// A request counted as served failed mid-stream (CCS-075): it moves from
+    /// the succeeded to the failed counters, for the request and for the
+    /// provider's attempt counters, so `success_rate` follows.
+    pub fn record_stream_failure(&self, app_type: &str, provider_id: &str, provider_name: &str) {
+        let _ = self
+            .success_requests
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                Some(n.saturating_sub(1))
+            });
+        self.failed_requests.fetch_add(1, Ordering::Relaxed);
+        self.stream_failures.fetch_add(1, Ordering::Relaxed);
+        let mut providers = self.providers.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = providers
+            .entry((app_type.to_string(), provider_id.to_string()))
+            .or_default();
+        if entry.name.is_empty() {
+            entry.name = provider_name.to_string();
+        }
+        entry.success = entry.success.saturating_sub(1);
+        entry.failure += 1;
     }
 
     /// Update `last_error` without counting a request (per-attempt failures,
@@ -200,6 +224,12 @@ impl ProxyMetrics {
             "ccswitch_proxy_requests_failed_total",
             "Client requests no provider could serve.",
             self.failed_requests.load(Ordering::Relaxed),
+        );
+        counter(
+            &mut out,
+            "ccswitch_proxy_stream_failures_total",
+            "Requests whose stream failed after the response headers (counted as failed).",
+            self.stream_failures.load(Ordering::Relaxed),
         );
         counter(
             &mut out,
@@ -388,6 +418,40 @@ mod tests {
         for line in text.lines().filter(|l| !l.starts_with('#')) {
             assert_eq!(line.rsplitn(2, ' ').count(), 2, "{line}");
         }
+    }
+
+    /// CCS-075: a served request whose stream fails moves to the failed
+    /// counters, per request and per provider.
+    #[test]
+    fn stream_failure_moves_a_served_request_to_failed() {
+        let metrics = ProxyMetrics::default();
+        metrics.record_request_start();
+        metrics.record_attempt_result("claude", "p1", "P1", true, Duration::from_millis(100));
+        metrics.record_outcome(RequestOutcome::Served { failover: false });
+        assert_eq!(metrics.snapshot().success_rate, 100.0);
+
+        metrics.record_stream_failure("claude", "p1", "P1");
+        let status = metrics.snapshot();
+        assert_eq!(status.success_requests, 0);
+        assert_eq!(status.failed_requests, 1);
+        assert!(status.success_rate < 100.0);
+        let text = metrics.render_prometheus(&[], &[]);
+        assert!(
+            text.contains("ccswitch_proxy_requests_failed_total 1"),
+            "{text}"
+        );
+        assert!(
+            text.contains("ccswitch_proxy_stream_failures_total 1"),
+            "{text}"
+        );
+        assert!(
+            text.contains("provider=\"P1\",result=\"success\"} 0"),
+            "{text}"
+        );
+        assert!(
+            text.contains("provider=\"P1\",result=\"failure\"} 1"),
+            "{text}"
+        );
     }
 
     #[test]

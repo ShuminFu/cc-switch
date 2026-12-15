@@ -203,10 +203,11 @@ impl ProviderRouter {
         &self,
         provider_id: &str,
         app_type: &str,
-        used_half_open_permit: bool,
+        used_half_open_permit: impl Into<crate::proxy::circuit_breaker::PermitUse>,
         success: bool,
         error_msg: Option<String>,
     ) -> Result<(), AppError> {
+        let used_half_open_permit = used_half_open_permit.into();
         // 1. 按应用独立获取熔断器配置（缓存快照，命中时不访问数据库）
         let failure_threshold = match self.db.proxy_request_snapshot_async(app_type).await {
             Ok(snapshot) => snapshot.app_config.circuit_failure_threshold,
@@ -265,14 +266,15 @@ impl ProviderRouter {
         &self,
         provider_id: &str,
         app_type: &str,
-        used_half_open_permit: bool,
+        used_half_open_permit: impl Into<crate::proxy::circuit_breaker::PermitUse>,
     ) {
-        if !used_half_open_permit {
+        let permit = used_half_open_permit.into();
+        if !permit.is_probe() {
             return;
         }
         let circuit_key = format!("{app_type}:{provider_id}");
         let breaker = self.get_or_create_circuit_breaker(&circuit_key).await;
-        breaker.release_half_open_permit();
+        breaker.release_permit(permit);
     }
 
     /// 更新所有熔断器的配置（热更新）

@@ -114,6 +114,29 @@ impl FlightRecorder {
         id
     }
 
+    /// A request recorded as successful failed mid-stream (CCS-075): mark it
+    /// failed, note the error on the served attempt and in the trace, and
+    /// extend its duration to the failure. Unknown (evicted) ids are ignored.
+    pub fn mark_stream_failed(&self, id: u64, provider_id: &str, error: &str, total_ms: u64) {
+        let mut records = self.records.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(record) = records.iter_mut().find(|r| r.id == id) else {
+            return;
+        };
+        record.success = false;
+        record.duration_ms = record.duration_ms.max(total_ms);
+        if let Some(attempt) = record
+            .attempts
+            .iter_mut()
+            .rev()
+            .find(|a| a.result == AttemptResult::Served)
+        {
+            attempt.error = Some(error.to_string());
+        }
+        record
+            .trace
+            .push(TraceEntry::new("streamFailure", error, Some(provider_id)));
+    }
+
     /// Newest first.
     pub fn recent(&self) -> Vec<RequestRecord> {
         let records = self.records.lock().unwrap_or_else(|e| e.into_inner());
@@ -181,6 +204,29 @@ mod tests {
                 Some("p1"),
             )],
         }
+    }
+
+    /// CCS-075: a mid-stream failure turns the record into a failure.
+    #[test]
+    fn mark_stream_failed_updates_the_record() {
+        let recorder = FlightRecorder::new(10);
+        let mut served = request("claude");
+        served.success = true;
+        served.attempts[0].result = AttemptResult::Served;
+        served.attempts[0].error = None;
+        let id = recorder.record(served);
+        recorder.mark_stream_failed(id, "p1", "upstream stream interrupted: reset", 900);
+        recorder.mark_stream_failed(id + 100, "p1", "unknown id", 1);
+        let record = &recorder.recent()[0];
+        assert!(!record.success);
+        assert_eq!(record.duration_ms, 900);
+        assert_eq!(
+            record.attempts[0].error.as_deref(),
+            Some("upstream stream interrupted: reset")
+        );
+        let last = record.trace.last().unwrap();
+        assert_eq!(last.kind, "streamFailure");
+        assert_eq!(last.provider_id.as_deref(), Some("p1"));
     }
 
     #[test]

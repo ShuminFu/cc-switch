@@ -205,6 +205,36 @@ pub struct AllowResult {
     pub used_half_open_permit: bool,
 }
 
+/// How a recorded outcome used a HalfOpen probe permit (CCS-075 / P3-13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermitUse {
+    /// No probe permit was held.
+    None,
+    /// A probe permit of an unknown HalfOpen round (callers that only pass
+    /// `true`); released without a generation check.
+    Unversioned,
+    /// The probe permit of HalfOpen round `generation`. An outcome recorded
+    /// after a newer round started is stale and ignored.
+    Probe(u64),
+}
+
+impl PermitUse {
+    /// Whether a probe permit was held.
+    pub fn is_probe(self) -> bool {
+        !matches!(self, PermitUse::None)
+    }
+}
+
+impl From<bool> for PermitUse {
+    fn from(used_half_open_permit: bool) -> Self {
+        if used_half_open_permit {
+            PermitUse::Unversioned
+        } else {
+            PermitUse::None
+        }
+    }
+}
+
 /// RAII guard for a HalfOpen probe permit.
 ///
 /// If the request future is dropped before the result is recorded (client
@@ -236,8 +266,18 @@ impl HalfOpenPermit {
     /// Hand the permit over to an explicit record/release call.
     ///
     /// Returns `true` the first time when a permit is held, `false` afterwards.
+    #[allow(dead_code)]
     pub fn take(&mut self) -> bool {
         self.slot.take().is_some()
+    }
+
+    /// Like [`take`](Self::take), but keeps the HalfOpen round the permit
+    /// belongs to, so a late outcome of an older round is ignored (P3-13).
+    pub fn take_use(&mut self) -> PermitUse {
+        match self.slot.take() {
+            Some((_, _, generation)) => PermitUse::Probe(generation),
+            None => PermitUse::None,
+        }
     }
 }
 
@@ -462,12 +502,25 @@ impl CircuitBreaker {
         (result, permit)
     }
 
+    /// Whether `permit` is the probe of an older HalfOpen round: a newer round
+    /// reset the probe counter, so releasing it would free the current probe's
+    /// slot and its outcome says nothing about the current round (P3-13).
+    fn is_stale_probe(&self, permit: PermitUse) -> bool {
+        matches!(permit, PermitUse::Probe(generation)
+            if generation != self.half_open_generation.load(Ordering::SeqCst))
+    }
+
     /// 记录成功
-    pub async fn record_success(&self, used_half_open_permit: bool) {
+    pub async fn record_success(&self, permit: impl Into<PermitUse>) {
+        let permit = permit.into();
+        if self.is_stale_probe(permit) {
+            log::debug!("Ignoring the success of a probe from an earlier HalfOpen round");
+            return;
+        }
         let state = *self.state.read().await;
         let config = self.config.read().await;
 
-        if used_half_open_permit {
+        if permit.is_probe() {
             self.release_half_open_permit();
         }
 
@@ -491,11 +544,16 @@ impl CircuitBreaker {
     }
 
     /// 记录失败
-    pub async fn record_failure(&self, used_half_open_permit: bool) {
+    pub async fn record_failure(&self, permit: impl Into<PermitUse>) {
+        let permit = permit.into();
+        if self.is_stale_probe(permit) {
+            log::debug!("Ignoring the failure of a probe from an earlier HalfOpen round");
+            return;
+        }
         let state = *self.state.read().await;
         let config = self.config.read().await;
 
-        if used_half_open_permit {
+        if permit.is_probe() {
             self.release_half_open_permit();
         }
 
@@ -601,6 +659,14 @@ impl CircuitBreaker {
     /// 但仍需释放占用的探测名额，避免 HalfOpen 状态卡死
     pub fn release_half_open_permit(&self) {
         release_counter(&self.half_open_requests);
+    }
+
+    /// Neutral release of `permit` (no health effect); a stale probe's
+    /// permit is not released (P3-13).
+    pub fn release_permit(&self, permit: PermitUse) {
+        if permit.is_probe() && !self.is_stale_probe(permit) {
+            self.release_half_open_permit();
+        }
     }
 
     /// 转换到打开状态
@@ -850,6 +916,67 @@ mod tests {
             !breaker.allow_request().await.allowed,
             "stale guard must not free the fresh probe's slot"
         );
+    }
+
+    /// CCS-075 / P3-13: a probe of an earlier HalfOpen round that finishes
+    /// after a newer round started neither frees the new probe's slot nor
+    /// decides the new round: one probe is admitted per generation.
+    #[tokio::test]
+    async fn stale_probe_outcome_is_ignored() {
+        for stale_success in [true, false] {
+            let breaker = CircuitBreaker::new(CircuitBreakerConfig {
+                timeout_seconds: 0,
+                success_threshold: 1,
+                ..Default::default()
+            });
+            breaker.transition_to_open().await;
+            let (allow, mut stale) = breaker.allow_request_guarded().await;
+            assert!(allow.allowed);
+            let stale = stale.take_use();
+            assert!(matches!(stale, PermitUse::Probe(_)));
+
+            // A new Open -> HalfOpen round admits its own single probe.
+            breaker.transition_to_open().await;
+            let (allow, mut fresh) = breaker.allow_request_guarded().await;
+            assert!(allow.allowed);
+            assert_eq!(breaker.get_state().await, CircuitState::HalfOpen);
+
+            // The old probe reports late.
+            if stale_success {
+                breaker.record_success(stale).await;
+            } else {
+                breaker.record_failure(stale).await;
+            }
+            assert_eq!(
+                breaker.get_state().await,
+                CircuitState::HalfOpen,
+                "a stale outcome must not decide the new round"
+            );
+            assert!(
+                !breaker.allow_request().await.allowed,
+                "one probe per generation: the fresh probe still holds the slot"
+            );
+
+            // The fresh probe's own outcome still counts.
+            breaker.record_success(fresh.take_use()).await;
+            assert_eq!(breaker.get_state().await, CircuitState::Closed);
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_probe_neutral_release_keeps_the_fresh_slot() {
+        let breaker = CircuitBreaker::new(CircuitBreakerConfig {
+            timeout_seconds: 0,
+            ..Default::default()
+        });
+        breaker.transition_to_open().await;
+        let (_, mut stale) = breaker.allow_request_guarded().await;
+        let stale = stale.take_use();
+        breaker.transition_to_open().await;
+        let (allow, _fresh) = breaker.allow_request_guarded().await;
+        assert!(allow.allowed);
+        breaker.release_permit(stale);
+        assert!(!breaker.allow_request().await.allowed);
     }
 
     /// Config where only the error-rate rule can open the breaker.

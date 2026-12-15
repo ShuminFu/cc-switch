@@ -249,7 +249,7 @@ where
             match outcome {
                 RecoveryProbe::Healthy { .. } => {
                     scheduler.record_probe(&key, now, interval);
-                    breaker.record_success(permit.take()).await;
+                    breaker.record_success(permit.take_use()).await;
                     record_health(db, provider_id, app, true, None, failure_threshold).await;
                     if breaker.get_state().await == CircuitState::Closed {
                         log::info!("[HealthProbe] {key} recovered, breaker closed");
@@ -259,7 +259,7 @@ where
                 }
                 RecoveryProbe::Unhealthy { reason } => {
                     scheduler.record_probe(&key, now, interval);
-                    breaker.record_failure(permit.take()).await;
+                    breaker.record_failure(permit.take_use()).await;
                     log::debug!("[HealthProbe] {key} still unhealthy: {reason}");
                     record_health(
                         db,
@@ -273,17 +273,13 @@ where
                     break;
                 }
                 RecoveryProbe::RateLimited => {
-                    if permit.take() {
-                        breaker.release_half_open_permit();
-                    }
+                    breaker.release_permit(permit.take_use());
                     scheduler.record_rate_limited(&key, now, interval);
                     log::debug!("[HealthProbe] {key} rate limited, backing off");
                     break;
                 }
                 RecoveryProbe::Skipped { reason } => {
-                    if permit.take() {
-                        breaker.release_half_open_permit();
-                    }
+                    breaker.release_permit(permit.take_use());
                     scheduler.record_skipped(&key, now);
                     log::debug!("[HealthProbe] {key} not probeable: {reason}");
                     break;
