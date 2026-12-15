@@ -585,32 +585,13 @@ pub(crate) fn enable_auto_mode(
 ) -> Result<String, AppError> {
     let app_type_str = app_type.as_str();
     let proxy_service = &app_state.proxy_service;
-    let previous_flags = app_state.db.get_proxy_flags_sync(app_type_str);
-    let was_running = futures::executor::block_on(proxy_service.is_running());
-    let was_taken_over = crate::services::provider::is_app_taken_over(app_state, app_type);
-
-    let rollback = |reason: &str| {
-        log::warn!("[Tray] Auto 模式启用失败，回滚: {reason}");
-        if !was_taken_over {
-            if let Err(e) =
-                futures::executor::block_on(proxy_service.set_takeover_for_app(app_type_str, false))
-            {
-                log::error!("[Tray] 回滚接管失败: {e}");
-            }
-        }
-        if let Err(e) =
-            app_state
-                .db
-                .set_proxy_flags_sync(app_type_str, previous_flags.0, previous_flags.1)
-        {
-            log::error!("[Tray] 回滚代理标志失败: {e}");
-        }
-        if !was_running {
-            if let Err(e) = futures::executor::block_on(proxy_service.stop()) {
-                log::error!("[Tray] 回滚停止代理服务失败: {e}");
-            }
-        }
+    let before = AutoModeBefore {
+        flags: app_state.db.get_proxy_flags_sync(app_type_str),
+        was_running: futures::executor::block_on(proxy_service.is_running()),
+        was_taken_over: crate::services::provider::is_app_taken_over(app_state, app_type),
     };
+    let was_running = before.was_running;
+    let rollback = |reason: &str| rollback_auto_mode(app_state, app_type, &before, reason);
 
     // 1) 确保代理服务运行（会自动设置 proxy_enabled = true）
     if !was_running {
@@ -641,6 +622,51 @@ pub(crate) fn enable_auto_mode(
         rollback(&e);
         AppError::Message(format!("Auto 模式开启失败: {e}"))
     })
+}
+
+/// What [`enable_auto_mode`] may change, as it was before the call.
+#[derive(Clone, Copy)]
+struct AutoModeBefore {
+    /// (proxy_enabled, auto_failover_enabled) of the app.
+    flags: (bool, bool),
+    was_running: bool,
+    was_taken_over: bool,
+}
+
+/// Undo what a failed [`enable_auto_mode`] changed. The server it started is
+/// stopped only if nothing uses it now: a takeover enabled from the UI in the
+/// meantime keeps its server (CCS-223 follow-up).
+fn rollback_auto_mode(
+    app_state: &AppState,
+    app_type: &AppType,
+    before: &AutoModeBefore,
+    reason: &str,
+) {
+    let app_type_str = app_type.as_str();
+    let proxy_service = &app_state.proxy_service;
+    log::warn!("[Tray] Auto 模式启用失败，回滚: {reason}");
+    if !before.was_taken_over {
+        if let Err(e) =
+            futures::executor::block_on(proxy_service.set_takeover_for_app(app_type_str, false))
+        {
+            log::error!("[Tray] 回滚接管失败: {e}");
+        }
+    }
+    let (proxy_enabled, auto_failover_enabled) = before.flags;
+    if let Err(e) =
+        app_state
+            .db
+            .set_proxy_flags_sync(app_type_str, proxy_enabled, auto_failover_enabled)
+    {
+        log::error!("[Tray] 回滚代理标志失败: {e}");
+    }
+    if !before.was_running {
+        if let Err(e) =
+            futures::executor::block_on(proxy_service.stop_unless_used_besides(app_type_str))
+        {
+            log::error!("[Tray] 回滚停止代理服务失败: {e}");
+        }
+    }
 }
 
 /// 处理供应商点击：关闭 auto_failover + 切换供应商
@@ -1434,6 +1460,69 @@ mod tests {
                 profile_apply_report("p1", ProfileScope::Codex, &Ok((Vec::new(), false))),
                 None
             );
+        }
+
+        /// CCS-223 follow-up: the Auto-mode rollback stops the server the
+        /// failed call started only when nothing uses it; a takeover enabled
+        /// from the UI meanwhile keeps its server.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        #[serial_test::serial]
+        async fn auto_mode_rollback_keeps_a_server_another_takeover_uses() {
+            let _home = crate::test_support::TestHome::new();
+            crate::settings::reload_settings().expect("reload settings");
+            let state = state();
+            let mut proxy_config = state.db.get_proxy_config().await.unwrap();
+            proxy_config.listen_port = 0;
+            state.db.update_proxy_config(proxy_config).await.unwrap();
+            let config = "model_provider = \"relay\"\nmodel = \"gpt-5.4\"\n\n[model_providers.relay]\nname = \"Relay\"\nbase_url = \"https://relay.example/v1\"\nwire_api = \"responses\"\n";
+            let codex = Provider::with_id(
+                "relay".to_string(),
+                "Relay".to_string(),
+                serde_json::json!({ "auth": { "OPENAI_API_KEY": "sk-relay" }, "config": config }),
+                None,
+            );
+            state.db.save_provider("codex", &codex).unwrap();
+            state.db.set_current_provider("codex", "relay").unwrap();
+            crate::settings::set_current_provider(&AppType::Codex, Some("relay")).unwrap();
+            crate::codex_config::write_codex_live_atomic(
+                &serde_json::json!({ "OPENAI_API_KEY": "sk-relay" }),
+                Some(config),
+            )
+            .unwrap();
+
+            // Auto mode for Claude started the server; the UI took Codex over
+            // before the Claude change failed.
+            state.proxy_service.start().await.expect("start");
+            state
+                .proxy_service
+                .set_takeover_for_app("codex", true)
+                .await
+                .expect("codex takeover");
+            let before = super::super::AutoModeBefore {
+                flags: (false, false),
+                was_running: false,
+                was_taken_over: false,
+            };
+            let rollback = |state: AppState| {
+                tokio::task::spawn_blocking(move || {
+                    super::super::rollback_auto_mode(&state, &AppType::Claude, &before, "test")
+                })
+            };
+            rollback(state.clone()).await.unwrap();
+            assert!(
+                state.proxy_service.is_running().await,
+                "codex keeps its server"
+            );
+
+            // Nothing else uses it: the rollback stops the server it started.
+            state
+                .proxy_service
+                .set_takeover_for_app("codex", false)
+                .await
+                .expect("codex off");
+            state.proxy_service.start().await.expect("start again");
+            rollback(state.clone()).await.unwrap();
+            assert!(!state.proxy_service.is_running().await);
         }
 
         /// CCS-164: the tray disables exactly the providers switch() refuses.

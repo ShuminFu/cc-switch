@@ -252,6 +252,19 @@ impl ProxyService {
         self.detect_takeover_in_live_config_for_app(app)
     }
 
+    /// Stop the server a failed change of `app_type` started, unless something
+    /// uses it now (see [`Self::proxy_used_besides`]). Decided under the
+    /// lifecycle lock, so a takeover enabled from the UI meanwhile keeps its
+    /// server (CCS-223 follow-up). Returns whether it stopped.
+    pub async fn stop_unless_used_besides(&self, app_type: &str) -> Result<bool, String> {
+        let app = AppType::from_str(app_type).map_err(|e| format!("无效的应用类型: {e}"))?;
+        let _lifecycle = self.lifecycle.lock().await;
+        if !self.is_running().await || self.proxy_used_besides(&app).await {
+            return Ok(false);
+        }
+        self.stop_locked().await.map(|()| true)
+    }
+
     /// The per-install caller token that taken-over CLIs send to the proxy.
     pub fn caller_token(&self) -> Result<String, String> {
         crate::proxy::caller_auth::get_or_create_token(&self.db)
