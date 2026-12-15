@@ -7,7 +7,10 @@ This directory contains the Flatpak manifest (`com.ccswitch.desktop`) for CC Swi
 The Flatpak is **community-maintained and not part of the official release
 assets** (CI-23). `.github/workflows/flatpak.yml` builds it monthly (and on
 demand) from a freshly built `.deb` so the manifest does not rot, and uploads the
-bundle as a workflow artifact.
+bundle as a workflow artifact. Its `smoke` job installs the bundle on a clean
+runner and launches it under Xvfb with an unlocked gnome-keyring
+(`scripts/ci/smoke-flatpak.sh`). The tray icon and storing a WebDAV password in
+the keyring still need a manual check on a desktop session before a release.
 
 Known limitations inside the sandbox:
 
