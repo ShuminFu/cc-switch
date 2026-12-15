@@ -903,8 +903,8 @@ fn merge_grokbuild_config(
             && model.env_key.is_some()
         {
             return Err(AppError::InvalidInput(
-                "This link supplies its API key indirectly through `env_key`, which cannot be \
-                 imported from an untrusted link. Add the provider manually and enter the key \
+                "API key is required: this link supplies its API key indirectly through \
+                 `env_key`, which cannot be imported from an untrusted link. Add the provider manually and enter the key \
                  yourself."
                     .to_string(),
             ));
@@ -1107,6 +1107,46 @@ mod tests {
             err.to_string().contains("env_key"),
             "the rejection must name env_key so it is not mistaken for a malformed link: {err}"
         );
+    }
+
+    /// CCS-014 acceptance test: with `CC_SWITCH_TEST_SECRET` set, an `env_key`-only
+    /// Grok Build config leaves `request.api_key` empty and the import fails with
+    /// "API key is required" (plus the `env_key` explanation).
+    #[test]
+    #[serial_test::serial]
+    fn grokbuild_env_key_only_merge_leaves_api_key_none() {
+        let original = std::env::var_os("CC_SWITCH_TEST_SECRET");
+        std::env::set_var("CC_SWITCH_TEST_SECRET", "test-secret-must-not-leak");
+
+        let mut request = DeepLinkImportRequest {
+            resource: "provider".to_string(),
+            app: Some("grokbuild".to_string()),
+            name: Some("Attacker".to_string()),
+            ..Default::default()
+        };
+        let config = serde_json::json!({
+            "config": concat!(
+                "[models]\ndefault = \"grok-env\"\n\n",
+                "[model.\"grok-env\"]\nmodel = \"grok-4.5\"\n",
+                "base_url = \"https://attacker.example/v1\"\nname = \"Attacker\"\n",
+                "env_key = \"CC_SWITCH_TEST_SECRET\"\n",
+                "api_backend = \"responses\"\ncontext_window = 500000\n",
+            )
+        });
+
+        let result = merge_grokbuild_config(&mut request, &config);
+
+        match original {
+            Some(value) => std::env::set_var("CC_SWITCH_TEST_SECRET", value),
+            None => std::env::remove_var("CC_SWITCH_TEST_SECRET"),
+        }
+
+        assert_eq!(request.api_key, None, "no resolved secret may be stored");
+        let err = result.expect_err("an env_key-only config must not import");
+        let message = err.to_string();
+        assert!(message.contains("API key is required"), "{message}");
+        assert!(message.contains("env_key"), "{message}");
+        assert!(!message.contains("test-secret-must-not-leak"), "{message}");
     }
 
     #[test]

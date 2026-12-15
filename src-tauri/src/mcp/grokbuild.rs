@@ -137,8 +137,6 @@ pub fn sync_single_server_to_grokbuild(
     if !should_sync_grokbuild_mcp() {
         return Ok(());
     }
-    use toml_edit::Item;
-
     let path = crate::grok_config::get_grok_config_path();
     let text = read_config_text()?;
     let mut doc = if text.trim().is_empty() {
@@ -148,6 +146,23 @@ pub fn sync_single_server_to_grokbuild(
             AppError::McpValidation(format!("解析 Grok Build config.toml 失败: {e}"))
         })?
     };
+    upsert_grokbuild_mcp_server_table(
+        &mut doc,
+        id,
+        json_server_to_grokbuild_toml_table(server_spec)?,
+    )?;
+    crate::config::write_text_file_secret(&path, &doc.to_string())
+}
+
+/// 把单个 MCP server 表写入 Grok Build 的 `[mcp_servers]`，并保证该键是「表」。
+/// 拆出来以便单测覆盖非表值的归一化（CCS-014）。
+fn upsert_grokbuild_mcp_server_table(
+    doc: &mut toml_edit::DocumentMut,
+    id: &str,
+    table: toml_edit::Table,
+) -> Result<(), AppError> {
+    use toml_edit::Item;
+
     // 若 mcp_servers 缺失或存在但不是 table（如 `mcp_servers = "x"` / `[]`），
     // 用空 table 归一化，避免后续 `doc["mcp_servers"][id] = …` 对非 table 索引
     // 触发 toml_edit 的 IndexMut panic。用户手写的 config.toml 不可信。
@@ -169,12 +184,10 @@ pub fn sync_single_server_to_grokbuild(
             AppError::McpValidation("Grok Build config.toml 的 mcp_servers 不是表".to_string())
         })?;
     // keep Grok-native keys of an existing entry (CFG-42)
-    let merged = super::merge::merge_live_toml_table(
-        servers.get(id).and_then(Item::as_table),
-        json_server_to_grokbuild_toml_table(server_spec)?,
-    );
+    let merged =
+        super::merge::merge_live_toml_table(servers.get(id).and_then(Item::as_table), table);
     servers.insert(id, Item::Table(merged));
-    crate::config::write_text_file_secret(&path, &doc.to_string())
+    Ok(())
 }
 
 pub fn remove_server_from_grokbuild(id: &str) -> Result<(), AppError> {
@@ -246,5 +259,54 @@ http_headers = { Authorization = "Bearer token" }
                 .and_then(toml_edit::Item::as_str),
             Some("Bearer token")
         );
+    }
+    #[test]
+    fn upsert_normalizes_non_table_mcp_servers_without_panicking() {
+        // A hand-edited ~/.grok/config.toml with a non-table mcp_servers used to
+        // panic in toml_edit's IndexMut when a server was enabled (CCS-014).
+        for malformed in [
+            "mcp_servers = \"x\"\n",
+            "mcp_servers = []\n",
+            "mcp_servers = 42\n",
+        ] {
+            let mut doc = malformed
+                .parse::<toml_edit::DocumentMut>()
+                .expect("fixture parses");
+            let table = json_server_to_grokbuild_toml_table(&json!({
+                "type": "stdio",
+                "command": "npx"
+            }))
+            .expect("server table");
+
+            upsert_grokbuild_mcp_server_table(&mut doc, "echo", table)
+                .unwrap_or_else(|e| panic!("upsert must not fail for {malformed:?}: {e}"));
+
+            let servers = doc
+                .get("mcp_servers")
+                .and_then(|item| item.as_table_like())
+                .unwrap_or_else(|| panic!("mcp_servers must be normalized to a table"));
+            assert!(servers.contains_key("echo"));
+        }
+    }
+
+    #[test]
+    fn upsert_keeps_existing_grokbuild_servers() {
+        let mut doc = "[mcp_servers.keep]\ncommand = \"keep\"\n"
+            .parse::<toml_edit::DocumentMut>()
+            .expect("fixture parses");
+        let table = json_server_to_grokbuild_toml_table(&json!({
+            "type": "stdio",
+            "command": "npx"
+        }))
+        .expect("server table");
+
+        upsert_grokbuild_mcp_server_table(&mut doc, "added", table).expect("upsert");
+
+        let servers = doc
+            .get("mcp_servers")
+            .and_then(|item| item.as_table_like())
+            .expect("table");
+        assert!(servers.contains_key("keep"), "existing server must survive");
+        assert!(servers.contains_key("added"));
     }
 }
