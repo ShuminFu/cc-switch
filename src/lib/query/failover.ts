@@ -35,10 +35,11 @@ export function useProviderHealth(
   });
 }
 
-// ========== 故障转移队列 Hooks（新） ==========
-
 /**
- * 获取故障转移队列
+ * 重置熔断器
+ *
+ * 重置后后端会检查是否应该切回优先级更高的供应商，
+ * 因此需要同时刷新供应商列表和代理状态。
  */
 export function useResetCircuitBreaker() {
   const queryClient = useQueryClient();
@@ -71,6 +72,11 @@ export function useResetCircuitBreaker() {
   });
 }
 
+// ========== 故障转移队列 Hooks（新） ==========
+
+/**
+ * 获取故障转移队列
+ */
 export function useFailoverQueue(appType: string, enabled = true) {
   return useQuery({
     queryKey: queryKeys.failover.queue(appType),

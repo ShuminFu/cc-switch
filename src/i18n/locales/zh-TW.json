@@ -1187,6 +1187,9 @@
     }
   },
   "sessionManager": {
+    "showMore": "顯示更多（剩餘 {{count}} 筆）",
+    "undoDelete": "復原",
+    "restoreFailed": "無法還原工作階段",
     "title": "工作階段管理",
     "subtitle": "管理 Claude Code、Codex、Gemini CLI、Grok Build、OpenCode、OpenClaw、Hermes 與 Pi 工作階段紀錄",
     "searchPlaceholder": "搜尋對話內容、目錄或 ID",
@@ -3608,6 +3611,7 @@
     }
   },
   "palette": {
+    "pageProviders": "供應商",
     "openSettings": "開啟設定",
     "goBack": "返回上一頁",
     "shortcut": "開啟命令面板",

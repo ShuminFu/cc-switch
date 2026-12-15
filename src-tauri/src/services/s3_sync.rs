@@ -351,6 +351,18 @@ mod tests {
         );
     }
 
+    /// SEC-35: WebDAV and S3 operations serialise on one lock.
+    #[tokio::test]
+    async fn webdav_and_s3_share_one_sync_lock() {
+        assert!(std::ptr::eq(
+            sync_mutex(),
+            crate::services::webdav_sync::sync_mutex()
+        ));
+        let guard = crate::services::webdav_sync::sync_mutex().lock().await;
+        assert!(sync_mutex().try_lock().is_err(), "S3 must wait for WebDAV");
+        drop(guard);
+    }
+
     #[test]
     fn creds_for_maps_all_fields() {
         let settings = S3SyncSettings {

@@ -1187,6 +1187,9 @@
     }
   },
   "sessionManager": {
+    "showMore": "Show more ({{count}} remaining)",
+    "undoDelete": "Undo",
+    "restoreFailed": "Could not restore the session",
     "title": "Session Manager",
     "subtitle": "Manage Claude Code, Codex, Gemini CLI, Grok Build, OpenCode, OpenClaw, Hermes, and Pi sessions",
     "searchPlaceholder": "Search by content, directory, or ID",
@@ -3608,6 +3611,7 @@
     }
   },
   "palette": {
+    "pageProviders": "Providers",
     "openSettings": "Open settings",
     "goBack": "Back to the previous page",
     "shortcut": "Open the command palette",

@@ -293,8 +293,8 @@ fn delete_session_with_layout(
             tree.header.id
         ));
     }
-    fs::remove_file(&source)
-        .map_err(|error| format!("Failed to delete Pi session {}: {error}", source.display()))?;
+    // SESS-41: move to the restorable session trash instead of deleting.
+    crate::session_manager::trash::move_to_trash("pi", session_id, &[source.as_path()])?;
     Ok(true)
 }
 

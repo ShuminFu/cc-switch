@@ -1187,6 +1187,9 @@
     }
   },
   "sessionManager": {
+    "showMore": "さらに表示（残り {{count}} 件）",
+    "undoDelete": "元に戻す",
+    "restoreFailed": "セッションを復元できませんでした",
     "title": "セッション管理",
     "subtitle": "Claude Code / Codex / Gemini CLI / Grok Build / OpenCode / OpenClaw / Hermes / Pi のセッションを管理",
     "searchPlaceholder": "内容・ディレクトリ・ID で検索",
@@ -3608,6 +3611,7 @@
     }
   },
   "palette": {
+    "pageProviders": "プロバイダー",
     "openSettings": "設定を開く",
     "goBack": "前のページに戻る",
     "shortcut": "コマンドパレットを開く",

@@ -1080,6 +1080,30 @@ export const extractCodexBaseUrl = (
   }
 };
 
+/**
+ * The base URL a Codex config actually routes to, mirroring the backend's
+ * `extract_codex_effective_base_url`: the active provider's `base_url` (or a
+ * top-level `base_url`), else the top-level `openai_base_url` override when no
+ * custom `model_provider` is selected (unset or "openai").
+ */
+export const extractCodexEffectiveBaseUrl = (
+  configText: string | undefined | null,
+): string | undefined => {
+  const explicit = extractCodexBaseUrl(configText);
+  if (explicit) return explicit;
+  const raw = typeof configText === "string" ? configText : "";
+  if (!raw.trim()) return undefined;
+  const providerName = getCodexModelProviderName(raw);
+  if (providerName && providerName !== "openai") return undefined;
+  try {
+    const value = parseTomlLenient(raw).openai_base_url;
+    const trimmed = typeof value === "string" ? value.trim() : "";
+    return trimmed || undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 // 从 Codex 的 TOML 配置文本中提取 experimental_bearer_token（兼容 Mobile 模式）
 export const extractCodexExperimentalBearerToken = (
   configText: string | undefined | null,

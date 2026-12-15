@@ -362,11 +362,21 @@ impl RequestForwarder {
     ) -> Result<ForwardResult, ForwardError> {
         let mut guard = ActiveConnectionGuard::acquire(self.metrics.clone());
         self.metrics.record_request_start();
-        let result = self
-            .forward_with_retry_inner(
+        // PROXY-20: one span per client request with one child span per
+        // attempt. No-ops unless a tracing subscriber is installed.
+        let request_span = tracing::debug_span!(
+            "proxy_request",
+            app = app_type.as_str(),
+            endpoint = endpoint,
+            providers = providers.len(),
+        );
+        let result = tracing::Instrument::instrument(
+            self.forward_with_retry_inner(
                 app_type, method, endpoint, body, headers, extensions, providers,
-            )
-            .await;
+            ),
+            request_span,
+        )
+        .await;
         // Err 路径：guard 在函数 scope 内随返回值落地时自动 drop。
         result.map(|mut fr| {
             guard.stream_health = fr.stream_health.take();
@@ -414,7 +424,8 @@ impl RequestForwarder {
         let mut last_error = None;
         let mut last_provider = None;
         let mut attempted_providers = 0usize;
-        // 单 Provider 场景下跳过熔断器检查（故障转移关闭时），避免熔断器阻塞所有请求
+        // 单 Provider 场景下跳过熔断器检查（故障转移关闭，或队列只有一家时；与
+        // ProviderRouter 的选择规则一致，PROXY-11），避免熔断器阻塞所有请求
         let bypass_circuit_breaker = providers.len() == 1;
         // 跨 provider 携带的请求体：thinking 签名 / budget 整流生效后替换为整流后的
         // body，让下一家 provider 首次请求就用整流后的内容（PROXY-24）。
@@ -471,8 +482,15 @@ impl RequestForwarder {
             self.metrics
                 .record_attempt_target(&provider.id, &provider.name);
 
-            let outcome = self
-                .attempt_provider(
+            let attempt_started = std::time::Instant::now();
+            let attempt_span = tracing::debug_span!(
+                "proxy_attempt",
+                app = app_type_str,
+                provider_id = %provider.id,
+                attempt = attempted_providers,
+            );
+            let outcome = tracing::Instrument::instrument(
+                self.attempt_provider(
                     &request,
                     provider,
                     provider_body,
@@ -480,8 +498,17 @@ impl RequestForwarder {
                     provider_specific_body,
                     &mut half_open_permit,
                     (attempted_providers, providers.len()),
-                )
-                .await;
+                ),
+                attempt_span,
+            )
+            .await;
+            self.metrics.record_attempt_result(
+                app_type_str,
+                &provider.id,
+                &provider.name,
+                matches!(outcome, AttemptOutcome::Served { .. }),
+                attempt_started.elapsed(),
+            );
             match outcome {
                 AttemptOutcome::Served {
                     response,
@@ -845,7 +872,18 @@ impl RequestForwarder {
                 needs_transform,
             )
             .await?;
-        let request_body = transformed.body;
+        let mut request_body = transformed.body;
+        // PROV-23: Mistral / Ollama Chat quirks, detected from the upstream URL.
+        let url_path = target.url.split('?').next().unwrap_or_default();
+        if url_path
+            .trim_end_matches('/')
+            .ends_with("/chat/completions")
+        {
+            super::providers::upstream_compat::apply_chat_body_compat(
+                super::providers::upstream_compat::UpstreamFlavor::detect(&target.url),
+                &mut request_body,
+            );
+        }
         if let Some(model) = model_of(&request_body) {
             outbound_model = Some(model);
         }
@@ -987,6 +1025,11 @@ impl RequestForwarder {
                 account_id,
             ));
         }
+        // PROV-23: Azure OpenAI keys travel in `api-key`.
+        super::providers::upstream_compat::apply_auth_header_compat(
+            super::providers::upstream_compat::UpstreamFlavor::detect(url),
+            &mut auth_headers,
+        );
         if let Some(hints) = copilot_hints {
             apply_copilot_hint_headers(&mut auth_headers, hints, &self.copilot_optimizer_config);
         }
@@ -1307,8 +1350,8 @@ fn log_outbound_request(tag: &str, target: &str, body: &Value, body_bytes: &[u8]
     log::info!("[{tag}] >>> 请求目标: {target} (model={request_model})");
     if log::log_enabled!(log::Level::Debug) {
         log::debug!(
-            "[{tag}] >>> 请求体已准备: bytes={}, hash={} (content omitted)",
-            body_bytes.len(),
+            "[{tag}] >>> 请求体已准备: {}, hash={} (content omitted)",
+            super::http_client::describe_body_shape(body, body_bytes.len()),
             super::json_canonical::short_value_hash(Some(body))
         );
     }

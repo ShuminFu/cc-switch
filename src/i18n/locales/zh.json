@@ -1187,6 +1187,9 @@
     }
   },
   "sessionManager": {
+    "showMore": "显示更多（剩余 {{count}} 条）",
+    "undoDelete": "撤销",
+    "restoreFailed": "无法恢复会话",
     "title": "会话管理",
     "subtitle": "管理 Claude Code、Codex、Gemini CLI、Grok Build、OpenCode、OpenClaw、Hermes 与 Pi 会话记录",
     "searchPlaceholder": "搜索会话内容、目录或 ID",
@@ -3608,6 +3611,7 @@
     }
   },
   "palette": {
+    "pageProviders": "供应商",
     "openSettings": "打开设置",
     "goBack": "返回上一页",
     "shortcut": "打开命令面板",
