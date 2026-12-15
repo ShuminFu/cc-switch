@@ -139,3 +139,4 @@ Detected from the upstream URL (`providers/upstream_compat.rs`):
 The proxy listens on loopback by default. When bound to another address,
 requests from other hosts need the access token (`Authorization: Bearer` or
 `x-cc-switch-token`), and each remote IP is limited to 64 open connections.
+Local peers are served without the token only when `Host` is `localhost`, `*.localhost`, an IP literal, `host.docker.internal`, `gateway.docker.internal`, `host.containers.internal` or `host.lima.internal`; any other `Host` gets `403` (DNS rebinding guard, `proxy/server/access_guard.rs`).

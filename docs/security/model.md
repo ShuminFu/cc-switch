@@ -36,7 +36,7 @@ Windows keeps the profile's default ACL (user, `SYSTEM`, Administrators); no ext
 | Property | Behaviour | Code |
 | --- | --- | --- |
 | Listen address | `127.0.0.1:15721` by default. Binding to `0.0.0.0` or a LAN address shows a warning in the proxy panel | `proxy/types.rs` |
-| Who can call it | Requests from the local machine with a `localhost`/IP `Host` header are accepted. Any other request (another LAN host, a DNS-rebinding hostname) must send the per-install access token, compared in constant time | `proxy/server/access_guard.rs` |
+| Who can call it | Requests from the local machine with a `localhost`/IP or container host alias (`host.docker.internal`, `gateway.docker.internal`, `host.containers.internal`, `host.lima.internal`) `Host` header are accepted. Any other request (another LAN host, a DNS-rebinding hostname) must send the per-install access token, compared in constant time | `proxy/server/access_guard.rs` |
 | Browsers | Any request whose `Origin` is a non-local web origin (or `null`) is refused with `403`, so a web page cannot drive the proxy | `proxy/server/access_guard.rs` |
 | Body size | Requests are capped at 64 MiB | `MAX_REQUEST_BODY_BYTES` |
 | Keys in live files during takeover | While an app is taken over, its live config holds the placeholder `PROXY_MANAGED` instead of the real key; the proxy injects the real key upstream. The original file is backed up in the database and restored when takeover stops | `services/proxy.rs` (`PROXY_TOKEN_PLACEHOLDER`, `backup_live_config_strict`) |

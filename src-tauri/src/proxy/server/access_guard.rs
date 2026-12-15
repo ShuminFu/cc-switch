@@ -349,7 +349,9 @@ pub async fn enforce(State(guard): State<AccessGuard>, mut req: Request, next: N
                 return reject(
                     StatusCode::FORBIDDEN,
                     "permission_error",
-                    "Host header is not allowed; use 127.0.0.1 or localhost, or send the CC Switch access token",
+                    "Host header is not allowed; use localhost, 127.0.0.1, host.docker.internal, \
+                     gateway.docker.internal, host.containers.internal or host.lima.internal, \
+                     or send the CC Switch access token",
                 );
             }
             log::warn!(
@@ -567,7 +569,7 @@ mod tests {
 
     #[tokio::test]
     async fn dns_rebinding_host_is_rejected() {
-        let (status, _) = send(request(
+        let (status, body) = send(request(
             "POST",
             "/v1/messages",
             loopback(),
@@ -575,6 +577,15 @@ mod tests {
         ))
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
+        // The 403 names every accepted Host and the token fallback, so a
+        // container user is not told to use 127.0.0.1 alone (CCS-015).
+        for name in ["localhost", "127.0.0.1"]
+            .iter()
+            .chain(CONTAINER_HOST_ALIASES)
+        {
+            assert!(body.contains(name), "403 must mention {name}: {body}");
+        }
+        assert!(body.contains("access token"), "{body}");
 
         // A valid token overrides the Host check (e.g. local reverse proxies).
         let auth = format!("Bearer {TOKEN}");
