@@ -13,9 +13,10 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { FORK_RELEASES_URL } from "@/config/constants";
 import { RecoveryBackupList } from "@/components/workbench/RecoveryBackupList";
 
-const RELEASES_URL = "https://github.com/farion1231/cc-switch/releases";
+const RELEASES_URL = FORK_RELEASES_URL;
 
 interface DatabaseUpgradeProps {
   payload: {

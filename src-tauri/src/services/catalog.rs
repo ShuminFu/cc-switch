@@ -8,9 +8,11 @@
 //! * a bundled snapshot (`catalog/v1/catalog.json`, empty overlay) is always
 //!   available, so offline users keep today's preset list;
 //! * a remote catalog is fetched at most once a day (opt-out), and only used
-//!   after its minisign signature verifies against [`CATALOG_PUBLIC_KEY`]
-//!   (the updater key) — the cached copy is re-verified on every load, so a
-//!   file tampered with on disk is ignored;
+//!   after its minisign signature verifies against one of
+//!   [`CATALOG_PUBLIC_KEYS`] (the fork's own catalog keys, separate from the
+//!   updater key, CCS-013) — the cached copy is re-verified on every load, so
+//!   a file tampered with on disk is ignored. With no catalog key configured
+//!   the remote fetch is off and the bundled snapshot is used;
 //! * versions only move forward (no rollback to an older signed catalog);
 //! * the catalog only changes the templates offered when *adding* a provider.
 //!   It never touches providers the user already configured.
@@ -27,11 +29,22 @@ use serde_json::{Map, Value};
 
 /// Catalog format understood by this build.
 pub const CATALOG_SCHEMA: u64 = 1;
-/// Minisign public key that signs remote catalogs (same key as the updater).
-pub const CATALOG_PUBLIC_KEY: &str = "RWTjKDlXmowCyC9Q/dOAftdyN/oC70kgS2Zbl5CRd63EFO5NZwtHjEVQ";
-/// Published next to the release assets; `<url>.minisig` holds the signature.
+/// Minisign public keys (the key line of a `.pub` file) trusted for remote
+/// catalogs, newest first (CCS-013). This is the fork's own catalog key, never
+/// the updater key and never upstream's.
+///
+/// Rotation (docs/security/key-management.md): add the new key at the front,
+/// sign catalogs with it from the next release on, and remove the old key one
+/// release later. Empty until the maintainer generates the fork catalog key:
+/// the remote fetch is then off and the bundled snapshot is used.
+pub const CATALOG_PUBLIC_KEYS: &[&str] = &[];
+/// Published as a release asset by release.yml ("Sign preset catalog");
+/// `<url>.minisig` holds the signature.
 pub const CATALOG_URL: &str =
-    "https://github.com/farion1231/cc-switch/releases/latest/download/preset-catalog-v1.json";
+    "https://github.com/ShuminFu/cc-switch/releases/latest/download/preset-catalog-v1.json";
+/// Reported instead of fetching when no catalog key is configured.
+const CATALOG_FETCH_DISABLED: &str =
+    "remote catalog is off in this build: no catalog signing key is configured";
 
 const BUNDLED_CATALOG: &str = include_str!("../../catalog/v1/catalog.json");
 const MAX_CATALOG_BYTES: usize = 2 * 1024 * 1024;
@@ -259,15 +272,27 @@ pub fn bundled_catalog() -> PresetCatalog {
 /// On-disk cache of the last verified remote catalog plus update settings.
 pub struct CatalogStore {
     dir: PathBuf,
-    public_key: String,
+    public_keys: Vec<String>,
 }
 
 impl CatalogStore {
-    pub fn new(dir: PathBuf, public_key: &str) -> Self {
+    pub fn new(dir: PathBuf, public_keys: &[&str]) -> Self {
         Self {
             dir,
-            public_key: public_key.to_string(),
+            public_keys: public_keys.iter().map(|k| k.to_string()).collect(),
         }
+    }
+
+    /// Verify against every trusted key (rotation list); the first match wins.
+    fn verify(&self, data: &[u8], signature: &str) -> Result<String, String> {
+        let mut last_error = CATALOG_FETCH_DISABLED.to_string();
+        for key in &self.public_keys {
+            match verify_minisign(key, data, signature) {
+                Ok(comment) => return Ok(comment),
+                Err(err) => last_error = err,
+            }
+        }
+        Err(last_error)
     }
 
     fn catalog_path(&self) -> PathBuf {
@@ -302,7 +327,7 @@ impl CatalogStore {
     fn cached(&self) -> Option<PresetCatalog> {
         let bytes = std::fs::read(self.catalog_path()).ok()?;
         let signature = std::fs::read_to_string(self.signature_path()).ok()?;
-        if let Err(err) = verify_minisign(&self.public_key, &bytes, &signature) {
+        if let Err(err) = self.verify(&bytes, &signature) {
             log::warn!("[catalog] cached catalog rejected: {err}");
             return None;
         }
@@ -340,7 +365,7 @@ impl CatalogStore {
         if bytes.len() > MAX_CATALOG_BYTES {
             return Err("catalog too large".to_string());
         }
-        verify_minisign(&self.public_key, bytes, signature)?;
+        self.verify(bytes, signature)?;
         let catalog = parse_catalog(bytes)?;
         let current = self.load().catalog;
         match compare_versions(&catalog.version, &current.version) {
@@ -402,7 +427,7 @@ static STORE_LOCK: Mutex<()> = Mutex::new(());
 fn global_store() -> CatalogStore {
     CatalogStore::new(
         crate::config::get_app_config_dir().join("catalog"),
-        CATALOG_PUBLIC_KEY,
+        CATALOG_PUBLIC_KEYS,
     )
 }
 
@@ -450,6 +475,12 @@ pub async fn refresh_catalog(force: bool) -> CatalogStatus {
     {
         let _guard = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let store = global_store();
+        if CATALOG_PUBLIC_KEYS.is_empty() {
+            // No fork catalog key yet: never fetch (CCS-013).
+            let mut status = store.load().status;
+            status.last_error = Some(CATALOG_FETCH_DISABLED.to_string());
+            return status;
+        }
         if !force && !store.check_due(now) {
             return store.load().status;
         }
@@ -493,7 +524,7 @@ sE05aZZYa9x34t1SBumBDz3CO0JeUfK1h3dTHW/a3E6us6F+Jnx1j0NpiH7KfMAp2G0xZ0oQ7xdJMAoi
 
     fn store() -> (tempfile::TempDir, CatalogStore) {
         let dir = tempfile::tempdir().unwrap();
-        let store = CatalogStore::new(dir.path().join("catalog"), TEST_PUBLIC_KEY);
+        let store = CatalogStore::new(dir.path().join("catalog"), &[TEST_PUBLIC_KEY]);
         (dir, store)
     }
 
@@ -524,10 +555,35 @@ sE05aZZYa9x34t1SBumBDz3CO0JeUfK1h3dTHW/a3E6us6F+Jnx1j0NpiH7KfMAp2G0xZ0oQ7xdJMAoi
             minisign_key_id(TEST_PUBLIC_KEY).as_deref(),
             Some("892C52781F9B9986")
         );
-        assert_eq!(
-            minisign_key_id(CATALOG_PUBLIC_KEY).as_deref(),
-            Some("C8028C9A573928E3")
-        );
+    }
+
+    /// CCS-013: the catalog keys are the fork's own: valid, distinct from
+    /// upstream's updater key, and the URL is a fork release asset.
+    #[test]
+    fn catalog_keys_and_url_belong_to_the_fork() {
+        for key in CATALOG_PUBLIC_KEYS {
+            let id = minisign_key_id(key).expect("catalog key is a minisign public key");
+            assert_ne!(id, crate::release_channel::UPSTREAM_UPDATER_KEY_ID);
+        }
+        assert!(CATALOG_URL.starts_with(&format!(
+            "https://github.com/{}/releases/",
+            crate::release_channel::FORK_REPOSITORY
+        )));
+    }
+
+    #[test]
+    fn rotation_list_accepts_any_trusted_key_and_nothing_without_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let rotated = CatalogStore::new(dir.path().join("a"), &[OTHER_PUBLIC_KEY, TEST_PUBLIC_KEY]);
+        assert!(rotated.install(FIXTURE.as_bytes(), FIXTURE_SIG).is_ok());
+        assert_eq!(rotated.load().status.source, "remote");
+
+        let keyless = CatalogStore::new(dir.path().join("b"), &[]);
+        let err = keyless
+            .install(FIXTURE.as_bytes(), FIXTURE_SIG)
+            .unwrap_err();
+        assert_eq!(err, CATALOG_FETCH_DISABLED);
+        assert_eq!(keyless.load().status.source, "bundled");
     }
 
     #[test]

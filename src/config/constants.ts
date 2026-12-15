@@ -33,3 +33,8 @@ export const TEMPLATE_TYPES = {
 } as const;
 
 export type TemplateType = (typeof TEMPLATE_TYPES)[keyof typeof TEMPLATE_TYPES];
+
+// The fork's releases page (CCS-013). Fork builds update only from the fork;
+// keep in sync with src-tauri/src/release_channel.rs FORK_RELEASES_URL.
+export const FORK_RELEASES_URL =
+  "https://github.com/ShuminFu/cc-switch/releases";

@@ -13,6 +13,14 @@ draft, then move it under the new version heading when releasing (see
 
 ## [Unreleased]
 
+### Changed
+
+- **Fork release channel**: fork builds update only from the fork's own releases (its own updater key and `latest.json`) and fetch the remote preset catalog only from the fork, verified with a separate catalog key. In-app updates and the remote catalog stay off until those keys are set. See [docs/release/behaviour-changes.md](docs/release/behaviour-changes.md#switching-between-fork-and-upstream-builds-ccs-013).
+
+### Fixed
+
+- **settings.json keeps keys this build does not know**, so switching between fork, upstream and newer builds no longer drops settings.
+
 ## [3.20.3] - 2026-09-11
 
 Development since v3.20.2 is a short, dense cycle: most of it is contributed correctness fixes on the local proxy and the Codex integration, closing issues that had been open for months, plus a round of preset and pricing maintenance. On the proxy, OpenAI-compatible upstreams that keep an empty `reasoning_content` placeholder in every chunk no longer flood Claude Code with empty Thought blocks (#7227), the Codex Responses-to-Chat converter no longer splits a commentary message from its tool calls into two assistant turns — which ended long agent tasks right after a progress update (#7280) — Claude Desktop's one-token model probe is clamped to the Responses API minimum so mapped models stop reporting "not available" (#7287), and Codex image generation under routing picks up three follow-up fixes for pasted full endpoints, mixed-case suffixes and streamed usage (#7177). Two data-integrity bugs are closed: every normal shutdown copied Claude's retry and timeout settings onto the Codex, Gemini and Grok Build proxy rows (#7210), and syncing a universal provider wiped its children's usage script, common-config opt-out and endpoint auto-select and pushed the card to the bottom of the list (#7212). Codex takeover now honors the proxy address when a card omits `model_provider` (#7263), Codex usage import detects growing rollouts on Windows NTFS through a persisted byte cursor (#7219), the tray shows the bound ChatGPT account's quota for managed Codex cards (#7267), and Claude Fable's weekly limit appears in the provider card and tray. The Claude provider editor gains a "Disable Artifact Tool" quick toggle for gateways that reject Claude Code's Artifact tool schema. On the preset side, Kimi's two Codex presets move to native Responses direct-connect, the aggregator Codex presets are refreshed to current catalogs, DashScope/Bailian is rebranded as 千问AI平台 on Qwen 3.8 (#7183), MiniMax defaults move to M3 (#7255), the bundled DeepSeek Codex catalog mirrors the vision-capable `deepseek-flash` (#7286), and the DeepSeek V4 family is repriced to the V4.1 Flash tier. This release does not change the database schema.

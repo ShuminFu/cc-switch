@@ -29,6 +29,8 @@ name: Release
 #   WINDOWS_CERTIFICATE (base64 .pfx) + WINDOWS_CERTIFICATE_PASSWORD
 #                                         Authenticode; optional: without it the
 #                                         Windows assets are built unsigned (CI-01)
+#   CATALOG_SIGNING_KEY[_PASSWORD]        preset catalog (minisign, its own key);
+#                                         optional: without it no catalog is attached
 
 on:
   push:
@@ -143,6 +145,15 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME does not match the app version (package.json $pkg, tauri.conf.json $conf, Cargo.toml $cargo). Run scripts/bump-version.mjs and re-tag."
             exit 1
           fi
+
+      # Fork builds must update only from the fork (CCS-013): the updater key
+      # is a real fork key (not upstream's, not the placeholder), the updater
+      # endpoints and the catalog URL are this repository's releases, and the
+      # catalog has its own key. See docs/security/key-management.md.
+      - name: Require the fork release channel
+        if: steps.mode.outputs.publish == 'true'
+        shell: bash
+        run: node scripts/ci/check-release-channel.mjs --strict
 
   verify:
     name: CI on release commit
@@ -1111,10 +1122,73 @@ jobs:
         shell: bash
         run: cat release-extras/release-body.md >> "$GITHUB_STEP_SUMMARY"
 
+  # Signs src-tauri/catalog/v1/catalog.json with the fork's catalog key (its
+  # own key, not the updater key; CCS-013) and hands it to publish-release as
+  # preset-catalog-v1.json(.minisig), the asset services/catalog.rs fetches.
+  # Without the CATALOG_SIGNING_KEY secret nothing is signed: builds without a
+  # catalog key never fetch a remote catalog anyway.
+  sign-catalog:
+    name: Sign preset catalog
+    runs-on: ubuntu-22.04
+    needs: preflight
+    if: needs.preflight.outputs.publish == 'true'
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Sign preset catalog
+        shell: bash
+        env:
+          CATALOG_SIGNING_KEY: ${{ secrets.CATALOG_SIGNING_KEY }}
+          CATALOG_SIGNING_KEY_PASSWORD: ${{ secrets.CATALOG_SIGNING_KEY_PASSWORD }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p preset-catalog
+          if [ -z "$CATALOG_SIGNING_KEY" ]; then
+            echo "::notice::No CATALOG_SIGNING_KEY secret: the release carries no preset catalog"
+            touch preset-catalog/.skipped
+            exit 0
+          fi
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends minisign
+          umask 077
+          key="$RUNNER_TEMP/catalog.key"
+          # The secret is the base64 of the two-line minisign secret key file.
+          printf '%s' "$CATALOG_SIGNING_KEY" | base64 --decode > "$key"
+          cp src-tauri/catalog/v1/catalog.json preset-catalog/preset-catalog-v1.json
+          printf '%s\n' "${CATALOG_SIGNING_KEY_PASSWORD:-}" | minisign -S -s "$key" \
+            -m preset-catalog/preset-catalog-v1.json \
+            -x preset-catalog/preset-catalog-v1.json.minisig \
+            -t "cc-switch preset catalog $TAG"
+          rm -f "$key"
+          # The newest trusted key in services/catalog.rs must verify it, or
+          # installed apps would reject the published catalog.
+          pubkey=$(sed -n '/pub const CATALOG_PUBLIC_KEYS/,/];/p' src-tauri/src/services/catalog.rs | grep -o '"RW[^"]*"' | head -n 1 | tr -d '"')
+          if [ -z "$pubkey" ]; then
+            echo "::error::CATALOG_SIGNING_KEY is set but CATALOG_PUBLIC_KEYS in services/catalog.rs is empty"
+            exit 1
+          fi
+          minisign -V -q -P "$pubkey" -m preset-catalog/preset-catalog-v1.json -x preset-catalog/preset-catalog-v1.json.minisig
+          echo "Preset catalog signed and verified"
+
+      - name: Upload signed catalog to workflow
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preset-catalog
+          path: preset-catalog/
+          include-hidden-files: true
+          if-no-files-found: error
+
   publish-release:
     name: Publish GitHub Release
     runs-on: ubuntu-22.04
-    needs: [preflight, assemble-latest-json]
+    needs: [preflight, assemble-latest-json, sign-catalog]
     if: needs.preflight.outputs.publish == 'true'
     permissions:
       contents: write
@@ -1147,6 +1221,22 @@ jobs:
           cp release-extras/SHA256SUMS release-extras/*.cdx.json release-assets/
           # The checksums must still match what is about to be uploaded.
           (cd release-assets && sha256sum -c SHA256SUMS)
+
+      - name: Download signed preset catalog
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: preset-catalog
+          path: preset-catalog
+
+      - name: Add the signed preset catalog to the release files
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f preset-catalog/preset-catalog-v1.json ]; then
+            cp preset-catalog/preset-catalog-v1.json preset-catalog/preset-catalog-v1.json.minisig release-assets/
+          else
+            echo "No signed preset catalog for this release"
+          fi
 
       - name: List release files
         shell: bash

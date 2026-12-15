@@ -39,6 +39,7 @@ mod prompt;
 mod prompt_files;
 mod provider;
 mod proxy;
+mod release_channel;
 mod secrets;
 mod services;
 mod session_manager;

@@ -320,6 +320,7 @@ pub async fn restart_app(app: AppHandle) -> Result<bool, String> {
 #[tauri::command]
 #[specta::specta]
 pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, String> {
+    crate::release_channel::ensure_updater_configured(&app)?;
     let updater = app
         .updater_builder()
         .build()
@@ -424,6 +425,7 @@ pub async fn check_app_update(
     app: AppHandle,
     timeout_ms: Option<u64>,
 ) -> Result<Option<AppUpdateInfo>, String> {
+    crate::release_channel::ensure_updater_configured(&app)?;
     let timeout = std::time::Duration::from_millis(timeout_ms.unwrap_or(30_000).max(1));
     let updater = app
         .updater_builder()
