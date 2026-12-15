@@ -60,7 +60,12 @@ impl Database {
         let raw = self.load_raw_universal_providers()?;
         let mut out = HashMap::with_capacity(raw.len());
         for (id, value) in raw {
-            let value = provider_vault::for_read(UNIVERSAL_VAULT_APP, &id, value);
+            let value = provider_vault::for_read_with(
+                &self.vault_backend(),
+                UNIVERSAL_VAULT_APP,
+                &id,
+                value,
+            );
             let provider: UniversalProvider = serde_json::from_value(value)
                 .map_err(|e| AppError::Database(format!("解析统一供应商数据失败: {e}")))?;
             out.insert(id, provider);
@@ -90,11 +95,23 @@ impl Database {
         let mut raw = self.load_raw_universal_providers()?;
         let value = serde_json::to_value(provider)
             .map_err(|e| AppError::Database(format!("序列化统一供应商失败: {e}")))?;
-        let stored = provider_vault::for_storage(UNIVERSAL_VAULT_APP, &provider.id, &value);
+        let stored = provider_vault::for_storage_with(
+            provider_vault::enabled(),
+            &self.vault_backend(),
+            UNIVERSAL_VAULT_APP,
+            &provider.id,
+            &value,
+        );
         let previous = raw.insert(provider.id.clone(), stored.clone());
         self.store_raw_universal_providers(&raw)?;
         if let Some(old) = previous {
-            provider_vault::forget_stale(UNIVERSAL_VAULT_APP, &provider.id, &old, Some(&stored));
+            provider_vault::forget_stale_with(
+                &self.vault_backend(),
+                UNIVERSAL_VAULT_APP,
+                &provider.id,
+                &old,
+                Some(&stored),
+            );
         }
         Ok(())
     }
@@ -107,7 +124,13 @@ impl Database {
             return Ok(false);
         };
         self.store_raw_universal_providers(&raw)?;
-        provider_vault::forget_stale(UNIVERSAL_VAULT_APP, id, &old, None);
+        provider_vault::forget_stale_with(
+            &self.vault_backend(),
+            UNIVERSAL_VAULT_APP,
+            id,
+            &old,
+            None,
+        );
         Ok(true)
     }
 

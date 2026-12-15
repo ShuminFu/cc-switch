@@ -197,7 +197,16 @@ pub struct Database {
     /// Whether this database feeds the process-wide model capability snapshot
     /// (PROV-33). Only the app database (`Database::init`) does.
     publishes_model_catalog: bool,
+    /// Keychain namespace of this database's vault entries (CCS-046), from
+    /// the device-local `provider_vault_id` setting. `None`: the legacy
+    /// un-namespaced accounts (vault never enabled since CCS-046, or the
+    /// namespace migration has not run yet).
+    vault_namespace: std::sync::RwLock<Option<String>>,
 }
+
+/// Settings key of this database's keychain namespace (CCS-046): a random
+/// id, device-local, excluded from every export and sync dump.
+pub(crate) const VAULT_ID_SETTING_KEY: &str = "provider_vault_id";
 
 /// Whether `model_pricing.input_modalities` exists (v26+).
 pub(crate) fn schema_has_input_modalities(conn: &Connection) -> Result<bool, AppError> {
@@ -378,6 +387,7 @@ impl Database {
     }
 
     fn from_connection_with_hook(mut conn: Connection, change_hook: bool) -> Self {
+        let vault_namespace = Self::read_vault_namespace(&conn);
         let request_cache = request_cache::RequestCache::new();
         if change_hook {
             register_db_change_hook(&mut conn, request_cache.generation_handle());
@@ -390,6 +400,7 @@ impl Database {
             request_cache,
             universal_providers_lock: Mutex::new(()),
             publishes_model_catalog: false,
+            vault_namespace: std::sync::RwLock::new(vault_namespace),
         }
     }
 
@@ -448,6 +459,49 @@ impl Database {
         self.request_cache
             .generation_handle()
             .load(Ordering::Acquire)
+    }
+
+    /// The `provider_vault_id` setting, if the table and the row exist.
+    fn read_vault_namespace(conn: &Connection) -> Option<String> {
+        conn.query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [VAULT_ID_SETTING_KEY],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
+        .filter(|ns| !ns.trim().is_empty())
+    }
+
+    /// This database's keychain namespace (CCS-046), if it has one.
+    pub(crate) fn vault_namespace(&self) -> Option<String> {
+        self.vault_namespace
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// The vault backend scoped to this database (CCS-046). Every vault
+    /// access on behalf of this database's rows goes through it.
+    pub(crate) fn vault_backend(&self) -> crate::secrets::provider_vault::ScopedBackend {
+        crate::secrets::provider_vault::ScopedBackend::new(self.vault_namespace())
+    }
+
+    /// Record `namespace` as this database's vault id (device-local, never
+    /// exported or synced) and use it from now on.
+    pub(crate) fn set_vault_namespace(&self, namespace: &str) -> Result<(), AppError> {
+        {
+            let conn = lock_conn!(self.conn);
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+                rusqlite::params![VAULT_ID_SETTING_KEY, namespace],
+            )
+            .map_err(|e| AppError::Database(format!("保存 vault id 失败: {e}")))?;
+        }
+        *self
+            .vault_namespace
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(namespace.to_string());
+        Ok(())
     }
 
     /// Rebuild the database file and empty the WAL (CCS-039 / P1-11), so

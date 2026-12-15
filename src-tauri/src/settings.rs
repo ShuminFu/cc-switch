@@ -1409,8 +1409,27 @@ pub fn get_preferred_terminal() -> Option<String> {
 
 // ===== WebDAV 同步设置管理函数 =====
 
+/// Retry keychain reads of sync credentials that failed earlier (P1-21,
+/// CCS-046): cheap when nothing is pending.
+pub(crate) fn resolve_unresolved_credentials_in(
+    store: &crate::secrets::sync_credentials::CredentialStore<'_>,
+    settings: &RwLock<AppSettings>,
+) {
+    if !store.has_unresolved() {
+        return;
+    }
+    if let Ok(mut current) = settings.write() {
+        store.resolve_unresolved(&mut current);
+    }
+}
+
+fn resolve_unresolved_credentials() {
+    resolve_unresolved_credentials_in(crate::secrets::sync_credentials::global(), settings_store());
+}
+
 /// 获取 WebDAV 同步设置
 pub fn get_webdav_sync_settings() -> Option<WebDavSyncSettings> {
+    resolve_unresolved_credentials();
     settings_store().read().ok()?.webdav_sync.clone()
 }
 
@@ -1433,6 +1452,7 @@ pub fn update_webdav_sync_status(status: WebDavSyncStatus) -> Result<(), AppErro
 // ===== S3 同步设置管理函数 =====
 
 pub fn get_s3_sync_settings() -> Option<S3SyncSettings> {
+    resolve_unresolved_credentials();
     settings_store().read().ok()?.s3_sync.clone()
 }
 
@@ -1444,6 +1464,7 @@ pub fn set_s3_sync_settings(settings: Option<S3SyncSettings>) -> Result<(), AppE
 
 /// Current sync encryption settings (in memory, with the real passphrase).
 pub fn get_sync_encryption_settings() -> Option<SyncEncryptionSettings> {
+    resolve_unresolved_credentials();
     settings_store().read().ok()?.sync_encryption.clone()
 }
 

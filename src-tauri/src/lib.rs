@@ -2074,6 +2074,15 @@ async fn run_background_startup(app_handle: tauri::AppHandle) {
     {
         let db = app_handle.state::<AppState>().db.clone();
         match tauri::async_runtime::spawn_blocking(move || {
+            // CCS-046: give a database with vault entries its own keychain
+            // namespace (copies the legacy entries once).
+            match crate::secrets::provider_vault_admin::ensure_namespace(&db, false) {
+                Ok(Some(n)) => log::info!(
+                    "[Vault] Moved this database's vault to its own keychain namespace ({n} entries copied)"
+                ),
+                Ok(None) => {}
+                Err(e) => log::warn!("[Vault] Keychain namespace migration postponed: {e}"),
+            }
             crate::secrets::provider_vault_admin::rekey_legacy_refs(&db)
         })
         .await

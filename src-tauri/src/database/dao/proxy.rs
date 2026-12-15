@@ -820,12 +820,20 @@ impl Database {
     /// backup are moved to the keychain and replaced by placeholders
     /// (CCS-039). Non-JSON text and backups without secrets are kept as is;
     /// a keychain failure keeps the inline values with a warning.
-    fn live_backup_for_storage(app_type: &str, config_json: &str) -> (String, Option<Value>) {
+    fn live_backup_for_storage(
+        &self,
+        app_type: &str,
+        config_json: &str,
+    ) -> (String, Option<Value>) {
         let Ok(value) = serde_json::from_str::<Value>(config_json) else {
             return (config_json.to_string(), None);
         };
-        let stored =
-            provider_vault::vault_inline_secrets(Self::LIVE_BACKUP_VAULT_APP, app_type, &value);
+        let stored = provider_vault::vault_inline_secrets(
+            &self.vault_backend(),
+            Self::LIVE_BACKUP_VAULT_APP,
+            app_type,
+            &value,
+        );
         if stored == value {
             return (config_json.to_string(), Some(value));
         }
@@ -837,12 +845,19 @@ impl Database {
 
     /// Delete the keychain entries of a stored backup that `next` (the text
     /// replacing it, `None` when the row is deleted) no longer references.
-    fn forget_live_backup_secrets(app_type: &str, previous: &str, next: Option<&Value>) {
+    fn forget_live_backup_secrets(&self, app_type: &str, previous: &str, next: Option<&Value>) {
+        let backend = &self.vault_backend();
         if !previous.contains(provider_vault::PLACEHOLDER_PREFIX) {
             return;
         }
         if let Ok(previous) = serde_json::from_str::<Value>(previous) {
-            provider_vault::forget_stale(Self::LIVE_BACKUP_VAULT_APP, app_type, &previous, next);
+            provider_vault::forget_stale_with(
+                backend,
+                Self::LIVE_BACKUP_VAULT_APP,
+                app_type,
+                &previous,
+                next,
+            );
         }
     }
 
@@ -861,7 +876,7 @@ impl Database {
         config_json: &str,
     ) -> Result<(), AppError> {
         // Keychain work happens outside the DB lock.
-        let (stored, stored_value) = Self::live_backup_for_storage(app_type, config_json);
+        let (stored, stored_value) = self.live_backup_for_storage(app_type, config_json);
         let now = chrono::Utc::now().to_rfc3339();
         let previous: Option<String> = {
             let conn = lock_conn!(self.conn);
@@ -881,7 +896,7 @@ impl Database {
             previous
         };
         if let Some(previous) = previous {
-            Self::forget_live_backup_secrets(app_type, &previous, stored_value.as_ref());
+            self.forget_live_backup_secrets(app_type, &previous, stored_value.as_ref());
         }
 
         log::info!("已备份 {app_type} Live 配置");
@@ -935,6 +950,7 @@ impl Database {
                 {
                     if let Ok(value) = serde_json::from_str::<Value>(&backup.original_config) {
                         let resolved = provider_vault::resolve_owned(
+                            &self.vault_backend(),
                             Self::LIVE_BACKUP_VAULT_APP,
                             app_type,
                             value,
@@ -981,7 +997,7 @@ impl Database {
                 )
                 .ok()
             };
-            let (stored, _) = Self::live_backup_for_storage(&app_type, &backup.original_config);
+            let (stored, _) = self.live_backup_for_storage(&app_type, &backup.original_config);
             if conn_text.as_deref() == Some(stored.as_str()) {
                 continue;
             }
@@ -997,6 +1013,25 @@ impl Database {
             rewritten += 1;
         }
         Ok(rewritten)
+    }
+
+    /// Vault references held by the stored live backups (CCS-046 namespace
+    /// migration).
+    pub(crate) fn live_backup_secret_refs(&self) -> Result<Vec<String>, AppError> {
+        let conn = lock_conn!(self.conn);
+        let mut stmt = conn
+            .prepare("SELECT original_config FROM proxy_live_backup")
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let texts = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| AppError::Database(e.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(texts
+            .iter()
+            .filter_map(|t| serde_json::from_str::<Value>(t).ok())
+            .flat_map(|v| provider_vault::placeholder_refs(&v))
+            .collect())
     }
 
     /// 删除 Live 配置备份
@@ -1018,7 +1053,7 @@ impl Database {
             previous
         };
         if let Some(previous) = previous {
-            Self::forget_live_backup_secrets(app_type, &previous, None);
+            self.forget_live_backup_secrets(app_type, &previous, None);
         }
 
         log::info!("已删除 {app_type} Live 配置备份");
@@ -1041,7 +1076,7 @@ impl Database {
             previous
         };
         for (app_type, config) in previous {
-            Self::forget_live_backup_secrets(&app_type, &config, None);
+            self.forget_live_backup_secrets(&app_type, &config, None);
         }
 
         log::info!("已删除所有 Live 配置备份");

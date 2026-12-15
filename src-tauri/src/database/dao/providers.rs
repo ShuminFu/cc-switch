@@ -118,19 +118,13 @@ impl Database {
         let mut corrupt = Vec::new();
         for provider_res in provider_iter {
             let (id, parsed) = provider_res.map_err(|e| AppError::Database(e.to_string()))?;
-            let mut provider = match parsed {
+            let provider = match parsed {
                 Ok(provider) => provider,
                 Err((column, error)) => {
                     corrupt.push(CorruptProviderRow { id, column, error });
                     continue;
                 }
             };
-            // DB-02: callers always receive real values, never placeholders.
-            provider.settings_config = provider_vault::for_read(
-                app_type,
-                &id,
-                std::mem::take(&mut provider.settings_config),
-            );
             providers.insert(id, provider);
         }
         drop(stmt);
@@ -172,10 +166,21 @@ impl Database {
             }
         }
 
+        // CCS-046 (P1-14): keychain reads happen after the DB lock is
+        // released, so a slow keychain never blocks other database calls.
+        drop(conn);
+        let backend = self.vault_backend();
         for (id, provider) in providers.iter_mut() {
             if let Some(meta) = &mut provider.meta {
                 meta.custom_endpoints = endpoints_by_provider.remove(id).unwrap_or_default();
             }
+            // DB-02: callers always receive real values, never placeholders.
+            provider.settings_config = provider_vault::for_read_with(
+                &backend,
+                app_type,
+                id,
+                std::mem::take(&mut provider.settings_config),
+            );
         }
 
         Ok((providers, corrupt))
@@ -252,9 +257,11 @@ impl Database {
             },
         );
 
+        drop(conn);
         match result {
             Ok(mut provider) => {
-                provider.settings_config = provider_vault::for_read(
+                provider.settings_config = provider_vault::for_read_with(
+                    &self.vault_backend(),
                     app_type,
                     id,
                     std::mem::take(&mut provider.settings_config),
@@ -269,8 +276,13 @@ impl Database {
     pub fn save_provider(&self, app_type: &str, provider: &Provider) -> Result<(), AppError> {
         // DB-02: with the vault on, secrets go to the keychain and the row keeps
         // placeholders. Keychain writes happen before the row is written.
-        let stored_config =
-            provider_vault::for_storage(app_type, &provider.id, &provider.settings_config);
+        let stored_config = provider_vault::for_storage_with(
+            provider_vault::enabled(),
+            &self.vault_backend(),
+            app_type,
+            &provider.id,
+            &provider.settings_config,
+        );
         let stored_config_json = serde_json::to_string(&stored_config)
             .map_err(|e| AppError::Database(format!("Failed to serialize settings_config: {e}")))?;
 
@@ -383,7 +395,13 @@ impl Database {
         tx.commit().map_err(|e| AppError::Database(e.to_string()))?;
         drop(conn);
         if let Some(previous) = previous_config {
-            provider_vault::forget_stale(app_type, &provider.id, &previous, Some(&stored_config));
+            provider_vault::forget_stale_with(
+                &self.vault_backend(),
+                app_type,
+                &provider.id,
+                &previous,
+                Some(&stored_config),
+            );
         }
         Ok(())
     }
@@ -443,8 +461,13 @@ impl Database {
         // overwrite another provider's secret (review S16). If anything fails
         // before the commit, the entries just written under the new id are
         // removed again.
-        let stored_config =
-            provider_vault::for_storage(app_type, &provider.id, &provider.settings_config);
+        let stored_config = provider_vault::for_storage_with(
+            provider_vault::enabled(),
+            &self.vault_backend(),
+            app_type,
+            &provider.id,
+            &provider.settings_config,
+        );
         let result = Self::insert_renamed_provider(
             &tx,
             app_type,
@@ -457,7 +480,8 @@ impl Database {
         .and_then(|()| tx.commit().map_err(|e| AppError::Database(e.to_string())));
         drop(conn);
         if let Err(e) = result {
-            provider_vault::forget_stale(
+            provider_vault::forget_stale_with(
+                &self.vault_backend(),
                 app_type,
                 &provider.id,
                 &stored_config,
@@ -466,7 +490,13 @@ impl Database {
             return Err(e);
         }
         if let Some(previous) = previous_config {
-            provider_vault::forget_stale(app_type, original_id, &previous, None);
+            provider_vault::forget_stale_with(
+                &self.vault_backend(),
+                app_type,
+                original_id,
+                &previous,
+                None,
+            );
         }
         Ok(())
     }
@@ -597,7 +627,7 @@ impl Database {
         drop(conn);
         // DB-02: a deleted provider leaves no keychain entries behind.
         if let Some(previous) = previous_config {
-            provider_vault::forget_stale(app_type, id, &previous, None);
+            provider_vault::forget_stale_with(&self.vault_backend(), app_type, id, &previous, None);
         }
         Ok(())
     }
@@ -683,7 +713,13 @@ impl Database {
         provider_id: &str,
         settings_config: &serde_json::Value,
     ) -> Result<(), AppError> {
-        let stored_config = provider_vault::for_storage(app_type, provider_id, settings_config);
+        let stored_config = provider_vault::for_storage_with(
+            provider_vault::enabled(),
+            &self.vault_backend(),
+            app_type,
+            provider_id,
+            settings_config,
+        );
         let conn = lock_conn!(self.conn);
         let previous_config = Self::raw_settings_config(&conn, app_type, provider_id);
         conn.execute(
@@ -699,7 +735,13 @@ impl Database {
         .map_err(|e| AppError::Database(e.to_string()))?;
         drop(conn);
         if let Some(previous) = previous_config {
-            provider_vault::forget_stale(app_type, provider_id, &previous, Some(&stored_config));
+            provider_vault::forget_stale_with(
+                &self.vault_backend(),
+                app_type,
+                provider_id,
+                &previous,
+                Some(&stored_config),
+            );
         }
         Ok(())
     }
@@ -840,6 +882,7 @@ impl Database {
             },
         );
 
+        drop(conn);
         let (id, name, settings_config_str, _row_category, created_at, sort_index, notes, meta_str) =
             match row_data {
                 Ok(v) => v,
@@ -862,7 +905,8 @@ impl Database {
             })?
         };
 
-        let settings_config = provider_vault::for_read(app_type, &id, settings_config);
+        let settings_config =
+            provider_vault::for_read_with(&self.vault_backend(), app_type, &id, settings_config);
         Ok(Some(Provider {
             id,
             name,

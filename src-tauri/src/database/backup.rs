@@ -187,9 +187,14 @@ const PROXY_CONFIG_TAKEOVER_FLAGS: &[&str] = &["enabled", "proxy_enabled", "live
 /// The proxy listener access token is a LAN credential. The running
 /// `AccessGuard` captured it at proxy start, so taking another device's (or an
 /// older backup's) value would make the UI show a token the guard rejects.
+///
+/// The vault id names this database's keychain entries (CCS-046): another
+/// device's or another database's id must never be adopted, and it never
+/// leaves the device.
 const DEVICE_SECRET_SETTINGS_KEYS: &[&str] = &[
     PROXY_ACCESS_TOKEN_SETTING_KEY,
     LEGACY_PROXY_CLIENT_TOKEN_SETTING_KEY,
+    super::VAULT_ID_SETTING_KEY,
 ];
 
 /// Origin of a database backup file. The kind is encoded in the file name so
@@ -558,7 +563,12 @@ impl Database {
                 .collect(),
             None => Default::default(),
         };
-        let backend = provider_vault::vault_backend();
+        // CCS-046: this database's keychain namespace (the live database's,
+        // or the target's own after its device-local settings were kept).
+        let backend = &provider_vault::ScopedBackend::new(match local {
+            Some(conn) => Self::read_vault_namespace(conn),
+            None => Self::read_vault_namespace(target),
+        });
         let mut unresolved = 0;
         let mut changed = Vec::new();
         for (app, id, value) in incoming {

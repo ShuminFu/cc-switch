@@ -95,6 +95,12 @@ pub(crate) const SETTING_KEYS: &[SettingKey] = &[
         "Legacy proxy client token from the cray branch; adopted once as proxy_access_token (CCS-029).",
     ),
     key(
+        super::VAULT_ID_SETTING_KEY,
+        Device,
+        Scalar,
+        "Keychain namespace of this database's vault entries (CCS-046).",
+    ),
+    key(
         "global_proxy_url",
         Device,
         Scalar,

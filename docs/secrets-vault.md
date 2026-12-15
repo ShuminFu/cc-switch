@@ -128,8 +128,9 @@ Service `com.ccswitch.desktop`; accounts `sync.webdav.password`, `sync.s3.secret
   session), the secret stays in `settings.json` (`0600` on Unix) as before, and one warning is
   logged per secret.
 - **Read failure** (for example a locked keychain): the entry is marked unresolved. Saves keep
-  the keychain flag and never delete the entry, and sync fails with an authentication error
-  until the keychain is available.
+  the keychain flag and never delete the entry. The entry is read again before each sync
+  (CCS-046, P1-21), so once the keychain is unlocked the next sync uses the stored credential
+  without a restart; until then sync fails with an authentication error.
 - Clearing a secret, or removing the WebDAV/S3 configuration, deletes the keychain entry.
 - An unchanged value is never rewritten, so frequent settings saves do not touch the keychain.
 - Tests never use the real keychain. Unit tests, and any process with `CC_SWITCH_TEST_HOME`
@@ -157,8 +158,19 @@ cc-switch-secret:v1:<app>/<provider id>/<JSON pointer>      (keychain account: p
 cc-switch-secret:v1:universal/<id>/apiKey
 ```
 
-References are deterministic: the same provider and field map to the same keychain account on
-every device. The JSON keeps its shape, so code that expects a string never breaks.
+References are deterministic: the same provider and field map to the same reference on every
+device. The JSON keeps its shape, so code that expects a string never breaks.
+
+**Per-database namespace (CCS-046).** The keychain account is `provider/<vault id>/<ref>`, where
+the vault id is a random id stored in the device-local `provider_vault_id` setting of this
+database. Two databases of one OS user (a config-dir override, a restored copy in another
+directory) therefore never overwrite or delete each other's entries, even with identical provider
+ids. The placeholders in the rows do not contain the id, and the setting is removed from every
+SQL export and sync dump and never taken from an imported file. The id is created when the vault
+is first switched on. A database whose rows already reference entries of an earlier build (account
+`provider/<ref>`) gets an id at the next start: the entries are copied once into the namespace
+(only when every copy succeeds; a locked keychain retries on the next start). The old entries are
+kept, because another database may still reference them.
 
 The app and provider id segments are percent-encoded outside `[A-Za-z0-9._-]` (`%` included), so
 the mapping is injective: ids `a/b` (`a%2Fb`) and `a_b` never share an account (CCS-033). Earlier
@@ -198,6 +210,12 @@ anywhere are rejected (`deeplink.vault_placeholder`); share bundles blank them o
 - **Off:** flag off, safety backup, every resolvable placeholder is inlined and the rows are
   persisted; only then are the keychain entries deleted. Placeholders whose entry cannot be
   read stay and are listed in the panel: those keys must be re-entered.
+- A provider whose key the keychain rejects (for example a value over the Windows 2,560-byte
+  credential limit) keeps it inline; the other providers still migrate and the failing ones are
+  listed in the warning (CCS-046).
+- A release build refuses to switch the vault on when the secret backend is the in-memory test
+  store (`CC_SWITCH_SECRET_BACKEND=memory` or `CC_SWITCH_TEST_HOME`): those keys would be lost on
+  exit (`secrets.vault.ephemeral_backend`).
 - Placeholders and inline values may coexist; every path handles the mixed state.
 - Both directions also re-store the takeover backups of the live configs (`proxy_live_backup`,
   below).

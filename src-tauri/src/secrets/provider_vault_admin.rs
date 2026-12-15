@@ -49,7 +49,8 @@ fn all_rows(db: &Database) -> Result<Vec<ProviderRow>, AppError> {
 
 /// Current state of the vault on this device.
 pub fn status(db: &Database) -> Result<VaultStatus, AppError> {
-    let backend = provider_vault::vault_backend();
+    let scoped = db.vault_backend();
+    let backend: &dyn super::SecretBackend = &scoped;
     let probe = provider_vault::check_available(backend);
     let mut status = VaultStatus {
         enabled: provider_vault::enabled(),
@@ -129,9 +130,73 @@ fn snapshot(rows: &[ProviderRow]) -> Vec<ProviderRow> {
         .collect()
 }
 
+/// Refusal for a backend that only lives in this process (P1-18): in a
+/// release build, `CC_SWITCH_SECRET_BACKEND=memory` or `CC_SWITCH_TEST_HOME`
+/// select the in-memory test store, and keys moved there would be gone when
+/// the app exits.
+fn ephemeral_backend_refusal(release: bool, backend: &str, test_home: bool) -> Option<AppError> {
+    if !release || (backend != "memory" && !test_home) {
+        return None;
+    }
+    Some(AppError::localized(
+        "secrets.vault.ephemeral_backend",
+        format!(
+            "当前的密钥后端只存在于本进程内存中（设置了 {} 或 CC_SWITCH_TEST_HOME），移入的 API 密钥会在退出后丢失。请移除该环境变量后再启用。",
+            super::BACKEND_ENV
+        ),
+        format!(
+            "The secret backend is an in-memory test store ({} or CC_SWITCH_TEST_HOME is set), so API keys moved there would be lost when CC Switch exits. Unset it to use the system keychain.",
+            super::BACKEND_ENV
+        ),
+    ))
+}
+
+/// Give `db` its own keychain namespace (CCS-046) once. A database whose
+/// rows already reference vault entries (from a build without namespaces)
+/// has them copied into the new namespace first; only when every copy
+/// succeeded is the namespace recorded, so a locked keychain just retries on
+/// the next start. Returns `Some(copied)` when a namespace was created.
+/// `create` also creates one for a database without vault entries (the
+/// vault is being switched on).
+pub fn ensure_namespace(db: &Database, create: bool) -> Result<Option<usize>, AppError> {
+    if db.vault_namespace().is_some() {
+        return Ok(None);
+    }
+    let mut refs: Vec<String> = all_rows(db)?
+        .iter()
+        .flat_map(|r| provider_vault::placeholder_refs(&r.settings_config))
+        .collect();
+    refs.extend(db.live_backup_secret_refs()?);
+    refs.sort();
+    refs.dedup();
+    if refs.is_empty() && !create {
+        return Ok(None);
+    }
+    let namespace = uuid::Uuid::new_v4().simple().to_string();
+    let copied = provider_vault::copy_refs_into_namespace(
+        provider_vault::vault_backend(),
+        &namespace,
+        &refs,
+    )
+    .map_err(|e| keychain_unavailable(&e))?;
+    db.set_vault_namespace(&namespace)?;
+    Ok(Some(copied))
+}
+
 /// Switch the vault on or off and migrate the stored rows.
 pub fn set_enabled(db: &Database, enabled: bool) -> Result<VaultStatus, AppError> {
-    let backend = provider_vault::vault_backend();
+    if enabled {
+        let release = !cfg!(debug_assertions);
+        let test_home = crate::config::test_home_override().is_some();
+        if let Some(refusal) =
+            ephemeral_backend_refusal(release, provider_vault::vault_backend().name(), test_home)
+        {
+            return Err(refusal);
+        }
+        ensure_namespace(db, true)?;
+    }
+    let scoped = db.vault_backend();
+    let backend: &dyn super::SecretBackend = &scoped;
     if enabled {
         provider_vault::check_available(backend).map_err(|e| keychain_unavailable(&e))?;
     }
@@ -142,11 +207,23 @@ pub fn set_enabled(db: &Database, enabled: bool) -> Result<VaultStatus, AppError
     let mut rows = all_rows(db)?;
     let before = snapshot(&rows);
     let warning = if enabled {
-        let (done, err) = provider_vault::migrate_rows_to_vault(backend, &mut rows);
-        store_changed(db, &before[..done], &rows[..done])?;
-        err.map(|e| {
-            log::warn!("[Vault] Migration into the keychain stopped after {done} row(s): {e}");
-            format!("{e}")
+        let failed = provider_vault::migrate_rows_to_vault(backend, &mut rows);
+        // Failed rows are unchanged, so only the migrated ones are written.
+        store_changed(db, &before, &rows)?;
+        (!failed.is_empty()).then(|| {
+            let list = failed
+                .iter()
+                .map(|(app, id, e)| format!("{app}/{id} ({e})"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            log::warn!(
+                "[Vault] {} provider(s) could not be moved into the keychain and stay inline: {list}",
+                failed.len()
+            );
+            format!(
+                "{} provider(s) could not be moved into the keychain and stay in the database: {list}",
+                failed.len()
+            )
         })
     } else {
         let outcome = provider_vault::migrate_rows_from_vault(backend, &mut rows);
@@ -190,7 +267,8 @@ pub fn set_enabled(db: &Database, enabled: bool) -> Result<VaultStatus, AppError
 /// no-op without keychain access when no row needs it. Returns the number of
 /// rows rewritten.
 pub fn rekey_legacy_refs(db: &Database) -> Result<usize, AppError> {
-    let backend = provider_vault::vault_backend();
+    let scoped = db.vault_backend();
+    let backend: &dyn super::SecretBackend = &scoped;
     let mut rows = all_rows(db)?;
     let before = snapshot(&rows);
     let outcome = provider_vault::rekey_legacy_rows(backend, &mut rows);
@@ -311,7 +389,7 @@ mod tests {
             .to_string()
             .contains("sk-toggle-a2"));
         assert!(!provider_vault::ref_exists(
-            provider_vault::vault_backend(),
+            &db.vault_backend(),
             "claude/vault-toggle-a/env/ANTHROPIC_AUTH_TOKEN"
         ));
         provider_vault::set_enabled_for_test(None);
@@ -324,15 +402,9 @@ mod tests {
         db.save_provider("claude", &provider("vault-delete", "sk-delete"))
             .unwrap();
         let reference = "claude/vault-delete/env/ANTHROPIC_AUTH_TOKEN";
-        assert!(provider_vault::ref_exists(
-            provider_vault::vault_backend(),
-            reference
-        ));
+        assert!(provider_vault::ref_exists(&db.vault_backend(), reference));
         db.delete_provider("claude", "vault-delete").unwrap();
-        assert!(!provider_vault::ref_exists(
-            provider_vault::vault_backend(),
-            reference
-        ));
+        assert!(!provider_vault::ref_exists(&db.vault_backend(), reference));
         provider_vault::set_enabled_for_test(None);
     }
 
@@ -346,10 +418,7 @@ mod tests {
             .unwrap();
         let old_ref = "claude/vault-rename-old/env/ANTHROPIC_AUTH_TOKEN";
         let new_ref = "claude/vault-rename-new/env/ANTHROPIC_AUTH_TOKEN";
-        assert!(provider_vault::ref_exists(
-            provider_vault::vault_backend(),
-            old_ref
-        ));
+        assert!(provider_vault::ref_exists(&db.vault_backend(), old_ref));
 
         let renamed = db
             .get_provider_by_id("vault-rename-old", "claude")
@@ -365,14 +434,8 @@ mod tests {
         let raw = raw_config(&db, "vault-rename-new").to_string();
         assert!(!raw.contains("sk-rename"), "{raw}");
         assert!(raw.contains(new_ref), "{raw}");
-        assert!(provider_vault::ref_exists(
-            provider_vault::vault_backend(),
-            new_ref
-        ));
-        assert!(!provider_vault::ref_exists(
-            provider_vault::vault_backend(),
-            old_ref
-        ));
+        assert!(provider_vault::ref_exists(&db.vault_backend(), new_ref));
+        assert!(!provider_vault::ref_exists(&db.vault_backend(), old_ref));
         let p = db
             .get_provider_by_id("vault-rename-new", "claude")
             .unwrap()
@@ -435,7 +498,7 @@ mod tests {
             .replace_provider_id("claude", "vault-ghost-missing", &ghost)
             .is_err());
         assert!(!provider_vault::ref_exists(
-            provider_vault::vault_backend(),
+            &db.vault_backend(),
             "claude/vault-ghost-new/env/ANTHROPIC_AUTH_TOKEN"
         ));
         provider_vault::set_enabled_for_test(None);
@@ -465,7 +528,7 @@ mod tests {
         );
         db.delete_universal_provider("vault-universal").unwrap();
         assert!(!provider_vault::ref_exists(
-            provider_vault::vault_backend(),
+            &db.vault_backend(),
             "universal/vault-universal/apiKey"
         ));
         provider_vault::set_enabled_for_test(None);
@@ -510,7 +573,7 @@ mod tests {
 
         let refs = provider_vault::placeholder_refs(&serde_json::from_str(&raw).unwrap());
         assert_eq!(refs.len(), 1);
-        let backend = provider_vault::vault_backend();
+        let backend = &db.vault_backend();
         assert!(provider_vault::ref_exists(backend, &refs[0]));
         block(db.delete_live_backup("claude")).unwrap();
         assert!(!provider_vault::ref_exists(backend, &refs[0]));
@@ -557,10 +620,7 @@ mod tests {
         set_enabled(&db, false).unwrap();
         assert!(raw_live_backup(&db, "codex").contains("sk-toggle-live"));
         let refs = provider_vault::placeholder_refs(&serde_json::from_str(&raw).unwrap());
-        assert!(!provider_vault::ref_exists(
-            provider_vault::vault_backend(),
-            &refs[0]
-        ));
+        assert!(!provider_vault::ref_exists(&db.vault_backend(), &refs[0]));
         provider_vault::set_enabled_for_test(None);
     }
 
@@ -600,5 +660,258 @@ mod tests {
             assert!(!found(key), "{key} still on disk after enabling the vault");
         }
         provider_vault::set_enabled_for_test(None);
+    }
+
+    fn key_of(db: &Database, id: &str) -> String {
+        db.get_provider_by_id(id, "claude")
+            .unwrap()
+            .unwrap()
+            .settings_config["env"]["ANTHROPIC_AUTH_TOKEN"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    /// CCS-046: two databases of one OS user (one keychain) with the same
+    /// provider id keep separate keychain items; deleting the provider in one
+    /// leaves the other's key alone.
+    #[test]
+    fn two_databases_with_the_same_provider_id_keep_separate_items() {
+        let work = Database::memory().unwrap();
+        let personal = Database::memory().unwrap();
+        set_enabled(&work, true).unwrap();
+        set_enabled(&personal, true).unwrap();
+        assert_ne!(work.vault_namespace(), personal.vault_namespace());
+
+        work.save_provider("claude", &provider("default", "sk-work-key"))
+            .unwrap();
+        personal
+            .save_provider("claude", &provider("default", "sk-personal-key"))
+            .unwrap();
+        assert_eq!(key_of(&work, "default"), "sk-work-key");
+        assert_eq!(key_of(&personal, "default"), "sk-personal-key");
+        // The rows hold the same placeholder: the namespace is only in the
+        // keychain account.
+        assert_eq!(
+            raw_config(&work, "default"),
+            raw_config(&personal, "default")
+        );
+
+        work.delete_provider("claude", "default").unwrap();
+        assert_eq!(key_of(&personal, "default"), "sk-personal-key");
+        provider_vault::set_enabled_for_test(None);
+    }
+
+    /// CCS-046: a database whose entries use the legacy (un-namespaced)
+    /// accounts is moved into its own namespace exactly once, and the
+    /// namespace survives a restart.
+    #[test]
+    fn legacy_accounts_move_into_a_namespace_exactly_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cc-switch.db");
+        let db = Database::open_file(&path).unwrap();
+        // A vault switched on by a build without namespaces.
+        provider_vault::set_enabled_for_test(Some(true));
+        db.save_provider("claude", &provider("ns-legacy", "sk-ns-legacy"))
+            .unwrap();
+        assert!(db.vault_namespace().is_none());
+        let reference = provider_vault::placeholder_refs(&raw_config(&db, "ns-legacy"))[0].clone();
+        assert!(provider_vault::ref_exists(
+            provider_vault::vault_backend(),
+            &reference
+        ));
+
+        assert_eq!(ensure_namespace(&db, false).unwrap(), Some(1));
+        let namespace = db.vault_namespace().expect("namespace recorded");
+        assert!(provider_vault::ref_exists(&db.vault_backend(), &reference));
+        assert_eq!(key_of(&db, "ns-legacy"), "sk-ns-legacy");
+        // Second run (next start): nothing to do.
+        assert_eq!(ensure_namespace(&db, false).unwrap(), None);
+        assert_eq!(db.vault_namespace().as_deref(), Some(namespace.as_str()));
+        drop(db);
+
+        let reopened = Database::open_file(&path).unwrap();
+        assert_eq!(
+            reopened.vault_namespace().as_deref(),
+            Some(namespace.as_str())
+        );
+        assert_eq!(ensure_namespace(&reopened, false).unwrap(), None);
+        assert_eq!(key_of(&reopened, "ns-legacy"), "sk-ns-legacy");
+        provider_vault::set_enabled_for_test(None);
+    }
+
+    /// CCS-046: the vault id never leaves the device.
+    #[test]
+    fn vault_id_never_appears_in_exports_or_sync() {
+        let db = Database::memory().unwrap();
+        set_enabled(&db, true).unwrap();
+        db.save_provider("claude", &provider("export-ns", "sk-export-ns"))
+            .unwrap();
+        let namespace = db.vault_namespace().unwrap();
+        let full = db.export_sql_string().unwrap();
+        let sync = db.export_sql_string_for_sync().unwrap();
+        assert!(full.contains("cc-switch-secret:v1:"));
+        for dump in [&full, &sync] {
+            assert!(!dump.contains(&namespace));
+            assert!(!dump.contains(crate::database::VAULT_ID_SETTING_KEY));
+        }
+        provider_vault::set_enabled_for_test(None);
+    }
+
+    /// A backend that rejects values over `limit` characters (the Windows
+    /// credential blob limit is 2,560 bytes of UTF-16, i.e. 1,280 chars).
+    struct LimitedBackend {
+        inner: crate::secrets::MemoryBackend,
+        limit: usize,
+    }
+
+    impl crate::secrets::SecretBackend for LimitedBackend {
+        fn name(&self) -> &'static str {
+            "limited"
+        }
+        fn get(&self, a: &str) -> Result<Option<String>, SecretError> {
+            self.inner.get(a)
+        }
+        fn set(&self, a: &str, v: &str) -> Result<(), SecretError> {
+            if v.chars().count() > self.limit {
+                return Err(SecretError::Failed("value too long".into()));
+            }
+            self.inner.set(a, v)
+        }
+        fn delete(&self, a: &str) -> Result<(), SecretError> {
+            self.inner.delete(a)
+        }
+    }
+
+    /// CCS-046 (P1-15): a row the keychain rejects does not stop the
+    /// migration; every other row moves and the failing ones are reported.
+    #[test]
+    fn rows_over_the_keychain_limit_are_reported_and_the_rest_migrate() {
+        let db = Database::memory().unwrap();
+        provider_vault::set_enabled_for_test(Some(false));
+        let long_key = "k".repeat(2000);
+        db.save_provider("claude", &provider("limit-a", "sk-limit-a"))
+            .unwrap();
+        db.save_provider("claude", &provider("limit-big", &long_key))
+            .unwrap();
+        db.save_provider("claude", &provider("limit-c", "sk-limit-c"))
+            .unwrap();
+        let namespace = "limit-test-namespace";
+        let backend: &'static LimitedBackend = Box::leak(Box::new(LimitedBackend {
+            inner: crate::secrets::MemoryBackend::new(),
+            limit: 1280,
+        }));
+        provider_vault::set_test_backend_for_namespace(namespace, backend);
+        db.set_vault_namespace(namespace).unwrap();
+
+        let status = set_enabled(&db, true).unwrap();
+        let warning = status.warning.expect("failing row reported");
+        assert!(warning.contains("claude/limit-big"), "{warning}");
+        assert!(!warning.contains("limit-a") && !warning.contains("limit-c"));
+        assert_eq!(status.inline_secrets, 1);
+        for id in ["limit-a", "limit-c"] {
+            assert!(provider_vault::contains_placeholder(&raw_config(&db, id)));
+        }
+        assert!(raw_config(&db, "limit-big").to_string().contains(&long_key));
+        assert_eq!(key_of(&db, "limit-a"), "sk-limit-a");
+        assert_eq!(key_of(&db, "limit-big"), long_key);
+        provider_vault::set_enabled_for_test(None);
+    }
+
+    /// CCS-046 (P1-18): a release build refuses to move keys into the
+    /// in-memory test store.
+    #[test]
+    fn release_build_refuses_an_ephemeral_backend() {
+        for (backend, test_home) in [("memory", false), ("keychain", true), ("memory", true)] {
+            let err = ephemeral_backend_refusal(true, backend, test_home)
+                .expect("refused")
+                .to_string();
+            assert!(
+                err.contains(crate::secrets::BACKEND_ENV) && err.contains("CC_SWITCH_TEST_HOME"),
+                "{err}"
+            );
+        }
+        assert!(ephemeral_backend_refusal(true, "keychain", false).is_none());
+        assert!(ephemeral_backend_refusal(false, "memory", true).is_none());
+    }
+
+    /// CCS-046 (P1-14): resolving a provider list waits for the keychain
+    /// without holding the database lock, so other DB calls complete.
+    #[test]
+    fn other_db_calls_complete_while_a_list_resolves_secrets() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        struct Blocking {
+            inner: crate::secrets::MemoryBackend,
+            gate: std::sync::Mutex<bool>,
+            opened: std::sync::Condvar,
+            entered: std::sync::Mutex<Option<mpsc::Sender<()>>>,
+        }
+        impl crate::secrets::SecretBackend for Blocking {
+            fn name(&self) -> &'static str {
+                "blocking"
+            }
+            fn get(&self, a: &str) -> Result<Option<String>, SecretError> {
+                if let Some(tx) = self.entered.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                let mut open = self.gate.lock().unwrap();
+                while !*open {
+                    open = self.opened.wait(open).unwrap();
+                }
+                self.inner.get(a)
+            }
+            fn set(&self, a: &str, v: &str) -> Result<(), SecretError> {
+                self.inner.set(a, v)
+            }
+            fn delete(&self, a: &str) -> Result<(), SecretError> {
+                self.inner.delete(a)
+            }
+        }
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let backend: &'static Blocking = Box::leak(Box::new(Blocking {
+            inner: crate::secrets::MemoryBackend::new(),
+            gate: std::sync::Mutex::new(true),
+            opened: std::sync::Condvar::new(),
+            entered: std::sync::Mutex::new(None),
+        }));
+        let namespace = "blocking-test-namespace";
+        provider_vault::set_test_backend_for_namespace(namespace, backend);
+        let db = std::sync::Arc::new(Database::memory().unwrap());
+        db.set_vault_namespace(namespace).unwrap();
+        provider_vault::set_enabled_for_test(Some(true));
+        db.save_provider("claude", &provider("blocking", "sk-blocking"))
+            .unwrap();
+        provider_vault::set_enabled_for_test(None);
+
+        *backend.gate.lock().unwrap() = false;
+        *backend.entered.lock().unwrap() = Some(entered_tx);
+        let lister = {
+            let db = std::sync::Arc::clone(&db);
+            std::thread::spawn(move || db.get_all_providers("claude").unwrap())
+        };
+        entered_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the list reached the keychain");
+
+        let (done_tx, done_rx) = mpsc::channel();
+        {
+            let db = std::sync::Arc::clone(&db);
+            std::thread::spawn(move || {
+                let _ = done_tx.send(db.is_providers_empty().unwrap());
+            });
+        }
+        let other_call = done_rx.recv_timeout(Duration::from_secs(5));
+
+        *backend.gate.lock().unwrap() = true;
+        backend.opened.notify_all();
+        let listed = lister.join().unwrap();
+        assert!(!other_call.expect("another DB call completed while the list was blocked"));
+        assert_eq!(
+            listed["blocking"].settings_config["env"]["ANTHROPIC_AUTH_TOKEN"],
+            "sk-blocking"
+        );
     }
 }

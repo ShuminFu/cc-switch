@@ -299,21 +299,23 @@ pub struct ProviderRow {
     pub settings_config: Value,
 }
 
-/// Migrate every row into the vault (feature switched ON). Rows are changed
-/// only after all writes for that row succeeded; stops at the first failure
-/// and returns how many rows were migrated, so callers can persist exactly
-/// those and retry later.
+/// Migrate every row into the vault (feature switched ON). A row is changed
+/// only after all writes for that row succeeded. A failing row (a value the
+/// keychain rejects, such as one over the Windows 2,560-byte credential
+/// limit) keeps its inline values and does not stop the others (CCS-046,
+/// P1-15): returns `(app, id, error)` of every failed row.
 pub fn migrate_rows_to_vault(
     backend: &dyn SecretBackend,
     rows: &mut [ProviderRow],
-) -> (usize, Option<VaultError>) {
-    for (i, row) in rows.iter_mut().enumerate() {
+) -> Vec<(String, String, VaultError)> {
+    let mut failed = Vec::new();
+    for row in rows.iter_mut() {
         blank_foreign_placeholders(&row.app, &row.id, &mut row.settings_config);
         if let Err(e) = extract(backend, &row.app, &row.id, &mut row.settings_config) {
-            return (i, Some(e));
+            failed.push((row.app.clone(), row.id.clone(), e));
         }
     }
-    (rows.len(), None)
+    failed
 }
 
 /// Result of [`migrate_rows_from_vault`].
@@ -506,6 +508,100 @@ impl SecretBackend for CachedBackend {
     }
 }
 
+/// The vault backend seen through one database's keychain namespace
+/// (CCS-046): account `provider/<ref>` becomes `provider/<namespace>/<ref>`,
+/// so two databases of one OS user (a config-dir override, a restored copy)
+/// never overwrite or delete each other's entries. Placeholders in the rows
+/// do not change, so exports and sync never carry the namespace. Without a
+/// namespace the legacy accounts are used.
+pub struct ScopedBackend {
+    namespace: Option<String>,
+    inner: &'static dyn SecretBackend,
+}
+
+/// Test-only backends for given namespaces, so a test can put a failing or
+/// blocking keychain behind one database's DAO calls.
+#[cfg(test)]
+static TEST_NAMESPACE_BACKENDS: std::sync::LazyLock<
+    Mutex<HashMap<String, &'static dyn SecretBackend>>,
+> = std::sync::LazyLock::new(Default::default);
+
+#[cfg(test)]
+pub(crate) fn set_test_backend_for_namespace(namespace: &str, backend: &'static dyn SecretBackend) {
+    TEST_NAMESPACE_BACKENDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(namespace.to_string(), backend);
+}
+
+impl ScopedBackend {
+    pub fn new(namespace: Option<String>) -> Self {
+        #[cfg(test)]
+        if let Some(ns) = &namespace {
+            let custom = TEST_NAMESPACE_BACKENDS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(ns)
+                .copied();
+            if let Some(backend) = custom {
+                return Self::over(backend, namespace);
+            }
+        }
+        Self::over(vault_backend(), namespace)
+    }
+
+    pub fn over(inner: &'static dyn SecretBackend, namespace: Option<String>) -> Self {
+        Self { namespace, inner }
+    }
+
+    fn account(&self, account: &str) -> String {
+        match (&self.namespace, account.strip_prefix("provider/")) {
+            (Some(ns), Some(rest)) => format!("provider/{ns}/{rest}"),
+            _ => account.to_string(),
+        }
+    }
+}
+
+impl SecretBackend for ScopedBackend {
+    fn name(&self) -> &'static str {
+        self.inner.name()
+    }
+    fn get(&self, account: &str) -> Result<Option<String>, SecretError> {
+        self.inner.get(&self.account(account))
+    }
+    fn set(&self, account: &str, value: &str) -> Result<(), SecretError> {
+        self.inner.set(&self.account(account), value)
+    }
+    fn delete(&self, account: &str) -> Result<(), SecretError> {
+        self.inner.delete(&self.account(account))
+    }
+}
+
+/// Copy the entries of `refs` from the legacy (un-namespaced) accounts into
+/// `namespace` (CCS-046). Missing legacy entries are skipped (they were
+/// unresolved before too). Fails on the first keychain error, so the caller
+/// does not record the namespace and retries on the next start. Legacy
+/// entries are kept: another database may still reference them.
+pub fn copy_refs_into_namespace(
+    inner: &'static dyn SecretBackend,
+    namespace: &str,
+    refs: &[String],
+) -> Result<usize, SecretError> {
+    let scoped = ScopedBackend::over(inner, Some(namespace.to_string()));
+    let mut copied = 0;
+    for r in refs {
+        let account = account_for(r);
+        if scoped.get(&account)?.is_some() {
+            continue;
+        }
+        if let Some(secret) = inner.get(&account)? {
+            scoped.set(&account, &secret)?;
+            copied += 1;
+        }
+    }
+    Ok(copied)
+}
+
 /// Backend used by the DAO, the migrations and export/import.
 pub fn vault_backend() -> &'static dyn SecretBackend {
     static CACHED: OnceLock<CachedBackend> = OnceLock::new();
@@ -687,12 +783,17 @@ fn resolve_lenient_in_place(
 /// kept as they are, foreign ones included (CCS-039). For data that is a
 /// copy of a live file (the takeover backups): a placeholder there must stay
 /// visible, so the live-write guard refuses to restore it.
-pub fn vault_inline_secrets(app: &str, owner_id: &str, config: &Value) -> Value {
+pub fn vault_inline_secrets(
+    backend: &dyn SecretBackend,
+    app: &str,
+    owner_id: &str,
+    config: &Value,
+) -> Value {
     if !enabled() {
         return config.clone();
     }
     let mut out = config.clone();
-    if let Err(e) = extract(vault_backend(), app, owner_id, &mut out) {
+    if let Err(e) = extract(backend, app, owner_id, &mut out) {
         log::warn!(
             "[Vault] Could not move secrets of {app}/{owner_id} to the keychain ({e}); stored inline"
         );
@@ -704,7 +805,12 @@ pub fn vault_inline_secrets(app: &str, owner_id: &str, config: &Value) -> Value 
 /// Resolve only the placeholders `(app, owner_id)` owns; every other one,
 /// and any that cannot be read, is kept (CCS-039: the live-write guard then
 /// refuses it instead of a foreign key reaching a live file).
-pub fn resolve_owned(app: &str, owner_id: &str, config: Value) -> Value {
+pub fn resolve_owned(
+    backend: &dyn SecretBackend,
+    app: &str,
+    owner_id: &str,
+    config: Value,
+) -> Value {
     fn walk(backend: &dyn SecretBackend, prefix: &str, value: &mut Value) {
         match value {
             Value::String(s) => {
@@ -722,7 +828,7 @@ pub fn resolve_owned(app: &str, owner_id: &str, config: Value) -> Value {
         }
     }
     let mut config = config;
-    walk(vault_backend(), &owned_prefix(app, owner_id), &mut config);
+    walk(backend, &owned_prefix(app, owner_id), &mut config);
     config
 }
 
@@ -730,11 +836,7 @@ pub fn resolve_owned(app: &str, owner_id: &str, config: Value) -> Value {
 /// placeholders (missing entry on this device, locked keychain) are kept, so
 /// saving the provider back never loses the reference, and a placeholder that
 /// reaches a client config is an obviously invalid key.
-pub fn for_read(app: &str, provider_id: &str, config: Value) -> Value {
-    for_read_with(vault_backend(), app, provider_id, config)
-}
-
-pub(crate) fn for_read_with(
+pub fn for_read_with(
     backend: &dyn SecretBackend,
     app: &str,
     provider_id: &str,
@@ -762,11 +864,7 @@ pub(crate) fn for_read_with(
 /// into the keychain. If the keychain fails, the values are stored inline (as
 /// with the vault off) and a warning is logged; the settings panel reports
 /// them and switching the vault on again retries.
-pub fn for_storage(app: &str, provider_id: &str, config: &Value) -> Value {
-    for_storage_with(enabled(), vault_backend(), app, provider_id, config)
-}
-
-pub(crate) fn for_storage_with(
+pub fn for_storage_with(
     enabled: bool,
     backend: &dyn SecretBackend,
     app: &str,
@@ -796,11 +894,7 @@ pub(crate) fn for_storage_with(
 /// Delete the entries this provider owns that `previous` referenced but
 /// `next` (the value now stored) no longer does. `next = None` (provider
 /// deleted) removes all of them. Entries of other providers are never touched.
-pub fn forget_stale(app: &str, provider_id: &str, previous: &Value, next: Option<&Value>) {
-    forget_stale_with(vault_backend(), app, provider_id, previous, next)
-}
-
-pub(crate) fn forget_stale_with(
+pub fn forget_stale_with(
     backend: &dyn SecretBackend,
     app: &str,
     provider_id: &str,
@@ -1013,7 +1107,7 @@ mod tests {
             },
         ];
         let before: Vec<Value> = rows.iter().map(|r| r.settings_config.clone()).collect();
-        assert_eq!(migrate_rows_to_vault(&backend, &mut rows), (2, None));
+        assert!(migrate_rows_to_vault(&backend, &mut rows).is_empty());
         assert!(!rows[1].settings_config.to_string().contains("sk-b"));
         // Provider ids are percent-encoded in the reference (no path
         // separator survives; CCS-033 made the encoding injective).

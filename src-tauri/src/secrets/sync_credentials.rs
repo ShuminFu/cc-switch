@@ -228,6 +228,50 @@ impl<'a> CredentialStore<'a> {
         });
     }
 
+    /// Whether a keychain read failed earlier and is still pending.
+    pub fn has_unresolved(&self) -> bool {
+        !self.state().unresolved.is_empty()
+    }
+
+    /// Read again the secrets whose keychain read failed at load (P1-21,
+    /// CCS-046), so a keychain unlocked after start is used by the next sync
+    /// without a restart. Returns true when a secret was filled in.
+    pub fn resolve_unresolved(&self, settings: &mut AppSettings) -> bool {
+        let mut filled = false;
+        for_each_slot(settings, |account, slot| {
+            let Some((value, flag)) = slot else {
+                return;
+            };
+            if !*flag || !value.is_empty() || !self.state().unresolved.contains(account) {
+                return;
+            }
+            match self.backend.get(account) {
+                Ok(Some(secret)) => {
+                    let mut st = self.state();
+                    st.stored.insert(account, digest(&secret));
+                    st.unresolved.remove(account);
+                    drop(st);
+                    *value = secret;
+                    filled = true;
+                    log::info!("[Secrets] {account} is readable from the keychain again");
+                }
+                Ok(None) => {
+                    log::warn!(
+                        "[Secrets] {account} is marked as stored in the keychain but no entry was found; re-enter it in settings."
+                    );
+                    let mut st = self.state();
+                    st.unresolved.remove(account);
+                    st.maybe_present.remove(account);
+                    *flag = false;
+                }
+                Err(err) => {
+                    log::debug!("[Secrets] {account} is still unreadable: {err}");
+                }
+            }
+        });
+        filled
+    }
+
     /// Where the secret for `account` currently lives, given its in-memory value.
     pub fn location(&self, account: &'static str, value: &str) -> SecretLocation {
         let st = self.state();
@@ -529,5 +573,66 @@ mod tests {
         let store = CredentialStore::new(&backend);
         store.internalize(&mut loaded);
         assert!(!loaded.s3_sync.as_ref().unwrap().secret_in_keychain);
+    }
+
+    /// P1-21 (CCS-046): a keychain that fails the first read (locked at
+    /// start) and then works: the next sync reads the stored password
+    /// without a restart.
+    #[test]
+    fn unresolved_credential_is_read_again_before_the_next_sync() {
+        struct FailsOnce(MemoryBackend, Mutex<bool>);
+        impl SecretBackend for FailsOnce {
+            fn name(&self) -> &'static str {
+                "fails-once"
+            }
+            fn get(&self, a: &str) -> Result<Option<String>, SecretError> {
+                let mut failed = self.1.lock().unwrap();
+                if !*failed {
+                    *failed = true;
+                    return Err(SecretError::Unavailable("locked".to_string()));
+                }
+                self.0.get(a)
+            }
+            fn set(&self, a: &str, v: &str) -> Result<(), SecretError> {
+                self.0.set(a, v)
+            }
+            fn delete(&self, a: &str) -> Result<(), SecretError> {
+                self.0.delete(a)
+            }
+        }
+        let backend = FailsOnce(MemoryBackend::new(), Mutex::new(false));
+        backend
+            .0
+            .set(WEBDAV_PASSWORD_ACCOUNT, "dav-password")
+            .unwrap();
+        let json = r#"{"webdavSync":{"baseUrl":"https://d","username":"u","password":"","passwordInKeychain":true}}"#;
+        let settings = std::sync::RwLock::new(serde_json::from_str::<AppSettings>(json).unwrap());
+        let store = CredentialStore::new(&backend);
+        store.internalize(&mut settings.write().unwrap());
+        assert!(store.has_unresolved());
+        assert_eq!(
+            settings
+                .read()
+                .unwrap()
+                .webdav_sync
+                .as_ref()
+                .unwrap()
+                .password,
+            ""
+        );
+
+        // What the sync getters do before handing out the settings.
+        crate::settings::resolve_unresolved_credentials_in(&store, &settings);
+        assert_eq!(
+            settings
+                .read()
+                .unwrap()
+                .webdav_sync
+                .as_ref()
+                .unwrap()
+                .password,
+            "dav-password"
+        );
+        assert!(!store.has_unresolved());
     }
 }
