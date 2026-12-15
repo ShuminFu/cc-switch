@@ -2474,7 +2474,12 @@ fn get_or_load_codex_model_catalog_template<F>(
 where
     F: FnOnce() -> Result<Value, AppError>,
 {
-    cache.get_or_try_init(loader).cloned()
+    if let Some(value) = cache.get() {
+        return Ok(value.clone());
+    }
+    let value = loader()?;
+    // A concurrent loader may have won the race; either value is equivalent.
+    Ok(cache.get_or_init(|| value).clone())
 }
 
 #[cfg(not(test))]
