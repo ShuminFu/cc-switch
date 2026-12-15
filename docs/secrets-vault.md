@@ -123,11 +123,24 @@ cc-switch-secret:v1:universal/<id>/apiKey
 References are deterministic: the same provider and field map to the same keychain account on
 every device. The JSON keeps its shape, so code that expects a string never breaks.
 
+The app and provider id segments are percent-encoded outside `[A-Za-z0-9._-]` (`%` included), so
+the mapping is injective: ids `a/b` (`a%2Fb`) and `a_b` never share an account (CCS-033). Earlier
+builds replaced every other character with `_`; a background startup step
+(`provider_vault_admin::rekey_legacy_refs`) copies such entries to the new reference once and
+rewrites the rows.
+
+**A provider only resolves its own references (CCS-033).** A placeholder whose reference does not
+start with the row's own `<app>/<id>/` prefix is blanked on every read, write, import and vault
+migration, never resolved, and imports report it as a key to re-enter. Otherwise a deep link,
+share bundle, SQL dump or sync snapshot naming `claude/default/...` would put the default
+provider's real key next to an endpoint of its choosing. Deep links that carry a placeholder
+anywhere are rejected (`deeplink.vault_placeholder`); share bundles blank them on read.
+
 ### Where it is wired in
 
 | Path                                                                                         | Behaviour                                                                                                                                                                                                                                                                                                      |
 | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| DAO reads (`get_all_providers`, `get_provider_by_id`, `get_current_omo_provider`, universal) | `provider_vault::for_read` replaces placeholders with the real values, through a per-process cache. Live-config writers, the proxy, failover, usage scripts and the UI therefore always see real keys. A placeholder whose entry is missing stays as it is (an obviously invalid key) and a warning is logged. |
+| DAO reads (`get_all_providers`, `get_provider_by_id`, `get_current_omo_provider`, universal) | `provider_vault::for_read` replaces placeholders with the real values, through a per-process cache. Live-config writers, the proxy, failover, usage scripts and the UI therefore always see real keys. A placeholder whose entry is missing stays as it is (an obviously invalid key) and a warning is logged; a foreign placeholder is blanked. |
 | DAO writes (`save_provider`, `update_provider_settings_config`, universal save)              | With the vault on, `for_storage` writes the secrets to the keychain first and stores placeholders. If the keychain fails, the value is stored inline (as with the vault off) and a warning is logged; the settings panel reports it and **Retry** migrates it.                                                 |
 | Overwrite / field removed                                                                    | Keychain entries this provider owns that the new row no longer references are deleted (`forget_stale`).                                                                                                                                                                                                        |
 | Provider delete (incl. universal)                                                            | All entries owned by the provider (`<app>/<id>/...`) are deleted. Entries of other providers are never touched.                                                                                                                                                                                                |
