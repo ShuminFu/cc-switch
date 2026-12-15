@@ -1299,26 +1299,16 @@ pub(crate) fn build_anthropic_usage(usage: Option<&Value>) -> Value {
         });
     };
 
-    let prompt_tokens = usage
-        .get("promptTokenCount")
-        .and_then(|value| value.as_u64())
-        .unwrap_or(0);
-    let total_tokens = usage
-        .get("totalTokenCount")
-        .and_then(|value| value.as_u64())
-        .unwrap_or(0);
-    let cached_tokens = usage
-        .get("cachedContentTokenCount")
-        .and_then(|value| value.as_u64())
-        .unwrap_or(0);
+    let breakdown = crate::proxy::usage::parser::gemini_usage_breakdown(usage);
+    let cached_tokens = breakdown.cached_tokens;
     // Gemini 的 promptTokenCount 含缓存命中（cachedContentTokenCount）；而 Anthropic
     // 语义下 input_tokens 必须是不含 cache 的 fresh input、cache_read 单列。本路径转成
     // Anthropic 后以 app_type=claude 记账，calculator 对 claude 设 input_includes_cache_read
     // =false 不再从 input 扣 cache，因此这里必须先扣减，否则缓存 token 会被双重计费
-    // （一次按完整 input 价、一次按 cache_read 价）。output 仍按 total-prompt 计算
-    // （prompt 是总输入，扣减只作用于 input/cache 的拆分，不影响 output）。
-    let input_tokens = prompt_tokens.saturating_sub(cached_tokens);
-    let output_tokens = total_tokens.saturating_sub(prompt_tokens);
+    // （一次按完整 input 价、一次按 cache_read 价）。扣减只作用于 input/cache 的拆分，
+    // 不影响 output（candidates + thoughts，见 gemini_usage_breakdown）。
+    let input_tokens = breakdown.input_tokens.saturating_sub(cached_tokens);
+    let output_tokens = breakdown.output_tokens;
 
     let mut result = json!({
         "input_tokens": input_tokens,
@@ -1620,6 +1610,32 @@ mod tests {
         assert_eq!(result["usage"]["input_tokens"], 9);
         assert_eq!(result["usage"]["output_tokens"], 8);
         assert_eq!(result["usage"]["cache_read_input_tokens"], 3);
+    }
+
+    #[test]
+    fn anthropic_usage_counts_tool_use_prompt_tokens_as_input() {
+        let usage = build_anthropic_usage(Some(&json!({
+            "promptTokenCount": 100,
+            "candidatesTokenCount": 50,
+            "thoughtsTokenCount": 20,
+            "toolUsePromptTokenCount": 3000,
+            "totalTokenCount": 3170
+        })));
+        assert_eq!(usage["output_tokens"], 70);
+        assert_eq!(usage["input_tokens"], 3100);
+        assert!(usage.get("cache_read_input_tokens").is_none());
+
+        // Fresh input on the Claude path: the cached part is split out.
+        let usage = build_anthropic_usage(Some(&json!({
+            "promptTokenCount": 100,
+            "candidatesTokenCount": 50,
+            "toolUsePromptTokenCount": 3000,
+            "totalTokenCount": 3150,
+            "cachedContentTokenCount": 40
+        })));
+        assert_eq!(usage["output_tokens"], 50);
+        assert_eq!(usage["input_tokens"], 3060);
+        assert_eq!(usage["cache_read_input_tokens"], 40);
     }
 
     #[test]

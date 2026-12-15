@@ -370,20 +370,19 @@ impl TokenUsage {
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
 
-        let prompt_tokens = usage.get("promptTokenCount")?.as_u64()? as u32;
-        let total_tokens = usage.get("totalTokenCount")?.as_u64()? as u32;
-
-        // 输出 tokens = 总 tokens - 输入 tokens
-        // 这包含了 candidatesTokenCount + thoughtsTokenCount
-        let output_tokens = total_tokens.saturating_sub(prompt_tokens);
+        // 缺少 promptTokenCount 或 totalTokenCount 时视为没有 usage
+        if ["promptTokenCount", "totalTokenCount"]
+            .iter()
+            .any(|key| usage.get(key).and_then(Value::as_u64).is_none())
+        {
+            return None;
+        }
+        let breakdown = gemini_usage_breakdown(usage);
 
         Some(Self {
-            input_tokens: prompt_tokens,
-            output_tokens,
-            cache_read_tokens: usage
-                .get("cachedContentTokenCount")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0) as u32,
+            input_tokens: breakdown.input_tokens as u32,
+            output_tokens: breakdown.output_tokens as u32,
+            cache_read_tokens: breakdown.cached_tokens as u32,
             cache_creation_tokens: 0,
             model,
             message_id: None,
@@ -392,30 +391,13 @@ impl TokenUsage {
 
     /// 从 Gemini API 流式响应解析
     pub fn from_gemini_stream_chunks(chunks: &[Value]) -> Option<Self> {
-        let mut total_input = 0u32;
-        let mut total_tokens = 0u32;
-        let mut total_cache_read = 0u32;
+        let mut breakdown = GeminiUsageBreakdown::default();
         let mut model: Option<String> = None;
 
         for chunk in chunks {
+            // 以最后一个带 usageMetadata 的 chunk 为准（累计值）
             if let Some(usage) = chunk.get("usageMetadata") {
-                // 输入 tokens (通常在所有 chunk 中保持不变)
-                total_input = usage
-                    .get("promptTokenCount")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0) as u32;
-
-                // 总 tokens (包含输入 + 输出 + 思考)
-                total_tokens = usage
-                    .get("totalTokenCount")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0) as u32;
-
-                // 缓存读取 tokens
-                total_cache_read = usage
-                    .get("cachedContentTokenCount")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0) as u32;
+                breakdown = gemini_usage_breakdown(usage);
             }
 
             // 提取实际使用的模型名称（modelVersion 字段）
@@ -426,14 +408,11 @@ impl TokenUsage {
             }
         }
 
-        // 输出 tokens = 总 tokens - 输入 tokens
-        let total_output = total_tokens.saturating_sub(total_input);
-
-        if total_input > 0 || total_output > 0 {
+        if breakdown.input_tokens > 0 || breakdown.output_tokens > 0 {
             Some(Self {
-                input_tokens: total_input,
-                output_tokens: total_output,
-                cache_read_tokens: total_cache_read,
+                input_tokens: breakdown.input_tokens as u32,
+                output_tokens: breakdown.output_tokens as u32,
+                cache_read_tokens: breakdown.cached_tokens as u32,
                 cache_creation_tokens: 0,
                 model,
                 message_id: None,
@@ -441,6 +420,40 @@ impl TokenUsage {
         } else {
             None
         }
+    }
+}
+
+/// Token counts of a Gemini `usageMetadata` object, shared by the usage
+/// parser and the Gemini→Anthropic conversion so the two cannot drift
+/// (CCS-214).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct GeminiUsageBreakdown {
+    /// `promptTokenCount + toolUsePromptTokenCount`: everything read as input,
+    /// including the cached part. Tool-use prompts (e.g. url_context results)
+    /// are input, not output.
+    pub input_tokens: u64,
+    /// `cachedContentTokenCount` (part of `input_tokens`).
+    pub cached_tokens: u64,
+    /// `candidatesTokenCount + thoughtsTokenCount`; without candidates,
+    /// `totalTokenCount - promptTokenCount - toolUsePromptTokenCount`.
+    pub output_tokens: u64,
+}
+
+pub(crate) fn gemini_usage_breakdown(usage: &Value) -> GeminiUsageBreakdown {
+    let count = |key: &str| usage.get(key).and_then(Value::as_u64);
+    let prompt_tokens = count("promptTokenCount").unwrap_or(0);
+    let tool_use_prompt_tokens = count("toolUsePromptTokenCount").unwrap_or(0);
+    let output_tokens = match count("candidatesTokenCount") {
+        Some(candidates) => candidates.saturating_add(count("thoughtsTokenCount").unwrap_or(0)),
+        None => count("totalTokenCount")
+            .unwrap_or(0)
+            .saturating_sub(prompt_tokens)
+            .saturating_sub(tool_use_prompt_tokens),
+    };
+    GeminiUsageBreakdown {
+        input_tokens: prompt_tokens.saturating_add(tool_use_prompt_tokens),
+        cached_tokens: count("cachedContentTokenCount").unwrap_or(0),
+        output_tokens,
     }
 }
 
@@ -691,6 +704,56 @@ mod tests {
         assert_eq!(usage.cache_read_tokens, 0);
         assert_eq!(usage.cache_creation_tokens, 0);
         assert_eq!(usage.model, Some("gemini-3-pro-high".to_string()));
+    }
+
+    /// Tool-use prompt tokens (e.g. url_context results) are input, not output
+    /// (CCS-214).
+    fn gemini_usage_with_tool_use_prompt() -> Value {
+        json!({
+            "promptTokenCount": 100,
+            "candidatesTokenCount": 50,
+            "thoughtsTokenCount": 20,
+            "toolUsePromptTokenCount": 3000,
+            "totalTokenCount": 3170
+        })
+    }
+
+    #[test]
+    fn test_gemini_tool_use_prompt_tokens_count_as_input() {
+        let response = json!({ "usageMetadata": gemini_usage_with_tool_use_prompt() });
+        let usage = TokenUsage::from_gemini_response(&response).unwrap();
+        assert_eq!(usage.input_tokens, 3100);
+        assert_eq!(usage.output_tokens, 70);
+
+        let chunks = vec![
+            json!({ "usageMetadata": { "promptTokenCount": 100, "totalTokenCount": 100 } }),
+            json!({
+                "modelVersion": "gemini-2.5-pro",
+                "usageMetadata": gemini_usage_with_tool_use_prompt()
+            }),
+        ];
+        let usage = TokenUsage::from_gemini_stream_chunks(&chunks).unwrap();
+        assert_eq!(usage.input_tokens, 3100);
+        assert_eq!(usage.output_tokens, 70);
+        assert_eq!(usage.model.as_deref(), Some("gemini-2.5-pro"));
+    }
+
+    #[test]
+    fn test_gemini_output_without_candidates_excludes_tool_use_prompt() {
+        let usage = gemini_usage_breakdown(&json!({
+            "promptTokenCount": 100,
+            "toolUsePromptTokenCount": 3000,
+            "totalTokenCount": 3170,
+            "cachedContentTokenCount": 40
+        }));
+        assert_eq!(
+            usage,
+            GeminiUsageBreakdown {
+                input_tokens: 3100,
+                cached_tokens: 40,
+                output_tokens: 70,
+            }
+        );
     }
 
     #[test]
