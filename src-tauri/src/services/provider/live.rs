@@ -1486,6 +1486,9 @@ pub fn import_default_config(state: &AppState, app_type: AppType) -> Result<bool
         .to_string(),
     );
 
+    // CCS-047: a live config the managed policy forbids is not imported.
+    crate::features::policy::enforce_provider_endpoints(&provider)?;
+
     state.db.save_provider(app_type.as_str(), &provider)?;
     state
         .db

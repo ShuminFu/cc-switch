@@ -3851,7 +3851,8 @@
     "invalid": "A managed policy file was ignored because it could not be read.",
     "managedBy": "Managed by policy: {{name}}",
     "signatureInvalid": "A managed policy file was ignored because its signature could not be verified.",
-    "signed": "signed"
+    "signed": "signed",
+    "failClosed": "The system managed policy file is invalid, so adding, changing and switching providers is blocked until an administrator fixes it."
   },
   "sessionExport": {
     "export": "Export",

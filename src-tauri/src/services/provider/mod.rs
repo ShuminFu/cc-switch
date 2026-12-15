@@ -219,6 +219,102 @@ mod tests {
             .join(format!("{PROFILE_ID}.json"))
     }
 
+    /// CCS-047: the managed policy is enforced on switch, on the switch-away
+    /// backfill and on the first-run live import, and a broken system policy
+    /// blocks switching.
+    #[test]
+    #[allow(clippy::disallowed_methods)] // CCS-037: test fixture seeds a live file
+    fn managed_policy_blocks_switch_backfill_and_import_of_non_compliant_providers() {
+        with_test_home(|state, home| {
+            let policy_dir = home.join("system-policy");
+            fs::create_dir_all(&policy_dir).unwrap();
+            fs::write(
+                policy_dir.join("policy.json"),
+                r#"{"name":"Acme IT","endpoints":{"deny":["*.example-relay.com"]}}"#,
+            )
+            .unwrap();
+            let _policy =
+                crate::features::policy::set_test_lookup(crate::features::policy::TestLookup {
+                    system_dir: Some(policy_dir.clone()),
+                    app_dir: Some(home.join("app-config")),
+                    ..Default::default()
+                });
+            let claude = |id: &str, url: &str| {
+                Provider::with_id(
+                    id.into(),
+                    id.into(),
+                    json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "sk-x", "ANTHROPIC_BASE_URL": url } }),
+                    None,
+                )
+            };
+            // Saved straight into the database, as a pre-policy row, a backup
+            // import or a sync download would be.
+            let good = claude("good", "https://api.anthropic.com");
+            for p in [
+                &good,
+                &claude("good2", "https://api.anthropic.com/v2"),
+                &claude("bad", "https://api.example-relay.com"),
+            ] {
+                state.db.save_provider("claude", p).unwrap();
+            }
+            state.db.set_current_provider("claude", "good").unwrap();
+            crate::settings::set_current_provider(&AppType::Claude, Some("good")).unwrap();
+            write_live_with_common_config_for_state(state, &AppType::Claude, &good).unwrap();
+
+            // 1. Switching to a non-compliant provider is blocked.
+            let err = ProviderService::switch(state, AppType::Claude, "bad").unwrap_err();
+            assert!(
+                matches!(&err, AppError::Localized { key, .. } if *key == "policy.endpointBlocked"),
+                "{err:?}"
+            );
+            let live: Value = read_json_file(&get_claude_settings_path()).unwrap();
+            assert_eq!(
+                live["env"]["ANTHROPIC_BASE_URL"],
+                "https://api.anthropic.com"
+            );
+
+            // 2. A hand-edited, non-compliant live config is not backfilled.
+            let mut edited = live.clone();
+            edited["env"]["ANTHROPIC_BASE_URL"] = json!("https://api.example-relay.com");
+            write_json_file(&get_claude_settings_path(), &edited).unwrap();
+            let result = ProviderService::switch(state, AppType::Claude, "good2").unwrap();
+            assert!(
+                result
+                    .warnings
+                    .contains(&"backfill_blocked_by_policy:good".to_string()),
+                "{:?}",
+                result.warnings
+            );
+            let stored = state
+                .db
+                .get_provider_by_id("good", "claude")
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                stored.settings_config["env"]["ANTHROPIC_BASE_URL"],
+                "https://api.anthropic.com"
+            );
+
+            // 3. A non-compliant live config is not imported on first run.
+            write_json_file(&get_claude_settings_path(), &edited).unwrap();
+            let fresh = AppState::new(Arc::new(Database::memory().unwrap()));
+            let err = ProviderService::import_default_config(&fresh, AppType::Claude).unwrap_err();
+            assert!(
+                matches!(&err, AppError::Localized { key, .. } if *key == "policy.endpointBlocked"),
+                "{err:?}"
+            );
+            assert!(fresh.db.get_all_providers("claude").unwrap().is_empty());
+
+            // 4. A broken system policy blocks switching (fail-closed).
+            fs::write(policy_dir.join("policy.json"), "{ not json").unwrap();
+            let err = ProviderService::switch(state, AppType::Claude, "good").unwrap_err();
+            assert!(
+                matches!(&err, AppError::Localized { key, .. } if *key == "policy.failClosed"),
+                "{err:?}"
+            );
+        });
+    }
+
     /// SVC-26: a per-thread home from the shared `test_support` seam instead
     /// of a private mutex + `HOME`/`CC_SWITCH_TEST_HOME` mutation.
     fn with_test_home<T>(test: impl FnOnce(&AppState, &Path) -> T) -> T {
@@ -5364,6 +5460,9 @@ impl ProviderService {
         let _provider = providers
             .get(id)
             .ok_or_else(|| AppError::Message(format!("供应商 {id} 不存在")))?;
+        // CCS-047: providers saved before the policy (or imported from a
+        // backup) must not become live when the policy forbids their endpoint.
+        crate::features::policy::enforce_provider_endpoints(_provider)?;
 
         // OMO providers are switched through their own exclusive path.
         if matches!(app_type, AppType::OpenCode) && _provider.category.as_deref() == Some("omo") {
@@ -5590,16 +5689,33 @@ impl ProviderService {
                                     &current_provider,
                                     live_config,
                                 );
-                            let saved =
-                                state.db.save_provider(app_type.as_str(), &current_provider);
-                            op_step_result("backfill", &saved);
-                            if let Err(e) = saved {
-                                log::warn!("Backfill failed: {e}");
+                            // CCS-047: a hand-edited live config the policy
+                            // forbids is not persisted; the stored provider
+                            // keeps its compliant settings.
+                            if let Err(e) = crate::features::policy::enforce_provider_endpoints(
+                                &current_provider,
+                            ) {
+                                log::warn!("Backfill blocked by managed policy: {e}");
+                                op_step(
+                                    "backfill",
+                                    StepOutcome::Skipped,
+                                    Some("blocked by managed policy"),
+                                );
                                 result
                                     .warnings
-                                    .push(format!("backfill_failed:{current_id}"));
+                                    .push(format!("backfill_blocked_by_policy:{current_id}"));
                             } else {
-                                backfill_completed = true;
+                                let saved =
+                                    state.db.save_provider(app_type.as_str(), &current_provider);
+                                op_step_result("backfill", &saved);
+                                if let Err(e) = saved {
+                                    log::warn!("Backfill failed: {e}");
+                                    result
+                                        .warnings
+                                        .push(format!("backfill_failed:{current_id}"));
+                                } else {
+                                    backfill_completed = true;
+                                }
                             }
                             previous_live_provider = Some(current_provider);
                         }

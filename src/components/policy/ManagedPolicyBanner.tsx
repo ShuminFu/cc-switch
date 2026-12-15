@@ -37,15 +37,17 @@ export function ManagedPolicyBannerView({
         <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
         <div className="min-w-0">
           <div className="font-medium">
-            {status.state === "signatureInvalid"
-              ? t("policy.signatureInvalid", {
-                  defaultValue:
-                    "A managed policy file was ignored because its signature could not be verified.",
-                })
-              : t("policy.invalid", {
-                  defaultValue:
-                    "A managed policy file was ignored because it could not be read.",
-                })}
+            {status.failClosed
+              ? t("policy.failClosed")
+              : status.state === "signatureInvalid"
+                ? t("policy.signatureInvalid", {
+                    defaultValue:
+                      "A managed policy file was ignored because its signature could not be verified.",
+                  })
+                : t("policy.invalid", {
+                    defaultValue:
+                      "A managed policy file was ignored because it could not be read.",
+                  })}
           </div>
           {status.source && (
             <div className="truncate opacity-80">{status.source}</div>

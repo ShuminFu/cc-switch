@@ -13,6 +13,8 @@ export interface ManagedPolicy {
   message?: string;
   endpoints: { allow: string[]; deny: string[] };
   disabledFeatures: string[];
+  /** System policy only: a user-level policy file may replace it. */
+  allowUserOverride?: boolean;
 }
 
 export interface ManagedPolicyStatus {
@@ -22,6 +24,8 @@ export interface ManagedPolicyStatus {
   policy?: ManagedPolicy;
   error?: string;
   unknownFeatures: string[];
+  /** The system policy is broken: provider saves and switches are refused (CCS-047). */
+  failClosed?: boolean;
 }
 
 export const policyApi = {

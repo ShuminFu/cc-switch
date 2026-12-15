@@ -42,4 +42,23 @@ describe("ManagedPolicyBannerView (PRODUCT-24)", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(/signature/i);
     expect(screen.getByText("signature mismatch")).toBeInTheDocument();
   });
+
+  // CCS-047: a broken system policy is not ignored; the banner says that
+  // providers are locked until an administrator fixes it.
+  it("says providers are blocked when the system policy fails closed", () => {
+    render(
+      <ManagedPolicyBannerView
+        status={{
+          state: "invalid",
+          signed: false,
+          source: "/etc/cc-switch/policy.json",
+          error: "expected value",
+          unknownFeatures: [],
+          failClosed: true,
+        }}
+      />,
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(/administrator/i);
+    expect(screen.getByRole("alert")).not.toHaveTextContent(/ignored/i);
+  });
 });

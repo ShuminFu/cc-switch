@@ -3851,7 +3851,8 @@
     "invalid": "由于无法读取，已忽略一个托管策略文件。",
     "managedBy": "由策略管理：{{name}}",
     "signatureInvalid": "由于无法验证签名，已忽略一个托管策略文件。",
-    "signed": "已签名"
+    "signed": "已签名",
+    "failClosed": "系统管理策略文件无效，在管理员修复之前无法添加、修改或切换供应商。"
   },
   "sessionExport": {
     "export": "导出",

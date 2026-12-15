@@ -3851,7 +3851,8 @@
     "invalid": "由於無法讀取，已忽略一個受管理的原則檔案。",
     "managedBy": "由原則管理：{{name}}",
     "signatureInvalid": "由於無法驗證簽章，已忽略一個受管理的原則檔案。",
-    "signed": "已簽署"
+    "signed": "已簽署",
+    "failClosed": "系統管理原則檔案無效，在管理員修復之前無法新增、修改或切換供應商。"
   },
   "sessionExport": {
     "export": "匯出",

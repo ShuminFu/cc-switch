@@ -201,6 +201,8 @@ pub(super) fn enable(state: &AppState, id: &str) -> Result<SwitchResult, AppErro
         .db
         .get_provider_by_id(id, app_type.as_str())?
         .ok_or_else(|| AppError::InvalidInput(format!("Pi provider '{id}' not found")))?;
+    // CCS-047: a provider that predates the policy cannot be enabled either.
+    crate::features::policy::enforce_provider_endpoints(&provider)?;
 
     if let Some(native) = crate::pi_config::read_pi_native_provider(id)? {
         let mut synced = provider;
