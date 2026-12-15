@@ -1030,7 +1030,8 @@
     "expandContent": "Expand full content",
     "collapseContent": "Collapse",
     "contentTruncated": "Too large to show in full; the rest is left out.",
-    "messagesOmitted": "{{count}} message(s) from the middle of this session are not shown because it is too large to show in full."
+    "messagesOmitted_one": "{{count}} message from the middle of this session is not shown because it is too large to show in full.",
+    "messagesOmitted_other": "{{count}} messages from the middle of this session are not shown because it is too large to show in full."
   },
   "console": {
     "providerSwitchReceived": "Received provider switch event:",

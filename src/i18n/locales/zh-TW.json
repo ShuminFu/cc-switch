@@ -1020,7 +1020,7 @@
     "expandContent": "展開完整內容",
     "collapseContent": "收起",
     "contentTruncated": "內容過大，其餘部分未顯示。",
-    "messagesOmitted": "此工作階段過大，中間有 {{count}} 則訊息未顯示。"
+    "messagesOmitted_other": "此工作階段過大，中間有 {{count}} 則訊息未顯示。"
   },
   "console": {
     "providerSwitchReceived": "收到供應商切換事件：",

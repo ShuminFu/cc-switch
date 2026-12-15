@@ -1020,7 +1020,7 @@
     "expandContent": "展开完整内容",
     "collapseContent": "收起",
     "contentTruncated": "内容过大，其余部分未显示。",
-    "messagesOmitted": "此会话过大，中间有 {{count}} 条消息未显示。"
+    "messagesOmitted_other": "此会话过大，中间有 {{count}} 条消息未显示。"
   },
   "console": {
     "providerSwitchReceived": "收到供应商切换事件:",
