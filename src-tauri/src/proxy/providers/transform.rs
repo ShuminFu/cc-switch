@@ -12,6 +12,7 @@ use crate::proxy::{
     },
 };
 use serde_json::{json, Value};
+use std::collections::HashSet;
 
 const ANTHROPIC_BILLING_HEADER_PREFIX: &str = "x-anthropic-billing-header:";
 
@@ -270,19 +271,26 @@ pub fn anthropic_to_openai_with_reasoning_content(
         }
     }
 
-    // 转换 tools (过滤 BatchTool)
+    // 转换 tools (过滤 BatchTool 与 Anthropic server tools，CCS-074)
+    let mut dropped_tool_names = HashSet::new();
     if let Some(tools) = body.get("tools").and_then(|t| t.as_array()) {
         let openai_tools: Vec<Value> = tools
             .iter()
-            .filter(|t| t.get("type").and_then(|v| v.as_str()) != Some("BatchTool"))
+            .filter(|t| {
+                if is_anthropic_server_tool(t) {
+                    log_dropped_server_tool("Chat", t, &mut dropped_tool_names);
+                    return false;
+                }
+                true
+            })
             .map(|t| {
                 let mut function = json!({
                     "name": t.get("name").and_then(|n| n.as_str()).unwrap_or(""),
                 });
-                // 缺失的 description 省略而非输出 null：hosted 工具（web_search 等）
-                // 与未填描述的自定义/MCP 工具都不带该字段，严格上游收到 null 会
-                // 拒绝整个请求（400 "expected string, received null"）。
-                if let Some(description) = t.get("description").filter(|d| !d.is_null()) {
+                // 缺失/空的 description 省略而非输出 null：未填描述的自定义/MCP
+                // 工具不带该字段，严格上游收到 null 会拒绝整个请求
+                // （400 "expected string, received null"）。
+                if let Some(description) = tool_description(t) {
                     function["description"] = description.clone();
                 }
                 function["parameters"] =
@@ -296,8 +304,15 @@ pub fn anthropic_to_openai_with_reasoning_content(
         }
     }
 
-    if let Some(v) = body.get("tool_choice") {
-        result["tool_choice"] = map_tool_choice_to_chat(v);
+    // A request whose only tools were server tools has no tools left; strict
+    // upstreams reject a tool_choice without tools.
+    let only_server_tools = !dropped_tool_names.is_empty() && result.get("tools").is_none();
+    if let Some(v) = body.get("tool_choice").filter(|_| !only_server_tools) {
+        result["tool_choice"] = if tool_choice_names_any(v, &dropped_tool_names) {
+            json!("auto")
+        } else {
+            map_tool_choice_to_chat(v)
+        };
         // PROV-26: honour Anthropic's parallelism hint (only alongside tools:
         // strict upstreams reject parallel_tool_calls without a tools array).
         if tool_choice_disables_parallel(v) && result.get("tools").is_some() {
@@ -306,6 +321,44 @@ pub fn anthropic_to_openai_with_reasoning_content(
     }
 
     Ok(result)
+}
+
+/// Anthropic server tools (`web_search_*`, `web_fetch_*`, `code_execution_*`,
+/// `bash_*`, `text_editor_*`, `computer_*`, `memory_*`, ...) carry a `type`
+/// other than `custom`. Anthropic executes them server-side, so as a
+/// parameterless function stub on an OpenAI upstream the client would get a
+/// plain tool_use it never answers (CCS-074). `BatchTool` is dropped too.
+pub(crate) fn is_anthropic_server_tool(tool: &Value) -> bool {
+    tool.get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|tool_type| tool_type != "custom")
+}
+
+/// Records a dropped server tool's name and logs it at debug level.
+pub(crate) fn log_dropped_server_tool(
+    target: &str,
+    tool: &Value,
+    dropped_tool_names: &mut HashSet<String>,
+) {
+    let name = tool.get("name").and_then(Value::as_str).unwrap_or("");
+    let tool_type = tool.get("type").and_then(Value::as_str).unwrap_or("");
+    log::debug!("[{target}] dropping Anthropic server tool `{name}` ({tool_type})");
+    dropped_tool_names.insert(name.to_string());
+}
+
+/// A tool's description when it is a non-empty string (CCS-074).
+pub(crate) fn tool_description(tool: &Value) -> Option<&Value> {
+    tool.get("description")
+        .filter(|description| description.as_str().is_some_and(|text| !text.is_empty()))
+}
+
+/// Whether an Anthropic `tool_choice` forces one of `names`.
+pub(crate) fn tool_choice_names_any(tool_choice: &Value, names: &HashSet<String>) -> bool {
+    tool_choice.get("type").and_then(Value::as_str) == Some("tool")
+        && tool_choice
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| names.contains(name))
 }
 
 /// Whether an Anthropic `tool_choice` carries `disable_parallel_tool_use: true`.
@@ -1126,6 +1179,52 @@ mod tests {
         assert_eq!(msg["tool_calls"][0]["id"], "call_123");
     }
 
+    /// CCS-074: Claude Code's WebSearch sub-request carries only the
+    /// web_search server tool. On the Chat path it must not become a
+    /// parameterless function the model can call.
+    #[test]
+    fn test_anthropic_to_openai_drops_server_tools() {
+        let input = json!({
+            "model": "gpt-5",
+            "max_tokens": 50,
+            "messages": [{"role": "user", "content": "search the web"}],
+            "tools": [{"type": "web_search_20250305", "name": "web_search", "max_uses": 8}],
+            "tool_choice": {"type": "tool", "name": "web_search"}
+        });
+        let result = anthropic_to_openai_with_reasoning_content(input, false).unwrap();
+        assert!(result.get("tools").is_none());
+        assert!(result.get("tool_choice").is_none());
+        assert!(result.get("parallel_tool_calls").is_none());
+
+        let input = json!({
+            "model": "gpt-5",
+            "max_tokens": 50,
+            "messages": [{"role": "user", "content": "hi"}],
+            "tools": [
+                {"type": "web_fetch_20250910", "name": "web_fetch"},
+                {"type": "code_execution_20250825", "name": "code_execution"},
+                {"type": "text_editor_20250728", "name": "str_replace_based_edit_tool"},
+                {"type": "custom", "name": "Read", "description": "",
+                 "input_schema": {"type": "object"}},
+                {"name": "Bash", "description": null, "input_schema": {"type": "object"}}
+            ],
+            "tool_choice": {"type": "tool", "name": "web_fetch"}
+        });
+        let result = anthropic_to_openai_with_reasoning_content(input, false).unwrap();
+        let tools = result["tools"].as_array().unwrap();
+        let names: Vec<_> = tools
+            .iter()
+            .map(|tool| tool["function"]["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["Read", "Bash"]);
+        // Empty and null descriptions are omitted, never sent as null/"".
+        for tool in tools {
+            assert!(tool["function"].get("description").is_none());
+        }
+        // A forced dropped tool falls back to auto.
+        assert_eq!(result["tool_choice"], json!("auto"));
+    }
+
     #[test]
     fn test_anthropic_to_openai_omits_missing_tool_description() {
         let input = json!({
@@ -1143,15 +1242,15 @@ mod tests {
 
         let result = anthropic_to_openai_with_reasoning_content(input, false).unwrap();
         let tools = result["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 3);
+        // CCS-074: the web_search server tool is dropped, not stubbed.
+        assert_eq!(tools.len(), 2);
         // 带 description 的工具原样保留
         assert_eq!(
             tools[0]["function"]["description"],
             json!("Run a bash command")
         );
-        // 缺 description 的自定义工具与 hosted 工具：省略字段，而不是序列化成 null
+        // 缺 description 的自定义工具：省略字段，而不是序列化成 null
         assert!(tools[1]["function"].get("description").is_none());
-        assert!(tools[2]["function"].get("description").is_none());
         assert!(tools[1]["function"].get("parameters").is_some());
     }
 

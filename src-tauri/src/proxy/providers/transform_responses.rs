@@ -1876,13 +1876,11 @@ pub fn anthropic_to_responses(
         None
     };
     let mut hosted_web_search_names = HashSet::new();
+    let mut dropped_tool_names = HashSet::new();
     let mut hosted_web_search_max_uses: Option<u64> = None;
     if let Some(tools) = body.get("tools").and_then(|t| t.as_array()) {
         let mut response_tools = Vec::new();
-        for tool in tools
-            .iter()
-            .filter(|t| t.get("type").and_then(Value::as_str) != Some("BatchTool"))
-        {
+        for tool in tools {
             if is_anthropic_web_search_tool(tool) {
                 let name = tool
                     .get("name")
@@ -1901,6 +1899,16 @@ pub fn anthropic_to_responses(
                     );
                 }
                 response_tools.push(response_tool);
+            } else if super::transform::is_anthropic_server_tool(tool) {
+                // CCS-074: other server tools (web_fetch, code_execution,
+                // bash, text_editor, computer, memory, BatchTool) have no
+                // Responses equivalent here; a function stub would hand the
+                // client a tool_use it expects the server to run.
+                super::transform::log_dropped_server_tool(
+                    "Responses",
+                    tool,
+                    &mut dropped_tool_names,
+                );
             } else {
                 if forced_hosted_web_search_name.is_some() {
                     continue;
@@ -1911,7 +1919,7 @@ pub fn anthropic_to_responses(
                 });
                 // 同 transform.rs：缺失的 description 省略而非输出 null，
                 // 否则严格上游会拒绝整个请求。
-                if let Some(description) = tool.get("description").filter(|d| !d.is_null()) {
+                if let Some(description) = super::transform::tool_description(tool) {
                     response_tool["description"] = description.clone();
                 }
                 response_tool["parameters"] = super::transform::clean_schema(
@@ -1958,8 +1966,11 @@ pub fn anthropic_to_responses(
     }
 
     if let Some(v) = body.get("tool_choice") {
-        result["tool_choice"] =
-            map_tool_choice_to_responses(v, &hosted_web_search_names, is_codex_oauth);
+        result["tool_choice"] = if super::transform::tool_choice_names_any(v, &dropped_tool_names) {
+            json!("auto")
+        } else {
+            map_tool_choice_to_responses(v, &hosted_web_search_names, is_codex_oauth)
+        };
         if is_codex_oauth {
             if let Some(disable_parallel) =
                 v.get("disable_parallel_tool_use").and_then(Value::as_bool)
@@ -3000,6 +3011,38 @@ mod tests {
         assert_eq!(result["tool_choice"], json!({"type": "web_search"}));
         assert_eq!(result["include"], json!(["web_search_call.action.sources"]));
         assert!(result["tools"][0].get("external_web_access").is_none());
+    }
+
+    /// CCS-074: server tools without a Responses equivalent are dropped (not
+    /// stubbed as functions), a forced one falls back to auto, and web_search
+    /// next to them still becomes the hosted tool.
+    #[test]
+    fn test_unsupported_server_tools_are_dropped_on_responses() {
+        let input = json!({
+            "model": "gpt-5",
+            "messages": [{"role": "user", "content": "hi"}],
+            "tools": [
+                {"type": "web_search_20250305", "name": "web_search"},
+                {"type": "web_fetch_20250910", "name": "web_fetch"},
+                {"type": "bash_20250124", "name": "bash"},
+                {"name": "Read", "description": "", "input_schema": {"type": "object"}},
+                {"name": "Grep", "description": null, "input_schema": {"type": "object"}}
+            ],
+            "tool_choice": {"type": "tool", "name": "web_fetch"}
+        });
+
+        let result = anthropic_to_responses(input, None, false, false).unwrap();
+        let tools = result["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 3);
+        assert_eq!(tools[0]["type"], "web_search");
+        assert_eq!(tools[1]["name"], "Read");
+        assert_eq!(tools[2]["name"], "Grep");
+        for tool in &tools[1..] {
+            assert!(tool.get("description").is_none());
+        }
+        assert!(!tools.iter().any(|tool| tool["name"] == "web_fetch"));
+        assert!(!tools.iter().any(|tool| tool["name"] == "bash"));
+        assert_eq!(result["tool_choice"], json!("auto"));
     }
 
     #[test]
