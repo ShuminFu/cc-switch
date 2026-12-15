@@ -93,7 +93,8 @@ fn has_known_schema(path: &Path) -> bool {
 }
 
 /// The DB to use in `dir` (see [`codex_state_db_paths`]) and the newer state
-/// DBs there whose schema is unknown.
+/// DBs there whose schema is unknown. Empty files are skipped: SQLite reads a
+/// 0-byte file as an empty database, so it holds no threads to migrate.
 fn scan_state_dbs(dir: &Path) -> (PathBuf, Vec<PathBuf>) {
     let mut found: Vec<(u32, PathBuf)> = std::fs::read_dir(dir)
         .into_iter()
@@ -101,11 +102,9 @@ fn scan_state_dbs(dir: &Path) -> (PathBuf, Vec<PathBuf>) {
         .flatten()
         .filter_map(|entry| {
             let version = state_db_version(entry.file_name().to_str()?)?;
-            entry
-                .file_type()
-                .ok()?
-                .is_file()
-                .then(|| (version, entry.path()))
+            // Does not follow symlinks, like `file_type()`.
+            let meta = entry.metadata().ok()?;
+            (meta.is_file() && meta.len() > 0).then(|| (version, entry.path()))
         })
         .collect();
     // Newest first.
@@ -261,6 +260,28 @@ mod tests {
             codex_state_dbs_with_unknown_schema(temp.path(), ""),
             vec![state_7]
         );
+    }
+
+    /// CCS-258 follow-up: an empty newer file is not a Codex database.
+    #[test]
+    fn empty_state_db_files_are_ignored() {
+        let temp = tempdir().expect("tempdir");
+        let state_6 = state_db(temp.path(), "state_6.sqlite", KNOWN);
+        std::fs::write(temp.path().join("state_7.sqlite"), "").unwrap();
+
+        assert_eq!(
+            codex_state_db_paths(temp.path(), "").first(),
+            Some(&state_6)
+        );
+        assert!(codex_state_dbs_with_unknown_schema(temp.path(), "").is_empty());
+
+        // Alone, it is not used either.
+        std::fs::remove_file(&state_6).unwrap();
+        assert_eq!(
+            codex_state_db_paths(temp.path(), "").first(),
+            Some(&temp.path().join(CODEX_STATE_DB_FILENAME))
+        );
+        assert!(codex_state_dbs_with_unknown_schema(temp.path(), "").is_empty());
     }
 
     #[test]
