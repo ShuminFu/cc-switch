@@ -373,7 +373,7 @@ pub(crate) fn create_live_config_backup(
     app: &str,
     ext: &str,
     prune_exts: &[&str],
-    source: &str,
+    source: impl AsRef<[u8]>,
 ) -> Result<PathBuf, AppError> {
     let backup_dir = get_app_config_dir().join("backups").join(app);
     fs::create_dir_all(&backup_dir).map_err(|e| AppError::io(&backup_dir, e))?;
@@ -392,7 +392,7 @@ pub(crate) fn create_live_config_backup(
         counter += 1;
     }
 
-    atomic_write_private(&backup_path, source.as_bytes())?;
+    atomic_write_private(&backup_path, source.as_ref())?;
     prune_live_config_backups(&backup_dir, prune_exts);
     Ok(backup_path)
 }

@@ -163,6 +163,17 @@ impl OmoService {
         }
     }
 
+    /// Save a config the profile is about to replace because it does not parse,
+    /// under `backups/<file stem>/`.
+    fn back_up_unparsable_config(path: &Path, contents: &[u8]) -> Result<PathBuf, AppError> {
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("oh-my-opencode");
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("json");
+        crate::config::create_live_config_backup(stem, ext, &["json", "jsonc"], contents)
+    }
+
     fn write_profile_config(
         v: &OmoVariant,
         profile_data: Option<&OmoProfileData>,
@@ -176,15 +187,36 @@ impl OmoService {
 
         // Edit the file in place, so its comments and the order of the keys
         // the profile leaves alone survive (CCS-249). The profile defines the
-        // whole file, so one that does not parse is rewritten, as before.
-        let mut doc = JsoncDocument::load(&config_path).or_else(|err| {
-            log::warn!(
-                "{} config {} is not valid JSONC, rewriting it: {err}",
-                v.label,
-                config_path.display()
-            );
-            JsoncDocument::from_source(&config_path, None, "{}")
-        })?;
+        // whole file, so one that does not parse is rewritten, as before,
+        // after a copy of it is saved.
+        let existing = match std::fs::read(&config_path) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(AppError::io(&config_path, e)),
+        };
+        let parsed = match &existing {
+            None => JsoncDocument::from_source(&config_path, None, "{}").ok(),
+            Some(bytes) => std::str::from_utf8(bytes).ok().and_then(|text| {
+                JsoncDocument::from_source(&config_path, Some(text.to_string()), "{}").ok()
+            }),
+        };
+        let mut doc = match parsed {
+            Some(doc) => doc,
+            None => {
+                let backup = Self::back_up_unparsable_config(
+                    &config_path,
+                    existing.as_deref().unwrap_or_default(),
+                )?;
+                log::warn!(
+                    "{} config {} is not a valid JSON/JSONC object; saved a copy to {} \
+                     and rewriting it from the profile",
+                    v.label,
+                    config_path.display(),
+                    backup.display()
+                );
+                JsoncDocument::from_source(&config_path, None, "{}")?
+            }
+        };
         let merged = match merged {
             Value::Object(map) => map,
             _ => Map::new(),
@@ -560,6 +592,36 @@ mod tests {
         let root = OmoService::read_jsonc_object(&path).unwrap();
         assert_eq!(root["agents"]["sisyphus"]["model"], "new-model");
         assert_eq!(root["alpha_setting"], 1);
+    }
+
+    /// CCS-249 follow-up: a file that does not parse is rewritten from the
+    /// profile, but only after a copy of it is saved.
+    #[test]
+    #[serial_test::serial]
+    fn an_unparsable_config_is_backed_up_before_it_is_rewritten() {
+        let (_home, path) = hand_edited_config();
+        let broken = "{ \"agents\": { // unterminated\n";
+        std::fs::write(&path, broken).unwrap();
+        let provider = Provider::with_id(
+            "omo-1".to_string(),
+            "OMO".to_string(),
+            serde_json::json!({ "agents": { "sisyphus": { "model": "new-model" } } }),
+            None,
+        );
+
+        OmoService::write_provider_config_to_file(&provider, &STANDARD).expect("apply profile");
+
+        let root = OmoService::read_jsonc_object(&path).unwrap();
+        assert_eq!(root["agents"]["sisyphus"]["model"], "new-model");
+        let backup_dir = crate::config::get_app_config_dir()
+            .join("backups")
+            .join("oh-my-openagent");
+        let backups: Vec<_> = std::fs::read_dir(&backup_dir)
+            .expect("backup dir")
+            .flatten()
+            .map(|e| std::fs::read_to_string(e.path()).unwrap())
+            .collect();
+        assert_eq!(backups, vec![broken.to_string()]);
     }
 
     #[test]
