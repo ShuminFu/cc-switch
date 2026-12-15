@@ -133,7 +133,7 @@ mod tests {
     use serial_test::serial;
     use std::sync::Arc;
 
-    fn fixture(provider: Provider) -> (TestHome, Arc<Database>, ProxyService) {
+    async fn fixture(provider: Provider) -> (TestHome, Arc<Database>, ProxyService) {
         let home = TestHome::new();
         crate::settings::reload_settings().expect("reload settings");
         let db = Arc::new(Database::memory().expect("init db"));
@@ -143,8 +143,13 @@ mod tests {
             .expect("set db current");
         crate::settings::set_current_provider(&AppType::Claude, Some(&provider.id))
             .expect("set local current");
+        // A takeover has its flag and a live backup; a flag alone is what a
+        // teardown that keeps the flag leaves behind (CCS-217).
         db.set_takeover_enabled("claude", true)
             .expect("mark claude as taken over");
+        db.save_live_backup("claude", "{\"env\":{}}")
+            .await
+            .expect("seed live backup");
         let service = ProxyService::new(db.clone());
         (home, db, service)
     }
@@ -172,7 +177,7 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn enabling_with_an_empty_queue_adds_the_current_provider_as_p1() {
-        let (_home, db, service) = fixture(claude_provider("current"));
+        let (_home, db, service) = fixture(claude_provider("current")).await;
         assert!(queue_ids(&db).is_empty());
 
         let p1 = apply_auto_failover_enabled(&db, &service, "claude", true)
@@ -194,7 +199,7 @@ mod tests {
     async fn failed_p1_switch_removes_the_auto_added_provider_and_leaves_failover_off() {
         let mut official = claude_provider("official");
         official.category = Some("official".to_string());
-        let (_home, db, service) = fixture(official);
+        let (_home, db, service) = fixture(official).await;
 
         let error = apply_auto_failover_enabled(&db, &service, "claude", true)
             .await
@@ -216,7 +221,7 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn enabling_requires_takeover() {
-        let (_home, db, service) = fixture(claude_provider("current"));
+        let (_home, db, service) = fixture(claude_provider("current")).await;
         db.set_takeover_enabled("claude", false).unwrap();
 
         assert!(apply_auto_failover_enabled(&db, &service, "claude", true)
