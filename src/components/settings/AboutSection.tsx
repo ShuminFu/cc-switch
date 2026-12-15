@@ -43,7 +43,7 @@ import { motion } from "framer-motion";
 import appIcon from "@/assets/icons/app-icon.png";
 import { APP_ICON_MAP } from "@/config/appConfig";
 import type { AppId } from "@/lib/api/types";
-import { extractErrorMessage } from "@/utils/errorUtils";
+import { extractErrorMessage, translateCommandError } from "@/utils/errorUtils";
 import { isWindows } from "@/lib/platform";
 import { isUpdateAvailable } from "@/lib/version";
 import { ToolUpgradeConfirmDialog } from "./ToolUpgradeConfirmDialog";
@@ -721,7 +721,10 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
             `[AboutSection] Failed to run tool action for ${toolName}`,
             error,
           );
-          const detail = extractErrorMessage(error) || String(error);
+          const detail =
+            translateCommandError(error, t) ||
+            extractErrorMessage(error) ||
+            String(error);
           failures.push({ toolName, detail, soft: false });
         } finally {
           setToolActions((prev) => {

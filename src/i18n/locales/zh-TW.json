@@ -839,6 +839,7 @@
     "toolActionDone": "{{count}} 個工具{{action}}完成",
     "toolActionPartial": "{{succeeded}} 個{{action}}成功，{{failed}} 個失敗",
     "toolActionFailed": "安裝/升級指令執行失敗",
+    "toolActionTimedOut": "安裝/升級在 {{minutes}} 分鐘內未完成，已終止相關程序。請檢查網路後重試，或在終端機中手動執行。",
     "toolNotRunnable": "已安裝但無法執行（未偵測到版本）",
     "toolActionVersionUnchangedTitle": "版本沒有變化",
     "toolActionVersionUnchanged": "仍是 {{version}}（最新：{{latest}}）。上游升級程式可能回報成功但沒有實際更新。",

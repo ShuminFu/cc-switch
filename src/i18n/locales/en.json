@@ -839,6 +839,7 @@
     "toolActionDone": "{{action}} completed for {{count}} tool(s)",
     "toolActionPartial": "{{action}} succeeded for {{succeeded}}, failed for {{failed}}",
     "toolActionFailed": "Install/update command failed",
+    "toolActionTimedOut": "The install/update did not finish within {{minutes}} min and was stopped. Check your network and try again, or run it in a terminal.",
     "toolNotRunnable": "Installed but not runnable (no version detected)",
     "toolActionVersionUnchangedTitle": "Version did not change",
     "toolActionVersionUnchanged": "Still on {{version}} (latest: {{latest}}). The updater may have reported success without applying the update.",

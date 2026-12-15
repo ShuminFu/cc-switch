@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 
 use crate::app_config::AppType;
+use crate::error::{AppError, CommandError};
 use crate::init_status::{InitErrorPayload, SkillsMigrationPayload};
 use crate::services::ProviderService;
 use once_cell::sync::Lazy;
@@ -21,6 +22,10 @@ use crate::process_util::CREATE_NO_WINDOW;
 /// Deadline for one `--version` probe; a CLI that waits on the network or on
 /// input (or a slow interactive shell rc) is killed after this (CCS-165).
 const VERSION_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Deadline for one install/update run: an installer that waits on input or
+/// on a stalled download is killed with its whole process group after this,
+/// so the run (and `TOOL_LIFECYCLE_LOCK`) cannot hang forever (CCS-261).
+const TOOL_LIFECYCLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 /// Per-request timeout for "latest version" lookups.
 const LATEST_VERSION_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -309,11 +314,11 @@ pub async fn run_tool_lifecycle_action(
     tools: Vec<String>,
     action: String,
     wsl_shell_by_tool: Option<HashMap<String, WslShellPreferenceInput>>,
-) -> Result<(), String> {
+) -> Result<(), CommandError> {
     let action = ToolLifecycleAction::from_str(&action)?;
     let requested = normalize_requested_tools(&tools);
     if requested.is_empty() {
-        return Err("No supported tools selected".to_string());
+        return Err("No supported tools selected".to_string().into());
     }
 
     let label = match action {
@@ -324,21 +329,35 @@ pub async fn run_tool_lifecycle_action(
     // build 阶段含锚定探测（对每个工具跑 `--version` 定位命令行实际命中那处），
     // 与执行一并放进 blocking 线程，避免阻塞 async runtime。
     tokio::task::spawn_blocking(move || {
-        // 全局安装（npm -g / pip / 官方 installer）不能并发写：即便前端锁失效（重挂、
-        // 多窗口），这里也让各轮串行执行。
-        let _guard = TOOL_LIFECYCLE_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let command_line =
-            build_tool_lifecycle_command(&requested, action, wsl_shell_by_tool.as_ref())?;
-        run_tool_lifecycle_silently(&command_line, label)
+        run_tool_lifecycle_serialized(
+            || build_tool_lifecycle_command(&requested, action, wsl_shell_by_tool.as_ref()),
+            label,
+            TOOL_LIFECYCLE_TIMEOUT,
+        )
     })
     .await
-    .map_err(|e| format!("tool lifecycle task join error: {e}"))?
+    .map_err(|e| CommandError::from(format!("tool lifecycle task join error: {e}")))?
+    .map_err(CommandError::from)
 }
 
 /// Serializes tool install/update runs across the whole process.
 static TOOL_LIFECYCLE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Build and run one install/update script while holding `TOOL_LIFECYCLE_LOCK`.
+/// The run ends at `timeout` at the latest, so the lock is always released.
+fn run_tool_lifecycle_serialized(
+    build_command_line: impl FnOnce() -> Result<String, String>,
+    label: &str,
+    timeout: std::time::Duration,
+) -> Result<(), AppError> {
+    // 全局安装（npm -g / pip / 官方 installer）不能并发写：即便前端锁失效（重挂、
+    // 多窗口），这里也让各轮串行执行。
+    let _guard = TOOL_LIFECYCLE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let command_line = build_command_line().map_err(AppError::Message)?;
+    run_tool_lifecycle_silently(&command_line, label, timeout)
+}
 
 /// Per-run suffix for the temporary Windows batch file, so two runs never share
 /// (and cmd.exe never re-reads) the same `.bat`.
@@ -355,36 +374,69 @@ fn next_lifecycle_script_name(label: &str) -> String {
 /// 后者仍保留给 provider 切换等需要交互式终端的场景）。
 /// 失败时回传 stderr/stdout 末尾若干行，供前端 toast 提示。
 #[cfg(not(target_os = "windows"))]
-fn run_tool_lifecycle_silently(command_line: &str, _label: &str) -> Result<(), String> {
+fn run_tool_lifecycle_silently(
+    command_line: &str,
+    _label: &str,
+    timeout: std::time::Duration,
+) -> Result<(), AppError> {
     use std::process::Command;
     // command_line 是 bash 风格脚本（含 `set -e` 与多行命令）；强制用 bash 执行，
     // 避免用户默认 shell 为 fish/zsh 时 `set -e` 等语义不一致。
-    let output = Command::new("bash")
-        .arg("-c")
-        .arg(command_line)
-        .output()
-        .map_err(|e| format!("启动安装进程失败: {e}"))?;
-    finish_lifecycle_output(&output)
+    let output = output_with_timeout(Command::new("bash").arg("-c").arg(command_line), timeout);
+    finish_lifecycle_run(output, timeout)
 }
 
 /// Windows 静默执行：command_line 是 .bat 内容（@echo off + call/wsl 行，CRLF 分隔），
 /// 写临时 .bat 后用 `cmd /C` 执行，`CREATE_NO_WINDOW` 抑制 console 窗口。
 #[cfg(target_os = "windows")]
-fn run_tool_lifecycle_silently(command_line: &str, label: &str) -> Result<(), String> {
+fn run_tool_lifecycle_silently(
+    command_line: &str,
+    label: &str,
+    timeout: std::time::Duration,
+) -> Result<(), AppError> {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
 
     let bat_file = std::env::temp_dir().join(next_lifecycle_script_name(label));
-    std::fs::write(&bat_file, command_line).map_err(|e| format!("写入批处理文件失败: {e}"))?;
+    std::fs::write(&bat_file, command_line)
+        .map_err(|e| AppError::Message(format!("写入批处理文件失败: {e}")))?;
 
-    let output = Command::new("cmd")
-        .arg("/C")
-        .arg(&bat_file)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
+    let output = output_with_timeout(
+        Command::new("cmd")
+            .arg("/C")
+            .arg(&bat_file)
+            .creation_flags(CREATE_NO_WINDOW),
+        timeout,
+    );
     let _ = std::fs::remove_file(&bat_file);
 
-    finish_lifecycle_output(&output.map_err(|e| format!("启动安装进程失败: {e}"))?)
+    finish_lifecycle_run(output, timeout)
+}
+
+/// Result of an install/update run. A run that hit `timeout` (and was killed
+/// with its process group) gets its own localized error, so the toast says
+/// what happened instead of showing a truncated installer log (CCS-261).
+fn finish_lifecycle_run(
+    output: Result<std::process::Output, ProbeRunError>,
+    timeout: std::time::Duration,
+) -> Result<(), AppError> {
+    match output {
+        Ok(output) => finish_lifecycle_output(&output).map_err(AppError::Message),
+        Err(ProbeRunError::TimedOut) => {
+            let minutes = timeout.as_millis().div_ceil(60_000).to_string();
+            Err(AppError::localized_with_params(
+                "settings.toolActionTimedOut",
+                format!(
+                    "安装/升级在 {minutes} 分钟内未完成，已终止相关进程。请检查网络后重试，或在终端中手动执行。"
+                ),
+                format!(
+                    "The install/update did not finish within {minutes} min and was stopped. Check your network and try again, or run it in a terminal."
+                ),
+                vec![("minutes", minutes)],
+            ))
+        }
+        Err(ProbeRunError::Io(e)) => Err(AppError::Message(format!("启动安装进程失败: {e}"))),
+    }
 }
 
 /// 把子进程退出结果转成 `Result`：成功返回 `Ok`；失败提取 stderr（空则回退 stdout）
@@ -2031,11 +2083,14 @@ fn resolve_path_default(tool: &str) -> Option<std::path::PathBuf> {
         .filter(|s| is_valid_shell(s))
         .unwrap_or_else(|| "sh".to_string());
     let flag = default_flag_for_shell(&shell);
-    let out = Command::new(shell)
-        .arg(flag)
-        .arg(format!("command -v {tool}"))
-        .output()
-        .ok()?;
+    // 交互式登录 shell 可能被很慢的 rc 拖住：与版本探测同一期限（CCS-261）
+    let out = output_with_timeout(
+        Command::new(shell)
+            .arg(flag)
+            .arg(format!("command -v {tool}")),
+        VERSION_PROBE_TIMEOUT,
+    )
+    .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -2050,11 +2105,13 @@ fn resolve_path_default(tool: &str) -> Option<std::path::PathBuf> {
 fn resolve_path_default(tool: &str) -> Option<std::path::PathBuf> {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
-    let out = Command::new("cmd")
-        .args(["/C", &format!("where {tool}")])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
+    let out = output_with_timeout(
+        Command::new("cmd")
+            .args(["/C", &format!("where {tool}")])
+            .creation_flags(CREATE_NO_WINDOW),
+        VERSION_PROBE_TIMEOUT,
+    )
+    .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -2105,10 +2162,12 @@ fn enumerate_tool_installations(tool: &str) -> Vec<ToolInstallation> {
             #[cfg(target_os = "windows")]
             let output = run_windows_tool_version_command(&tool_path, &new_path);
             #[cfg(not(target_os = "windows"))]
-            let output = Command::new(&tool_path)
-                .arg("--version")
-                .env("PATH", &new_path)
-                .output();
+            let output = output_with_timeout(
+                Command::new(&tool_path)
+                    .arg("--version")
+                    .env("PATH", &new_path),
+                VERSION_PROBE_TIMEOUT,
+            );
 
             let (version, runnable, error) = match output {
                 Ok(out) if out.status.success() => {
@@ -2129,7 +2188,8 @@ fn enumerate_tool_installations(tool: &str) -> Vec<ToolInstallation> {
                     };
                     (None, false, error)
                 }
-                Err(e) => (None, false, Some(e.to_string())),
+                Err(ProbeRunError::TimedOut) => (None, false, Some(probe_timeout_message())),
+                Err(ProbeRunError::Io(e)) => (None, false, Some(e.to_string())),
             };
 
             let is_path_default = path_default.as_ref() == Some(&real);
@@ -4009,6 +4069,100 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert!(!alive, "the shell's sleeping child must be killed");
+    }
+
+    /// Polls `kill -0 <target>` until it fails (target gone) or ~2 s pass.
+    #[cfg(unix)]
+    fn wait_until_gone(target: &str) -> bool {
+        for _ in 0..40 {
+            let alive = std::process::Command::new("kill")
+                .args(["-0", "--", target])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success();
+            if !alive {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        false
+    }
+
+    /// CCS-261: an install whose `--version` hangs is reported as not runnable
+    /// once the probe deadline passes instead of blocking the enumeration.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn enumerate_tool_installations_reports_a_hanging_tool_as_not_runnable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = crate::test_support::TestHome::new();
+        let bin = home.path().join(".local").join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let tool = "ccs261-hanging-tool";
+        let tool_path = bin.join(tool);
+        std::fs::write(&tool_path, "#!/bin/sh\nsleep 60\n").unwrap();
+        std::fs::set_permissions(&tool_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let started = std::time::Instant::now();
+        let installs = enumerate_tool_installations(tool);
+        let elapsed = started.elapsed();
+
+        assert!(elapsed < VERSION_PROBE_TIMEOUT * 2, "{elapsed:?}");
+        let install = installs
+            .iter()
+            .find(|install| install.path == tool_path.display().to_string())
+            .expect("the fake tool is enumerated");
+        assert!(!install.runnable);
+        assert_eq!(install.version, None);
+        assert_eq!(
+            install.error.as_deref(),
+            Some(probe_timeout_message().as_str())
+        );
+    }
+
+    /// CCS-261: an install/update run that outlives its deadline is killed with
+    /// its whole process group, returns the timeout error, and releases the
+    /// lifecycle lock so the next run starts right away.
+    #[cfg(unix)]
+    #[test]
+    fn timed_out_lifecycle_run_is_killed_and_releases_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let group_file = dir.path().join("pgid");
+        // `$$` is the script's shell, which leads the run's process group.
+        let script = format!("echo $$ > '{}'; sleep 60 & wait", group_file.display());
+
+        let started = std::time::Instant::now();
+        let err = run_tool_lifecycle_serialized(
+            || Ok(script),
+            "tool_update",
+            std::time::Duration::from_millis(500),
+        )
+        .expect_err("the run times out");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        let err = CommandError::from_app_error(err, "en");
+        assert_eq!(err.key, Some("settings.toolActionTimedOut"));
+        assert_eq!(err.params.get("minutes"), Some(&serde_json::json!("1")));
+
+        let pgid = std::fs::read_to_string(&group_file).unwrap();
+        assert!(
+            wait_until_gone(&format!("-{}", pgid.trim())),
+            "the run's process group must be killed"
+        );
+
+        let started = std::time::Instant::now();
+        run_tool_lifecycle_serialized(
+            || Ok("true".to_string()),
+            "tool_update",
+            TOOL_LIFECYCLE_TIMEOUT,
+        )
+        .expect("the next run starts and succeeds");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[cfg(unix)]

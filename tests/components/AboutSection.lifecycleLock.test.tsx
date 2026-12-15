@@ -5,7 +5,10 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import i18n from "i18next";
+import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CommandError } from "@/lib/api/invoke";
 
 /**
  * CCS-184: install/update locks must survive an AboutSection remount, so a
@@ -125,5 +128,47 @@ describe("AboutSection lifecycle locks (CCS-184)", () => {
         expect(button).not.toBeDisabled();
       }
     });
+  });
+});
+
+describe("AboutSection lifecycle timeout (CCS-261)", () => {
+  afterEach(() => {
+    resetToolLifecycleLocksForTests();
+  });
+
+  it("explains a run that was stopped at its deadline", async () => {
+    i18n.addResourceBundle(
+      "zh",
+      "translation",
+      {
+        settings: {
+          toolActionTimedOut: "stopped after {{minutes}} min",
+        },
+      },
+      true,
+      true,
+    );
+    hoisted.runToolLifecycleAction.mockImplementationOnce(() =>
+      Promise.reject(
+        new CommandError("run_tool_lifecycle_action", "backend text", {
+          cause: {
+            code: "localized",
+            key: "settings.toolActionTimedOut",
+            params: { minutes: "15" },
+            message: "backend text",
+          },
+        }),
+      ),
+    );
+    render(<AboutSection isPortable={false} />);
+    await waitFor(() => expect(installButtons().length).toBeGreaterThan(1));
+
+    fireEvent.click(installButtons()[0]);
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+    expect(toast.error).toHaveBeenCalledWith(
+      "settings.toolActionFailed",
+      expect.objectContaining({ description: "stopped after 15 min" }),
+    );
   });
 });
