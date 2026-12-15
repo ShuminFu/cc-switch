@@ -630,10 +630,14 @@ async exportConfigToFile(filePath: string) : Promise<Result<JsonValue, string>> 
 },
 /**
  * 从 SQL 备份导入数据库
+ * 
+ * CCS-068: this device's live-config backups, proxy/takeover state and
+ * device settings are always kept; `keepUsageHistory` (default `true`) also
+ * keeps this device's usage logs and statistics instead of the file's.
  */
-async importConfigFromFile(filePath: string) : Promise<Result<JsonValue, string>> {
+async importConfigFromFile(filePath: string, keepUsageHistory: boolean | null) : Promise<Result<JsonValue, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("import_config_from_file", { filePath }) };
+    return { status: "ok", data: await TAURI_INVOKE("import_config_from_file", { filePath, keepUsageHistory }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };

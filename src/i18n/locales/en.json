@@ -1055,6 +1055,7 @@
     "configLoadFailed": "Could not load the current settings; editing is disabled. {{detail}}",
     "discardChanges": "Discard",
     "importConfirmMessage": "Importing {{file}} replaces all providers, MCP servers, prompts and settings, and rewrites the live CLI config files. A safety backup is taken first so the import can be reverted.",
+    "importKeepUsageHistory": "Keep this device's usage history instead of the file's",
     "importConfirmTitle": "Replace all current data?",
     "installScriptSourcesHint": "Some commands download and run these install scripts. Review them before running:",
     "revertImport": "Revert import",

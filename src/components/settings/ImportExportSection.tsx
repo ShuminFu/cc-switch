@@ -20,7 +20,11 @@ interface ImportExportSectionProps {
   backupId: string | null;
   isImporting: boolean;
   onSelectFile: () => Promise<void>;
-  onImport: () => Promise<void>;
+  /**
+   * Run the import. `keepUsageHistory` keeps this device's usage logs and
+   * statistics instead of the file's (CCS-068; the dialog defaults to keep).
+   */
+  onImport: (keepUsageHistory: boolean) => Promise<void>;
   onExport: () => Promise<void>;
   onClear: () => void;
   /**
@@ -167,9 +171,14 @@ export function ImportExportSection({
           file: selectedFileName,
         })}
         confirmText={t("settings.import")}
-        onConfirm={() => {
+        checkboxLabel={t("settings.importKeepUsageHistory", {
+          defaultValue:
+            "Keep this device's usage history instead of the file's",
+        })}
+        checkboxDefaultChecked
+        onConfirm={(keepUsageHistory) => {
           setConfirmImportOpen(false);
-          void onImport();
+          void onImport(keepUsageHistory);
         }}
         onCancel={() => setConfirmImportOpen(false)}
       />

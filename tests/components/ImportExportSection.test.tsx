@@ -59,9 +59,29 @@ describe("ImportExportSection Component", () => {
     const dialog = screen.getByRole("dialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Import" }));
     expect(baseProps.onImport).toHaveBeenCalledTimes(1);
+    // CCS-068: keeping this device's usage history is the default.
+    expect(baseProps.onImport).toHaveBeenCalledWith(true);
 
     fireEvent.click(screen.getByRole("button", { name: "Clear" }));
     expect(baseProps.onClear).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets the user replace local usage history with the file's (CCS-068)", () => {
+    render(
+      <ImportExportSection
+        {...baseProps}
+        selectedFile={"/tmp/test/config.sql"}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Import/ }));
+    const dialog = screen.getByRole("dialog");
+    const keep = within(dialog).getByRole("checkbox", {
+      name: /usage history/,
+    });
+    expect(keep).toBeChecked();
+    fireEvent.click(keep);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Import" }));
+    expect(baseProps.onImport).toHaveBeenCalledWith(false);
   });
 
   it("should show loading text and disable import button during import", () => {

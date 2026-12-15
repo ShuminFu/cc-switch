@@ -10,7 +10,7 @@ use crate::secrets::provider_vault;
 use chrono::{Local, Utc};
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::types::ValueRef;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -161,6 +161,14 @@ const RESTORE_PRESERVE_USAGE_TABLES: &[&str] = &[
     // preserved rows.
     "session_log_sync",
     "session_usage_dedup",
+];
+
+/// Device-scoped `settings` keys that migrating an imported SQL file writes
+/// about the imported data itself (the skills SSOT migration of an old
+/// export). An import keeps the file's values instead of this device's.
+const IMPORT_MIGRATION_SETTING_KEYS: &[&str] = &[
+    "skills_ssot_migration_pending",
+    "skills_ssot_migration_snapshot",
 ];
 
 /// `proxy_config` columns that describe this device's proxy/takeover state.
@@ -618,21 +626,55 @@ impl Database {
 
     /// 从 SQL 文件导入，返回生成的备份 ID（若无备份则为空字符串）
     pub fn import_sql(&self, source_path: &Path) -> Result<String, AppError> {
+        self.import_sql_with_options(source_path, true)
+    }
+
+    /// 从 SQL 字符串导入，返回生成的备份 ID（若无备份则为空字符串）
+    ///
+    /// Keeps this device's usage history (the import UI's default, CCS-068);
+    /// see [`Self::import_sql_string_with_options`].
+    pub fn import_sql_string(&self, sql_raw: &str) -> Result<String, AppError> {
+        self.import_sql_string_with_options(sql_raw, true)
+    }
+
+    /// [`Self::import_sql`] with the keep/replace choice for local usage
+    /// history (`keep_usage_history = false` takes the file's logs and
+    /// statistics instead).
+    pub fn import_sql_with_options(
+        &self,
+        source_path: &Path,
+        keep_usage_history: bool,
+    ) -> Result<String, AppError> {
         if !source_path.exists() {
             return Err(AppError::InvalidInput(format!(
                 "SQL 文件不存在: {}",
                 source_path.display()
             )));
         }
-
         let sql_raw = fs::read_to_string(source_path).map_err(|e| AppError::io(source_path, e))?;
-        let sql_content = sql_raw.trim_start_matches('\u{feff}');
-        self.import_sql_string(sql_content)
+        self.import_sql_string_with_options(
+            sql_raw.trim_start_matches('\u{feff}'),
+            keep_usage_history,
+        )
     }
 
-    /// 从 SQL 字符串导入，返回生成的备份 ID（若无备份则为空字符串）
-    pub fn import_sql_string(&self, sql_raw: &str) -> Result<String, AppError> {
-        self.import_sql_string_inner(sql_raw, &[], true)
+    /// CCS-068: a manual SQL import is a restore from another device. Like
+    /// [`Self::restore_from_backup_with_options`] it keeps this device's
+    /// live-config backups (`proxy_live_backup`), tombstones, proxy/takeover
+    /// columns and device-local settings, so the next start does not write
+    /// the other device's backed-up live files over this device's
+    /// (`recover_from_crash`). With `keep_usage_history` this device's usage
+    /// logs, rollups and session import cursors are kept too.
+    pub fn import_sql_string_with_options(
+        &self,
+        sql_raw: &str,
+        keep_usage_history: bool,
+    ) -> Result<String, AppError> {
+        let mut preserved: Vec<&str> = RESTORE_PRESERVE_TABLES.to_vec();
+        if keep_usage_history {
+            preserved.extend_from_slice(RESTORE_PRESERVE_USAGE_TABLES);
+        }
+        self.import_sql_string_inner(sql_raw, &preserved, true)
     }
 
     /// Import SQL generated for sync, then restore local-only tables from the
@@ -745,15 +787,21 @@ impl Database {
             };
             if !preserve_tables.is_empty() {
                 Self::restore_tables(&main_conn, &temp_conn, preserve_tables)?;
-                Self::restore_device_local_state(&main_conn, &temp_conn)?;
-            } else {
-                // A plain SQL import still never takes device secrets from the file.
-                Self::restore_settings_matching(
-                    &main_conn,
-                    &temp_conn,
-                    &device_secret_settings_predicate(),
-                )?;
             }
+            // CCS-068: every import keeps this device's proxy/takeover columns
+            // and device-local settings, whatever tables it preserves. The
+            // skills SSOT migration state written by migrating the imported
+            // file describes the imported `skills` rows, so it wins.
+            let migration_state =
+                Self::read_settings_rows(&temp_conn, IMPORT_MIGRATION_SETTING_KEYS)?;
+            Self::restore_device_local_state(&main_conn, &temp_conn)?;
+            Self::write_settings_rows(&temp_conn, &migration_state)?;
+            // ... and never takes device secrets from the file.
+            Self::restore_settings_matching(
+                &main_conn,
+                &temp_conn,
+                &device_secret_settings_predicate(),
+            )?;
             // DB-02: placeholders this keychain cannot resolve keep this
             // device's own key; with the vault on, inline keys move to it.
             Self::adapt_imported_secrets(Some(&main_conn), &temp_conn)?;
@@ -1149,6 +1197,41 @@ impl Database {
                         AppError::Database(format!("恢复表 {table} 的 AUTOINCREMENT 序列失败: {e}"))
                     })?;
             }
+        }
+        Ok(())
+    }
+
+    /// `settings` rows of `keys` in `conn` (absent keys are skipped).
+    fn read_settings_rows(
+        conn: &Connection,
+        keys: &[&str],
+    ) -> Result<Vec<(String, String)>, AppError> {
+        if !Self::table_exists(conn, "settings")? {
+            return Ok(Vec::new());
+        }
+        let mut stmt = conn
+            .prepare("SELECT key, value FROM settings WHERE key = ?1")
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let mut rows = Vec::new();
+        for key in keys {
+            let value: Option<Option<String>> = stmt
+                .query_row([key], |row| row.get(1))
+                .optional()
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            if let Some(Some(value)) = value {
+                rows.push(((*key).to_string(), value));
+            }
+        }
+        Ok(rows)
+    }
+
+    fn write_settings_rows(conn: &Connection, rows: &[(String, String)]) -> Result<(), AppError> {
+        for (key, value) in rows {
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+                rusqlite::params![key, value],
+            )
+            .map_err(|e| AppError::Database(format!("写回导入迁移状态失败: {e}")))?;
         }
         Ok(())
     }
@@ -2828,7 +2911,8 @@ mod tests {
                 [],
             )?;
         }
-        target.import_sql(&backup_path)?;
+        // Replace mode: the file's usage logs are taken too (CCS-068).
+        target.import_sql_with_options(&backup_path, false)?;
 
         let conn = crate::database::lock_conn!(target.conn);
         let providers = conn
@@ -3489,7 +3573,8 @@ mod tests {
 
         let sql = source.export_sql_string()?;
         let target = Database::memory()?;
-        target.import_sql_string(&sql)?;
+        // Replace mode takes the file's session cursors (CCS-068).
+        target.import_sql_string_with_options(&sql, false)?;
 
         let conn = crate::database::lock_conn!(target.conn);
         let cursor: (String, i64, i64, i64) = conn.query_row(
@@ -3502,6 +3587,133 @@ mod tests {
             cursor,
             ("/local/sessions/manual-backup.jsonl".into(), 11, 22, 33,)
         );
+        Ok(())
+    }
+
+    /// CCS-068: a full export from device Y (takeover active, live backups,
+    /// gateway token, usage) imported on device X keeps X's live-config
+    /// backups, proxy/takeover columns, device-scoped settings and usage, so
+    /// X's next start has no live backup to "recover" Y's files from.
+    #[test]
+    #[serial]
+    fn sql_import_keeps_target_device_state_and_live_backups() -> Result<(), AppError> {
+        let _test_home = TestHomeGuard::new();
+        let source = Database::memory()?;
+        seed_provider(&source, "p1");
+        {
+            let conn = crate::database::lock_conn!(source.conn);
+            conn.execute_batch(
+                "INSERT INTO proxy_live_backup (app_type, original_config, backed_up_at)
+                     VALUES ('claude', '{\"env\":{\"Y\":\"1\"}}', '2026-01-01');
+                 UPDATE proxy_config SET live_takeover_active = 1, enabled = 1,
+                     proxy_enabled = 1, listen_port = 25000 WHERE app_type = 'claude';
+                 INSERT OR REPLACE INTO settings (key, value)
+                     VALUES ('claude_desktop_gateway_token', 'y-token');
+                 INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model,
+                     input_tokens, output_tokens, total_cost_usd, latency_ms, status_code, created_at)
+                     VALUES ('y-request', 'p1', 'claude', 'm', 1, 1, '0', 1, 200, 1);",
+            )?;
+        }
+        let sql = source.export_sql_string()?;
+
+        let target = Database::memory()?;
+        let device_row = |db: &Database| -> Result<(i64, i64, i64, i64), AppError> {
+            let conn = crate::database::lock_conn!(db.conn);
+            Ok(conn.query_row(
+                "SELECT live_takeover_active, enabled, proxy_enabled, listen_port
+                 FROM proxy_config WHERE app_type = 'claude'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )?)
+        };
+        {
+            let conn = crate::database::lock_conn!(target.conn);
+            conn.execute_batch(
+                "INSERT INTO proxy_live_backup (app_type, original_config, backed_up_at)
+                     VALUES ('codex', 'x-own-backup', '2026-02-02');
+                 INSERT OR REPLACE INTO settings (key, value)
+                     VALUES ('claude_desktop_gateway_token', 'x-token');
+                 INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model,
+                     input_tokens, output_tokens, total_cost_usd, latency_ms, status_code, created_at)
+                     VALUES ('x-request', 'p1', 'claude', 'm', 1, 1, '0', 1, 200, 1);",
+            )?;
+        }
+        let before = device_row(&target)?;
+
+        target.import_sql_string(&sql)?;
+
+        assert_eq!(device_row(&target)?, before, "takeover columns are X's");
+        let conn = crate::database::lock_conn!(target.conn);
+        let backups = conn
+            .prepare("SELECT app_type, original_config FROM proxy_live_backup ORDER BY app_type")?
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(
+            backups,
+            vec![("codex".to_string(), "x-own-backup".to_string())],
+            "X's live backups are kept and Y's are not imported"
+        );
+        let token: String = conn.query_row(
+            "SELECT value FROM settings WHERE key = 'claude_desktop_gateway_token'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(token, "x-token", "device-scoped settings are X's");
+        let requests = conn
+            .prepare("SELECT request_id FROM proxy_request_logs ORDER BY request_id")?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(requests, vec!["x-request"], "usage history kept by default");
+        let provider_imported: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM providers WHERE id = 'p1')",
+            [],
+            |row| row.get(0),
+        )?;
+        assert!(provider_imported, "config rows come from the file");
+        Ok(())
+    }
+
+    /// CCS-068: with no live backups on the importing device, the import
+    /// leaves none, so startup does not run `recover_from_crash`; replace
+    /// mode takes the file's usage history.
+    #[test]
+    #[serial]
+    fn sql_import_into_device_without_backups_leaves_nothing_to_recover() -> Result<(), AppError> {
+        let _test_home = TestHomeGuard::new();
+        let source = Database::memory()?;
+        seed_provider(&source, "p1");
+        {
+            let conn = crate::database::lock_conn!(source.conn);
+            conn.execute_batch(
+                "INSERT INTO proxy_live_backup (app_type, original_config, backed_up_at)
+                     VALUES ('claude', 'y-backup', '2026-01-01');
+                 UPDATE proxy_config SET live_takeover_active = 1 WHERE app_type = 'claude';
+                 INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model,
+                     input_tokens, output_tokens, total_cost_usd, latency_ms, status_code, created_at)
+                     VALUES ('y-request', 'p1', 'claude', 'm', 1, 1, '0', 1, 200, 1);",
+            )?;
+        }
+        let sql = source.export_sql_string()?;
+        let target = Database::memory()?;
+        target.import_sql_string_with_options(&sql, false)?;
+
+        let has_backups = tauri::async_runtime::block_on(target.has_any_live_backup())?;
+        assert!(!has_backups, "startup must find no live backup to restore");
+        let conn = crate::database::lock_conn!(target.conn);
+        let takeover: i64 = conn.query_row(
+            "SELECT COALESCE(MAX(live_takeover_active), 0) FROM proxy_config",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(takeover, 0, "takeover flags are not imported");
+        let replaced: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM proxy_request_logs WHERE request_id = 'y-request')",
+            [],
+            |row| row.get(0),
+        )?;
+        assert!(replaced, "replace mode takes the file's usage history");
         Ok(())
     }
 
@@ -3553,7 +3765,7 @@ mod tests {
         assert!(from_file.contains("CAST(X'6F6BFF00FE' AS TEXT)"));
 
         let target = Database::memory()?;
-        target.import_sql_string(&sql)?;
+        target.import_sql_string_with_options(&sql, false)?;
         let conn = target.conn.lock().unwrap();
         let (kind, bytes): (String, Vec<u8>) = conn.query_row(
             "SELECT typeof(error_message), CAST(error_message AS BLOB)

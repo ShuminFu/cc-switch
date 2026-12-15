@@ -24,7 +24,8 @@ export interface UseImportExportResult {
   isImporting: boolean;
   selectImportFile: () => Promise<void>;
   clearSelection: () => void;
-  importConfig: () => Promise<void>;
+  /** CCS-068: `keepUsageHistory` defaults to keeping this device's usage. */
+  importConfig: (keepUsageHistory?: boolean) => Promise<void>;
   exportConfig: () => Promise<void>;
   resetStatus: () => void;
 }
@@ -66,80 +67,86 @@ export function useImportExport(
     }
   }, [t]);
 
-  const importConfig = useCallback(async () => {
-    if (!selectedFile) {
-      toast.error(
-        t("settings.selectFileFailed", {
-          defaultValue: "Please choose a valid SQL backup file",
-        }),
-      );
-      return;
-    }
-
-    if (isImporting) return;
-
-    setIsImporting(true);
-    setStatus("importing");
-    setErrorMessage(null);
-
-    try {
-      const result = await settingsApi.importConfigFromFile(selectedFile);
-      if (!result.success) {
-        setStatus("error");
-        const message =
-          result.message ||
-          t("settings.configCorrupted", {
-            defaultValue: "SQL file may be corrupted or invalid",
-          });
-        setErrorMessage(message);
-        toast.error(message);
+  const importConfig = useCallback(
+    async (keepUsageHistory = true) => {
+      if (!selectedFile) {
+        toast.error(
+          t("settings.selectFileFailed", {
+            defaultValue: "Please choose a valid SQL backup file",
+          }),
+        );
         return;
       }
 
-      setBackupId(result.backupId ?? null);
-      // 导入成功后立即触发外部刷新（与 live 同步结果解耦）
-      // - 避免 sync 失败时 UI 不刷新
-      // - 避免依赖 setTimeout（组件卸载会取消）
-      void onImportSuccess?.();
+      if (isImporting) return;
 
-      const syncResult = await syncCurrentProvidersLiveSafe();
-      if (syncResult.ok) {
-        setStatus("success");
-        toast.success(
-          t("settings.importSuccess", {
-            defaultValue: "Import Successful!",
+      setIsImporting(true);
+      setStatus("importing");
+      setErrorMessage(null);
+
+      try {
+        const result = await settingsApi.importConfigFromFile(
+          selectedFile,
+          keepUsageHistory,
+        );
+        if (!result.success) {
+          setStatus("error");
+          const message =
+            result.message ||
+            t("settings.configCorrupted", {
+              defaultValue: "SQL file may be corrupted or invalid",
+            });
+          setErrorMessage(message);
+          toast.error(message);
+          return;
+        }
+
+        setBackupId(result.backupId ?? null);
+        // 导入成功后立即触发外部刷新（与 live 同步结果解耦）
+        // - 避免 sync 失败时 UI 不刷新
+        // - 避免依赖 setTimeout（组件卸载会取消）
+        void onImportSuccess?.();
+
+        const syncResult = await syncCurrentProvidersLiveSafe();
+        if (syncResult.ok) {
+          setStatus("success");
+          toast.success(
+            t("settings.importSuccess", {
+              defaultValue: "Import Successful!",
+            }),
+            { closeButton: true },
+          );
+        } else {
+          console.error(
+            "[useImportExport] Failed to sync live config",
+            syncResult.error,
+          );
+          setStatus("partial-success");
+          toast.warning(
+            t("settings.importPartialSuccess", {
+              defaultValue:
+                "Config imported, but failed to sync to the current provider.",
+            }),
+          );
+        }
+      } catch (error) {
+        console.error("[useImportExport] Failed to import config", error);
+        setStatus("error");
+        const message =
+          error instanceof Error ? error.message : String(error ?? "");
+        setErrorMessage(message);
+        toast.error(
+          t("settings.importFailedError", {
+            defaultValue: "Import config failed: {{message}}",
+            message,
           }),
-          { closeButton: true },
         );
-      } else {
-        console.error(
-          "[useImportExport] Failed to sync live config",
-          syncResult.error,
-        );
-        setStatus("partial-success");
-        toast.warning(
-          t("settings.importPartialSuccess", {
-            defaultValue:
-              "Config imported, but failed to sync to the current provider.",
-          }),
-        );
+      } finally {
+        setIsImporting(false);
       }
-    } catch (error) {
-      console.error("[useImportExport] Failed to import config", error);
-      setStatus("error");
-      const message =
-        error instanceof Error ? error.message : String(error ?? "");
-      setErrorMessage(message);
-      toast.error(
-        t("settings.importFailedError", {
-          defaultValue: "Import config failed: {{message}}",
-          message,
-        }),
-      );
-    } finally {
-      setIsImporting(false);
-    }
-  }, [isImporting, onImportSuccess, selectedFile, t]);
+    },
+    [isImporting, onImportSuccess, selectedFile, t],
+  );
 
   const exportConfig = useCallback(async () => {
     try {

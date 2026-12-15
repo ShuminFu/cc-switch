@@ -68,8 +68,10 @@ export const endpointsApi = {
     return await callJson(commands.exportConfigToFile(filePath));
   },
 
-  async importConfigFromFile(filePath: string) {
-    return await callJson(commands.importConfigFromFile(filePath));
+  async importConfigFromFile(filePath: string, keepUsageHistory = true) {
+    return await callJson(
+      commands.importConfigFromFile(filePath, keepUsageHistory),
+    );
   },
 
   async saveFileDialog(defaultName: string): Promise<string | null> {

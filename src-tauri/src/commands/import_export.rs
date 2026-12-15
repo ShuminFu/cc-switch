@@ -51,10 +51,15 @@ pub async fn export_config_to_file(
 }
 
 /// 从 SQL 备份导入数据库
+///
+/// CCS-068: this device's live-config backups, proxy/takeover state and
+/// device settings are always kept; `keepUsageHistory` (default `true`) also
+/// keeps this device's usage logs and statistics instead of the file's.
 #[tauri::command]
 #[specta::specta]
 pub async fn import_config_from_file(
     #[allow(non_snake_case)] filePath: String,
+    #[allow(non_snake_case)] keepUsageHistory: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<Value, String> {
     super::instrument::timed("import_config_from_file", async move {
@@ -69,7 +74,7 @@ pub async fn import_config_from_file(
                     // SQL restore replaces the `skills` table. Exclude local Skill
                     // mutations while the database image is being swapped.
                     let _skill_state_guard = skill_state_write_guard();
-                    db.import_sql(&path_buf)?
+                    db.import_sql_with_options(&path_buf, keepUsageHistory.unwrap_or(true))?
                 };
                 let warning =
                     post_sync_warning_from_result(Ok(run_post_import_sync(&app_state_for_sync)));

@@ -207,8 +207,18 @@ export const settingsApi = {
     return await callJson(commands.exportConfigToFile(filePath));
   },
 
-  async importConfigFromFile(filePath: string): Promise<ConfigTransferResult> {
-    return await callJson(commands.importConfigFromFile(filePath));
+  /**
+   * Import a SQL backup. This device's live-config backups and proxy state
+   * are always kept; `keepUsageHistory` (default) also keeps its usage
+   * history instead of the file's (CCS-068).
+   */
+  async importConfigFromFile(
+    filePath: string,
+    keepUsageHistory = true,
+  ): Promise<ConfigTransferResult> {
+    return await callJson(
+      commands.importConfigFromFile(filePath, keepUsageHistory),
+    );
   },
 
   // ─── WebDAV sync ──────────────────────────────────────────

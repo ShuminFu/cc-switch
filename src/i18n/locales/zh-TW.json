@@ -1055,6 +1055,7 @@
     "configLoadFailed": "無法載入目前設定，已停用編輯。{{detail}}",
     "discardChanges": "捨棄",
     "importConfirmMessage": "匯入 {{file}} 將取代所有供應商、MCP 伺服器、提示詞與設定，並重寫生效中的 CLI 設定檔。匯入前會先建立安全備份，以便復原匯入。",
+    "importKeepUsageHistory": "保留本機的使用紀錄（不使用檔案中的紀錄）",
     "importConfirmTitle": "取代所有目前資料？",
     "installScriptSourcesHint": "部分指令會下載並執行以下安裝指令碼，執行前請先檢查：",
     "revertImport": "復原匯入",

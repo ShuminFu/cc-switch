@@ -106,7 +106,8 @@ describe("useImportExport Hook", () => {
       await result.current.importConfig();
     });
 
-    expect(importConfigMock).toHaveBeenCalledWith("/config.json");
+    // CCS-068: keeps this device's usage history by default.
+    expect(importConfigMock).toHaveBeenCalledWith("/config.json", true);
     expect(result.current.status).toBe("success");
     expect(result.current.backupId).toBe("backup-123");
     expect(toastSuccessMock).toHaveBeenCalledTimes(1);

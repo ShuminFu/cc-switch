@@ -1055,6 +1055,7 @@
     "configLoadFailed": "現在の設定を読み込めなかったため、編集は無効になっています。{{detail}}",
     "discardChanges": "破棄",
     "importConfirmMessage": "{{file}} をインポートすると、すべてのプロバイダー、MCP サーバー、プロンプト、設定が置き換えられ、適用中の CLI 設定ファイルが書き換えられます。インポートを元に戻せるよう、事前に安全バックアップが作成されます。",
+    "importKeepUsageHistory": "ファイルの使用履歴ではなく、このデバイスの使用履歴を保持する",
     "importConfirmTitle": "現在のデータをすべて置き換えますか？",
     "installScriptSourcesHint": "一部のコマンドは次のインストールスクリプトをダウンロードして実行します。実行前に確認してください:",
     "revertImport": "インポートを元に戻す",

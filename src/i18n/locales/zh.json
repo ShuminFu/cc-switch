@@ -1055,6 +1055,7 @@
     "configLoadFailed": "无法加载当前设置，已禁用编辑。{{detail}}",
     "discardChanges": "放弃",
     "importConfirmMessage": "导入 {{file}} 将替换所有供应商、MCP 服务器、提示词和设置，并重写生效中的 CLI 配置文件。导入前会先创建安全备份，以便撤销导入。",
+    "importKeepUsageHistory": "保留本机的使用记录（不使用文件中的记录）",
     "importConfirmTitle": "替换所有当前数据？",
     "installScriptSourcesHint": "部分命令会下载并运行以下安装脚本，运行前请先检查：",
     "revertImport": "撤销导入",
