@@ -4586,7 +4586,7 @@ mod staged_write_tests {
         let old = migration_fixture(&db, &["r-1"]);
         let new = SkillService::ssot_dir_for(SkillStorageLocation::Unified);
         ssot::replace(&old.join("r-1"), &new.join("r-1")).unwrap();
-        fs::create_dir_all(new.join(".r-2.staging-1-2")).unwrap();
+        fs::create_dir_all(ssot::staging_path_for_test(&new, "r-2")).unwrap();
         let marker = StorageMigrationMarker {
             from: SkillStorageLocation::CcSwitch,
             to: SkillStorageLocation::Unified,

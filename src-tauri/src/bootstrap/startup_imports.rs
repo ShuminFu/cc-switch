@@ -351,9 +351,11 @@ mod tests {
         // A crash between the two renames of an update: `foo`'s only copy is
         // set aside in the SSOT, and a copy-mode sync left a staging copy.
         let ssot = SkillService::get_ssot_dir().unwrap();
-        write_skill(&ssot.join(".foo.old-1-100"), "only copy");
+        let aside = crate::services::skill::ssot::aside_path_for_test(&ssot, "foo");
+        write_skill(&aside, "only copy");
         let app_dir = SkillService::get_app_skills_dir(&AppType::Claude).unwrap();
-        write_skill(&app_dir.join(".bar.staging-1-101"), "half copied");
+        let staging = crate::services::skill::ssot::staging_path_for_test(&app_dir, "bar");
+        write_skill(&staging, "half copied");
         write_skill(&app_dir.join("bar"), "synced");
 
         recover_interrupted_skill_writes(&state);
@@ -362,8 +364,8 @@ mod tests {
             std::fs::read_to_string(ssot.join("foo/SKILL.md")).unwrap(),
             "only copy"
         );
-        assert!(!ssot.join(".foo.old-1-100").exists());
-        assert!(!app_dir.join(".bar.staging-1-101").exists());
+        assert!(!aside.exists());
+        assert!(!staging.exists());
         assert!(app_dir.join("bar/SKILL.md").exists());
     }
 
