@@ -550,7 +550,8 @@ async fn handle_claude_transform(
                     stream,
                     Some(state.gemini_shadow.clone()),
                     Some(ctx.provider.id.clone()),
-                    Some(ctx.session_id.clone()),
+                    // CCS-058: only a client-provided session is ever read back.
+                    ctx.client_session_id().map(str::to_string),
                     tool_schema_hints.clone(),
                     GeminiTextStreamMode::for_provider(&ctx.provider),
                 ),
@@ -699,7 +700,7 @@ async fn handle_claude_transform(
                 response,
                 Some(state.gemini_shadow.as_ref()),
                 Some(&ctx.provider.id),
-                Some(&ctx.session_id),
+                ctx.client_session_id(),
                 tool_schema_hints.as_ref(),
             )
         }

@@ -306,6 +306,17 @@ impl RequestContext {
     pub fn body_read_timeout(&self) -> std::time::Duration {
         self.timeout_policy().body_read_timeout()
     }
+
+    /// The session id per-session proxy state (the Gemini shadow store) may
+    /// be keyed by: only a client-provided id. A generated id is new on every
+    /// request, so state recorded under it is never read back (CCS-058).
+    pub fn client_session_id(&self) -> Option<&str> {
+        client_session_id(&self.session_id, self.session_client_provided)
+    }
+}
+
+fn client_session_id(session_id: &str, client_provided: bool) -> Option<&str> {
+    client_provided.then_some(session_id)
 }
 
 /// Pull the Gemini model name out of an API path.
@@ -328,7 +339,14 @@ pub(crate) fn extract_gemini_model_from_path(endpoint: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::extract_gemini_model_from_path;
+    use super::{client_session_id, extract_gemini_model_from_path};
+
+    /// CCS-058: a generated session id never keys per-session state.
+    #[test]
+    fn client_session_id_requires_a_client_provided_id() {
+        assert_eq!(client_session_id("sess-1", true), Some("sess-1"));
+        assert_eq!(client_session_id("generated-uuid", false), None);
+    }
 
     #[test]
     fn extract_model_with_action() {
