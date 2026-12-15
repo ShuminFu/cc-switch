@@ -330,6 +330,36 @@ async fn a_stop_decided_before_a_takeover_keeps_its_server() {
         .expect("disable codex");
 }
 
+/// CCS-223 follow-up: a stop that cannot read the takeover flags keeps the
+/// server running, since a takeover may still need it, and reports why.
+#[tokio::test]
+#[serial]
+async fn a_stop_that_cannot_read_the_takeover_flags_keeps_the_server() {
+    let (_home, db, service) = takeover_fixture().await;
+    db.set_listen_port(free_port())
+        .await
+        .expect("set listen port");
+    service.start().await.expect("start");
+
+    let rename = |from: &str, to: &str| {
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
+            .expect("rename the flags table");
+    };
+    rename("proxy_config", "proxy_config_unreadable");
+    let error = service
+        .stop_unless_taken_over()
+        .await
+        .expect_err("the flags cannot be read");
+    rename("proxy_config_unreadable", "proxy_config");
+
+    assert!(service.is_running().await, "the server keeps running");
+    assert!(error.contains("代理服务保持运行"), "{error}");
+    service.stop().await.expect("stop");
+}
+
 /// CCS-223 follow-up: a live file that is there but cannot be read is an IO
 /// error, not a broken config, so launch keeps the takeover flag for the next
 /// launch. (A directory stands in for the unreadable file: the tests run as

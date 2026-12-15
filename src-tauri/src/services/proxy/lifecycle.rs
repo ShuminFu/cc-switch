@@ -147,10 +147,17 @@ impl ProxyService {
     /// Stop the server unless an app's takeover is on, deciding under the
     /// lifecycle lock (CCS-223 follow-up). A profile apply decides the proxy is
     /// unused before it stops it, so a takeover enabled in between would lose
-    /// its server to a plain [`Self::stop`]. Returns whether it stopped.
+    /// its server to a plain [`Self::stop`]. Returns whether it stopped. When
+    /// the takeover flags cannot be read the server keeps running, since a
+    /// takeover may still need it, and the read error is returned.
     pub async fn stop_unless_taken_over(&self) -> Result<bool, String> {
         let _lifecycle = self.lifecycle.lock().await;
-        if crate::database::run_db_blocking(|| self.db.is_live_takeover_active_sync()) {
+        let taken_over = self
+            .db
+            .is_live_takeover_active()
+            .await
+            .map_err(|e| format!("读取代理接管状态失败，代理服务保持运行: {e}"))?;
+        if taken_over {
             log::info!("代理接管已重新开启，保持代理服务运行");
             return Ok(false);
         }
