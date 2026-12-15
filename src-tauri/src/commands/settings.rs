@@ -66,6 +66,17 @@ fn merge_settings_for_save(
     if incoming.webdav_backup.is_none() {
         incoming.webdav_backup = existing.webdav_backup.clone();
     }
+    // Keys this build does not know (written by upstream, another fork or a
+    // newer build, CCS-013) are kept from disk; the frontend cannot edit them.
+    incoming.extra = existing.extra.clone();
+    if let (Some(incoming_sync), Some(existing_sync)) =
+        (&mut incoming.webdav_sync, &existing.webdav_sync)
+    {
+        incoming_sync.extra = existing_sync.extra.clone();
+    }
+    if let (Some(incoming_sync), Some(existing_sync)) = (&mut incoming.s3_sync, &existing.s3_sync) {
+        incoming_sync.extra = existing_sync.extra.clone();
+    }
     incoming
 }
 
@@ -107,11 +118,12 @@ fn apply_settings_patch(
     }
     let parsed: crate::settings::AppSettings =
         serde_json::from_value(current).map_err(|e| format!("invalid settings patch: {e}"))?;
-    // serde ignores unknown keys; a non-null key that does not survive the
-    // round trip is not a settings field (or not a writable one).
+    // Unknown keys land in `extra` (CCS-013); a non-null key that lands there
+    // or does not survive the round trip is not a settings field (or not a
+    // writable one).
     let round_trip = serde_json::to_value(&parsed).map_err(|e| e.to_string())?;
     for (key, value) in patch {
-        if !value.is_null() && round_trip.get(key).is_none() {
+        if !value.is_null() && (round_trip.get(key).is_none() || parsed.extra.contains_key(key)) {
             return Err(format!("unknown settings field: {key}"));
         }
     }
@@ -554,6 +566,37 @@ mod tests {
         )
         .unwrap();
         assert_eq!(patched.language.as_deref(), Some("en"));
+    }
+
+    /// CCS-013: unknown keys read from settings.json survive a save from the
+    /// frontend and cannot be added or changed through it.
+    #[test]
+    fn save_keeps_unknown_keys_from_disk() {
+        let mut existing = crate::settings::AppSettings::default();
+        existing
+            .extra
+            .insert("upstreamOnly".to_string(), serde_json::json!("disk"));
+        let mut incoming = crate::settings::AppSettings {
+            show_in_tray: false,
+            ..crate::settings::AppSettings::default()
+        };
+        incoming
+            .extra
+            .insert("injected".to_string(), serde_json::json!(1));
+        let merged = merge_settings_for_save(incoming, &existing);
+        assert!(!merged.show_in_tray);
+        assert_eq!(merged.extra, existing.extra);
+
+        let patched =
+            apply_settings_patch(&existing, &serde_json::json!({ "showInTray": false })).unwrap();
+        let merged = merge_settings_for_save(patched, &existing);
+        assert_eq!(merged.extra, existing.extra);
+        // A null unknown key is ignored, not written.
+        let patched =
+            apply_settings_patch(&existing, &serde_json::json!({ "ghost": null })).unwrap();
+        assert!(!merge_settings_for_save(patched, &existing)
+            .extra
+            .contains_key("ghost"));
     }
 
     #[test]

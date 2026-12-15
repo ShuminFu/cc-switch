@@ -48,6 +48,8 @@ fn resolve_password_for_request(
     preserve_empty_password: bool,
 ) -> WebDavSyncSettings {
     if let Some(existing_settings) = existing {
+        // Keys this build does not know (CCS-013) are not editable here.
+        incoming.extra = existing_settings.extra;
         if preserve_empty_password && incoming.password.is_empty() {
             incoming.password = existing_settings.password;
         }
@@ -347,12 +349,20 @@ mod tests {
             password: String::new(),
             ..WebDavSyncSettings::default()
         };
-        let existing = Some(WebDavSyncSettings {
+        let mut existing = WebDavSyncSettings {
             password: "secret".to_string(),
             ..WebDavSyncSettings::default()
-        });
-        let resolved = resolve_password_for_request(incoming, existing, false);
+        };
+        existing
+            .extra
+            .insert("upstreamOnly".to_string(), serde_json::json!(true));
+        let resolved = resolve_password_for_request(incoming, Some(existing), false);
         assert!(resolved.password.is_empty());
+        // CCS-013: unknown keys from disk survive a save from the sync panel.
+        assert_eq!(
+            resolved.extra.get("upstreamOnly"),
+            Some(&serde_json::json!(true))
+        );
     }
 
     #[test]

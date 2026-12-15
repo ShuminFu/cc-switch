@@ -44,6 +44,8 @@ fn resolve_secret_for_request(
     preserve_empty_secret: bool,
 ) -> S3SyncSettings {
     if let Some(existing_settings) = existing {
+        // Keys this build does not know (CCS-013) are not editable here.
+        incoming.extra = existing_settings.extra;
         if preserve_empty_secret && incoming.secret_access_key.is_empty() {
             incoming.secret_access_key = existing_settings.secret_access_key;
         }
@@ -340,11 +342,19 @@ mod tests {
             secret_access_key: String::new(),
             ..S3SyncSettings::default()
         };
-        let existing = Some(S3SyncSettings {
+        let mut existing = S3SyncSettings {
             secret_access_key: "SECRET".to_string(),
             ..S3SyncSettings::default()
-        });
-        let resolved = resolve_secret_for_request(incoming, existing, false);
+        };
+        existing
+            .extra
+            .insert("upstreamOnly".to_string(), serde_json::json!(true));
+        let resolved = resolve_secret_for_request(incoming, Some(existing), false);
+        // CCS-013: unknown keys from disk survive a save from the sync panel.
+        assert_eq!(
+            resolved.extra.get("upstreamOnly"),
+            Some(&serde_json::json!(true))
+        );
         assert!(resolved.secret_access_key.is_empty());
     }
 

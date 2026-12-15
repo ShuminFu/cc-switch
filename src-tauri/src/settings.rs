@@ -135,6 +135,10 @@ pub struct WebDavSyncSettings {
     pub profile: String,
     #[serde(default)]
     pub status: WebDavSyncStatus,
+    /// Keys this build does not know (written by a newer build, upstream or
+    /// another fork). Kept so a load/save round trip never drops them (CCS-013).
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -153,6 +157,7 @@ impl Default for WebDavSyncSettings {
             remote_root: default_remote_root(),
             profile: default_profile(),
             status: WebDavSyncStatus::default(),
+            extra: serde_json::Map::new(),
         }
     }
 }
@@ -225,6 +230,10 @@ pub struct S3SyncSettings {
     pub profile: String,
     #[serde(default)]
     pub status: WebDavSyncStatus,
+    /// Keys this build does not know (written by a newer build, upstream or
+    /// another fork). Kept so a load/save round trip never drops them (CCS-013).
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Default for S3SyncSettings {
@@ -241,6 +250,7 @@ impl Default for S3SyncSettings {
             remote_root: default_remote_root(),
             profile: default_profile(),
             status: WebDavSyncStatus::default(),
+            extra: serde_json::Map::new(),
         }
     }
 }
@@ -559,6 +569,10 @@ pub struct AppSettings {
     /// whole-settings saves keep the current value.
     #[serde(default)]
     pub provider_secret_vault: bool,
+    /// Keys this build does not know (written by a newer build, upstream or
+    /// another fork). Kept so a load/save round trip never drops them (CCS-013).
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 fn default_show_in_tray() -> bool {
@@ -632,6 +646,7 @@ impl Default for AppSettings {
             notifications: None,
             health_probe: None,
             provider_secret_vault: false,
+            extra: serde_json::Map::new(),
         }
     }
 }
@@ -1497,6 +1512,63 @@ mod tests {
             .filter(|n| n != "settings.json")
             .collect();
         assert!(leftovers.is_empty(), "unexpected files: {leftovers:?}");
+    }
+
+    /// CCS-013: keys this build does not know (written by upstream, another
+    /// fork or a newer build) survive a load/save round trip unchanged, at
+    /// the top level and inside the WebDAV and S3 sections.
+    #[test]
+    fn settings_file_round_trips_unknown_keys() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        let original = serde_json::json!({
+            "showInTray": false,
+            "futureTopLevel": {"nested": [1, 2, 3], "flag": true},
+            "anotherForkKey": "keep-me",
+            "webdavSync": {
+                "baseUrl": "https://dav.example.com",
+                "username": "alice",
+                "futureWebdavKey": 42
+            },
+            "s3Sync": {
+                "bucket": "bucket",
+                "region": "us-east-1",
+                "futureS3Key": {"mode": "strict"}
+            }
+        });
+        fs::write(&path, serde_json::to_string_pretty(&original).unwrap()).unwrap();
+
+        let loaded = AppSettings::load_from_path_with(test_store(), &path);
+        assert_eq!(
+            loaded.extra.get("anotherForkKey"),
+            Some(&serde_json::json!("keep-me"))
+        );
+        save_settings_to_path_with(test_store(), &loaded, &path).expect("save settings");
+
+        let saved: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["showInTray"], serde_json::json!(false));
+        assert_eq!(saved["futureTopLevel"], original["futureTopLevel"]);
+        assert_eq!(saved["anotherForkKey"], original["anotherForkKey"]);
+        assert_eq!(
+            saved["webdavSync"]["futureWebdavKey"],
+            serde_json::json!(42)
+        );
+        assert_eq!(
+            saved["webdavSync"]["baseUrl"],
+            original["webdavSync"]["baseUrl"]
+        );
+        assert_eq!(
+            saved["s3Sync"]["futureS3Key"],
+            original["s3Sync"]["futureS3Key"]
+        );
+
+        // A second round trip changes nothing.
+        let reloaded = AppSettings::load_from_path_with(test_store(), &path);
+        save_settings_to_path_with(test_store(), &reloaded, &path).expect("save again");
+        let again: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(again, saved);
     }
 
     #[cfg(unix)]
