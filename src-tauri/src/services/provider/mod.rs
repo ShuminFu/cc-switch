@@ -3205,7 +3205,7 @@ wire_api = "responses"
     #[test]
     #[serial]
     fn codex_auth_center_logout_waits_for_provider_switch_lock() {
-        with_test_home(|state, _| {
+        with_test_home(|state, home| {
             crate::settings::reload_settings().expect("reload settings");
             tauri::async_runtime::block_on(async {
                 state
@@ -3237,6 +3237,8 @@ wire_api = "responses"
             let (done_tx, done_rx) = std::sync::mpsc::channel();
             std::thread::scope(|scope| {
                 scope.spawn(|| {
+                    // The logout resolves the Codex live paths on this thread.
+                    crate::config::set_thread_test_home(Some(home.to_path_buf()));
                     started_tx.send(()).expect("signal logout start");
                     let result = tauri::async_runtime::block_on(
                         crate::commands::logout_codex_oauth_with_switch_lock(state),

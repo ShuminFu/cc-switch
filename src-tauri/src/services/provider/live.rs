@@ -851,7 +851,7 @@ fn get_codex_managed_oauth_live_auth_value(
     manager: Arc<CodexOAuthManager>,
     account_id: String,
 ) -> Result<Value, AppError> {
-    std::thread::spawn(move || {
+    crate::config::spawn_with_test_home(move || {
         tauri::async_runtime::block_on(async move {
             let bundle = manager
                 .get_valid_token_bundle_for_account(&account_id)
@@ -892,7 +892,7 @@ pub(crate) fn prepare_codex_managed_oauth_live_auth_switch_away(
     manager: Arc<CodexOAuthManager>,
     account_id: String,
 ) -> Result<Option<String>, AppError> {
-    std::thread::spawn(move || {
+    crate::config::spawn_with_test_home(move || {
         tauri::async_runtime::block_on(async move {
             manager
                 .prepare_live_auth_for_account_switch_away(&account_id)

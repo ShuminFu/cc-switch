@@ -771,6 +771,9 @@ impl Database {
         Self::create_request_logs_dedup_triggers_if_supported(conn)?;
         // DB-20: the row-version triggers are app-owned too (no-op before v24).
         super::sync_rows::create_row_version_triggers(conn)?;
+        // DB-14: the integer-cost triggers are app-owned as well; recreating them
+        // also recomputes `total_cost_nanos` from the imported decimal text.
+        super::cost_nanos::ensure_cost_nanos_triggers(conn)?;
         Ok(())
     }
 

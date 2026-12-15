@@ -87,6 +87,32 @@ pub(crate) fn set_thread_test_home(home: Option<PathBuf>) -> Option<PathBuf> {
     THREAD_TEST_HOME.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), home))
 }
 
+/// `std::thread::spawn` that carries the caller's isolated test home into the
+/// new thread (unit tests only; a plain spawn otherwise). Use it where
+/// production code hops to a helper thread and then resolves app paths, so a
+/// test using [`crate::test_support::isolated_home`] never falls back to the
+/// process-wide home there.
+pub(crate) fn spawn_with_test_home<F, T>(f: F) -> std::thread::JoinHandle<T>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    #[cfg(test)]
+    {
+        let home = thread_test_home();
+        std::thread::spawn(move || {
+            if home.is_some() {
+                set_thread_test_home(home);
+            }
+            f()
+        })
+    }
+    #[cfg(not(test))]
+    {
+        std::thread::spawn(f)
+    }
+}
+
 /// True while the current test thread runs with an isolated home: path
 /// resolution then ignores process-wide overrides (settings dirs, tool env
 /// vars) that concurrently running tests may change. Always false outside

@@ -3102,13 +3102,15 @@ fn unknown_newer_database_is_still_rejected() {
         Some(SCHEMA_VERSION + 1)
     );
 
-    // Without any ledger the same holds.
+    // Without any ledger the same holds. (The old fork's own user_version 27 is no
+    // longer above SCHEMA_VERSION since fork v26..v29 landed, so push it past.)
     let conn = old_fork_database();
     conn.execute_batch("DROP TABLE schema_migrations;")
         .expect("drop ledger");
+    Database::set_user_version(&conn, SCHEMA_VERSION + 1).expect("set user_version");
     assert_eq!(
         Database::unsupported_newer_schema_version(&conn).unwrap(),
-        Some(27)
+        Some(SCHEMA_VERSION + 1)
     );
 }
 
