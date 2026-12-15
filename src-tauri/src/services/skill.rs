@@ -240,6 +240,11 @@ fn repo_check_failures(
         .collect()
 }
 
+/// Where skill repositories are downloaded from.
+fn github_base() -> url::Url {
+    url::Url::parse("https://github.com/").expect("static url")
+}
+
 /// Settings key of the in-flight storage migration marker (CCS-141).
 pub(crate) const STORAGE_MIGRATION_MARKER_KEY: &str = "skill_storage_migration_marker";
 
@@ -325,15 +330,41 @@ pub struct SkillBackupEntry {
     pub skill: InstalledSkill,
 }
 
+/// Why a skill backup was made (CCS-257).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum SkillBackupKind {
+    /// The only copy of a skill that was removed: an uninstall, or an
+    /// unmanaged directory an install replaced. Listed for restore. Backups
+    /// written before kinds existed are read as this kind.
+    #[default]
+    Uninstall,
+    /// The previous version of a skill an update replaced. The skill is still
+    /// installed, so these are not listed for restore.
+    Update,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SkillBackupMetadata {
     skill: InstalledSkill,
     backup_created_at: i64,
     source_path: String,
+    #[serde(default)]
+    kind: SkillBackupKind,
 }
 
+/// Backups kept per [`SkillBackupKind`], so updates cannot push out the
+/// backups of uninstalled skills.
 const SKILL_BACKUP_RETAIN_COUNT: usize = 20;
+
+/// Result of [`SkillService::update_skills`] (CCS-257).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillBatchUpdateResult {
+    pub updated: Vec<InstalledSkill>,
+    pub failed: Vec<SkillUpdateCheckFailure>,
+}
 
 /// Drop 时删除目录（尽力而为）
 struct RemoveDirOnDrop(PathBuf);
@@ -1013,8 +1044,8 @@ impl SkillService {
             .get_installed_skill(id)?
             .ok_or_else(|| anyhow!("Skill not found: {id}"))?;
 
-        let backup_path =
-            Self::create_uninstall_backup(&skill)?.map(|path| path.to_string_lossy().to_string());
+        let backup_path = Self::create_installed_skill_backup(&skill, SkillBackupKind::Uninstall)?
+            .map(|path| path.to_string_lossy().to_string());
 
         // 从所有应用目录删除
         for app in AppType::all() {
@@ -1251,44 +1282,53 @@ impl SkillService {
         Ok(SkillUpdateCheckResult { updates, failed })
     }
 
-    /// 更新单个 Skill（重新下载并替换本地文件）
-    pub async fn update_skill(&self, db: &Arc<Database>, skill_id: &str) -> Result<InstalledSkill> {
-        let skill = db
-            .get_installed_skill(skill_id)?
-            .ok_or_else(|| anyhow!("Skill not found: {skill_id}"))?;
-
-        let (owner, name, branch) = match (&skill.repo_owner, &skill.repo_name) {
-            (Some(o), Some(n)) => (
-                o.clone(),
-                n.clone(),
-                skill
-                    .repo_branch
-                    .clone()
-                    .unwrap_or_else(|| "main".to_string()),
-            ),
-            _ => return Err(anyhow!("Cannot update local skill: {skill_id}")),
-        };
-
-        let repo = SkillRepo {
-            owner: owner.clone(),
-            name: name.clone(),
-            branch: branch.clone(),
+    /// The repository (and branch) a skill is updated from; `None` for a local skill.
+    fn update_source(skill: &InstalledSkill) -> Option<SkillRepo> {
+        Some(SkillRepo {
+            owner: skill.repo_owner.clone()?,
+            name: skill.repo_name.clone()?,
+            branch: skill
+                .repo_branch
+                .clone()
+                .unwrap_or_else(|| "main".to_string()),
             enabled: true,
-        };
+        })
+    }
 
-        // 下载仓库
-        let (temp_dir, used_branch) = timeout(
+    /// Download `repo` for an update, giving up after 60 seconds.
+    async fn download_for_update(
+        &self,
+        base: &url::Url,
+        repo: &SkillRepo,
+    ) -> Result<(PathBuf, String)> {
+        timeout(
             std::time::Duration::from_secs(60),
-            self.download_repo(&repo),
+            self.download_repo_from(base, repo),
         )
         .await
         .map_err(|_| {
             anyhow!(format_skill_error(
                 "DOWNLOAD_TIMEOUT",
-                &[("owner", &owner), ("name", &name), ("timeout", "60")],
+                &[
+                    ("owner", &repo.owner),
+                    ("name", &repo.name),
+                    ("timeout", "60")
+                ],
                 Some("checkNetwork"),
             ))
-        })??;
+        })?
+    }
+
+    /// 更新单个 Skill（重新下载并替换本地文件）
+    pub async fn update_skill(&self, db: &Arc<Database>, skill_id: &str) -> Result<InstalledSkill> {
+        let skill = db
+            .get_installed_skill(skill_id)?
+            .ok_or_else(|| anyhow!("Skill not found: {skill_id}"))?;
+        let repo = Self::update_source(&skill)
+            .ok_or_else(|| anyhow!("Cannot update local skill: {skill_id}"))?;
+
+        // 下载仓库
+        let (temp_dir, used_branch) = self.download_for_update(&github_base(), &repo).await?;
 
         // 扫描、复制、哈希、写应用目录均为同步文件操作：放到阻塞线程上
         let db = db.clone();
@@ -1297,6 +1337,101 @@ impl SkillService {
             Self::update_downloaded(&db, &skill, &temp_dir, &repo, used_branch)
         })
         .await
+    }
+
+    /// Update several skills, downloading each repository and branch once
+    /// (CCS-257). A skill that cannot be updated is reported in `failed`; the
+    /// others are still updated.
+    pub async fn update_skills(
+        &self,
+        db: &Arc<Database>,
+        skill_ids: &[String],
+    ) -> Result<SkillBatchUpdateResult> {
+        self.update_skills_from(&github_base(), db, skill_ids).await
+    }
+
+    async fn update_skills_from(
+        &self,
+        base: &url::Url,
+        db: &Arc<Database>,
+        skill_ids: &[String],
+    ) -> Result<SkillBatchUpdateResult> {
+        let mut result = SkillBatchUpdateResult::default();
+        let fail =
+            |skill_id: &str, name: &str, repo: &str, error: String| SkillUpdateCheckFailure {
+                skill_id: skill_id.to_string(),
+                name: name.to_string(),
+                repo: repo.to_string(),
+                error,
+            };
+
+        let mut groups: Vec<(SkillRepo, Vec<InstalledSkill>)> = Vec::new();
+        for skill_id in skill_ids {
+            let Some(skill) = db.get_installed_skill(skill_id)? else {
+                let error = format!("Skill not found: {skill_id}");
+                result.failed.push(fail(skill_id, skill_id, "", error));
+                continue;
+            };
+            let Some(repo) = Self::update_source(&skill) else {
+                let error = format!("Cannot update local skill: {skill_id}");
+                result.failed.push(fail(skill_id, &skill.name, "", error));
+                continue;
+            };
+            let same_source = |(group, _): &&mut (SkillRepo, Vec<InstalledSkill>)| {
+                group.owner == repo.owner && group.name == repo.name && group.branch == repo.branch
+            };
+            match groups.iter_mut().find(same_source) {
+                Some((_, skills)) => skills.push(skill),
+                None => groups.push((repo, vec![skill])),
+            }
+        }
+
+        for (repo, skills) in groups {
+            let repo_label = format!("{}/{}", repo.owner, repo.name);
+            let (temp_dir, used_branch) = match self.download_for_update(base, &repo).await {
+                Ok(download) => download,
+                Err(e) => {
+                    result.failed.extend(repo_check_failures(
+                        &repo.owner,
+                        &repo.name,
+                        &skills,
+                        &e.to_string(),
+                    ));
+                    continue;
+                }
+            };
+
+            let db = db.clone();
+            let outcomes = run_blocking(move || {
+                let _temp_cleanup = RemoveDirOnDrop(temp_dir.clone());
+                Ok(skills
+                    .into_iter()
+                    .map(|skill| {
+                        let outcome = Self::update_downloaded(
+                            &db,
+                            &skill,
+                            &temp_dir,
+                            &repo,
+                            used_branch.clone(),
+                        );
+                        (skill, outcome)
+                    })
+                    .collect::<Vec<_>>())
+            })
+            .await?;
+            for (skill, outcome) in outcomes {
+                match outcome {
+                    Ok(updated) => result.updated.push(updated),
+                    Err(e) => {
+                        result
+                            .failed
+                            .push(fail(&skill.id, &skill.name, &repo_label, e.to_string()))
+                    }
+                }
+            }
+        }
+
+        Ok(result)
     }
 
     /// The part of [`Self::update_skill`] after the download. `read_before`
@@ -1372,7 +1507,7 @@ impl SkillService {
     ) -> Result<InstalledSkill> {
         let staged = ssot::stage(source, ssot_dir, &skill.directory)?;
 
-        Self::create_uninstall_backup(skill).with_context(|| {
+        Self::create_installed_skill_backup(skill, SkillBackupKind::Update).with_context(|| {
             format!(
                 "failed to back up skill {} before updating it; nothing was changed",
                 skill.directory
@@ -1778,6 +1913,8 @@ impl SkillService {
             }
 
             match Self::read_backup_metadata(&path) {
+                // Update backups belong to skills that are still installed (CCS-257).
+                Ok(metadata) if metadata.kind == SkillBackupKind::Update => {}
                 Ok(metadata) => entries.push(SkillBackupEntry {
                     backup_id: entry.file_name().to_string_lossy().to_string(),
                     backup_path: path.to_string_lossy().to_string(),
@@ -2729,8 +2866,7 @@ impl SkillService {
     /// 每次分支尝试都使用独立的临时目录；失败（含超时导致的 future 被丢弃）时临时目录
     /// 随 `TempDir` 一起删除，只有成功时才保留并交给调用方清理。
     async fn download_repo(&self, repo: &SkillRepo) -> Result<(PathBuf, String)> {
-        let base = url::Url::parse("https://github.com/").expect("static url");
-        self.download_repo_from(&base, repo).await
+        self.download_repo_from(&github_base(), repo).await
     }
 
     async fn download_repo_from(
@@ -2894,7 +3030,9 @@ impl SkillService {
         }
     }
 
-    fn cleanup_old_skill_backups(dir: &Path) -> Result<()> {
+    /// Keep the newest [`SKILL_BACKUP_RETAIN_COUNT`] backups of `kind`.
+    /// Backups whose metadata cannot be read count as uninstall backups.
+    fn cleanup_old_skill_backups(dir: &Path, kind: SkillBackupKind) -> Result<()> {
         let mut entries = fs::read_dir(dir)?
             .filter_map(|entry| entry.ok())
             .filter_map(|entry| {
@@ -2902,7 +3040,10 @@ impl SkillService {
                 if !metadata.is_dir() {
                     return None;
                 }
-                Some((entry.path(), metadata.modified().ok()))
+                let backup_kind = Self::read_backup_metadata(&entry.path())
+                    .map(|backup| backup.kind)
+                    .unwrap_or_default();
+                (backup_kind == kind).then(|| (entry.path(), metadata.modified().ok()))
             })
             .collect::<Vec<_>>();
 
@@ -2940,7 +3081,10 @@ impl SkillService {
             .with_context(|| format!("failed to parse {}", metadata_path.display()))
     }
 
-    fn create_uninstall_backup(skill: &InstalledSkill) -> Result<Option<PathBuf>> {
+    fn create_installed_skill_backup(
+        skill: &InstalledSkill,
+        kind: SkillBackupKind,
+    ) -> Result<Option<PathBuf>> {
         let Some(source_path) = Self::resolve_uninstall_backup_source(skill)? else {
             log::warn!(
                 "Skill {} 卸载前未找到可备份的目录，将跳过备份",
@@ -2949,7 +3093,7 @@ impl SkillService {
             return Ok(None);
         };
 
-        Self::create_skill_backup(&source_path, skill).map(Some)
+        Self::create_skill_backup(&source_path, skill, kind).map(Some)
     }
 
     /// Place `source` at the SSOT path `dest`, which no database row owns.
@@ -3011,7 +3155,8 @@ impl SkillService {
             content_hash: Self::compute_dir_hash(dest).ok(),
             updated_at: 0,
         };
-        let backup_path = Self::create_skill_backup(dest, &displaced).with_context(|| {
+        let backup_path = Self::create_skill_backup(dest, &displaced, SkillBackupKind::Uninstall)
+            .with_context(|| {
             format!(
                 "failed to back up existing skill directory {} before replacing it",
                 dest.display()
@@ -3025,7 +3170,11 @@ impl SkillService {
     }
 
     /// Copy `source_path` into a new skill-backups entry described by `skill`.
-    fn create_skill_backup(source_path: &Path, skill: &InstalledSkill) -> Result<PathBuf> {
+    fn create_skill_backup(
+        source_path: &Path,
+        skill: &InstalledSkill,
+        kind: SkillBackupKind,
+    ) -> Result<PathBuf> {
         let source_path = source_path.to_path_buf();
         let backup_root = Self::get_backup_dir()?;
         let timestamp = Utc::now().format("%Y%m%d_%H%M%S");
@@ -3045,6 +3194,7 @@ impl SkillService {
                 skill: skill.clone(),
                 backup_created_at: Utc::now().timestamp(),
                 source_path: source_path.to_string_lossy().to_string(),
+                kind,
             };
             let metadata_path = backup_path.join("meta.json");
             let metadata_json = serde_json::to_string_pretty(&metadata)
@@ -3059,7 +3209,7 @@ impl SkillService {
             return Err(err);
         }
 
-        if let Err(err) = Self::cleanup_old_skill_backups(&backup_root) {
+        if let Err(err) = Self::cleanup_old_skill_backups(&backup_root, kind) {
             log::warn!("清理旧 Skill 备份失败: {err:#}");
         }
 
@@ -4408,7 +4558,9 @@ mod staged_write_tests {
         let src = tempfile::tempdir().unwrap();
         write_skill_md(src.path(), "backup");
         let row = skill_row("rest");
-        let backup = SkillService::create_skill_backup(src.path(), &row).unwrap();
+        let backup =
+            SkillService::create_skill_backup(src.path(), &row, SkillBackupKind::Uninstall)
+                .unwrap();
         let backup_id = backup.file_name().unwrap().to_string_lossy().to_string();
         fail_skill_writes(&db, &row.id);
 
@@ -4999,5 +5151,204 @@ mod mutation_lock_tests {
         );
         let finished: HashSet<&str> = done_rx.try_iter().collect();
         assert_eq!(finished, expected);
+    }
+}
+
+/// CCS-257: batch updates download each repository once; update backups have
+/// their own retention and do not push out the backups of uninstalled skills.
+#[cfg(test)]
+mod batch_update_tests {
+    use super::staged_write_tests::{setup, skill_row, write_skill_md};
+    use super::*;
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn repo() -> SkillRepo {
+        SkillRepo {
+            owner: "owner".into(),
+            name: "repo".into(),
+            branch: "main".into(),
+            enabled: true,
+        }
+    }
+
+    /// A GitHub archive of owner/repo@main holding `dirs`.
+    fn repo_archive(dirs: &[&str], body: &str) -> Vec<u8> {
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for dir in dirs {
+            let files = [
+                (
+                    "SKILL.md",
+                    format!("---\nname: {dir}\ndescription: d\n---\n"),
+                ),
+                ("extra.txt", body.to_string()),
+            ];
+            for (file, content) in files {
+                writer
+                    .start_file(
+                        format!("repo-main/{dir}/{file}"),
+                        zip::write::SimpleFileOptions::default(),
+                    )
+                    .unwrap();
+                writer.write_all(content.as_bytes()).unwrap();
+            }
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    /// Serves `archive` to every request and counts the requests.
+    fn spawn_archive_server(archive: Vec<u8>) -> (url::Url, Arc<AtomicUsize>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counter = requests.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                counter.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    archive.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&archive);
+            }
+        });
+        (
+            url::Url::parse(&format!("http://{addr}/")).unwrap(),
+            requests,
+        )
+    }
+
+    fn backup_kinds() -> Vec<String> {
+        fs::read_dir(SkillService::get_backup_dir().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|entry| {
+                let meta: serde_json::Value = serde_json::from_str(
+                    &fs::read_to_string(entry.path().join("meta.json")).unwrap(),
+                )
+                .unwrap();
+                meta["kind"].as_str().expect("kind recorded").to_string()
+            })
+            .collect()
+    }
+
+    fn count(kinds: &[String], kind: &str) -> usize {
+        kinds.iter().filter(|k| *k == kind).count()
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn updating_five_skills_from_one_repo_downloads_it_once() {
+        let _env = crate::test_support::loopback::ensure_no_proxy_for_loopback();
+        let (_home, db) = setup();
+        let ssot = SkillService::get_ssot_dir().unwrap();
+        let dirs = ["one", "two", "three", "four", "five"];
+        for dir in dirs {
+            write_skill_md(&ssot.join(dir), "old");
+            db.save_skill(&skill_row(dir)).unwrap();
+        }
+        let (base, requests) = spawn_archive_server(repo_archive(&dirs, "new"));
+        let mut ids: Vec<String> = dirs.iter().map(|dir| format!("owner/repo:{dir}")).collect();
+        ids.push("owner/repo:missing".into());
+
+        let result = SkillService::new()
+            .update_skills_from(&base, &db, &ids)
+            .await
+            .unwrap();
+
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        assert_eq!(result.updated.len(), 5);
+        for dir in dirs {
+            assert_eq!(
+                fs::read_to_string(ssot.join(dir).join("extra.txt")).unwrap(),
+                "new"
+            );
+        }
+        assert_eq!(result.failed.len(), 1, "{:?}", result.failed);
+        assert_eq!(result.failed[0].skill_id, "owner/repo:missing");
+        assert!(result.failed[0].error.contains("not found"));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn updates_do_not_push_out_the_backups_of_uninstalled_skills() {
+        let (_home, db) = setup();
+        let ssot = SkillService::get_ssot_dir().unwrap();
+        for dir in ["gone-a", "gone-b", "gone-c"] {
+            write_skill_md(&ssot.join(dir), dir);
+            db.save_skill(&skill_row(dir)).unwrap();
+            SkillService::uninstall(&db, &format!("owner/repo:{dir}")).unwrap();
+        }
+        let ids = |backups: Vec<SkillBackupEntry>| -> Vec<String> {
+            backups.into_iter().map(|b| b.backup_id).collect()
+        };
+        let uninstalled = ids(SkillService::list_backups().unwrap());
+        assert_eq!(uninstalled.len(), 3);
+
+        write_skill_md(&ssot.join("busy"), "v0");
+        db.save_skill(&skill_row("busy")).unwrap();
+        for version in 1..=25 {
+            let download = tempfile::tempdir().unwrap();
+            write_skill_md(&download.path().join("busy"), &format!("v{version}"));
+            let before = db.get_installed_skill("owner/repo:busy").unwrap().unwrap();
+            SkillService::update_downloaded(&db, &before, download.path(), &repo(), "main".into())
+                .unwrap();
+        }
+
+        let listed = ids(SkillService::list_backups().unwrap());
+        assert_eq!(
+            listed.len(),
+            3,
+            "update backups are not offered for restore"
+        );
+        for id in &uninstalled {
+            assert!(listed.contains(id), "{id} was pushed out: {listed:?}");
+        }
+        let kinds = backup_kinds();
+        assert_eq!(count(&kinds, "uninstall"), 3);
+        assert_eq!(count(&kinds, "update"), SKILL_BACKUP_RETAIN_COUNT);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn every_backup_records_its_kind_and_each_kind_keeps_its_newest() {
+        let (_home, _db) = setup();
+        let src = tempfile::tempdir().unwrap();
+        write_skill_md(src.path(), "content");
+        for i in 0..SKILL_BACKUP_RETAIN_COUNT + 2 {
+            for kind in [SkillBackupKind::Uninstall, SkillBackupKind::Update] {
+                SkillService::create_skill_backup(src.path(), &skill_row(&format!("s{i}")), kind)
+                    .unwrap();
+            }
+        }
+
+        let kinds = backup_kinds();
+        assert_eq!(kinds.len(), 2 * SKILL_BACKUP_RETAIN_COUNT, "{kinds:?}");
+        assert_eq!(count(&kinds, "uninstall"), SKILL_BACKUP_RETAIN_COUNT);
+        assert_eq!(count(&kinds, "update"), SKILL_BACKUP_RETAIN_COUNT);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_backup_written_before_kinds_existed_is_an_uninstall_backup() {
+        let (_home, _db) = setup();
+        let backup = SkillService::get_backup_dir()
+            .unwrap()
+            .join("20250101_000000_old");
+        write_skill_md(&backup.join("skill"), "old");
+        let meta = serde_json::json!({
+            "skill": skill_row("old"),
+            "backupCreatedAt": 1,
+            "sourcePath": "/old",
+        });
+        fs::write(backup.join("meta.json"), meta.to_string()).unwrap();
+
+        let listed = SkillService::list_backups().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].skill.directory, "old");
     }
 }

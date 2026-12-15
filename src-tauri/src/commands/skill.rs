@@ -7,9 +7,9 @@
 use crate::app_config::{AppType, InstalledSkill, UnmanagedSkill};
 use crate::error::format_skill_error;
 use crate::services::skill::{
-    DiscoverableSkill, ImportSkillSelection, MigrationResult, Skill, SkillBackupEntry, SkillRepo,
-    SkillService, SkillStorageLocation, SkillUninstallResult, SkillUpdateCheckResult,
-    SkillsShSearchResult,
+    DiscoverableSkill, ImportSkillSelection, MigrationResult, Skill, SkillBackupEntry,
+    SkillBatchUpdateResult, SkillRepo, SkillService, SkillStorageLocation, SkillUninstallResult,
+    SkillUpdateCheckResult, SkillsShSearchResult,
 };
 use crate::store::AppState;
 use std::str::FromStr;
@@ -179,6 +179,20 @@ pub async fn update_skill(
     service
         .0
         .update_skill(&app_state.db, &id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Update several skills, downloading each repository once (CCS-257).
+#[tauri::command]
+pub async fn update_skills(
+    ids: Vec<String>,
+    service: State<'_, SkillServiceState>,
+    app_state: State<'_, AppState>,
+) -> Result<SkillBatchUpdateResult, String> {
+    service
+        .0
+        .update_skills(&app_state.db, &ids)
         .await
         .map_err(|e| e.to_string())
 }

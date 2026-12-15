@@ -113,6 +113,12 @@ export interface SkillUpdateCheckResult {
   failed: SkillUpdateCheckFailure[];
 }
 
+/** 批量更新结果：已更新的 Skill 与未能更新的 Skill */
+export interface SkillBatchUpdateResult {
+  updated: InstalledSkill[];
+  failed: SkillUpdateCheckFailure[];
+}
+
 /** 存储位置迁移结果 */
 export interface MigrationResult {
   migratedCount: number;
@@ -218,6 +224,11 @@ export const skillsApi = {
   /** 更新单个 Skill */
   async updateSkill(id: string): Promise<InstalledSkill> {
     return await invoke("update_skill", { id });
+  },
+
+  /** 批量更新 Skills（每个仓库只下载一次） */
+  async updateSkills(ids: string[]): Promise<SkillBatchUpdateResult> {
+    return await invoke("update_skills", { ids });
   },
 
   /** 迁移 Skill 存储位置 */

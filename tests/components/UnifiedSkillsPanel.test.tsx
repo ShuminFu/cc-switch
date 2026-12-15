@@ -136,6 +136,10 @@ vi.mock("@/hooks/useSkills", async (importOriginal) => {
       mutateAsync: vi.fn(),
       isPending: false,
     }),
+    useUpdateSkills: () => ({
+      mutateAsync: vi.fn(),
+      isPending: false,
+    }),
   };
   return Object.fromEntries(
     Object.entries(stubs).map(([name, stub]) => [
@@ -950,15 +954,18 @@ describe("UnifiedSkillsPanel with the real query hooks (CCS-279)", () => {
   );
 
   it("drops an uninstalled skill from Update All", async () => {
-    const updateCalls: string[] = [];
+    const updateCalls: string[][] = [];
     server.use(
       http.post(`${TAURI_ENDPOINT}/uninstall_skill_unified`, () =>
         HttpResponse.json({}),
       ),
-      http.post(`${TAURI_ENDPOINT}/update_skill`, async ({ request }) => {
-        const { id } = (await request.json()) as { id: string };
-        updateCalls.push(id);
-        return HttpResponse.json({ ...SKILL_B, updatedAt: 2 });
+      http.post(`${TAURI_ENDPOINT}/update_skills`, async ({ request }) => {
+        const { ids } = (await request.json()) as { ids: string[] };
+        updateCalls.push(ids);
+        return HttpResponse.json({
+          updated: [{ ...SKILL_B, updatedAt: 2 }],
+          failed: [],
+        });
       }),
     );
     queryClient.setQueryData(skillKeys.installed, [SKILL_A, SKILL_B]);
@@ -990,6 +997,50 @@ describe("UnifiedSkillsPanel with the real query hooks (CCS-279)", () => {
         expect.anything(),
       ),
     );
-    expect(updateCalls).toEqual([SKILL_B.id]);
+    expect(updateCalls).toEqual([[SKILL_B.id]]);
+  });
+
+  it("updates every skill in one request and reports the ones that failed (CCS-257)", async () => {
+    const batches: string[][] = [];
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/update_skills`, async ({ request }) => {
+        const { ids } = (await request.json()) as { ids: string[] };
+        batches.push(ids);
+        return HttpResponse.json({
+          updated: [{ ...SKILL_A, updatedAt: 2 }],
+          failed: [
+            {
+              skillId: SKILL_B.id,
+              name: SKILL_B.name,
+              repo: "acme/skills",
+              error: "SKILL_DIR_NOT_FOUND",
+            },
+          ],
+        });
+      }),
+    );
+    queryClient.setQueryData(skillKeys.installed, [SKILL_A, SKILL_B]);
+    queryClient.setQueryData<SkillUpdateCheckResult>(skillKeys.updates, {
+      updates: [updateFor(SKILL_A), updateFor(SKILL_B)],
+      failed: [],
+    });
+    renderPanel();
+
+    fireEvent.click(screen.getByRole("button", { name: "Update All (2)" }));
+
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith(
+        "skills.updateAllSuccess",
+        expect.anything(),
+      ),
+    );
+    expect(batches).toEqual([[SKILL_A.id, SKILL_B.id]]);
+    expect(toast.error).toHaveBeenCalledWith("skills.updateFailed", {
+      description: "Beta Skill: SKILL_DIR_NOT_FOUND",
+    });
+    // Beta still has its update; Alpha's is done.
+    expect(
+      await screen.findByRole("button", { name: "Update All (1)" }),
+    ).toBeInTheDocument();
   });
 });

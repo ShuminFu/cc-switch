@@ -24,6 +24,7 @@ import {
   useInstallSkillsFromZip,
   useCheckSkillUpdates,
   useUpdateSkill,
+  useUpdateSkills,
   type InstalledSkill,
   type SkillUpdateInfo,
 } from "@/hooks/useSkills";
@@ -108,6 +109,7 @@ const UnifiedSkillsPanel = React.forwardRef<
   } = useCheckSkillUpdates();
   const skillUpdates = skillUpdateCheck?.updates;
   const updateSkillMutation = useUpdateSkill();
+  const updateSkillsMutation = useUpdateSkills();
   const [isUpdatingAll, setIsUpdatingAll] = useState(false);
   // Skills with an app toggle still running: their toggles stay disabled.
   const [togglingSkillIds, setTogglingSkillIds] = useState<ReadonlySet<string>>(
@@ -305,22 +307,25 @@ const UnifiedSkillsPanel = React.forwardRef<
   const handleUpdateAll = async () => {
     if (!skillUpdates || skillUpdates.length === 0) return;
     setIsUpdatingAll(true);
-    let successCount = 0;
-    for (const update of skillUpdates) {
-      try {
-        await updateSkillMutation.mutateAsync(update.id);
-        successCount++;
-      } catch (error) {
+    try {
+      // One call: the backend downloads each repository once (CCS-257).
+      const { updated, failed } = await updateSkillsMutation.mutateAsync(
+        skillUpdates.map((update) => update.id),
+      );
+      for (const failure of failed) {
         toast.error(t("skills.updateFailed"), {
-          description: `${update.name}: ${String(error)}`,
+          description: `${failure.name}: ${failure.error}`,
         });
       }
-    }
-    setIsUpdatingAll(false);
-    if (successCount > 0) {
-      toast.success(t("skills.updateAllSuccess", { count: successCount }), {
-        closeButton: true,
-      });
+      if (updated.length > 0) {
+        toast.success(t("skills.updateAllSuccess", { count: updated.length }), {
+          closeButton: true,
+        });
+      }
+    } catch (error) {
+      toast.error(t("skills.updateFailed"), { description: String(error) });
+    } finally {
+      setIsUpdatingAll(false);
     }
   };
 
@@ -474,8 +479,10 @@ const UnifiedSkillsPanel = React.forwardRef<
                   skill={skill}
                   hasUpdate={!!updatesMap[skill.id]}
                   isUpdating={
-                    updateSkillMutation.isPending &&
-                    updateSkillMutation.variables === skill.id
+                    (updateSkillMutation.isPending &&
+                      updateSkillMutation.variables === skill.id) ||
+                    (updateSkillsMutation.isPending &&
+                      !!updateSkillsMutation.variables?.includes(skill.id))
                   }
                   isToggling={togglingSkillIds.has(skill.id)}
                   onToggleApp={handleToggleApp}

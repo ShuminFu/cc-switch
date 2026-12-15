@@ -153,6 +153,7 @@ pub(crate) fn invoke_handler(
         crate::commands::discover_available_skills,
         crate::commands::check_skill_updates,
         crate::commands::update_skill,
+        crate::commands::update_skills,
         crate::commands::migrate_skill_storage,
         crate::commands::search_skills_sh,
         // Skill management (legacy API compatibility)

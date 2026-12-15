@@ -11,6 +11,7 @@ import {
   type DiscoverableSkill,
   type ImportSkillSelection,
   type InstalledSkill,
+  type SkillBatchUpdateResult,
   type SkillUpdateCheckResult,
   type SkillUpdateInfo,
   type SkillsShSearchResult,
@@ -343,6 +344,33 @@ export function useUpdateSkill() {
           return {
             ...oldData,
             updates: oldData.updates.filter((u) => u.id !== updatedSkill.id),
+          };
+        },
+      );
+    },
+  });
+}
+
+/**
+ * 批量更新 Skills（Update All）：同一仓库只下载一次
+ */
+export function useUpdateSkills() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (ids: string[]) => skillsApi.updateSkills(ids),
+    onSuccess: ({ updated }: SkillBatchUpdateResult) => {
+      const byId = new Map(updated.map((skill) => [skill.id, skill]));
+      queryClient.setQueryData<InstalledSkill[]>(
+        skillKeys.installed,
+        (oldData) => oldData?.map((s) => byId.get(s.id) ?? s),
+      );
+      queryClient.setQueryData<SkillUpdateCheckResult>(
+        skillKeys.updates,
+        (oldData) => {
+          if (!oldData) return oldData;
+          return {
+            ...oldData,
+            updates: oldData.updates.filter((u) => !byId.has(u.id)),
           };
         },
       );
