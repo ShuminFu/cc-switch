@@ -13,6 +13,7 @@ use crate::database::backup::BackupEntry;
 use crate::database::Database;
 use crate::error::{AppError, CommandError};
 use crate::services::provider::ProviderService;
+use crate::services::skill::SkillService;
 use crate::store::AppState;
 
 // ─── File import/export ──────────────────────────────────────
@@ -62,7 +63,12 @@ pub async fn import_config_from_file(
 /// as `warning`.
 pub fn import_sql_and_resync(state: &AppState, path: &Path) -> Result<Value, AppError> {
     let before = PreRestoreState::capture(state);
-    let backup_id = state.db.import_sql(path)?;
+    let backup_id = {
+        // The import replaces the installed-skill rows (CCS-230). Released before
+        // the re-sync below, which takes the lock itself.
+        let _skills_lock = SkillService::lock_mutations();
+        state.db.import_sql(path)?
+    };
     let (cleanup, sync_result) =
         run_post_restore_sync(state, before, LiveCleanup::IncludedCategories);
     let warning = post_sync_warning_from_result(Ok(sync_result));
@@ -190,7 +196,12 @@ pub fn restore_db_backup_and_resync(state: &AppState, filename: &str) -> Result<
     // 恢复后不再存在的 MCP 服务器与追加模式供应商要从 live 配置中移除（CCS-146），
     // 移除前先备份涉及的 live 文件，并把移除的条目返回给界面（CCS-205）
     let before = PreRestoreState::capture(state);
-    let safety_backup_id = state.db.restore_from_backup(filename)?;
+    let safety_backup_id = {
+        // The restore replaces the installed-skill rows (CCS-230). Released before
+        // the re-sync below, which takes the lock itself.
+        let _skills_lock = SkillService::lock_mutations();
+        state.db.restore_from_backup(filename)?
+    };
     let (cleanup, sync_result) = run_post_restore_sync(state, before, LiveCleanup::AllDropped);
     let warning = post_sync_warning_from_result(Ok(sync_result));
     if let Some(msg) = warning.as_ref() {

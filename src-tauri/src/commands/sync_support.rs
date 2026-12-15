@@ -729,6 +729,81 @@ mod restore_cleanup_tests {
         assert_eq!(result["liveCleanup"]["providers"], json!({}), "{result}");
     }
 
+    /// CCS-230 follow-up: SQL import and .db restore replace the skill rows
+    /// only while holding the skill mutation lock, and release it before the
+    /// live re-sync, which takes it again.
+    #[test]
+    #[serial_test::serial]
+    fn sql_import_and_db_restore_wait_for_the_skill_lock() {
+        use crate::services::skill::SkillService;
+        use std::time::Duration;
+
+        let home = TestHome::new();
+        prepare_home(&home);
+        let state = AppState::new(Arc::new(crate::Database::init().expect("file db")));
+        add_entries(&state, KEPT_MCP, KEPT_PROVIDER);
+        let sql_path = home.path().join("export.sql");
+        state.db.export_sql(&sql_path).expect("export");
+        let backup = state
+            .db
+            .backup_database_file()
+            .expect("backup")
+            .expect("db file exists");
+        let filename = backup.file_name().unwrap().to_string_lossy().to_string();
+
+        type Restore = Box<dyn FnOnce(&AppState) -> Result<Value, AppError> + Send>;
+        let restores: Vec<(&str, Restore)> = vec![
+            (
+                "SQL import",
+                Box::new(move |state| crate::commands::import_sql_and_resync(state, &sql_path)),
+            ),
+            (
+                ".db restore",
+                Box::new(move |state| {
+                    crate::commands::restore_db_backup_and_resync(state, &filename)
+                }),
+            ),
+        ];
+        for (name, restore) in restores {
+            // Added after the export and the backup: the restore drops it.
+            state
+                .db
+                .save_provider("opencode", &opencode_provider(DROPPED_PROVIDER))
+                .expect("save provider");
+            let guard = SkillService::lock_mutations();
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let worker_state = state.clone();
+            let worker = std::thread::spawn(move || {
+                let _ = done_tx.send(restore(&worker_state).map(|_| ()));
+            });
+            std::thread::sleep(Duration::from_millis(300));
+            let replaced_while_locked = state
+                .db
+                .get_provider_by_id(DROPPED_PROVIDER, "opencode")
+                .expect("read provider")
+                .is_none();
+            drop(guard);
+            let result = done_rx
+                .recv_timeout(Duration::from_secs(30))
+                .unwrap_or_else(|_| panic!("{name} finishes once the lock is released"));
+            worker.join().expect("worker thread");
+
+            assert!(
+                !replaced_while_locked,
+                "{name} replaced the data while locked"
+            );
+            result.unwrap_or_else(|err| panic!("{name}: {err}"));
+            assert!(
+                state
+                    .db
+                    .get_provider_by_id(DROPPED_PROVIDER, "opencode")
+                    .expect("read provider")
+                    .is_none(),
+                "{name} replaced the data"
+            );
+        }
+    }
+
     /// Case (c): restoring an older backup still removes what was added since,
     /// but backs the live files up first and reports the removed entries.
     #[test]

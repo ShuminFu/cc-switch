@@ -167,25 +167,44 @@ pub(crate) fn synced_live_ids(
     })
 }
 
+/// Pack the skills root into the snapshot's deterministic ZIP on a blocking
+/// thread, holding the skill mutation lock so that an install, migration or
+/// restore running at the same time cannot leave half its files in the
+/// snapshot (CCS-230).
+pub(crate) async fn pack_skills_zip() -> Result<Vec<u8>, AppError> {
+    tokio::task::spawn_blocking(|| {
+        let _skills_lock = crate::services::skill::SkillService::lock_mutations();
+        let tmp = tempdir().map_err(|e| {
+            io_context_localized(
+                "sync.snapshot_tmpdir_failed",
+                "创建快照临时目录失败",
+                "Failed to create temporary directory for snapshot",
+                e,
+            )
+        })?;
+        let skills_zip_path = tmp.path().join(REMOTE_SKILLS_ZIP);
+        zip_skills_ssot(&skills_zip_path)?;
+        fs::read(&skills_zip_path).map_err(|e| AppError::io(&skills_zip_path, e))
+    })
+    .await
+    .map_err(|e| {
+        localized(
+            "sync.snapshot_skills_pack_failed",
+            format!("打包 Skills 快照失败: {e}"),
+            format!("Failed to pack skills for the snapshot: {e}"),
+        )
+    })?
+}
+
+/// The local snapshot: the database export and `skills_zip` from
+/// [`pack_skills_zip`].
 pub(crate) fn build_local_snapshot(
     db: &crate::database::Database,
+    skills_zip: Vec<u8>,
 ) -> Result<LocalSnapshot, AppError> {
     // Export database to SQL string
     let sql_string = db.export_sql_string_for_sync()?;
     let db_sql = sql_string.into_bytes();
-
-    // Pack skills into deterministic ZIP
-    let tmp = tempdir().map_err(|e| {
-        io_context_localized(
-            "sync.snapshot_tmpdir_failed",
-            "创建快照临时目录失败",
-            "Failed to create temporary directory for snapshot",
-            e,
-        )
-    })?;
-    let skills_zip_path = tmp.path().join(REMOTE_SKILLS_ZIP);
-    zip_skills_ssot(&skills_zip_path)?;
-    let skills_zip = fs::read(&skills_zip_path).map_err(|e| AppError::io(&skills_zip_path, e))?;
 
     // Build artifact map and compute hashes
     let mut artifacts = BTreeMap::new();
@@ -659,6 +678,33 @@ pub(crate) fn auto_sync_conflict_error() -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CCS-230 follow-up: packing the skills for a snapshot waits for a running
+    /// skill mutation instead of zipping a half-changed skills root.
+    #[test]
+    #[serial_test::serial]
+    fn packing_skills_waits_for_a_running_skill_mutation() {
+        use std::time::Duration;
+
+        let _home = crate::test_support::TestHome::new();
+        let guard = crate::services::skill::SkillService::lock_mutations();
+        let (packed_tx, packed_rx) = std::sync::mpsc::channel();
+        let packer = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .expect("runtime");
+            let _ = packed_tx.send(runtime.block_on(pack_skills_zip()).map(|zip| zip.len()));
+        });
+        let packed_while_locked = packed_rx.recv_timeout(Duration::from_millis(300)).ok();
+        drop(guard);
+        let packed = packed_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("packs once the lock is released");
+        packer.join().expect("packer thread");
+
+        assert!(packed_while_locked.is_none(), "packed while locked");
+        assert!(packed.expect("skills zip") > 0);
+    }
 
     /// In-memory stand-in for a WebDAV/S3 remote holding just the manifest.
     struct FakeRemote {
