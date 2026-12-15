@@ -7,6 +7,14 @@ on:
     branches: [main]
   # Called by release.yml so every release commit passes CI first.
   workflow_call:
+    inputs:
+      pnpm_cache:
+        # release.yml passes "false" so a tag run never restores the pnpm
+        # store cache, not even in this verify stage (CCS-027).
+        description: Restore and save the pnpm store cache
+        type: string
+        required: false
+        default: "true"
   schedule:
     # Weekly run so new RustSec / npm advisories surface without code changes.
     - cron: "17 3 * * 1"
@@ -127,6 +135,9 @@ jobs:
 
       - name: Setup Node.js and pnpm
         uses: ./.github/actions/setup-pnpm
+        with:
+          # Empty on push/pull_request/schedule runs, where caching stays on.
+          cache: ${{ inputs.pnpm_cache || 'true' }}
 
       # package.json, Cargo.toml, Cargo.lock and tauri.conf.json must carry the
       # same version; on a v* tag (release.yml calls this workflow first) the
@@ -550,6 +561,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: ./.github/actions/setup-pnpm
         with:
+          cache: ${{ inputs.pnpm_cache || 'true' }}
           install: "false"
 
       - name: pnpm audit (production dependencies)

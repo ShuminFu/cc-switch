@@ -72,6 +72,25 @@ describe(".github/workflows/release.yml", () => {
     );
   });
 
+  it("does not restore a pnpm store cache in the CI verify stage either", () => {
+    const verify = RELEASE.slice(RELEASE.indexOf("\n  verify:"));
+    const job = verify.slice(0, verify.indexOf("\n  release:"));
+    expect(job).toContain("uses: ./.github/workflows/ci.yml");
+    expect(job).toMatch(/with:\n\s+(#.*\n\s+)*pnpm_cache: "false"/);
+
+    const CI = read(".github/workflows/ci.yml");
+    expect(CI).toMatch(
+      /workflow_call:\n\s+inputs:\n\s+pnpm_cache:\n(\s+#.*\n)*\s+description:[^\n]*\n\s+type: string/,
+    );
+    const uses = CI.split("uses: ./.github/actions/setup-pnpm").slice(1);
+    expect(uses.length).toBeGreaterThan(0);
+    for (const rest of uses) {
+      expect(rest.slice(0, 200)).toContain(
+        "cache: ${{ inputs.pnpm_cache || 'true' }}",
+      );
+    }
+  });
+
   it("keeps publishing as a prerelease so promotion drives sync-r2", () => {
     expect(RELEASE).toContain("--draft=false --prerelease --latest=false");
   });

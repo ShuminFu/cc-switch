@@ -164,6 +164,9 @@ jobs:
       contents: read
       pull-requests: read
     uses: ./.github/workflows/ci.yml
+    with:
+      # No pnpm store cache anywhere in a release run (CCS-027).
+      pnpm_cache: "false"
 
   release:
     needs: [preflight, verify]
