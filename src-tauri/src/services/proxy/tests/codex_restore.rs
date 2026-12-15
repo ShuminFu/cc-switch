@@ -1956,7 +1956,7 @@ async fn restore_preserves_logged_out_official_codex_state() {
         .restore_live_config_for_app_with_fallback(&AppType::Codex)
         .await
         .expect_err("malformed live auth must stop restore");
-    assert!(error.contains("读取 Codex auth 失败"));
+    assert!(error.to_string().contains("读取 Codex auth 失败"));
     assert_eq!(
         std::fs::read(&auth_path).expect("read malformed auth"),
         b"{"
@@ -2032,7 +2032,7 @@ fn guarded_codex_restore_rejects_a_changed_auth_file() {
         )
         .expect_err("changed auth must cancel restore");
 
-    assert!(error.contains("发生变化"));
+    assert!(error.to_string().contains("发生变化"));
     let current: Value = read_json_file(&auth_path).expect("read current auth");
     assert_eq!(
         current
@@ -2119,7 +2119,7 @@ fn changed_auth_after_catalog_prepare_rolls_catalog_back() {
         )
         .expect_err("changed auth must cancel the prepared restore");
 
-    assert!(error.contains("发生变化"));
+    assert!(error.to_string().contains("发生变化"));
     let catalog: Value = read_json_file(&catalog_path).expect("read rolled-back catalog");
     assert_eq!(catalog, json!({ "models": ["old"] }));
     let auth: Value = read_json_file(&auth_path).expect("read concurrent auth");
@@ -2235,7 +2235,7 @@ fn guarded_restore_final_config_failure_rolls_back_auth_and_catalog() {
         )
         .expect_err("config write must fail");
 
-    assert!(error.contains("config"));
+    assert!(error.to_string().contains("config"));
     let auth: Value = read_json_file(&auth_path).expect("read rolled-back auth");
     assert_eq!(auth, original_auth);
     let catalog: Value = read_json_file(&catalog_path).expect("read rolled-back catalog");

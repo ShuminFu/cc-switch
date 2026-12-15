@@ -348,17 +348,9 @@ pub fn sync_local_model_pricing(db: &Database) -> Result<usize, AppError> {
     Ok(upserted + deleted)
 }
 
-/// List every pricing row, ordered by display name. Returns an empty list when
-/// the table is missing (a migration has not run yet).
-pub fn list_model_pricing(db: &Database) -> Result<Vec<ModelPricingInfo>, AppError> {
-    Ok(list_model_pricing_rows(db)?
-        .into_iter()
-        .map(|row| row.pricing)
-        .collect())
-}
-
-/// [`list_model_pricing`] plus each row's currency and declared input
-/// modalities (what the pricing editor shows).
+/// List every pricing row with its currency and declared input modalities,
+/// ordered by display name. Returns an empty list when the table is missing
+/// (a migration has not run yet).
 pub fn list_model_pricing_rows(db: &Database) -> Result<Vec<ModelPricingRow>, AppError> {
     let conn = lock_conn!(db.conn);
 
@@ -602,18 +594,21 @@ mod tests {
     fn list_model_pricing_reflects_updates_and_deletes() {
         with_test_home(|db, _path| {
             update_model_pricing(db, sample_pricing()).expect("update pricing");
-            let listed = list_model_pricing(db).expect("list pricing");
+            let listed = list_model_pricing_rows(db).expect("list pricing");
             let found = listed
                 .iter()
-                .find(|entry| entry.model_id == "custom-model")
+                .find(|entry| entry.pricing.model_id == "custom-model")
                 .expect("updated pricing is listed");
-            assert_eq!(found, &sample_pricing());
+            assert_eq!(found.pricing, sample_pricing());
+            // A new row starts as USD with unknown modalities (PRODUCT-40, PROV-33).
+            assert_eq!(found.currency, "USD");
+            assert_eq!(found.input_modalities, None);
 
             delete_model_pricing(db, "custom-model").expect("delete pricing");
-            assert!(list_model_pricing(db)
+            assert!(list_model_pricing_rows(db)
                 .expect("list pricing")
                 .iter()
-                .all(|entry| entry.model_id != "custom-model"));
+                .all(|entry| entry.pricing.model_id != "custom-model"));
         });
     }
 

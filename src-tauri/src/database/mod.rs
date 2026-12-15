@@ -198,7 +198,7 @@ pub struct Database {
     publishes_model_catalog: bool,
 }
 
-/// Whether `model_pricing.input_modalities` exists (v24+).
+/// Whether `model_pricing.input_modalities` exists (v26+).
 pub(crate) fn schema_has_input_modalities(conn: &Connection) -> Result<bool, AppError> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('model_pricing') WHERE name = 'input_modalities')",

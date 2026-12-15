@@ -1,11 +1,11 @@
 //! Per-model catalog metadata stored on `model_pricing` rows (PROV-33, PRODUCT-40).
 //!
-//! - `input_modalities` (v24): JSON array such as `["text"]` or
+//! - `input_modalities` (v26): JSON array such as `["text"]` or
 //!   `["text","image"]`; `NULL` means unknown. The proxy's media sanitizer and
 //!   the Codex catalog read it through [`declared_input_modalities`], so
 //!   marking a model text-only (or image-capable) in the pricing table changes
 //!   behaviour without a rebuild.
-//! - `currency` (v25): the currency the row's prices are quoted in (`USD`
+//! - `currency` (v27): the currency the row's prices are quoted in (`USD`
 //!   default). Costs are always computed and stored in USD: a non-USD row is
 //!   converted with the FX rate from the `pricing_fx_rates` setting (units of
 //!   the currency per 1 USD) when the price is looked up.
@@ -22,7 +22,7 @@ use std::str::FromStr;
 use std::sync::RwLock;
 
 /// Model tails confirmed to accept text input only. Seeds
-/// `model_pricing.input_modalities` (v24 and fresh databases) and remains the
+/// `model_pricing.input_modalities` (v26 and fresh databases) and remains the
 /// fallback for models that have no catalog row / no declared modalities.
 ///
 /// Deliberately exact and fail-open: a new suffix is not inherited
@@ -319,7 +319,7 @@ mod tests {
     }
 
     /// PROV-33: a fresh database seeds the confirmed text-only rows, and the
-    /// v23→v24/v25 upgrade adds both columns, seeds built-in rows only and
+    /// v25→v26/v27 upgrade adds both columns, seeds built-in rows only and
     /// leaves a user's own row alone.
     #[test]
     fn migrations_add_catalog_columns_and_seed_text_only_rows() -> Result<(), AppError> {
@@ -336,12 +336,14 @@ mod tests {
         )?;
         assert_eq!(currency, "USD");
 
-        // Roll the table back to its v23 shape.
+        // Roll the table back to its v25 shape (before fork v26/v27).
         conn.execute_batch(
             "ALTER TABLE model_pricing DROP COLUMN input_modalities;
              ALTER TABLE model_pricing DROP COLUMN currency;
              UPDATE model_pricing SET source = 'user' WHERE model_id = 'deepseek-chat';
-             PRAGMA user_version = 23;",
+             DELETE FROM schema_migrations
+                 WHERE name IN ('model_pricing_input_modalities', 'model_pricing_currency');
+             PRAGMA user_version = 25;
         )?;
         crate::database::Database::apply_schema_migrations_on_conn(&conn)?;
         assert_eq!(
@@ -373,16 +375,19 @@ mod tests {
         db.publishes_model_catalog = true;
         let model = "zz-catalog-probe-model";
         assert!(!is_confirmed_text_only_model(model));
-        db.upsert_model_pricing(&crate::services::usage_stats::ModelPricingInfo {
-            model_id: model.to_string(),
-            display_name: "Probe".to_string(),
-            input_cost_per_million: "1".to_string(),
-            output_cost_per_million: "1".to_string(),
-            cache_read_cost_per_million: "0".to_string(),
-            cache_creation_cost_per_million: "0".to_string(),
-            currency: "USD".to_string(),
-            input_modalities: None,
-        })?;
+        // The pricing editor's paths (upstream's override-file service).
+        let _home = crate::test_support::isolated_home();
+        crate::services::model_pricing::update_model_pricing(
+            &db,
+            crate::services::model_pricing::ModelPricingInfo {
+                model_id: model.to_string(),
+                display_name: "Probe".to_string(),
+                input_cost_per_million: "1".to_string(),
+                output_cost_per_million: "1".to_string(),
+                cache_read_cost_per_million: "0".to_string(),
+                cache_creation_cost_per_million: "0".to_string(),
+            },
+        )?;
         db.set_model_pricing_metadata(model, "USD", Some(&["text".to_string()]))?;
         assert!(is_confirmed_text_only_model(model));
         assert!(is_confirmed_text_only_model(&format!("vendor/{model}")));
@@ -393,7 +398,7 @@ mod tests {
 
         db.set_model_pricing_metadata(model, "USD", None)?;
         assert!(!is_confirmed_text_only_model(model));
-        db.delete_model_pricing(model)?;
+        crate::services::model_pricing::delete_model_pricing(&db, model)?;
         assert!(!is_confirmed_text_only_model(model));
         // Models without a catalog declaration keep the seed-list fallback.
         assert!(is_confirmed_text_only_model("kat-coder-pro"));

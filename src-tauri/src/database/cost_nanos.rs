@@ -2,7 +2,7 @@
 //!
 //! Costs are written as decimal TEXT (`rust_decimal` at the API edge) and used
 //! to be aggregated with `SUM(CAST(total_cost_usd AS REAL))`, accumulating
-//! binary-float error over thousands of rows. Since schema v26,
+//! binary-float error over thousands of rows. Since schema v28,
 //! `proxy_request_logs` and `usage_daily_rollups` carry
 //! `total_cost_nanos INTEGER` (USD × 10⁹) and aggregates sum that integer.
 //!
@@ -77,7 +77,7 @@ pub(crate) fn backfill_cost_nanos(conn: &Connection, table: &str) -> Result<usiz
 }
 
 /// Create the maintenance triggers on every table that has the column. When a
-/// trigger was missing (fresh v26 migration, or an SQL import, which drops all
+/// trigger was missing (fresh v28 migration, or an SQL import, which drops all
 /// triggers), the column is recomputed for the whole table first.
 pub(crate) fn ensure_cost_nanos_triggers(conn: &Connection) -> Result<(), AppError> {
     for table in COST_NANOS_TABLES {

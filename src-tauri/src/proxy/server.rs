@@ -781,7 +781,6 @@ mod tests {
         let proxy = ProxyServer::new(
             ProxyConfig {
                 listen_port: 0,
-                non_streaming_timeout: 10,
                 ..ProxyConfig::default()
             },
             db.clone(),
@@ -957,7 +956,6 @@ mod tests {
             ProxyConfig {
                 listen_port: 0,
                 enable_logging: true,
-                non_streaming_timeout: 10,
                 ..ProxyConfig::default()
             },
             db.clone(),
@@ -1167,7 +1165,6 @@ mod tests {
             ProxyConfig {
                 listen_port: 0,
                 enable_logging: true,
-                non_streaming_timeout: 10,
                 ..ProxyConfig::default()
             },
             db.clone(),
@@ -1392,7 +1389,6 @@ mod tests {
             ProxyConfig {
                 listen_port: 0,
                 enable_logging: false,
-                non_streaming_timeout: 10,
                 ..ProxyConfig::default()
             },
             db.clone(),

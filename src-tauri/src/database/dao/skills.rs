@@ -432,7 +432,7 @@ mod openclaw_tests {
     use super::*;
     use crate::app_config::AppType;
 
-    /// PRODUCT-53: OpenClaw enablement is stored (v27 `enabled_openclaw`)
+    /// PRODUCT-53: OpenClaw enablement is stored (v29 `enabled_openclaw`)
     /// and drives the app list a skill is synced to.
     #[test]
     fn openclaw_skill_enablement_round_trips() -> Result<(), AppError> {
