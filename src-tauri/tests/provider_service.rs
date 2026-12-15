@@ -2029,6 +2029,88 @@ fn switch_google_official_gemini_preserves_env_vars() {
     );
 }
 
+/// `security.auth.selectedType` in ~/.gemini/settings.json.
+fn gemini_selected_type(home: &std::path::Path) -> Option<String> {
+    let raw = std::fs::read_to_string(home.join(".gemini").join("settings.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    value
+        .pointer("/security/auth/selectedType")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+}
+
+#[test]
+fn a_google_named_gemini_provider_with_an_api_key_switches_in_api_key_mode() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let mut config = MultiAppConfig::default();
+    {
+        let manager = config
+            .get_manager_mut(&AppType::Gemini)
+            .expect("gemini manager");
+        manager.current = "studio".to_string();
+        let mut provider = Provider::with_id(
+            "studio".to_string(),
+            "Google AI Studio".to_string(),
+            json!({ "env": { "GEMINI_API_KEY": "AIza-test" } }),
+            None,
+        );
+        provider.category = Some("custom".to_string());
+        manager.providers.insert("studio".to_string(), provider);
+    }
+    let state = create_test_state_with_config(&config).expect("create test state");
+
+    ProviderService::switch(&state, AppType::Gemini, "studio")
+        .expect("switching to the API-key provider succeeds");
+
+    assert_eq!(
+        gemini_selected_type(home).as_deref(),
+        Some("gemini-api-key")
+    );
+    let env = std::fs::read_to_string(home.join(".gemini").join(".env")).expect("read .env");
+    assert!(env.contains("GEMINI_API_KEY=AIza-test"), "{env}");
+}
+
+#[test]
+fn a_renamed_gemini_seed_still_switches_to_google_login() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let state = create_test_state().expect("create test state");
+    state
+        .db
+        .init_default_official_providers()
+        .expect("seed official providers");
+    let mut seed = state
+        .db
+        .get_provider_by_id("gemini-official", "gemini")
+        .expect("query")
+        .expect("Gemini seed");
+    seed.name = "My Gemini".to_string();
+    state.db.save_provider("gemini", &seed).expect("rename");
+
+    ProviderService::switch(&state, AppType::Gemini, "gemini-official")
+        .expect("the renamed seed switches without GEMINI_API_KEY");
+    assert_eq!(
+        gemini_selected_type(home).as_deref(),
+        Some("oauth-personal")
+    );
+
+    // A seed stored before it carried a partner key goes by its category.
+    seed.meta = None;
+    state.db.save_provider("gemini", &seed).expect("drop meta");
+    std::fs::remove_file(home.join(".gemini").join("settings.json")).expect("reset settings");
+    ProviderService::switch(&state, AppType::Gemini, "gemini-official")
+        .expect("an older seed switches without GEMINI_API_KEY");
+    assert_eq!(
+        gemini_selected_type(home).as_deref(),
+        Some("oauth-personal")
+    );
+}
+
 #[test]
 fn provider_service_switch_claude_updates_live_and_state() {
     let _guard = lock_test_mutex();

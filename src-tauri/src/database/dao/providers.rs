@@ -683,6 +683,7 @@ impl Database {
             provider.icon_color = Some(seed.icon_color.to_string());
             provider.sort_index = Some(next_sort_index);
             provider.created_at = Some(now_ms);
+            provider.meta = seed.meta();
 
             self.save_provider(app_type_str, &provider)?;
             inserted += 1;
@@ -749,6 +750,7 @@ impl Database {
         provider.icon_color = Some(seed.icon_color.to_string());
         provider.sort_index = Some(next_sort_index);
         provider.created_at = Some(now_ms);
+        provider.meta = seed.meta();
 
         self.save_provider(app_type_str, &provider)?;
 
@@ -837,6 +839,27 @@ mod ensure_official_seed_tests {
             .expect("Codex official restored");
         assert_eq!(provider.category.as_deref(), Some("official"));
         assert_eq!(provider.settings_config["auth"], serde_json::json!({}));
+    }
+
+    #[test]
+    fn the_gemini_seed_carries_the_google_official_partner_key() {
+        let partner_key = |db: &Database| {
+            db.get_provider_by_id("gemini-official", AppType::Gemini.as_str())
+                .expect("query")
+                .expect("Gemini seed")
+                .meta
+                .and_then(|meta| meta.partner_promotion_key)
+        };
+        let db = Database::memory().expect("memory db");
+        db.init_default_official_providers().expect("seed");
+        assert_eq!(partner_key(&db).as_deref(), Some("google-official"));
+
+        db.delete_provider(AppType::Gemini.as_str(), "gemini-official")
+            .expect("delete Gemini official");
+        assert!(db
+            .ensure_official_seed_by_id("gemini-official", AppType::Gemini)
+            .expect("ensure Gemini official"));
+        assert_eq!(partner_key(&db).as_deref(), Some("google-official"));
     }
 
     #[test]

@@ -9,6 +9,7 @@
 //! - `src/config/geminiProviderPresets.ts`（"Google Official"）
 
 use crate::app_config::AppType;
+use crate::provider::ProviderMeta;
 
 pub(crate) const CLAUDE_DESKTOP_OFFICIAL_PROVIDER_ID: &str = "claude-desktop-official";
 pub(crate) const CODEX_OFFICIAL_PROVIDER_ID: &str = "codex-official";
@@ -23,6 +24,19 @@ pub(crate) struct OfficialProviderSeed {
     pub icon_color: &'static str,
     /// settings_config 的 JSON 字符串，每个 app 结构不同。
     pub settings_config_json: &'static str,
+    /// Partner key stored in the seed's meta, as the matching preset sets it.
+    pub partner_promotion_key: Option<&'static str>,
+}
+
+impl OfficialProviderSeed {
+    /// Meta to store with the seed. Gemini's partner key lets auth detection
+    /// recognise the seed whatever the user renames it to (CCS-240).
+    pub(crate) fn meta(&self) -> Option<ProviderMeta> {
+        self.partner_promotion_key.map(|key| ProviderMeta {
+            partner_promotion_key: Some(key.to_string()),
+            ..ProviderMeta::default()
+        })
+    }
 }
 
 /// Claude / Claude Desktop / Codex / Gemini 的官方预设。
@@ -38,6 +52,7 @@ pub(crate) const OFFICIAL_SEEDS: &[OfficialProviderSeed] = &[
         icon_color: "#D4915D",
         // 空 env 让用户走 Claude CLI 默认认证流程
         settings_config_json: r#"{"env":{}}"#,
+        partner_promotion_key: None,
     },
     OfficialProviderSeed {
         id: CLAUDE_DESKTOP_OFFICIAL_PROVIDER_ID,
@@ -48,6 +63,7 @@ pub(crate) const OFFICIAL_SEEDS: &[OfficialProviderSeed] = &[
         icon_color: "#D4915D",
         // 空 env 只是占位；切换该 provider 时会恢复 Claude Desktop 1P 模式
         settings_config_json: r#"{"env":{}}"#,
+        partner_promotion_key: None,
     },
     OfficialProviderSeed {
         id: CODEX_OFFICIAL_PROVIDER_ID,
@@ -58,6 +74,7 @@ pub(crate) const OFFICIAL_SEEDS: &[OfficialProviderSeed] = &[
         icon_color: "#00A67E",
         // 空 auth + 空 config 让用户走 ChatGPT Plus/Pro OAuth
         settings_config_json: r#"{"auth":{},"config":""}"#,
+        partner_promotion_key: None,
     },
     OfficialProviderSeed {
         id: "gemini-official",
@@ -68,6 +85,7 @@ pub(crate) const OFFICIAL_SEEDS: &[OfficialProviderSeed] = &[
         icon_color: "#4285F4",
         // 空 env + 空 config 让用户走 Google OAuth
         settings_config_json: r#"{"env":{},"config":{}}"#,
+        partner_promotion_key: Some("google-official"),
     },
 ];
 
