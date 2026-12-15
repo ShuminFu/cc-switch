@@ -199,7 +199,7 @@ export function ConfigHistoryPanel() {
             "Replace the provider with the version from {{when}}? If it is the active provider, its live config is rewritten. The current API key is kept.",
           when: restoring ? formatTs(restoring.ts) : "",
         })}
-        isPending={restore.isPending}
+        pending={restore.isPending}
         onConfirm={() => restoring && restore.mutate(restoring)}
         onCancel={() => setRestoring(null)}
       />

@@ -322,7 +322,7 @@ export function CustomToolsPanel() {
           name: deleting?.profile.name ?? "",
         })}
         variant="destructive"
-        isPending={remove.isPending}
+        pending={remove.isPending}
         onConfirm={() =>
           deleting &&
           remove.mutate({
