@@ -174,6 +174,7 @@ async fn burst_after_a_failover_counts_one_switch() {
     db.set_current_provider("claude", "old").unwrap();
     crate::settings::set_current_provider(&AppType::Claude, Some("old")).unwrap();
     db.set_takeover_enabled("claude", true).unwrap();
+    db.save_live_backup("claude", "{\"env\":{}}").await.unwrap();
     let manager = Arc::new(FailoverSwitchManager::with_proxy_service(
         db.clone(),
         crate::services::ProxyService::new(db.clone()),

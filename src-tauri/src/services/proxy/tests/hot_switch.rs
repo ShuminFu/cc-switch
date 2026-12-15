@@ -36,7 +36,9 @@ async fn switch_proxy_target_updates_live_backup_when_taken_over() {
     db.set_current_provider("claude", "a")
         .expect("set current provider");
 
-    // 模拟"已接管"状态：存在 Live 备份（内容不重要，会被热切换更新）
+    // 模拟"已接管"状态：接管标志 + Live 备份（内容不重要，会被热切换更新）
+    db.set_takeover_enabled("claude", true)
+        .expect("mark claude as taken over");
     db.save_live_backup("claude", "{\"env\":{}}")
         .await
         .expect("seed live backup");
@@ -1035,4 +1037,81 @@ async fn hot_switch_succeeds_while_settings_load_failure_is_pending() {
 
     std::fs::remove_file(&settings_path).expect("remove corrupt settings");
     crate::settings::reload_settings().expect("clear load failure");
+}
+
+/// CCS-217: a failover switch that passed its takeover check and then waited
+/// for the switch lock while takeover was torn down (turned off, or stopped
+/// with restore keeping the flag) changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial]
+async fn failover_switch_queued_behind_takeover_teardown_changes_nothing() {
+    use tokio::time::{sleep, Duration};
+
+    for keep_enabled in [false, true] {
+        let _home = TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("init db"));
+        let service = ProxyService::new(db.clone());
+        for id in ["a", "b"] {
+            let provider = Provider::with_id(
+                id.to_string(),
+                id.to_uppercase(),
+                json!({"env": {"ANTHROPIC_API_KEY": format!("{id}-key")}}),
+                None,
+            );
+            db.save_provider("claude", &provider)
+                .expect("save provider");
+        }
+        db.set_current_provider("claude", "a")
+            .expect("set db current");
+        crate::settings::set_current_provider(&AppType::Claude, Some("a"))
+            .expect("set local current");
+        db.set_takeover_enabled("claude", true)
+            .expect("mark claude as taken over");
+        db.save_live_backup("claude", "{\"env\":{}}")
+            .await
+            .expect("seed live backup");
+        let manager = crate::proxy::failover_switch::FailoverSwitchManager::with_proxy_service(
+            db.clone(),
+            service.clone(),
+        );
+
+        let guard = service.lock_switch_for_test("claude").await;
+        let switch =
+            tokio::spawn(async move { manager.try_switch(None, "claude", "b", "B").await });
+        sleep(Duration::from_millis(100)).await;
+        assert!(
+            !switch.is_finished(),
+            "the switch passed its takeover check and waits for the lock"
+        );
+
+        // teardown_app's steps, under the lock the switch is waiting for.
+        service
+            .restore_live_config_for_app_with_fallback_inner(&AppType::Claude)
+            .await
+            .expect("restore live");
+        db.delete_live_backup("claude")
+            .await
+            .expect("delete backup");
+        if !keep_enabled {
+            db.set_takeover_enabled("claude", false)
+                .expect("clear takeover flag");
+        }
+        drop(guard);
+
+        // false: no provider-switched event and no tray refresh.
+        assert!(!switch.await.expect("join").expect("switch"));
+        assert_eq!(
+            crate::settings::get_current_provider(&AppType::Claude).as_deref(),
+            Some("a"),
+            "keep_enabled={keep_enabled}"
+        );
+        assert_eq!(
+            db.get_current_provider("claude")
+                .expect("db current")
+                .as_deref(),
+            Some("a"),
+            "keep_enabled={keep_enabled}"
+        );
+    }
 }

@@ -121,12 +121,13 @@ impl FailoverSwitchManager {
         log::info!("[FO-001] 切换: {app_type} → {provider_name}");
 
         // A burst of requests that failed over together all ask for the same
-        // target; only the first switch changes anything (CCS-212).
+        // target; only the first switch changes anything (CCS-212). Takeover
+        // may have ended while this switch waited for the lock (CCS-217).
         let switched = proxy_service
-            .hot_switch_provider(app_type, provider_id)
+            .hot_switch_provider_if_taken_over(app_type, provider_id)
             .await
             .map_err(AppError::Message)?
-            .logical_target_changed;
+            .is_some_and(|outcome| outcome.logical_target_changed);
         if !switched {
             return Ok(false);
         }

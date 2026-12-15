@@ -193,6 +193,8 @@ mod tests {
             .expect("set local current");
         db.set_takeover_enabled("claude", true)
             .expect("mark claude as taken over");
+        futures::executor::block_on(db.save_live_backup("claude", "{\"env\":{}}"))
+            .expect("seed the takeover backup");
         let service = ProxyService::new(db.clone());
         (home, db, service)
     }

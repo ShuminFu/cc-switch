@@ -286,11 +286,11 @@ impl ProxyService {
         Ok(())
     }
 
-    /// Switch the proxy target of `app_type` to `provider_id` (failover,
-    /// failback and enabling failover). A no-op when the switch to it is already
-    /// committed, decided under the switch lock before any write, so the
-    /// requests of a burst that failed over to the same provider rewrite the
-    /// live config once (CCS-212).
+    /// Switch the proxy target of `app_type` to `provider_id` under the switch
+    /// lock. A no-op when the switch to it is already committed, decided under
+    /// the lock before any write, so the requests of a burst that failed over to
+    /// the same provider rewrite the live config once (CCS-212). Failover paths
+    /// use [`Self::hot_switch_provider_if_taken_over`].
     pub async fn hot_switch_provider(
         &self,
         app_type: &str,
@@ -299,6 +299,51 @@ impl ProxyService {
         let _guard = self.switch_locks.lock_for_app(app_type).await;
         self.hot_switch_provider_locked(app_type, provider_id, true)
             .await
+    }
+
+    /// [`Self::hot_switch_provider`] for failover, failback and enabling
+    /// failover: `None` (nothing written) when the app's takeover ended before
+    /// the switch got the lock. Their callers check the takeover flag before
+    /// waiting for the lock, and turning takeover off or stopping with restore
+    /// tears it down under the same lock, so the switch must check again or it
+    /// moves the current provider away from the restored live config (CCS-217).
+    pub async fn hot_switch_provider_if_taken_over(
+        &self,
+        app_type: &str,
+        provider_id: &str,
+    ) -> Result<Option<HotSwitchOutcome>, String> {
+        let _guard = self.switch_locks.lock_for_app(app_type).await;
+        if !self.takeover_still_active(app_type).await? {
+            log::info!("{app_type} 已退出代理接管，跳过切换到 {provider_id}");
+            return Ok(None);
+        }
+        self.hot_switch_provider_locked(app_type, provider_id, true)
+            .await
+            .map(Some)
+    }
+
+    /// Under the app's switch lock: the takeover flag is on and the live config
+    /// or its backup still carries the takeover. teardown_app restores the live
+    /// config and deletes the backup, with or without clearing the flag.
+    async fn takeover_still_active(&self, app_type: &str) -> Result<bool, String> {
+        let enabled = self
+            .db
+            .get_proxy_config_for_app(app_type)
+            .await
+            .map_err(|e| format!("读取 {app_type} 代理配置失败: {e}"))?
+            .enabled;
+        if !enabled {
+            return Ok(false);
+        }
+        let app_type_enum =
+            AppType::from_str(app_type).map_err(|_| format!("无效的应用类型: {app_type}"))?;
+        let has_backup = self
+            .db
+            .get_live_backup(app_type_enum.as_str())
+            .await
+            .map_err(|e| format!("读取 {app_type} 备份失败: {e}"))?
+            .is_some();
+        Ok(has_backup || self.detect_takeover_in_live_config_for_app(&app_type_enum))
     }
 
     /// The manual switch (the caller holds the switch lock): re-applies the
@@ -624,13 +669,19 @@ impl ProxyService {
         Ok(())
     }
 
-    /// 代理模式下切换供应商（热切换，并按需刷新代理安全的 Live 显示字段）
+    /// 代理模式下切换供应商（热切换，并按需刷新代理安全的 Live 显示字段）。
+    /// 接管已结束时不做任何写入并返回错误。
     pub async fn switch_proxy_target(
         &self,
         app_type: &str,
         provider_id: &str,
     ) -> Result<(), String> {
-        let outcome = self.hot_switch_provider(app_type, provider_id).await?;
+        let Some(outcome) = self
+            .hot_switch_provider_if_taken_over(app_type, provider_id)
+            .await?
+        else {
+            return Err(format!("{app_type} 未处于代理接管状态，无法切换代理目标"));
+        };
 
         if outcome.logical_target_changed {
             log::info!("代理模式：已切换 {app_type} 的目标供应商为 {provider_id}");
