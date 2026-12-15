@@ -50,6 +50,7 @@ pub(crate) fn resume_command(program: &str, args: &[&str], session_id: &str) -> 
 }
 
 /// POSIX: `cd '<cwd>' && <command>` with the directory single-quoted.
+#[cfg(not(windows))]
 pub(crate) fn posix_command_in_dir(command: &str, cwd: Option<&str>) -> String {
     match cwd {
         Some(dir) if !dir.trim().is_empty() => {

@@ -2009,16 +2009,8 @@ requires_openai_auth = true
         db.save_live_backup("claude-desktop", "{}")
             .await
             .expect("seed live backup");
-        {
-            let mut config = db
-                .get_proxy_config_for_app("claude-desktop")
-                .await
-                .expect("get app proxy config");
-            config.enabled = true;
-            db.update_proxy_config_for_app(config)
-                .await
-                .expect("update app proxy config");
-        }
+        db.set_takeover_enabled("claude-desktop", true)
+            .expect("enable claude-desktop takeover");
 
         state
             .proxy_service
