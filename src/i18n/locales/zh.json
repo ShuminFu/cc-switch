@@ -899,6 +899,7 @@
       "scanFailed": "扫描失败：{{error}}",
       "saved": "代理设置已保存",
       "saveFailed": "保存失败：{{error}}",
+      "pointsToSelf": "该地址是 CC Switch 自己的代理（端口 {{port}}），请求会绕回自身。请填写实际代理软件的地址。",
       "testSuccess": "连接成功！延迟 {{latency}}ms",
       "testFailed": "连接失败：{{error}}",
       "pricingDefaultsTitle": "计费默认配置",

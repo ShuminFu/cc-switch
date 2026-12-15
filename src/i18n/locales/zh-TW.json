@@ -899,6 +899,7 @@
       "scanFailed": "掃描失敗：{{error}}",
       "saved": "代理伺服器設定已儲存",
       "saveFailed": "儲存失敗：{{error}}",
+      "pointsToSelf": "此位址是 CC Switch 自己的代理（連接埠 {{port}}），請求會繞回自身。請填寫實際代理軟體的位址。",
       "testSuccess": "連線成功！延遲 {{latency}}ms",
       "testFailed": "連線失敗：{{error}}",
       "pricingDefaultsTitle": "計費預設設定",

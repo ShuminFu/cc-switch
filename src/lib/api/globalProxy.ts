@@ -48,12 +48,8 @@ export async function getGlobalProxyUrl(): Promise<string | null> {
  *              空字符串表示清除代理（直连）
  */
 export async function setGlobalProxyUrl(url: string): Promise<void> {
-  try {
-    return await invoke("set_global_proxy_url", { url });
-  } catch (error) {
-    // Tauri invoke 错误可能是字符串
-    throw new Error(typeof error === "string" ? error : String(error));
-  }
+  // invoke 已把拒绝值规范成带 message 的 CommandError，并保留 key/params 供翻译
+  return invoke("set_global_proxy_url", { url });
 }
 
 /**

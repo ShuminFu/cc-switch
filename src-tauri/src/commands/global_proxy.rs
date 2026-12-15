@@ -2,6 +2,8 @@
 //!
 //! 提供获取、设置和测试全局代理的 Tauri 命令。
 
+use crate::database::Database;
+use crate::error::{AppError, CommandError};
 use crate::proxy::http_client;
 use crate::store::AppState;
 use serde::Serialize;
@@ -32,7 +34,14 @@ pub fn get_global_proxy_url(state: tauri::State<'_, AppState>) -> Result<Option<
 /// 执行顺序：先验证 → 写 DB → 再应用
 /// 这样确保 DB 写失败时不会出现运行态与持久化不一致的问题
 #[tauri::command]
-pub fn set_global_proxy_url(state: tauri::State<'_, AppState>, url: String) -> Result<(), String> {
+pub async fn set_global_proxy_url(
+    state: tauri::State<'_, AppState>,
+    url: String,
+) -> Result<(), CommandError> {
+    save_global_proxy_url(&state.db, &url).await
+}
+
+async fn save_global_proxy_url(db: &Database, url: &str) -> Result<(), CommandError> {
     // 调试：显示接收到的 URL 信息（不包含敏感内容）
     let has_auth = url.contains('@') && (url.starts_with("http://") || url.starts_with("socks"));
     log::debug!(
@@ -44,16 +53,17 @@ pub fn set_global_proxy_url(state: tauri::State<'_, AppState>, url: String) -> R
     let url_opt = if url.trim().is_empty() {
         None
     } else {
-        Some(url.as_str())
+        Some(url)
     };
 
     // 1. 先验证代理配置是否有效（不应用）
     http_client::validate_proxy(url_opt)?;
+    if let Some(url) = url_opt {
+        ensure_not_own_listener(db, url).await?;
+    }
 
     // 2. 验证成功后保存到数据库
-    state
-        .db
-        .set_global_proxy_url(url_opt)
+    db.set_global_proxy_url(url_opt)
         .map_err(|e| e.to_string())?;
 
     // 3. DB 写入成功后再应用到运行态
@@ -67,6 +77,38 @@ pub fn set_global_proxy_url(state: tauri::State<'_, AppState>, url: String) -> R
     );
 
     Ok(())
+}
+
+/// Ports CC Switch's own proxy listens on: the configured listen port and the
+/// port the running listener is bound to (they differ for listen port 0).
+async fn own_listener_ports(db: &Database) -> Vec<u16> {
+    let mut ports = match db.get_proxy_config().await {
+        Ok(config) if config.listen_port != 0 => vec![config.listen_port],
+        Ok(_) => Vec::new(),
+        Err(e) => {
+            log::warn!("[GlobalProxy] Failed to read the proxy listen port: {e}");
+            Vec::new()
+        }
+    };
+    ports.extend(http_client::listener_port());
+    ports
+}
+
+/// A global proxy on CC Switch's own listener would send every upstream call
+/// back into the router (CONNECT failures or a request loop).
+async fn ensure_not_own_listener(db: &Database, url: &str) -> Result<(), AppError> {
+    let Some(port) = http_client::loopback_proxy_port(url) else {
+        return Ok(());
+    };
+    if !own_listener_ports(db).await.contains(&port) {
+        return Ok(());
+    }
+    Err(AppError::localized_with_params(
+        "settings.globalProxy.pointsToSelf",
+        format!("该地址是 CC Switch 自己的代理（端口 {port}），请求会绕回自身。请填写实际代理软件的地址。"),
+        format!("This address is CC Switch's own proxy (port {port}), so requests would loop back to it. Enter the address of your actual proxy."),
+        vec![("port", port.to_string())],
+    ))
 }
 
 /// 代理测试结果
@@ -91,8 +133,6 @@ pub async fn test_proxy_url(url: String) -> Result<ProxyTestResult, String> {
         return Err("Proxy URL is empty".to_string());
     }
 
-    let start = Instant::now();
-
     // 构建带代理的临时客户端
     let proxy = reqwest::Proxy::all(&url).map_err(|e| format!("Invalid proxy URL: {e}"))?;
 
@@ -111,24 +151,37 @@ pub async fn test_proxy_url(url: String) -> Result<ProxyTestResult, String> {
         "https://api.anthropic.com",
     ];
 
+    Ok(probe_targets(&client, &test_urls, &url).await)
+}
+
+/// Tries each target in turn. The reported latency is the round trip of the
+/// target that answered, not the time spent on the targets that failed before
+/// it.
+async fn probe_targets(
+    client: &reqwest::Client,
+    test_urls: &[&str],
+    proxy_url: &str,
+) -> ProxyTestResult {
+    let start = Instant::now();
     let mut last_error = None;
 
-    for test_url in test_urls {
+    for &test_url in test_urls {
+        let attempt = Instant::now();
         match client.head(test_url).send().await {
             Ok(resp) => {
-                let latency = start.elapsed().as_millis() as u64;
+                let latency = attempt.elapsed().as_millis() as u64;
                 log::debug!(
                     "[GlobalProxy] Test successful: {} -> {} via {} ({}ms)",
-                    crate::url_redact::redact_url_for_log(&url),
+                    crate::url_redact::redact_url_for_log(proxy_url),
                     test_url,
                     resp.status(),
                     latency
                 );
-                return Ok(ProxyTestResult {
+                return ProxyTestResult {
                     success: true,
                     latency_ms: latency,
                     error: None,
-                });
+                };
             }
             Err(e) => {
                 log::debug!("[GlobalProxy] Test to {test_url} failed: {e}");
@@ -145,16 +198,16 @@ pub async fn test_proxy_url(url: String) -> Result<ProxyTestResult, String> {
 
     log::debug!(
         "[GlobalProxy] Test failed: {} -> {} ({}ms)",
-        crate::url_redact::redact_url_for_log(&url),
+        crate::url_redact::redact_url_for_log(proxy_url),
         error_msg,
         latency
     );
 
-    Ok(ProxyTestResult {
+    ProxyTestResult {
         success: false,
         latency_ms: latency,
         error: Some(error_msg),
-    })
+    }
 }
 
 /// 获取当前出站代理状态
@@ -211,37 +264,144 @@ const PROXY_PORTS: &[(u16, &str, bool)] = &[
 /// 使用异步任务避免阻塞 UI 线程。
 #[tauri::command]
 pub async fn scan_local_proxies() -> Vec<DetectedProxy> {
+    // CC Switch's own listener is not an outbound proxy: offering it would loop
+    // every upstream call back into the router.
+    let own_port = http_client::listener_port();
     // 使用 spawn_blocking 避免阻塞主线程
-    tokio::task::spawn_blocking(|| {
-        let mut found = Vec::new();
+    tokio::task::spawn_blocking(move || scan_ports(PROXY_PORTS, own_port))
+        .await
+        .unwrap_or_default()
+}
 
-        for &(port, primary_type, is_mixed) in PROXY_PORTS {
-            let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
-            if TcpStream::connect_timeout(&addr.into(), Duration::from_millis(100)).is_ok() {
-                // 添加主要类型
+fn scan_ports(ports: &[(u16, &str, bool)], own_port: Option<u16>) -> Vec<DetectedProxy> {
+    let mut found = Vec::new();
+
+    for &(port, primary_type, is_mixed) in ports {
+        if Some(port) == own_port {
+            continue;
+        }
+        let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+        if TcpStream::connect_timeout(&addr.into(), Duration::from_millis(100)).is_ok() {
+            // 添加主要类型
+            found.push(DetectedProxy {
+                url: format!("{primary_type}://127.0.0.1:{port}"),
+                proxy_type: primary_type.to_string(),
+                port,
+            });
+            // 对于 mixed 端口，同时添加另一种协议
+            if is_mixed {
+                let alt_type = if primary_type == "http" {
+                    "socks5"
+                } else {
+                    "http"
+                };
                 found.push(DetectedProxy {
-                    url: format!("{primary_type}://127.0.0.1:{port}"),
-                    proxy_type: primary_type.to_string(),
+                    url: format!("{alt_type}://127.0.0.1:{port}"),
+                    proxy_type: alt_type.to_string(),
                     port,
                 });
-                // 对于 mixed 端口，同时添加另一种协议
-                if is_mixed {
-                    let alt_type = if primary_type == "http" {
-                        "socks5"
-                    } else {
-                        "http"
-                    };
-                    found.push(DetectedProxy {
-                        url: format!("{alt_type}://127.0.0.1:{port}"),
-                        proxy_type: alt_type.to_string(),
-                        port,
-                    });
-                }
             }
         }
+    }
 
-        found
-    })
-    .await
-    .unwrap_or_default()
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn a_proxy_on_the_router_listen_port_is_rejected_and_not_saved() {
+        let db = Database::memory().expect("init db");
+        db.set_listen_port(23456).await.expect("set listen port");
+
+        for url in [
+            "http://127.0.0.1:23456",
+            "socks5://localhost:23456",
+            "http://[::1]:23456",
+        ] {
+            let err = save_global_proxy_url(&db, url).await.expect_err(url);
+            assert_eq!(err.key, Some("settings.globalProxy.pointsToSelf"), "{url}");
+            assert_eq!(err.params.get("port"), Some(&json!("23456")), "{url}");
+        }
+        assert_eq!(db.get_global_proxy_url().expect("read proxy url"), None);
+
+        // Other local proxies, and other hosts on that port, are still allowed.
+        assert!(ensure_not_own_listener(&db, "http://127.0.0.1:7890")
+            .await
+            .is_ok());
+        assert!(ensure_not_own_listener(&db, "http://192.168.1.10:23456")
+            .await
+            .is_ok());
+    }
+
+    #[test]
+    fn scan_skips_the_router_listen_port() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("local addr").port();
+        let ports = [(port, "http", true)];
+
+        assert_eq!(scan_ports(&ports, None).len(), 2);
+        assert!(scan_ports(&ports, Some(port)).is_empty());
+    }
+
+    /// Accepts connections and closes them after `delay` without answering.
+    async fn slow_failing_target(delay: Duration) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    drop(stream);
+                });
+            }
+        });
+        format!("http://{addr}/")
+    }
+
+    async fn answering_target() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                        )
+                        .await;
+                });
+            }
+        });
+        format!("http://{addr}/")
+    }
+
+    #[tokio::test]
+    async fn probe_reports_only_the_round_trip_of_the_answering_target() {
+        let slow = slow_failing_target(Duration::from_millis(600)).await;
+        let fast = answering_target().await;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("client");
+
+        let result = probe_targets(&client, &[&slow, &fast], "http://proxy.test:1").await;
+
+        assert!(result.success, "{:?}", result.error);
+        assert!(
+            result.latency_ms < 300,
+            "latency {}ms includes the failed target",
+            result.latency_ms
+        );
+    }
 }

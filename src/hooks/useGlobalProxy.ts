@@ -18,6 +18,7 @@ import {
   type DetectedProxy,
 } from "@/lib/api/globalProxy";
 import { proxyKeys } from "@/lib/query/keys";
+import { translateCommandError } from "@/utils/errorUtils";
 
 /**
  * 获取全局代理 URL
@@ -46,11 +47,12 @@ export function useSetGlobalProxyUrl() {
     },
     onError: (error: unknown) => {
       const message =
-        error instanceof Error
+        translateCommandError(error, t) ||
+        (error instanceof Error
           ? error.message
           : typeof error === "string"
             ? error
-            : "Unknown error";
+            : "Unknown error");
       toast.error(t("settings.globalProxy.saveFailed", { error: message }));
     },
   });

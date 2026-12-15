@@ -37,11 +37,16 @@ pub fn set_proxy_port(port: u16) {
 
 /// 获取 CC Switch 代理服务器的监听端口
 fn get_proxy_port() -> u16 {
+    listener_port().unwrap_or(15721) // 默认端口作为回退
+}
+
+/// The port CC Switch's proxy listener is (or was last) bound to; None if it
+/// has not started in this process.
+pub(crate) fn listener_port() -> Option<u16> {
     CC_SWITCH_PROXY_PORT
         .get()
         .and_then(|lock| lock.read().ok())
         .map(|port| *port)
-        .unwrap_or(15721) // 默认端口作为回退
 }
 
 /// 初始化全局 HTTP 客户端
@@ -378,38 +383,33 @@ fn intercept_to_url(intercept: &hyper_util::client::proxy::matcher::Intercept) -
 }
 
 fn proxy_points_to_loopback(value: &str) -> bool {
-    fn host_is_loopback(host: &str) -> bool {
-        if host.eq_ignore_ascii_case("localhost") {
-            return true;
+    // 只有指向 CC Switch 自己代理端口的 loopback 地址才需要跳过，避免递归
+    loopback_proxy_port(value) == Some(get_proxy_port())
+}
+
+/// The port of a proxy address whose host is loopback (127.0.0.0/8, ::1 or
+/// localhost), or None for any other host. The scheme is optional.
+pub(crate) fn loopback_proxy_port(value: &str) -> Option<u16> {
+    let parsed = url::Url::parse(value)
+        .ok()
+        .filter(|parsed| parsed.host().is_some())
+        .or_else(|| url::Url::parse(&format!("http://{value}")).ok())?;
+    let is_loopback_ip = |ip: IpAddr| match ip {
+        IpAddr::V4(ip) => ip.is_loopback(),
+        IpAddr::V6(ip) => {
+            ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
         }
-        host.parse::<IpAddr>()
-            .map(|ip| ip.is_loopback())
-            .unwrap_or(false)
-    }
-
-    // 检查是否指向 CC Switch 自己的代理端口
-    // 只有指向自己的代理才需要跳过，避免递归
-    fn is_cc_switch_proxy_port(port: Option<u16>) -> bool {
-        let cc_switch_port = get_proxy_port();
-        port == Some(cc_switch_port)
-    }
-
-    if let Ok(parsed) = url::Url::parse(value) {
-        if let Some(host) = parsed.host_str() {
-            // 只有当主机是 loopback 且端口是 CC Switch 的端口时才返回 true
-            return host_is_loopback(host) && is_cc_switch_proxy_port(parsed.port());
+    };
+    let loopback = match parsed.host()? {
+        // Non-special schemes (socks5) keep IPv4 literals as opaque domains
+        url::Host::Domain(domain) => {
+            domain.eq_ignore_ascii_case("localhost")
+                || domain.parse::<IpAddr>().is_ok_and(is_loopback_ip)
         }
-        return false;
-    }
-
-    let with_scheme = format!("http://{value}");
-    if let Ok(parsed) = url::Url::parse(&with_scheme) {
-        if let Some(host) = parsed.host_str() {
-            return host_is_loopback(host) && is_cc_switch_proxy_port(parsed.port());
-        }
-    }
-
-    false
+        url::Host::Ipv4(ip) => is_loopback_ip(IpAddr::V4(ip)),
+        url::Host::Ipv6(ip) => is_loopback_ip(IpAddr::V6(ip)),
+    };
+    loopback.then(|| parsed.port_or_known_default()).flatten()
 }
 
 #[cfg(test)]
@@ -459,6 +459,26 @@ mod tests {
         // 非 loopback 地址不应该被跳过
         assert!(!proxy_points_to_loopback("http://192.168.1.10:7890"));
         assert!(!proxy_points_to_loopback("http://192.168.1.10:15721"));
+    }
+
+    #[test]
+    fn loopback_proxy_port_covers_every_loopback_form() {
+        for (url, port) in [
+            ("http://127.0.0.1:15721", Some(15721)),
+            ("http://127.8.9.10:8080", Some(8080)),
+            ("socks5://127.0.0.1:1080", Some(1080)),
+            ("socks5h://LOCALHOST:1080", Some(1080)),
+            ("http://[::1]:15721", Some(15721)),
+            ("http://[::ffff:127.0.0.1]:15721", Some(15721)),
+            ("http://user:pass@localhost:7890", Some(7890)),
+            ("localhost:15721", Some(15721)),
+            ("127.0.0.1:15721", Some(15721)),
+            ("http://localhost", Some(80)),
+            ("http://192.168.1.10:15721", None),
+            ("http://example.com:15721", None),
+        ] {
+            assert_eq!(loopback_proxy_port(url), port, "{url}");
+        }
     }
 
     fn matcher(https: &str, no: &str) -> hyper_util::client::proxy::matcher::Matcher {

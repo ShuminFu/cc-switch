@@ -899,6 +899,7 @@
       "scanFailed": "スキャンに失敗しました: {{error}}",
       "saved": "ルーティング設定を保存しました",
       "saveFailed": "保存に失敗しました: {{error}}",
+      "pointsToSelf": "このアドレスは CC Switch 自身のプロキシ（ポート {{port}}）のため、リクエストが自分自身に戻ってしまいます。実際に使用するプロキシのアドレスを入力してください。",
       "testSuccess": "接続成功！遅延 {{latency}}ms",
       "testFailed": "接続に失敗しました: {{error}}",
       "pricingDefaultsTitle": "課金のデフォルト設定",

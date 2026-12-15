@@ -903,6 +903,7 @@
       "scanFailed": "Scan failed: {{error}}",
       "saved": "Proxy settings saved",
       "saveFailed": "Save failed: {{error}}",
+      "pointsToSelf": "This address is CC Switch's own proxy (port {{port}}), so requests would loop back to it. Enter the address of your actual proxy.",
       "testSuccess": "Connected! Latency {{latency}}ms",
       "testFailed": "Connection failed: {{error}}",
       "pricingDefaultsTitle": "Pricing Defaults",
