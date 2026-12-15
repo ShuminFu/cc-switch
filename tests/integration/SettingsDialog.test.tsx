@@ -106,7 +106,10 @@ vi.mock("@/components/settings/ImportExportSection", () => ({
       <div data-testid="import-status">{status}</div>
       <div data-testid="selected-file">{selectedFile || "none"}</div>
       <button onClick={onSelectFile}>Select SQL File</button>
-      <button onClick={onImport} disabled={!selectedFile || isImporting}>
+      <button
+        onClick={() => onImport(true)}
+        disabled={!selectedFile || isImporting}
+      >
         {isImporting ? "Importing..." : "Import"}
       </button>
       <button onClick={onExport}>Export SQL Backup</button>
