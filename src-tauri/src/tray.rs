@@ -585,11 +585,7 @@ pub(crate) fn enable_auto_mode(
 ) -> Result<String, AppError> {
     let app_type_str = app_type.as_str();
     let proxy_service = &app_state.proxy_service;
-    let before = AutoModeBefore {
-        flags: app_state.db.get_proxy_flags_sync(app_type_str),
-        was_running: futures::executor::block_on(proxy_service.is_running()),
-        was_taken_over: crate::services::provider::is_app_taken_over(app_state, app_type),
-    };
+    let before = AutoModeBefore::read(app_state, app_type);
     let was_running = before.was_running;
     let rollback = |reason: &str| rollback_auto_mode(app_state, app_type, &before, reason);
 
@@ -631,6 +627,24 @@ struct AutoModeBefore {
     flags: (bool, bool),
     was_running: bool,
     was_taken_over: bool,
+}
+
+impl AutoModeBefore {
+    /// The rollback acts on `was_taken_over`, so it is read under the switch
+    /// lock, not from the tray's lock-free hint, and never in the middle of a
+    /// running switch or takeover toggle. The lock is released at once: the
+    /// takeover below takes it again (CCS-253 follow-up).
+    fn read(app_state: &AppState, app_type: &AppType) -> Self {
+        let was_taken_over =
+            crate::services::provider::LiveConfigLock::acquire(app_state, app_type)
+                .ownership(app_state)
+                .taken_over();
+        AutoModeBefore {
+            flags: app_state.db.get_proxy_flags_sync(app_type.as_str()),
+            was_running: futures::executor::block_on(app_state.proxy_service.is_running()),
+            was_taken_over,
+        }
+    }
 }
 
 /// Undo what a failed [`enable_auto_mode`] changed. The server it started is
@@ -1460,6 +1474,43 @@ mod tests {
                 profile_apply_report("p1", ProfileScope::Codex, &Ok((Vec::new(), false))),
                 None
             );
+        }
+
+        /// CCS-253 follow-up: Auto mode reads whether the app was taken over
+        /// once a running takeover toggle is done, not halfway through it.
+        #[test]
+        #[serial_test::serial]
+        fn auto_mode_reads_the_takeover_state_after_a_running_toggle() {
+            let _home = crate::test_support::TestHome::new();
+            let state = state();
+            // A takeover toggle holds the lock and has written the backup ...
+            let guard =
+                futures::executor::block_on(state.proxy_service.lock_switch_for_app("claude"));
+            futures::executor::block_on(state.db.save_live_backup("claude", "{}")).expect("backup");
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn({
+                let state = state.clone();
+                move || {
+                    let at_lock = tx.clone();
+                    crate::services::provider::live_lock_test_hook::on_this_thread(move || {
+                        let _ = at_lock.send(None);
+                    });
+                    let before = super::super::AutoModeBefore::read(&state, &AppType::Claude);
+                    let _ = tx.send(Some(before.was_taken_over));
+                }
+            });
+            let timeout = std::time::Duration::from_secs(10);
+            let read_early = rx.recv_timeout(timeout).expect("the read runs");
+
+            // ... then fails and removes it again.
+            futures::executor::block_on(state.db.delete_live_backup("claude"))
+                .expect("delete backup");
+            drop(guard);
+
+            let was_taken_over = read_early
+                .or_else(|| rx.recv_timeout(timeout).expect("the read ends"))
+                .expect("one read");
+            assert!(!was_taken_over, "read in the middle of the toggle");
         }
 
         /// CCS-223 follow-up: the Auto-mode rollback stops the server the
