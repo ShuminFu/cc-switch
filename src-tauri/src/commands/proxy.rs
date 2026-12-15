@@ -224,7 +224,9 @@ pub async fn update_proxy_config_for_app(
     preserve_switch_flags(&mut config, &current);
     let circuit_config = CircuitBreakerConfig::from(&config);
 
-    db.update_proxy_config_for_app(config)
+    // CCS-072: the write itself leaves the flags alone, so a toggle that
+    // commits between the read above and this write is never undone.
+    db.update_proxy_tunables_for_app(&config)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -635,5 +637,33 @@ mod tests {
         assert!(stale_form.enabled);
         assert!(stale_form.auto_failover_enabled);
         assert_eq!(stale_form.circuit_failure_threshold, 9);
+    }
+
+    /// CCS-072 / B1-13: the tunables write never changes the flags, even with
+    /// a payload that contradicts them.
+    #[tokio::test]
+    async fn tunables_write_leaves_takeover_and_failover_flags_alone() {
+        let db = crate::database::Database::memory().unwrap();
+        db.set_app_takeover_flag("claude", true).await.unwrap();
+        db.set_auto_failover_flag("claude", true).await.unwrap();
+
+        let mut payload = db.get_proxy_config_for_app("claude").await.unwrap();
+        payload.enabled = false;
+        payload.auto_failover_enabled = false;
+        payload.max_retries = 7;
+        payload.circuit_failure_threshold = 9;
+        db.update_proxy_tunables_for_app(&payload).await.unwrap();
+
+        let stored = db.get_proxy_config_for_app("claude").await.unwrap();
+        assert!(stored.enabled);
+        assert!(stored.auto_failover_enabled);
+        assert_eq!(stored.max_retries, 7);
+        assert_eq!(stored.circuit_failure_threshold, 9);
+
+        db.set_app_takeover_flag("claude", false).await.unwrap();
+        let stored = db.get_proxy_config_for_app("claude").await.unwrap();
+        assert!(!stored.enabled);
+        assert!(stored.auto_failover_enabled);
+        assert_eq!(stored.max_retries, 7);
     }
 }

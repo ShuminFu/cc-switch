@@ -65,7 +65,7 @@ function describeStartupWarning(
         }),
         description: t("startupWarnings.proxyRestoreFailed.description", {
           defaultValue:
-            "Restoring the proxy takeover for {{app}} failed: {{error}}. Open Settings > Routing to re-enable it.",
+            "Restoring the proxy takeover for {{app}} failed: {{error}}. The setting stays on and is retried at the next start; turn it off in Settings > Routing if you no longer want it.",
           app: w.appType ?? "",
           error: w.message,
         }),

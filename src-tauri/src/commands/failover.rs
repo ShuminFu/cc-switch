@@ -150,7 +150,7 @@ pub(crate) async fn enable_auto_failover(
     app_type: &AppType,
 ) -> Result<String, String> {
     let app_type_str = app_type.as_str();
-    let mut config = state
+    let config = state
         .db
         .get_proxy_config_for_app(app_type_str)
         .await
@@ -230,8 +230,9 @@ pub(crate) async fn enable_auto_failover(
         return Err(e.into());
     }
 
-    config.auto_failover_enabled = true;
-    if let Err(e) = state.db.update_proxy_config_for_app(config).await {
+    // CCS-072: single-column write; the row read above is stale after the
+    // awaited switch and must not put an old `enabled` back.
+    if let Err(e) = state.db.set_auto_failover_flag(app_type_str, true).await {
         rollback_queue(state);
         return Err(e.to_string());
     }
@@ -266,15 +267,9 @@ pub async fn set_auto_failover_enabled(
         });
         let _ = app.emit(crate::events::PROVIDER_SWITCHED, event_data);
     } else {
-        let mut config = state
-            .db
-            .get_proxy_config_for_app(app_enum.as_str())
-            .await
-            .map_err(|e| e.to_string())?;
-        config.auto_failover_enabled = false;
         state
             .db
-            .update_proxy_config_for_app(config)
+            .set_auto_failover_flag(app_enum.as_str(), false)
             .await
             .map_err(|e| e.to_string())?;
     }

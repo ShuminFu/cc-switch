@@ -30,6 +30,9 @@ pub enum TakeoverErrorKind {
     LiveWrite,
     /// Restoring live configs from the takeover backup.
     Restore,
+    /// Some apps were released, others could not be restored and are still
+    /// taken over (CCS-072). The message names them.
+    PartialRestore,
     /// Provider lookup or provider/live synchronisation.
     Provider,
     /// The app does not support proxy takeover.
@@ -50,6 +53,7 @@ impl TakeoverErrorKind {
             Self::LiveRead => "takeover.live_read",
             Self::LiveWrite => "takeover.live_write",
             Self::Restore => "takeover.restore",
+            Self::PartialRestore => "takeover.partial_restore",
             Self::Provider => "takeover.provider",
             Self::UnsupportedApp => "takeover.unsupported_app",
             Self::Other => "takeover.failed",

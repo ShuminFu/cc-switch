@@ -2447,6 +2447,35 @@ fn writer_lock_dialog_texts(
 const PROXY_RESTORE_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
 
 async fn restore_proxy_state_on_startup(app: &tauri::AppHandle, state: &store::AppState) {
+    restore_proxy_takeovers(state, PROXY_RESTORE_RETRY_DELAY, |app_type, e| {
+        // 不再静默：通知前端并记录启动告警，托盘同步真实状态（CMD-46）
+        init_status::push_startup_warning(init_status::StartupWarning {
+            kind: "proxy_restore_failed".to_string(),
+            app_type: Some(app_type.to_string()),
+            path: None,
+            message: e.to_string(),
+        });
+        if let Err(emit_err) = app.emit(
+            crate::events::PROXY_RESTORE_FAILED,
+            serde_json::json!({ "appType": app_type, "error": e.to_string() }),
+        ) {
+            log::debug!("发射 proxy-restore-failed 事件失败: {emit_err}");
+        }
+        tray::request_tray_rebuild(app, false);
+    })
+    .await;
+}
+
+/// Re-take over every app whose `enabled` flag is set, retrying once after
+/// `retry_delay`. A failure is reported through `on_failure` and keeps the
+/// flag (B1-08 / CCS-072): the user's intent survives a busy port or a locked
+/// file, and the next start tries again. A failed enable leaves the live file
+/// pointing at the provider (it rolls back), so the CLI keeps working.
+async fn restore_proxy_takeovers(
+    state: &store::AppState,
+    retry_delay: std::time::Duration,
+    mut on_failure: impl FnMut(&str, &services::proxy::TakeoverError),
+) {
     // 收集需要恢复接管的应用列表（从 proxy_config.enabled 读取）
     let apps_to_restore = enabled_proxy_apps_on_startup(&state.db).await;
 
@@ -2467,7 +2496,7 @@ async fn restore_proxy_state_on_startup(app: &tauri::AppHandle, state: &store::A
         if let Err(e) = &result {
             // 端口占用、Live 文件被锁、数据库忙等多为瞬时故障：稍后重试一次（CMD-46）
             log::warn!("恢复 {app_type} 的代理接管失败，稍后重试: {e}");
-            tokio::time::sleep(PROXY_RESTORE_RETRY_DELAY).await;
+            tokio::time::sleep(retry_delay).await;
             result = state
                 .proxy_service
                 .set_takeover_for_app(app_type, true)
@@ -2478,29 +2507,10 @@ async fn restore_proxy_state_on_startup(app: &tauri::AppHandle, state: &store::A
                 log::info!("✓ 已恢复 {app_type} 的代理接管状态");
             }
             Err(e) => {
-                log::error!("✗ 恢复 {app_type} 的代理接管状态失败: {e}");
-                // 失败时清除该应用的状态，避免 UI 显示“已接管”而实际直连
-                if let Err(clear_err) = state
-                    .proxy_service
-                    .set_takeover_for_app(app_type, false)
-                    .await
-                {
-                    log::error!("清除 {app_type} 代理状态失败: {clear_err}");
-                }
-                // 不再静默：通知前端并记录启动告警，托盘同步真实状态（CMD-46）
-                init_status::push_startup_warning(init_status::StartupWarning {
-                    kind: "proxy_restore_failed".to_string(),
-                    app_type: Some(app_type.to_string()),
-                    path: None,
-                    message: e.to_string(),
-                });
-                if let Err(emit_err) = app.emit(
-                    crate::events::PROXY_RESTORE_FAILED,
-                    serde_json::json!({ "appType": app_type, "error": e.to_string() }),
-                ) {
-                    log::debug!("发射 proxy-restore-failed 事件失败: {emit_err}");
-                }
-                tray::request_tray_rebuild(app, false);
+                log::error!(
+                    "✗ 恢复 {app_type} 的代理接管状态失败（保留接管设置，下次启动重试）: {e}"
+                );
+                on_failure(app_type, &e);
             }
         }
     }
@@ -2911,8 +2921,8 @@ mod tests {
     use super::{
         classify_exit_request, discard_unmigrated_database, enabled_proxy_apps_on_startup,
         maintenance_due, redact_url_for_log, redact_url_for_log_with_secrets,
-        redact_url_origin_for_log, runtime_log_level_allows, ExitRequestAction,
-        MAINTENANCE_INTERVAL,
+        redact_url_origin_for_log, restore_proxy_takeovers, runtime_log_level_allows,
+        ExitRequestAction, MAINTENANCE_INTERVAL,
     };
     use super::{database_init_error_texts, migration_error_texts, normalize_dialog_language};
     use super::{register_logger_with_fallback, LoggerOutcome};
@@ -2992,6 +3002,36 @@ mod tests {
         assert_eq!(normalize_dialog_language("zh-CN"), "zh");
         assert_eq!(normalize_dialog_language("de"), "en");
         assert_eq!(normalize_dialog_language("zh-TW"), "zh-TW");
+    }
+
+    /// CCS-072 / B1-08: a startup takeover restore that fails (the port is
+    /// taken) keeps the takeover intent and reports the app.
+    #[tokio::test]
+    async fn failed_startup_takeover_restore_keeps_the_flag_and_reports_the_app() {
+        let _home = crate::test_support::isolated_home();
+        let db = std::sync::Arc::new(crate::database::Database::memory().unwrap());
+        let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut proxy_config = db.get_proxy_config().await.unwrap();
+        proxy_config.listen_address = "127.0.0.1".to_string();
+        proxy_config.listen_port = busy.local_addr().unwrap().port();
+        db.update_proxy_config(proxy_config).await.unwrap();
+        db.set_app_takeover_flag("claude", true).await.unwrap();
+        let state = crate::store::AppState::new(db.clone());
+
+        let mut failed = Vec::new();
+        restore_proxy_takeovers(
+            &state,
+            std::time::Duration::from_millis(10),
+            |app, error| failed.push((app.to_string(), error.to_string())),
+        )
+        .await;
+
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert_eq!(failed[0].0, "claude");
+        assert!(db.get_proxy_config_for_app("claude").await.unwrap().enabled);
+        assert!(!state.proxy_service.is_running().await);
+        assert!(db.get_live_backup("claude").await.unwrap().is_none());
+        drop(busy);
     }
 
     #[test]

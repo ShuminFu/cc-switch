@@ -344,3 +344,89 @@ async fn stop_if_no_takeover_keeps_a_server_with_an_enabled_app() {
         .expect("conditional stop");
     assert!(!service.is_running().await);
 }
+
+/// CCS-072: one app's failing restore (an unreadable Codex backup) leaves the
+/// other apps released; Codex keeps its backup and flag and the error names it.
+async fn seed_partial_restore_failure(db: &Arc<Database>, service: &ProxyService) -> Vec<u8> {
+    seed_claude(db, service);
+    let claude_path = crate::config::get_claude_settings_path();
+    let original_claude = std::fs::read(&claude_path).unwrap();
+    service
+        .set_takeover_for_app("claude", true)
+        .await
+        .expect("enable claude");
+    assert!(claude_live_text().contains(PROXY_TOKEN_PLACEHOLDER));
+
+    db.save_live_backup("codex", "}not json{")
+        .await
+        .expect("seed broken codex backup");
+    db.set_app_takeover_flag("codex", true).await.unwrap();
+    db.save_live_backup("gemini", r#"{"env":{"GEMINI_API_KEY":"g-key"}}"#)
+        .await
+        .expect("seed gemini backup");
+    db.set_app_takeover_flag("gemini", true).await.unwrap();
+    original_claude
+}
+
+#[tokio::test]
+#[serial]
+async fn stop_with_restore_commits_each_app_and_names_the_failing_one() {
+    let _home = TempHome::new();
+    crate::settings::reload_settings().expect("reload settings");
+    let db = Arc::new(Database::memory().expect("init db"));
+    use_ephemeral_proxy_port(&db).await;
+    let service = ProxyService::new(db.clone());
+    let original_claude = seed_partial_restore_failure(&db, &service).await;
+
+    let err = service
+        .stop_with_restore()
+        .await
+        .expect_err("codex restore fails");
+    assert_eq!(err.kind(), TakeoverErrorKind::PartialRestore);
+    assert!(err.to_string().contains("codex"), "{err}");
+    assert!(!err.to_string().contains("claude"), "{err}");
+
+    for app in ["claude", "gemini"] {
+        assert!(!enabled(&db, app).await, "{app} flag cleared");
+        assert!(db.get_live_backup(app).await.unwrap().is_none(), "{app}");
+    }
+    assert_eq!(
+        std::fs::read(crate::config::get_claude_settings_path()).unwrap(),
+        original_claude
+    );
+    assert!(enabled(&db, "codex").await);
+    assert!(db.get_live_backup("codex").await.unwrap().is_some());
+    assert!(!service.is_running().await);
+}
+
+#[tokio::test]
+#[serial]
+async fn recover_from_crash_commits_each_app_and_names_the_failing_one() {
+    let _home = TempHome::new();
+    crate::settings::reload_settings().expect("reload settings");
+    let db = Arc::new(Database::memory().expect("init db"));
+    use_ephemeral_proxy_port(&db).await;
+    let service = ProxyService::new(db.clone());
+    let original_claude = seed_partial_restore_failure(&db, &service).await;
+    // A crash: the server is gone, flags and backups remain.
+    service.stop().await.expect("stop server");
+
+    let err = service
+        .recover_from_crash()
+        .await
+        .expect_err("codex restore fails");
+    assert_eq!(err.kind(), TakeoverErrorKind::PartialRestore);
+    assert!(err.to_string().contains("codex"), "{err}");
+
+    for app in ["claude", "gemini"] {
+        assert!(db.get_live_backup(app).await.unwrap().is_none(), "{app}");
+        // Takeover intent is kept for the startup restore.
+        assert!(enabled(&db, app).await, "{app}");
+    }
+    assert_eq!(
+        std::fs::read(crate::config::get_claude_settings_path()).unwrap(),
+        original_claude
+    );
+    assert!(db.get_live_backup("codex").await.unwrap().is_some());
+    assert!(enabled(&db, "codex").await);
+}

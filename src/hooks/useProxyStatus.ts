@@ -114,6 +114,10 @@ export function useProxyStatus() {
           defaultValue: "Stop failed: {{detail}}",
         }),
       );
+      // CCS-072: a partial restore releases the apps that restored; the
+      // error names the ones still routed, so refresh both views.
+      queryClient.invalidateQueries({ queryKey: proxyKeys.status });
+      queryClient.invalidateQueries({ queryKey: proxyKeys.takeoverStatus });
     },
   });
 

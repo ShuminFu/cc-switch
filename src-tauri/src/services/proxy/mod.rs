@@ -711,8 +711,10 @@ impl ProxyService {
 
     /// Release every takeover app with [`Self::teardown_app`]. Each app
     /// commits on its own: one failing restore no longer keeps the flags and
-    /// backups of the apps that were restored (CCS-053 / CCS-072).
-    async fn teardown_all_apps(&self, keep_state: bool) -> Result<(), TakeoverError> {
+    /// backups of the apps that were restored (CCS-053 / CCS-072). A failure
+    /// is a [`TakeoverErrorKind::PartialRestore`] naming the apps that keep
+    /// their backup (and flag).
+    pub(super) async fn teardown_all_apps(&self, keep_state: bool) -> Result<(), TakeoverError> {
         let mut failures: Vec<(AppType, TakeoverError)> = Vec::new();
         for adapter in crate::adapters::takeover_adapters() {
             let app_type = adapter.app();
@@ -722,17 +724,28 @@ impl ProxyService {
             }
         }
         if failures.is_empty() {
-            Ok(())
-        } else {
-            Err(TakeoverError::new(
-                TakeoverErrorKind::Restore,
-                failures
-                    .iter()
-                    .map(|(app, e)| format!("{}: {e}", app.as_str()))
-                    .collect::<Vec<_>>()
-                    .join("；"),
-            ))
+            return Ok(());
         }
+        let apps = failures
+            .iter()
+            .map(|(app, _)| app.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let details = failures
+            .iter()
+            .map(|(app, e)| format!("{}: {e}", app.as_str()))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let message = crate::error::AppError::localized(
+            "takeover.partial_restore",
+            format!("以下应用的 Live 配置未能恢复，仍保持接管: {apps}（{details}）"),
+            format!("Could not restore the live config of: {apps}; they stay routed ({details})"),
+        )
+        .to_string();
+        Err(TakeoverError::new(
+            TakeoverErrorKind::PartialRestore,
+            message,
+        ))
     }
 
     /// Release one app's takeover under its switch lock: restore the live

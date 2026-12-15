@@ -124,4 +124,29 @@ describe("useProxyStatus", () => {
     expect(invokeMock).toHaveBeenCalledWith("start_proxy_server");
     expect(invokeMock).toHaveBeenCalledWith("stop_proxy_server");
   });
+
+  it("names the apps of a partial restore and refreshes takeover status", async () => {
+    const partial =
+      "Could not restore the live config of: codex; they stay routed (codex: bad backup)";
+    const base = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((command: string, ...rest: unknown[]) =>
+      command === "stop_proxy_with_restore"
+        ? Promise.reject(partial)
+        : base(command, ...rest),
+    );
+    const { wrapper, queryClient } = createWrapper();
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const { result } = renderHook(() => useProxyStatus(), { wrapper });
+
+    await act(async () => {
+      await result.current.stopWithRestore().catch(() => undefined);
+    });
+
+    expect(toastErrorMock).toHaveBeenCalledWith(
+      expect.stringContaining("codex"),
+    );
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: proxyKeys.takeoverStatus,
+    });
+  });
 });

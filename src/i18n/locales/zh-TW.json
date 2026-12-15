@@ -3875,7 +3875,7 @@
       "title": "啟動警告"
     },
     "proxyRestoreFailed": {
-      "description": "還原 {{app}} 的代理接管失敗：{{error}}。請開啟 設定 > 路由 重新啟用。",
+      "description": "還原 {{app}} 的代理接管失敗：{{error}}。此設定保持開啟，下次啟動時會重試；如不再需要，請在 設定 > 路由 中關閉。",
       "title": "無法還原代理接管"
     },
     "settingsCorrupt": {

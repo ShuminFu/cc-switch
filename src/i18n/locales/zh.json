@@ -3875,7 +3875,7 @@
       "title": "启动警告"
     },
     "proxyRestoreFailed": {
-      "description": "恢复 {{app}} 的代理接管失败：{{error}}。请打开 设置 > 路由 重新启用。",
+      "description": "恢复 {{app}} 的代理接管失败：{{error}}。该设置保持开启，下次启动时会重试；如不再需要，请在 设置 > 路由 中关闭。",
       "title": "无法恢复代理接管"
     },
     "settingsCorrupt": {

@@ -26,33 +26,9 @@ impl ProxyService {
         Ok(())
     }
 
-    /// 恢复原始 Live 配置
-    pub(super) async fn restore_live_configs(&self) -> Result<(), TakeoverError> {
-        let mut errors = Vec::new();
-
-        for adapter in crate::adapters::takeover_adapters() {
-            if let Err(e) = self
-                .restore_live_config_for_app_with_fallback(&adapter.app())
-                .await
-            {
-                errors.push(e);
-            }
-        }
-
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(TakeoverError::new(
-                TakeoverErrorKind::Restore,
-                errors
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join("；"),
-            ))
-        }
-    }
-
+    /// The restore with its per-app switch lock (tests drive it directly;
+    /// production paths go through `teardown_app`).
+    #[cfg(test)]
     pub(super) async fn restore_live_config_for_app_with_fallback(
         &self,
         app_type: &AppType,
@@ -445,22 +421,13 @@ impl ProxyService {
     ///
     /// 检测到 Live 备份残留时调用此方法。
     /// 会恢复 Live 配置、清除接管标志、删除备份。
+    ///
+    /// Per app (CCS-072): an app whose restore fails keeps its backup; the
+    /// others are restored and their backups deleted. Takeover intent
+    /// (`enabled`) is kept for the startup restore either way.
     pub async fn recover_from_crash(&self) -> Result<(), TakeoverError> {
-        // 1. 恢复 Live 配置
-        self.restore_live_configs().await?;
-
-        // 2. 清除接管标志
-        self.db
-            .set_live_takeover_active(false)
-            .await
-            .map_err(|e| format!("清除接管状态失败: {e}"))?;
-
-        // 3. 删除备份
-        self.db
-            .delete_all_live_backups()
-            .await
-            .map_err(|e| format!("删除备份失败: {e}"))?;
-
+        let _lifecycle = self.lifecycle.lock().await;
+        self.teardown_all_apps(true).await?;
         log::info!("已从异常退出中恢复 Live 配置");
         Ok(())
     }
