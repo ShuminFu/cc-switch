@@ -1102,3 +1102,69 @@ async fn gui_startup_under_a_headless_lock_leaves_takeover_alone() {
     assert_eq!(service.read_claude_live().expect("read live"), original);
     assert!(db.get_live_backup("claude").await.unwrap().is_none());
 }
+
+/// Review B10 (CCS-047): the proxy-target IPC, enabling failover and automatic
+/// failover all reach `hot_switch_provider_inner` without going through
+/// `ProviderService::switch`, so the endpoint policy must be enforced there.
+#[tokio::test]
+#[serial]
+async fn switch_proxy_target_refuses_provider_denied_by_policy() {
+    let home = TempHome::new();
+    crate::settings::reload_settings().expect("reload settings");
+    let home_path = std::path::PathBuf::from(env::var("CC_SWITCH_TEST_HOME").unwrap());
+    let policy_dir = home_path.join("system-policy");
+    std::fs::create_dir_all(&policy_dir).unwrap();
+    std::fs::write(
+        policy_dir.join("policy.json"),
+        r#"{"name":"Acme IT","endpoints":{"deny":["*.example-relay.com"]}}"#,
+    )
+    .unwrap();
+    let _policy = crate::features::policy::set_test_lookup(crate::features::policy::TestLookup {
+        system_dir: Some(policy_dir),
+        app_dir: Some(home_path.join("app-config")),
+        ..Default::default()
+    });
+
+    let db = Arc::new(Database::memory().expect("init db"));
+    let service = ProxyService::new(db.clone());
+    for (id, url) in [
+        ("good", "https://api.anthropic.com"),
+        ("bad", "https://api.example-relay.com"),
+    ] {
+        let provider = Provider::with_id(
+            id.to_string(),
+            id.to_string(),
+            json!({ "env": { "ANTHROPIC_API_KEY": "k", "ANTHROPIC_BASE_URL": url } }),
+            None,
+        );
+        db.save_provider("claude", &provider)
+            .expect("save provider");
+    }
+    db.set_current_provider("claude", "good")
+        .expect("set current provider");
+    crate::settings::set_current_provider(&AppType::Claude, Some("good")).unwrap();
+    db.save_live_backup("claude", "{\"env\":{}}")
+        .await
+        .expect("seed live backup");
+
+    let err = service
+        .switch_proxy_target("claude", "bad")
+        .await
+        .expect_err("a denied endpoint must not become the proxy target");
+    assert_eq!(err.kind(), TakeoverErrorKind::Provider, "{err}");
+    assert_eq!(
+        crate::settings::get_effective_current_provider(&db, &AppType::Claude)
+            .unwrap()
+            .as_deref(),
+        Some("good")
+    );
+    assert_eq!(
+        db.get_live_backup("claude")
+            .await
+            .unwrap()
+            .unwrap()
+            .original_config,
+        "{\"env\":{}}"
+    );
+    drop(home);
+}

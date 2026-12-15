@@ -383,6 +383,13 @@ impl ProxyService {
             .map_err(|e| format!("读取供应商失败: {e}"))?
             .ok_or_else(|| format!("供应商不存在: {provider_id}"))?;
 
+        // CCS-047: every hot switch (provider switch, the proxy-target IPC,
+        // enabling failover and automatic failover) ends here, so the managed
+        // endpoint policy is enforced once for all of them. A broken system
+        // policy fails closed too.
+        crate::features::policy::enforce_provider_endpoints(&provider)
+            .map_err(|e| TakeoverError::new(TakeoverErrorKind::Provider, e.to_string()))?;
+
         // Defense-in-depth: only Codex official providers support native OpenAI
         // auth passthrough during takeover.
         if provider.category.as_deref() == Some("official")
