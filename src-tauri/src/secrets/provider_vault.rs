@@ -382,15 +382,10 @@ pub struct RekeyOutcome {
 pub fn rekey_legacy_rows(backend: &dyn SecretBackend, rows: &mut [ProviderRow]) -> RekeyOutcome {
     let mut outcome = RekeyOutcome::default();
     for row in rows.iter_mut() {
-        let legacy = format!(
-            "{}/{}/",
-            legacy_sanitize_ref_part(&row.app),
-            legacy_sanitize_ref_part(&row.id)
-        );
-        let current = owned_prefix(&row.app, &row.id);
-        if legacy == current {
+        let Some(legacy) = legacy_owned_prefix(&row.app, &row.id) else {
             continue;
-        }
+        };
+        let current = owned_prefix(&row.app, &row.id);
         let refs: Vec<String> = placeholder_refs(&row.settings_config)
             .into_iter()
             .filter(|r| r.starts_with(&legacy))
@@ -577,27 +572,50 @@ pub fn is_owned(app: &str, provider_id: &str, reference: &str) -> bool {
     reference.starts_with(&owned_prefix(app, provider_id))
 }
 
+/// The reference prefix earlier builds gave `(app, provider_id)` with the
+/// lossy encoding, when it differs from [`owned_prefix`].
+fn legacy_owned_prefix(app: &str, provider_id: &str) -> Option<String> {
+    let legacy = format!(
+        "{}/{}/",
+        legacy_sanitize_ref_part(app),
+        legacy_sanitize_ref_part(provider_id)
+    );
+    (legacy != owned_prefix(app, provider_id)).then_some(legacy)
+}
+
+/// True when the provider may read or keep `reference`: its own reference,
+/// or its own legacy reference that [`rekey_legacy_rows`] has not rewritten
+/// yet (a locked keychain postpones the rekey). Accepting the legacy prefix
+/// only re-allows the `a/b` vs `a_b` overlap those ids already had. Deleting
+/// entries still uses the strict [`is_owned`], so a legacy entry another
+/// provider may share is never removed.
+fn may_reference(app: &str, provider_id: &str, reference: &str) -> bool {
+    is_owned(app, provider_id, reference)
+        || legacy_owned_prefix(app, provider_id).is_some_and(|p| reference.starts_with(&p))
+}
+
 /// Blank every placeholder in `value` that `(app, provider_id)` does not own
-/// and return the references removed. Blank, not kept: a placeholder that
-/// reaches a live config makes the live-write guard refuse the write.
+/// (see [`may_reference`]) and return the references removed. Blank, not
+/// kept: a placeholder that reaches a live config makes the live-write guard
+/// refuse the write.
 pub fn blank_foreign_placeholders(app: &str, provider_id: &str, value: &mut Value) -> Vec<String> {
-    fn walk(prefix: &str, value: &mut Value, out: &mut Vec<String>) {
+    fn walk(owned: &dyn Fn(&str) -> bool, value: &mut Value, out: &mut Vec<String>) {
         match value {
             Value::String(s) => {
                 if let Some(r) = placeholder_ref(s) {
-                    if !r.starts_with(prefix) {
+                    if !owned(r) {
                         out.push(r.to_string());
                         s.clear();
                     }
                 }
             }
-            Value::Object(map) => map.values_mut().for_each(|v| walk(prefix, v, out)),
-            Value::Array(items) => items.iter_mut().for_each(|v| walk(prefix, v, out)),
+            Value::Object(map) => map.values_mut().for_each(|v| walk(owned, v, out)),
+            Value::Array(items) => items.iter_mut().for_each(|v| walk(owned, v, out)),
             _ => {}
         }
     }
     let mut out = Vec::new();
-    walk(&owned_prefix(app, provider_id), value, &mut out);
+    walk(&|r| may_reference(app, provider_id, r), value, &mut out);
     out
 }
 
@@ -1296,11 +1314,32 @@ mod tests {
                 settings_config: json!({ "env": { "KEY": "inline" } }),
             },
         ];
-        // Before the rekey the strict owner check ignores the legacy reference.
+        // Review B05: before the rekey (postponed by a locked keychain) the
+        // provider still reads and keeps its own legacy reference.
         assert_eq!(
             for_read_with(&backend, "claude", "my key", legacy.clone())["env"]["KEY"],
+            json!("sk-legacy")
+        );
+        assert_eq!(
+            for_storage_with(false, &backend, "claude", "my key", &legacy),
+            legacy
+        );
+        assert_eq!(
+            for_storage_with(true, &backend, "claude", "my key", &legacy),
+            legacy
+        );
+        let (adapted, unresolved) =
+            adapt_imported(false, &backend, "claude", "my key", &legacy, None);
+        assert_eq!(adapted["env"]["KEY"], json!("sk-legacy"));
+        assert!(unresolved.is_empty());
+        // Another provider still cannot use it.
+        assert_eq!(
+            for_read_with(&backend, "claude", "other", legacy.clone())["env"]["KEY"],
             json!("")
         );
+        // Deletes stay strict: a legacy entry is never forgotten as stale.
+        forget_stale_with(&backend, "claude", "my key", &legacy, None);
+        assert!(ref_exists(&backend, "claude/my_key/env/KEY"));
         let outcome = rekey_legacy_rows(&backend, &mut rows);
         assert_eq!(outcome.rows, 1);
         assert_eq!(
