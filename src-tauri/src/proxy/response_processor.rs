@@ -713,13 +713,13 @@ pub(crate) fn converted_stream_usage_collector(
     ))
 }
 
-/// The single check for "request logging enabled" (PERF-49). Reads the
-/// atomic mirror kept in sync by `apply_runtime_config`, so a config write in
-/// progress can never make a disabled logger record a row.
 /// Upper bound on bytes buffered while looking for the next SSE block in the
 /// logged passthrough stream (PROXY-23).
 const MAX_SSE_INSPECT_BUFFER_BYTES: usize = 1024 * 1024;
 
+/// The single check for "request logging enabled" (PERF-49). Reads the
+/// atomic mirror kept in sync by `apply_runtime_config`, so a config write in
+/// progress can never make a disabled logger record a row.
 pub(crate) fn usage_logging_enabled(state: &ProxyState) -> bool {
     state
         .logging_enabled
