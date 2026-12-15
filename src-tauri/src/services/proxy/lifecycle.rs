@@ -284,14 +284,30 @@ impl ProxyService {
         apps: &[&str],
         retry_delay: std::time::Duration,
     ) -> Vec<TakeoverRestoreFailure> {
+        self.restore_takeover_with_retry_wait(apps, move || tokio::time::sleep(retry_delay))
+            .await
+    }
+
+    /// [`Self::restore_takeover_on_startup`] with the wait before the start
+    /// retry given by the caller: a delay, or a gate a test opens once it has
+    /// acted inside the retry window (CCS-223 follow-up).
+    pub(super) async fn restore_takeover_with_retry_wait<W, F>(
+        &self,
+        apps: &[&str],
+        retry_wait: W,
+    ) -> Vec<TakeoverRestoreFailure>
+    where
+        W: FnOnce() -> F,
+        F: std::future::Future<Output = ()>,
+    {
         if apps.is_empty() {
             return Vec::new();
         }
         let started = match self.start().await {
             Ok(_) => Ok(true),
             Err(e) => {
-                log::warn!("启动时启动代理服务器失败，{retry_delay:?} 后重试一次: {e}");
-                tokio::time::sleep(retry_delay).await;
+                log::warn!("启动时启动代理服务器失败，稍后重试一次: {e}");
+                retry_wait().await;
                 self.start_unless_takeovers_turned_off(apps).await
             }
         };

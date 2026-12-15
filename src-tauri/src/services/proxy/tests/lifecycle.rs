@@ -195,17 +195,38 @@ async fn startup_restore_keeps_flags_and_reports_when_the_port_is_taken() {
     drop(blocker);
 }
 
-/// Wait until a server start has failed: the launch restore is then inside
-/// its retry delay.
-async fn wait_for_failed_start(service: &ProxyService) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while service.failed_starts() == 0 {
-        assert!(std::time::Instant::now() < deadline, "no start failed");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+/// Run the launch restore of `apps` with its start retry held at a gate
+/// instead of a timer (CCS-223 follow-up): returns once the first start has
+/// failed and the restore waits, with the restore and the gate that lets the
+/// retry run. What a test does inside the window may take as long as it takes.
+async fn restore_paused_before_its_retry(
+    service: &ProxyService,
+    apps: &'static [&'static str],
+) -> (
+    tokio::task::JoinHandle<Vec<TakeoverRestoreFailure>>,
+    Arc<tokio::sync::Notify>,
+) {
+    let paused = Arc::new(tokio::sync::Notify::new());
+    let retry = Arc::new(tokio::sync::Notify::new());
+    let restore = {
+        let service = service.clone();
+        let (paused, retry) = (paused.clone(), retry.clone());
+        tokio::spawn(async move {
+            service
+                .restore_takeover_with_retry_wait(apps, move || async move {
+                    paused.notify_one();
+                    retry.notified().await;
+                })
+                .await
+        })
+    };
+    tokio::time::timeout(Duration::from_secs(30), paused.notified())
+        .await
+        .expect("the first start failed and the restore waits for its retry");
+    (restore, retry)
 }
 
-/// The retry after the delay succeeds once the old instance lets the port go.
+/// The retry succeeds once the old instance lets the port go.
 /// The port is released only after the first start failed, so the retry is
 /// what succeeds (CCS-223 follow-up).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -218,16 +239,9 @@ async fn startup_restore_retries_once_after_the_port_is_released() {
     let port = blocker.local_addr().unwrap().port();
     db.set_listen_port(port).await.expect("set listen port");
 
-    let restore = {
-        let service = service.clone();
-        tokio::spawn(async move {
-            service
-                .restore_takeover_with_retry_delay(&["claude"], Duration::from_millis(500))
-                .await
-        })
-    };
-    wait_for_failed_start(&service).await;
+    let (restore, retry) = restore_paused_before_its_retry(&service, &["claude"]).await;
     drop(blocker);
+    retry.notify_one();
     let failures = restore.await.expect("join");
 
     assert_eq!(
@@ -498,20 +512,13 @@ async fn startup_restore_skips_an_app_turned_off_during_the_retry() {
     let port = blocker.local_addr().unwrap().port();
     db.set_listen_port(port).await.expect("set listen port");
 
-    let restore = {
-        let service = service.clone();
-        tokio::spawn(async move {
-            service
-                .restore_takeover_with_retry_delay(&["claude", "codex"], Duration::from_millis(500))
-                .await
-        })
-    };
-    wait_for_failed_start(&service).await;
+    let (restore, retry) = restore_paused_before_its_retry(&service, &["claude", "codex"]).await;
     service
         .set_takeover_for_app("codex", false)
         .await
         .expect("turn codex off");
     drop(blocker);
+    retry.notify_one();
     let failures = restore.await.expect("join");
 
     assert!(failures.is_empty(), "{failures:?}");
@@ -533,17 +540,10 @@ async fn startup_restore_does_not_restart_after_a_manual_stop_during_the_retry()
     let port = blocker.local_addr().unwrap().port();
     db.set_listen_port(port).await.expect("set listen port");
 
-    let restore = {
-        let service = service.clone();
-        tokio::spawn(async move {
-            service
-                .restore_takeover_with_retry_delay(&["claude"], Duration::from_millis(500))
-                .await
-        })
-    };
-    wait_for_failed_start(&service).await;
+    let (restore, retry) = restore_paused_before_its_retry(&service, &["claude"]).await;
     service.stop_with_restore().await.expect("manual stop");
     drop(blocker);
+    retry.notify_one();
     let failures = restore.await.expect("join");
 
     assert!(failures.is_empty(), "{failures:?}");
