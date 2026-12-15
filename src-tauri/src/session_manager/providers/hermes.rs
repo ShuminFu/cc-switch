@@ -222,6 +222,19 @@ fn sqlite_row_to_session_meta(row: &Value, db_source: &str) -> Option<SessionMet
     })
 }
 
+/// A message time as stored in SQLite (epoch seconds or milliseconds, or an
+/// RFC 3339 string) in milliseconds.
+fn sqlite_time_to_ms(value: rusqlite::types::Value) -> Option<i64> {
+    use rusqlite::types::Value as SqlValue;
+    let value = match value {
+        SqlValue::Integer(n) => Value::from(n),
+        SqlValue::Real(n) => Value::Number(serde_json::Number::from_f64(n)?),
+        SqlValue::Text(text) => Value::String(text),
+        SqlValue::Null | SqlValue::Blob(_) => return None,
+    };
+    parse_timestamp_to_ms(&value)
+}
+
 /// Get column names for a table.
 fn get_table_columns(conn: &Connection, table: &str) -> Vec<String> {
     let query = format!("PRAGMA table_info({table})");
@@ -271,19 +284,32 @@ pub fn load_messages_sqlite(
     )
     .map_err(|e| format!("Failed to open Hermes database: {e}"))?;
 
-    // Try querying with common column names
-    let query =
-        "SELECT role, content, created_at FROM messages WHERE session_id = ?1 ORDER BY created_at ASC";
+    // Hermes stores the time as `timestamp REAL` (epoch seconds); read
+    // whichever time column this database has, as the session scan does.
+    let message_columns = get_table_columns(&conn, "messages");
+    let query = match MESSAGE_TIME_COLUMNS
+        .iter()
+        .find(|column| message_columns.iter().any(|name| name == *column))
+    {
+        Some(time) => format!(
+            "SELECT role, content, \"{time}\" FROM messages WHERE session_id = ?1 \
+             ORDER BY \"{time}\" ASC, rowid ASC"
+        ),
+        None => "SELECT role, content, NULL FROM messages WHERE session_id = ?1 \
+                 ORDER BY rowid ASC"
+            .to_string(),
+    };
 
     let mut stmt = conn
-        .prepare(query)
+        .prepare(&query)
         .map_err(|e| format!("Failed to prepare messages query: {e}"))?;
 
     let rows = stmt
         .query_map([session_id], |row| {
             let role: String = row.get(0)?;
-            let content: String = row.get(1)?;
-            let ts: Option<i64> = row.get(2).ok();
+            // NULL for a turn that only calls tools.
+            let content: Option<String> = row.get(1)?;
+            let ts: rusqlite::types::Value = row.get(2)?;
             Ok((role, content, ts))
         })
         .map_err(|e| format!("Failed to query messages: {e}"))?;
@@ -291,14 +317,13 @@ pub fn load_messages_sqlite(
     let mut messages = Vec::new();
     for row in rows.flatten() {
         let (role, content, ts) = row;
-        if content.trim().is_empty() {
+        let Some(content) = content.filter(|content| !content.trim().is_empty()) else {
             continue;
-        }
-        let ts_ms = ts.and_then(|v| parse_timestamp_to_ms(&Value::Number(v.into())));
+        };
         messages.push(SessionMessage {
             role,
             content,
-            ts: ts_ms,
+            ts: sqlite_time_to_ms(ts),
             truncated: false,
             omitted: None,
         });
@@ -774,6 +799,58 @@ mod tests {
         let err = crate::session_manager::load_messages("hermes", &other_source)
             .expect_err("another database is rejected");
         assert!(err.contains("expected Hermes database"), "{err}");
+    }
+
+    /// Messages load from the time column the database has, oldest first;
+    /// turns without text (tool calls) are left out (CCS-233 follow-up).
+    fn assert_messages_load_in_time_order(time_column: &str) {
+        let (_home, source, conn) = hermes_state_db(false);
+        // Hermes' own messages table (hermes_state.py), with the given time
+        // column.
+        conn.execute_batch(&format!(
+            "CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT,
+                                    session_id TEXT NOT NULL REFERENCES sessions(id),
+                                    role TEXT NOT NULL, content TEXT, tool_call_id TEXT,
+                                    tool_calls TEXT, tool_name TEXT,
+                                    {time_column} REAL NOT NULL, token_count INTEGER,
+                                    finish_reason TEXT, reasoning TEXT);
+             CREATE INDEX idx_messages_session ON messages(session_id, {time_column});
+             INSERT INTO sessions (id, started_at) VALUES ('s1', 1700000000.5),
+                                                          ('s2', 1700000000);
+             INSERT INTO messages (session_id, role, content, tool_calls, {time_column}) VALUES
+                 ('s1', 'assistant', 'second', NULL, 1700000002.75),
+                 ('s1', 'user', 'first', NULL, 1700000001.25),
+                 ('s1', 'assistant', NULL, '[{{\"id\":\"call_1\"}}]', 1700000002.5),
+                 ('s2', 'user', 'another session', NULL, 1700000000);"
+        ))
+        .unwrap();
+
+        let messages = crate::session_manager::load_messages("hermes", &source)
+            .expect("load from the Hermes state database");
+        let loaded: Vec<(&str, &str, Option<i64>)> = messages
+            .iter()
+            .map(|m| (m.role.as_str(), m.content.as_str(), m.ts))
+            .collect();
+        assert_eq!(
+            loaded,
+            [
+                ("user", "first", Some(1_700_000_001_000)),
+                ("assistant", "second", Some(1_700_000_002_000)),
+            ]
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn messages_load_from_the_hermes_timestamp_column() {
+        // The column Hermes itself writes.
+        assert_messages_load_in_time_order("timestamp");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn messages_load_from_a_created_at_column() {
+        assert_messages_load_in_time_order("created_at");
     }
 
     #[test]
