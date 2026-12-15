@@ -1063,7 +1063,11 @@ mod tests {
         let installer = {
             let (db, root) = (Arc::clone(&db), root.clone());
             std::thread::spawn(move || {
-                zipped_rx.recv().unwrap();
+                // Bounded: if the snapshot fails before the hook, the hook
+                // keeps `zipped_tx` alive and a plain `recv` never returns.
+                zipped_rx
+                    .recv_timeout(std::time::Duration::from_secs(30))
+                    .expect("the snapshot never reached the skills ZIP hook");
                 let _lock = SkillService::lock_mutations();
                 write_skill(&root.join("added-mid-snapshot"), "late");
                 db.save_skill(&skill_row("added-mid-snapshot")).unwrap();
