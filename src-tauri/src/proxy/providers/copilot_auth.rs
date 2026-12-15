@@ -969,6 +969,23 @@ impl CopilotAuthManager {
         )
     }
 
+    /// Test seam: put a Copilot token into the in-memory cache.
+    #[cfg(test)]
+    pub(crate) async fn seed_cached_token_for_test(
+        &self,
+        account_id: &str,
+        token: &str,
+        expires_at: i64,
+    ) {
+        self.copilot_tokens.write().await.insert(
+            account_id.to_string(),
+            CopilotToken {
+                token: token.to_string(),
+                expires_at,
+            },
+        );
+    }
+
     /// Whether a transient refresh failure for `account_id` is within
     /// [`TRANSIENT_REFRESH_BACKOFF`].
     async fn refresh_recently_failed(&self, account_id: &str) -> bool {
@@ -2896,57 +2913,6 @@ mod tests {
             device_flow_error("authorization_pending", None, None),
             CopilotAuthError::AuthorizationPending
         ));
-    }
-
-    /// CCS-077: a device-flow poll stalled on a server that never answers
-    /// must not block the proxy's token reads on another task.
-    #[tokio::test]
-    async fn ccs077_stalled_poll_does_not_block_token_reads() {
-        let temp_dir = tempdir().unwrap();
-        let manager = CopilotAuthManager::new(temp_dir.path().to_path_buf());
-        seed_copilot_token(&manager, "acct", 3600).await;
-        let state = Arc::new(crate::commands::CopilotAuthState(Arc::new(RwLock::new(
-            manager,
-        ))));
-
-        // Accepts connections and never answers (the TLS handshake stalls).
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
-            let mut held = Vec::new();
-            while let Ok((sock, _)) = listener.accept().await {
-                held.push(sock);
-            }
-        });
-
-        let poll_state = state.clone();
-        let poll = tokio::spawn(async move {
-            crate::commands::poll_copilot_account(
-                &poll_state,
-                "device-code",
-                Some(&format!("127.0.0.1:{port}")),
-            )
-            .await
-        });
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        assert!(!poll.is_finished(), "the mock poll is still pending");
-
-        // What the forwarder does for every Copilot request.
-        let token = tokio::time::timeout(std::time::Duration::from_millis(10), async {
-            state
-                .0
-                .read()
-                .await
-                .get_valid_token_for_account("acct")
-                .await
-        })
-        .await
-        .expect("token read acquired the lock within 10 ms")
-        .expect("cached token");
-        assert_eq!(token, "tok-acct");
-        assert!(!poll.is_finished());
-        poll.abort();
-        server.abort();
     }
 
     /// P3-10: once a refresh failed transiently, requests in the backoff

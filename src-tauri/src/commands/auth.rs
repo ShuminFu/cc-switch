@@ -484,3 +484,64 @@ pub(crate) async fn logout_codex_oauth_with_switch_lock(
         .await
         .map_err(|error| error.to_string())
 }
+
+#[cfg(test)]
+mod ccs077_tests {
+    use super::*;
+    use crate::proxy::providers::copilot_auth::CopilotAuthManager;
+    use std::sync::Arc;
+    use tempfile::tempdir;
+
+    /// CCS-077: a device-flow poll stalled on a server that never answers
+    /// must not block the proxy's token reads on another task.
+    #[tokio::test]
+    async fn ccs077_stalled_poll_does_not_block_token_reads() {
+        let temp_dir = tempdir().unwrap();
+        let manager = CopilotAuthManager::new(temp_dir.path().to_path_buf());
+        manager
+            .seed_cached_token_for_test("acct", "tok-acct", chrono::Utc::now().timestamp() + 3600)
+            .await;
+        let state = Arc::new(CopilotAuthState(Arc::new(tokio::sync::RwLock::new(
+            manager,
+        ))));
+
+        // Accepts connections and never answers (the TLS handshake stalls).
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((sock, _)) = listener.accept().await {
+                held.push(sock);
+            }
+        });
+
+        let poll_state = state.clone();
+        let poll = tokio::spawn(async move {
+            poll_copilot_account(
+                &poll_state,
+                "device-code",
+                Some(&format!("127.0.0.1:{port}")),
+            )
+            .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(!poll.is_finished(), "the mock poll is still pending");
+
+        // What the forwarder does for every Copilot request.
+        let token = tokio::time::timeout(std::time::Duration::from_millis(10), async {
+            state
+                .0
+                .read()
+                .await
+                .get_valid_token_for_account("acct")
+                .await
+        })
+        .await
+        .expect("token read acquired the lock within 10 ms")
+        .expect("cached token");
+        assert_eq!(token, "tok-acct");
+        assert!(!poll.is_finished());
+        poll.abort();
+        server.abort();
+    }
+}
