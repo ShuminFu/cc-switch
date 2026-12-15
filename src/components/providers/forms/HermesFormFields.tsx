@@ -51,7 +51,12 @@ import {
   type HermesModel,
 } from "@/config/hermesProviderPresets";
 import type { ProviderCategory } from "@/types";
+import { cn } from "@/lib/utils";
 import { generateUUID } from "@/utils/uuid";
+import {
+  MODEL_ID_ISSUE_I18N_KEY,
+  validateModelRows,
+} from "./helpers/modelRows";
 
 interface HermesFormFieldsProps {
   baseUrl: string;
@@ -69,6 +74,8 @@ interface HermesFormFieldsProps {
   onModelsChange: (models: HermesModel[]) => void;
   rateLimitDelay: number | undefined;
   onRateLimitDelayChange: (delay: number | undefined) => void;
+  /** Show model row errors (set once a save was blocked by them). */
+  showModelErrors?: boolean;
 }
 
 type BaseUrlErrorCode = "empty" | "invalid" | "scheme";
@@ -156,9 +163,12 @@ export function HermesFormFields({
   onModelsChange,
   rateLimitDelay,
   onRateLimitDelayChange,
+  showModelErrors = false,
 }: HermesFormFieldsProps) {
   const { t } = useTranslation();
-  const [expandedModels, setExpandedModels] = useState<Record<number, boolean>>(
+  // Keyed by the stable row key, so deleting a row above keeps the right
+  // model expanded.
+  const [expandedModels, setExpandedModels] = useState<Record<string, boolean>>(
     {},
   );
   const [fetchedModels, setFetchedModels] = useState<FetchedModel[]>([]);
@@ -193,6 +203,12 @@ export function HermesFormFields({
   }
   const modelKeys = modelKeysRef.current;
 
+  // Row errors are shown once a save was blocked by them, then follow edits.
+  const modelIdIssues = useMemo(
+    () => (showModelErrors ? validateModelRows(models) : []),
+    [models, showModelErrors],
+  );
+
   // Group fetched models by vendor once — Radix DropdownMenuContent doesn't
   // lazy-mount, so computing this in JSX would re-run per model row per render.
   const groupedFetchedModels = useMemo(
@@ -211,8 +227,8 @@ export function HermesFormFields({
     [fetchedModels],
   );
 
-  const toggleModelAdvanced = (index: number) => {
-    setExpandedModels((prev) => ({ ...prev, [index]: !prev[index] }));
+  const toggleModelAdvanced = (rowKey: string) => {
+    setExpandedModels((prev) => ({ ...prev, [rowKey]: !prev[rowKey] }));
   };
 
   const handleAddModel = () => {
@@ -251,13 +267,13 @@ export function HermesFormFields({
   }, [baseUrl, apiKey, t]);
 
   const handleRemoveModel = (index: number) => {
-    modelKeysRef.current.splice(index, 1);
+    const [removedKey] = modelKeysRef.current.splice(index, 1);
     const next = [...models];
     next.splice(index, 1);
     onModelsChange(next);
     setExpandedModels((prev) => {
       const updated = { ...prev };
-      delete updated[index];
+      delete updated[removedKey];
       return updated;
     });
   };
@@ -422,7 +438,17 @@ export function HermesFormFields({
                         placeholder={t("hermes.form.modelIdPlaceholder", {
                           defaultValue: "anthropic/claude-opus-4-8",
                         })}
-                        className="flex-1"
+                        aria-invalid={modelIdIssues[index] ? true : undefined}
+                        aria-describedby={
+                          modelIdIssues[index]
+                            ? `hermes-model-${modelKeys[index]}-id-error`
+                            : undefined
+                        }
+                        className={cn(
+                          "flex-1",
+                          modelIdIssues[index] &&
+                            "border-destructive focus-visible:ring-destructive",
+                        )}
                       />
                       {fetchedModels.length > 0 && (
                         <DropdownMenu>
@@ -491,10 +517,18 @@ export function HermesFormFields({
                     <Trash2 className="h-4 w-4" />
                   </Button>
                 </div>
+                {modelIdIssues[index] && (
+                  <p
+                    id={`hermes-model-${modelKeys[index]}-id-error`}
+                    className="text-xs text-destructive"
+                  >
+                    {t(MODEL_ID_ISSUE_I18N_KEY[modelIdIssues[index]])}
+                  </p>
+                )}
 
                 <AdvancedSection
-                  open={expandedModels[index] ?? false}
-                  onOpenChange={() => toggleModelAdvanced(index)}
+                  open={expandedModels[modelKeys[index]] ?? false}
+                  onOpenChange={() => toggleModelAdvanced(modelKeys[index])}
                   labelKey="hermes.form.advancedOptions"
                 >
                   <div className="space-y-1">

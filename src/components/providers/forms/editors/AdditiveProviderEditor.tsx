@@ -1,4 +1,4 @@
-import { forwardRef, useImperativeHandle, useMemo } from "react";
+import { forwardRef, useImperativeHandle, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -22,6 +22,10 @@ import {
   validateProviderKey,
   type AdditiveAppId,
 } from "../helpers/providerKey";
+import {
+  isOpenClawCostIncomplete,
+  validateModelRows,
+} from "../helpers/modelRows";
 import {
   useHermesFormState,
   useOmoDraftState,
@@ -230,6 +234,22 @@ export const AdditiveProviderEditor = forwardRef<
   const isProviderKeyLocked =
     isEditMode && !!providerId && !!providerKey?.liveIds.includes(providerId);
 
+  // Hermes / OpenClaw model rows: errors show once a save was blocked by them.
+  const [showModelErrors, setShowModelErrors] = useState(false);
+  const hasModelRowErrors = () => {
+    if (appId === "hermes") {
+      return validateModelRows(hermesForm.hermesModels).some(Boolean);
+    }
+    if (appId === "openclaw") {
+      const models = openclawForm.openclawModels;
+      return (
+        validateModelRows(models).some(Boolean) ||
+        models.some((model) => isOpenClawCostIncomplete(model.cost))
+      );
+    }
+    return false;
+  };
+
   useImperativeHandle(ref, () => ({
     validate() {
       // providerKey is the primary key: empty / malformed / duplicate / still
@@ -245,6 +265,14 @@ export const AdditiveProviderEditor = forwardRef<
           toast.error(providerKeyIssueMessage(t, providerKey.appId, keyIssue));
           return { blocked: true, leadingIssues: [], trailingIssues: [] };
         }
+      }
+
+      // Blank or duplicate model ids are dropped or merged when written, and
+      // OpenClaw cannot read a cost without both prices.
+      if (hasModelRowErrors()) {
+        setShowModelErrors(true);
+        toast.error(t("providerForm.modelRowsInvalid"));
+        return { blocked: true, leadingIssues: [], trailingIssues: [] };
       }
 
       // OMO Other Fields JSON: a malformed value would corrupt saved data.
@@ -427,6 +455,7 @@ export const AdditiveProviderEditor = forwardRef<
           onModelsChange={openclawForm.handleOpenclawModelsChange}
           userAgent={openclawForm.openclawUserAgent}
           onUserAgentChange={openclawForm.handleOpenclawUserAgentChange}
+          showModelErrors={showModelErrors}
         />
       )}
 
@@ -443,6 +472,7 @@ export const AdditiveProviderEditor = forwardRef<
           onModelsChange={hermesForm.handleHermesModelsChange}
           rateLimitDelay={hermesForm.hermesRateLimitDelay}
           onRateLimitDelayChange={hermesForm.handleHermesRateLimitDelayChange}
+          showModelErrors={showModelErrors}
         />
       )}
 

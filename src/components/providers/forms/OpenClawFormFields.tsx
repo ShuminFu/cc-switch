@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { useState, useRef, useCallback } from "react";
+import { useState, useRef, useCallback, useMemo } from "react";
 import { FormLabel } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -42,7 +42,15 @@ import {
 } from "@/lib/api/model-fetch";
 import { openclawApiProtocols } from "@/config/openclawProviderPresets";
 import type { ProviderCategory, OpenClawModel } from "@/types";
+import { cn } from "@/lib/utils";
 import { generateUUID } from "@/utils/uuid";
+import {
+  MODEL_ID_ISSUE_I18N_KEY,
+  isOpenClawCostIncomplete,
+  updateOpenClawCost,
+  validateModelRows,
+  type OpenClawCostField,
+} from "./helpers/modelRows";
 
 interface OpenClawFormFieldsProps {
   // Base URL
@@ -69,6 +77,9 @@ interface OpenClawFormFieldsProps {
   // User-Agent
   userAgent: boolean;
   onUserAgentChange: (checked: boolean) => void;
+
+  /** Show model row errors (set once a save was blocked by them). */
+  showModelErrors?: boolean;
 }
 
 export function OpenClawFormFields({
@@ -87,9 +98,12 @@ export function OpenClawFormFields({
   onModelsChange,
   userAgent,
   onUserAgentChange,
+  showModelErrors = false,
 }: OpenClawFormFieldsProps) {
   const { t } = useTranslation();
-  const [expandedModels, setExpandedModels] = useState<Record<number, boolean>>(
+  // Keyed by the stable row key, so deleting a row above keeps the right
+  // model expanded.
+  const [expandedModels, setExpandedModels] = useState<Record<string, boolean>>(
     {},
   );
   const [fetchedModels, setFetchedModels] = useState<FetchedModel[]>([]);
@@ -110,9 +124,17 @@ export function OpenClawFormFields({
   }, [models.length]);
   const modelKeys = getModelKeys();
 
+  // Row errors are shown once a save was blocked by them, then follow edits.
+  const modelIdIssues = useMemo(
+    () => (showModelErrors ? validateModelRows(models) : []),
+    [models, showModelErrors],
+  );
+  const showCostError = (model: OpenClawModel) =>
+    showModelErrors && isOpenClawCostIncomplete(model.cost);
+
   // Toggle advanced section for a model
-  const toggleModelAdvanced = (index: number) => {
-    setExpandedModels((prev) => ({ ...prev, [index]: !prev[index] }));
+  const toggleModelAdvanced = (rowKey: string) => {
+    setExpandedModels((prev) => ({ ...prev, [rowKey]: !prev[rowKey] }));
   };
 
   // Add a new model entry
@@ -161,14 +183,14 @@ export function OpenClawFormFields({
 
   // Remove a model entry
   const handleRemoveModel = (index: number) => {
-    modelKeysRef.current.splice(index, 1);
+    const [removedKey] = modelKeysRef.current.splice(index, 1);
     const newModels = [...models];
     newModels.splice(index, 1);
     onModelsChange(newModels);
     // Clean up expanded state
     setExpandedModels((prev) => {
       const updated = { ...prev };
-      delete updated[index];
+      delete updated[removedKey];
       return updated;
     });
   };
@@ -187,18 +209,13 @@ export function OpenClawFormFields({
   // Update model cost
   const handleCostChange = (
     index: number,
-    costField: "input" | "output" | "cacheRead" | "cacheWrite",
+    costField: OpenClawCostField,
     value: string,
   ) => {
     const newModels = [...models];
-    const numValue = parseFloat(value);
-    const currentCost = newModels[index].cost || { input: 0, output: 0 };
     newModels[index] = {
       ...newModels[index],
-      cost: {
-        ...currentCost,
-        [costField]: isNaN(numValue) ? undefined : numValue,
-      },
+      cost: updateOpenClawCost(newModels[index].cost, costField, value),
     };
     onModelsChange(newModels);
   };
@@ -365,7 +382,17 @@ export function OpenClawFormFields({
                         placeholder={t("openclaw.modelIdPlaceholder", {
                           defaultValue: "claude-3-sonnet",
                         })}
-                        className="flex-1"
+                        aria-invalid={modelIdIssues[index] ? true : undefined}
+                        aria-describedby={
+                          modelIdIssues[index]
+                            ? `openclaw-model-${modelKeys[index]}-id-error`
+                            : undefined
+                        }
+                        className={cn(
+                          "flex-1",
+                          modelIdIssues[index] &&
+                            "border-destructive focus-visible:ring-destructive",
+                        )}
                       />
                       {fetchedModels.length > 0 && (
                         <DropdownMenu>
@@ -442,11 +469,19 @@ export function OpenClawFormFields({
                     <Trash2 className="h-4 w-4" />
                   </Button>
                 </div>
+                {modelIdIssues[index] && (
+                  <p
+                    id={`openclaw-model-${modelKeys[index]}-id-error`}
+                    className="text-xs text-destructive"
+                  >
+                    {t(MODEL_ID_ISSUE_I18N_KEY[modelIdIssues[index]])}
+                  </p>
+                )}
 
                 {/* Advanced Options (Collapsible) */}
                 <Collapsible
-                  open={expandedModels[index] ?? false}
-                  onOpenChange={() => toggleModelAdvanced(index)}
+                  open={expandedModels[modelKeys[index]] ?? false}
+                  onOpenChange={() => toggleModelAdvanced(modelKeys[index])}
                 >
                   <CollapsibleTrigger asChild>
                     <Button
@@ -455,7 +490,7 @@ export function OpenClawFormFields({
                       size="sm"
                       className="h-7 gap-1 text-xs text-muted-foreground hover:text-foreground"
                     >
-                      {expandedModels[index] ? (
+                      {expandedModels[modelKeys[index]] ? (
                         <ChevronDown className="h-3.5 w-3.5" />
                       ) : (
                         <ChevronRight className="h-3.5 w-3.5" />
@@ -589,6 +624,12 @@ export function OpenClawFormFields({
                           onChange={(e) =>
                             handleCostChange(index, "input", e.target.value)
                           }
+                          aria-invalid={
+                            showCostError(model) &&
+                            typeof model.cost?.input !== "number"
+                              ? true
+                              : undefined
+                          }
                           placeholder="3"
                         />
                       </div>
@@ -604,6 +645,12 @@ export function OpenClawFormFields({
                           value={model.cost?.output ?? ""}
                           onChange={(e) =>
                             handleCostChange(index, "output", e.target.value)
+                          }
+                          aria-invalid={
+                            showCostError(model) &&
+                            typeof model.cost?.output !== "number"
+                              ? true
+                              : undefined
                           }
                           placeholder="15"
                         />
@@ -659,6 +706,11 @@ export function OpenClawFormFields({
                     </p>
                   </CollapsibleContent>
                 </Collapsible>
+                {showCostError(model) && (
+                  <p className="text-xs text-destructive">
+                    {t("openclaw.costIncomplete")}
+                  </p>
+                )}
               </div>
             ))}
           </div>
