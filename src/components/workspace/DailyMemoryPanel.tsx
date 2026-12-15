@@ -72,11 +72,12 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Request ids: bumped on every new read/search (and when leaving the editor
-  // or closing search) so a response that arrives late is dropped instead of
-  // landing in another note's editor or replacing newer search results.
+  // Request ids: bumped on every new read/search/list load (and when leaving
+  // the editor or closing search) so a response that arrives late is dropped
+  // instead of landing in another note's editor or replacing newer results.
   const openRequestRef = useRef(0);
   const searchRequestRef = useRef(0);
+  const listRequestRef = useRef(0);
 
   // Dark mode
   const isDarkMode = useDarkMode();
@@ -182,15 +183,18 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
 
   // Load file list
   const loadFiles = useCallback(async () => {
+    const requestId = ++listRequestRef.current;
     setLoadingList(true);
     try {
       const list = await workspaceApi.listDailyMemoryFiles();
+      if (requestId !== listRequestRef.current) return;
       setFiles(list);
     } catch (err) {
+      if (requestId !== listRequestRef.current) return;
       console.error("Failed to load daily memory files:", err);
       toast.error(t("workspace.dailyMemory.loadFailed"));
     } finally {
-      setLoadingList(false);
+      if (requestId === listRequestRef.current) setLoadingList(false);
     }
   }, [t]);
 

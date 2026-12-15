@@ -211,72 +211,111 @@ describe("DailyMemoryPanel (CCS-265)", () => {
     expect(screen.getByLabelText("editor")).toHaveValue("# note B");
   });
 
-  it("shows only the latest query's results and keeps searching until it finishes", async () => {
-    api.listDailyMemoryFiles.mockResolvedValue([]);
-    const first = deferred<DailyMemorySearchResult[]>();
-    const second = deferred<DailyMemorySearchResult[]>();
-    api.searchDailyMemoryFiles
-      .mockReturnValueOnce(first.promise)
-      .mockReturnValueOnce(second.promise);
-    render(<DailyMemoryPanel isOpen onClose={vi.fn()} />);
-    await waitFor(() => expect(todayButton()).toBeEnabled());
+  it("a late list load does not replace a newer list (CCS-265 follow-up)", async () => {
+    const firstList = deferred<DailyMemoryFileInfo[]>();
+    api.listDailyMemoryFiles
+      .mockReturnValueOnce(firstList.promise)
+      .mockResolvedValueOnce([fileInfo("2026-12-14")]);
+    const onClose = vi.fn();
+    const { rerender } = render(<DailyMemoryPanel isOpen onClose={onClose} />);
 
-    fireEvent.click(screen.getByTitle("workspace.dailyMemory.searchScopeHint"));
-    const input = await screen.findByPlaceholderText(
-      "workspace.dailyMemory.searchPlaceholder",
-    );
-
-    fireEvent.change(input, { target: { value: "alpha" } });
-    await waitFor(() =>
-      expect(api.searchDailyMemoryFiles).toHaveBeenCalledWith("alpha"),
-    );
-    fireEvent.change(input, { target: { value: "beta" } });
-    await waitFor(() =>
-      expect(api.searchDailyMemoryFiles).toHaveBeenCalledWith("beta"),
-    );
-
-    // The older query finishes first: its results are dropped and the
-    // spinner keeps running for the newer one.
-    await act(async () => {
-      first.resolve([searchHit("2026-12-01")]);
-    });
-    expect(screen.getByText("workspace.dailyMemory.searching")).toBeVisible();
-    expect(screen.queryByText("2026-12-01")).not.toBeInTheDocument();
+    // Closed and reopened while the first load is still running.
+    rerender(<DailyMemoryPanel isOpen={false} onClose={onClose} />);
+    rerender(<DailyMemoryPanel isOpen onClose={onClose} />);
+    expect(await screen.findByText("2026-12-14")).toBeInTheDocument();
 
     await act(async () => {
-      second.resolve([searchHit("2026-12-02")]);
+      firstList.resolve([fileInfo("2026-12-01")]);
     });
-    expect(screen.getByText("2026-12-02")).toBeInTheDocument();
+    expect(screen.getByText("2026-12-14")).toBeInTheDocument();
     expect(screen.queryByText("2026-12-01")).not.toBeInTheDocument();
-    expect(
-      screen.queryByText("workspace.dailyMemory.searching"),
-    ).not.toBeInTheDocument();
+    expect(todayButton()).toBeEnabled();
   });
 
-  it("drops an older query's results that arrive after the latest one", async () => {
-    api.listDailyMemoryFiles.mockResolvedValue([]);
-    const first = deferred<DailyMemorySearchResult[]>();
-    api.searchDailyMemoryFiles
-      .mockReturnValueOnce(first.promise)
-      .mockResolvedValueOnce([searchHit("2026-12-02")]);
-    render(<DailyMemoryPanel isOpen onClose={vi.fn()} />);
-    await waitFor(() => expect(todayButton()).toBeEnabled());
-
-    fireEvent.click(screen.getByTitle("workspace.dailyMemory.searchScopeHint"));
-    const input = await screen.findByPlaceholderText(
-      "workspace.dailyMemory.searchPlaceholder",
-    );
-    fireEvent.change(input, { target: { value: "alpha" } });
-    await waitFor(() =>
-      expect(api.searchDailyMemoryFiles).toHaveBeenCalledWith("alpha"),
-    );
-    fireEvent.change(input, { target: { value: "beta" } });
-    expect(await screen.findByText("2026-12-02")).toBeInTheDocument();
-
-    await act(async () => {
-      first.resolve([searchHit("2026-12-01")]);
+  describe("search", () => {
+    beforeEach(() => {
+      // Fake the 300 ms debounce too, so the tests advance the clock instead
+      // of waiting for real time. (A second useFakeTimers call is a no-op
+      // while the outer Date-only fake is installed.)
+      vi.useRealTimers();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      vi.setSystemTime(new Date(2026, 11, 15, 9, 30));
     });
-    expect(screen.getByText("2026-12-02")).toBeInTheDocument();
-    expect(screen.queryByText("2026-12-01")).not.toBeInTheDocument();
+
+    /** Runs due timers and the promise callbacks they schedule. */
+    const advance = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+
+    const openSearchInput = async () => {
+      render(<DailyMemoryPanel isOpen onClose={vi.fn()} />);
+      await advance(0);
+      expect(todayButton()).toBeEnabled();
+      fireEvent.click(
+        screen.getByTitle("workspace.dailyMemory.searchScopeHint"),
+      );
+      await advance(0);
+      return screen.getByPlaceholderText(
+        "workspace.dailyMemory.searchPlaceholder",
+      );
+    };
+
+    const typeQuery = async (input: HTMLElement, value: string) => {
+      fireEvent.change(input, { target: { value } });
+      await advance(300);
+    };
+
+    it("shows only the latest query's results and keeps searching until it finishes", async () => {
+      api.listDailyMemoryFiles.mockResolvedValue([]);
+      const first = deferred<DailyMemorySearchResult[]>();
+      const second = deferred<DailyMemorySearchResult[]>();
+      api.searchDailyMemoryFiles
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(second.promise);
+      const input = await openSearchInput();
+
+      await typeQuery(input, "alpha");
+      expect(api.searchDailyMemoryFiles).toHaveBeenCalledWith("alpha");
+      await typeQuery(input, "beta");
+      expect(api.searchDailyMemoryFiles).toHaveBeenCalledWith("beta");
+
+      // The older query finishes first: its results are dropped and the
+      // spinner keeps running for the newer one.
+      await act(async () => {
+        first.resolve([searchHit("2026-12-01")]);
+      });
+      expect(screen.getByText("workspace.dailyMemory.searching")).toBeVisible();
+      expect(screen.queryByText("2026-12-01")).not.toBeInTheDocument();
+
+      await act(async () => {
+        second.resolve([searchHit("2026-12-02")]);
+      });
+      expect(screen.getByText("2026-12-02")).toBeInTheDocument();
+      expect(screen.queryByText("2026-12-01")).not.toBeInTheDocument();
+      expect(
+        screen.queryByText("workspace.dailyMemory.searching"),
+      ).not.toBeInTheDocument();
+    });
+
+    it("drops an older query's results that arrive after the latest one", async () => {
+      api.listDailyMemoryFiles.mockResolvedValue([]);
+      const first = deferred<DailyMemorySearchResult[]>();
+      api.searchDailyMemoryFiles
+        .mockReturnValueOnce(first.promise)
+        .mockResolvedValueOnce([searchHit("2026-12-02")]);
+      const input = await openSearchInput();
+
+      await typeQuery(input, "alpha");
+      expect(api.searchDailyMemoryFiles).toHaveBeenCalledWith("alpha");
+      await typeQuery(input, "beta");
+      expect(screen.getByText("2026-12-02")).toBeInTheDocument();
+
+      await act(async () => {
+        first.resolve([searchHit("2026-12-01")]);
+      });
+      expect(screen.getByText("2026-12-02")).toBeInTheDocument();
+      expect(screen.queryByText("2026-12-01")).not.toBeInTheDocument();
+    });
   });
 });
