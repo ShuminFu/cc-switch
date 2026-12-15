@@ -123,6 +123,73 @@ wire_api = "responses"
         .expect("read restored auth");
     assert_no_takeover_artifacts("restored auth.json", &auth);
 }
+/// CCS-252: a provider written as an inline table is routed through the
+/// proxy while takeover is on (not left pointing at the relay next to a
+/// top-level base_url Codex ignores) and is restored without a local base_url.
+#[tokio::test]
+#[serial]
+async fn codex_inline_table_provider_round_trips_through_the_proxy() {
+    let _home = TestHome::new();
+    crate::settings::reload_settings().expect("reload settings");
+    let db = Arc::new(Database::memory().expect("init db"));
+    use_ephemeral_proxy_port(&db).await;
+    let service = ProxyService::new(db.clone());
+
+    let config = r#"model_provider = "custom"
+model = "gpt-5.4"
+
+[model_providers]
+custom = { name = "relay", base_url = "https://relay.example/v1", wire_api = "responses" }
+"#;
+    let provider = Provider::with_id(
+        "relay".to_string(),
+        "Relay".to_string(),
+        json!({ "auth": { "OPENAI_API_KEY": "sk-relay" }, "config": config }),
+        None,
+    );
+    db.save_provider("codex", &provider).expect("save provider");
+    db.set_current_provider("codex", "relay")
+        .expect("set current");
+    crate::settings::set_current_provider(&AppType::Codex, Some("relay"))
+        .expect("set local current");
+    crate::codex_config::write_codex_live_atomic(
+        &json!({ "OPENAI_API_KEY": "sk-relay" }),
+        Some(config),
+    )
+    .expect("seed codex live");
+
+    service
+        .set_takeover_for_app("codex", true)
+        .await
+        .expect("enable codex takeover");
+    let config_path = crate::codex_config::get_codex_config_path();
+    let live: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&config_path).expect("read live toml"))
+            .expect("valid toml");
+    assert!(live.get("base_url").is_none(), "{live}");
+    assert!(
+        live["model_providers"]["custom"]["base_url"]
+            .as_str()
+            .is_some_and(|url| url.starts_with("http://127.0.0.1:")),
+        "the active provider must point at the proxy: {live}"
+    );
+    assert!(service.detect_takeover_in_live_config_for_app(&AppType::Codex));
+
+    service
+        .set_takeover_for_app("codex", false)
+        .await
+        .expect("disable codex takeover");
+
+    let restored = std::fs::read_to_string(&config_path).expect("read restored toml");
+    let doc: toml::Value = toml::from_str(&restored).expect("valid toml");
+    assert_eq!(
+        doc["model_providers"]["custom"]["base_url"].as_str(),
+        Some("https://relay.example/v1")
+    );
+    assert!(doc.get("base_url").is_none(), "{restored}");
+    assert_no_takeover_artifacts("restored config.toml", &restored);
+}
+
 // ==================== CCS-023: per-install caller token in takeover configs ====================
 
 pub(super) fn read_live_for_test(service: &ProxyService, app: &AppType) -> Value {

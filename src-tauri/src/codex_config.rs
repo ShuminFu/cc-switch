@@ -301,6 +301,41 @@ pub(crate) fn is_custom_codex_model_provider_id(id: &str) -> bool {
             .any(|reserved| reserved.eq_ignore_ascii_case(id))
 }
 
+/// A provider's entry under `model_providers`, whichever TOML form it uses: a
+/// `[model_providers.<id>]` table, dotted keys, or an inline table
+/// (`<id> = { ... }` or `model_providers = { <id> = { ... } }`) (CCS-252).
+fn codex_provider_entry<'a>(
+    doc: &'a DocumentMut,
+    provider_id: &str,
+) -> Option<&'a dyn toml_edit::TableLike> {
+    doc.get("model_providers")?
+        .as_table_like()?
+        .get(provider_id)?
+        .as_table_like()
+}
+
+/// Mutable [`codex_provider_entry`]. `Ok(None)` when there is no such entry;
+/// an error when `model_providers` or the entry exists but is not a table,
+/// since a key written anywhere else would not reach the provider Codex uses.
+fn codex_provider_entry_mut<'a>(
+    doc: &'a mut DocumentMut,
+    provider_id: &str,
+) -> Result<Option<&'a mut dyn toml_edit::TableLike>, String> {
+    let Some(providers) = doc.get_mut("model_providers") else {
+        return Ok(None);
+    };
+    let providers = providers
+        .as_table_like_mut()
+        .ok_or_else(|| "model_providers is not a table".to_string())?;
+    match providers.get_mut(provider_id) {
+        None => Ok(None),
+        Some(entry) => entry
+            .as_table_like_mut()
+            .map(Some)
+            .ok_or_else(|| format!("model_providers.{provider_id} is not a table")),
+    }
+}
+
 /// Write only Codex `config.toml` for provider switching.
 ///
 /// Codex login state lives in `auth.json`; provider routing, endpoint, model,
@@ -1293,11 +1328,7 @@ pub fn extract_codex_experimental_bearer_token(config_text: &str) -> Option<Stri
             .and_then(|item| item.as_str())
     };
     let token = match provider_id.as_deref() {
-        Some(id) if is_custom_codex_model_provider_id(id) => doc
-            .get("model_providers")
-            .and_then(|item| item.as_table())
-            .and_then(|table| table.get(id))
-            .and_then(|item| item.as_table())
+        Some(id) if is_custom_codex_model_provider_id(id) => codex_provider_entry(&doc, id)
             .and_then(|table| table.get("experimental_bearer_token"))
             .and_then(|item| item.as_str())
             .or_else(top_level_token),
@@ -1336,17 +1367,13 @@ fn set_codex_experimental_bearer_token(config_text: &str, token: &str) -> Result
         return Ok(doc.to_string());
     }
 
-    if let Some(model_providers) = doc
-        .get_mut("model_providers")
-        .and_then(|item| item.as_table_mut())
-    {
-        if let Some(provider_table) = model_providers
-            .get_mut(provider_id.as_str())
-            .and_then(|item| item.as_table_mut())
-        {
-            provider_table["experimental_bearer_token"] = toml_edit::value(token);
+    match codex_provider_entry_mut(&mut doc, &provider_id) {
+        Ok(Some(provider_table)) => {
+            provider_table.insert("experimental_bearer_token", toml_edit::value(token));
             return Ok(doc.to_string());
         }
+        Ok(None) => {}
+        Err(e) => return Err(AppError::Message(format!("Invalid Codex config.toml: {e}"))),
     }
 
     doc["experimental_bearer_token"] = toml_edit::value(token);
@@ -1366,12 +1393,7 @@ pub fn remove_codex_experimental_bearer_token_if(
         .map_err(|e| AppError::Message(format!("Invalid Codex config.toml: {e}")))?;
 
     if let Some(provider_id) = active_codex_model_provider_id(&doc) {
-        if let Some(provider_table) = doc
-            .get_mut("model_providers")
-            .and_then(|item| item.as_table_mut())
-            .and_then(|table| table.get_mut(provider_id.as_str()))
-            .and_then(|item| item.as_table_mut())
-        {
+        if let Ok(Some(provider_table)) = codex_provider_entry_mut(&mut doc, &provider_id) {
             let should_remove = provider_table
                 .get("experimental_bearer_token")
                 .and_then(|item| item.as_str())
@@ -1939,6 +1961,10 @@ pub fn restore_codex_settings_for_backfill(
 ///   otherwise falls back to top-level `wire_api`.
 /// - `"model"` / `"model_catalog_json"`: writes to top-level field.
 ///
+/// The provider entry may be a standard, dotted or inline table (CCS-252). If
+/// `model_provider` is set but `model_providers` or its entry is not a table,
+/// this fails: a top-level key would not reach the provider Codex uses.
+///
 /// Empty value removes the field.
 pub fn update_codex_toml_field(toml_str: &str, field: &str, value: &str) -> Result<String, String> {
     let mut doc = toml_str
@@ -1959,25 +1985,31 @@ pub fn update_codex_toml_field(toml_str: &str, field: &str, value: &str) -> Resu
                 if doc.get("model_providers").is_none() {
                     doc["model_providers"] = toml_edit::table();
                 }
-
-                if let Some(model_providers) = doc["model_providers"].as_table_mut() {
-                    // Ensure [model_providers.<provider_key>] table exists
-                    if !model_providers.contains_key(&provider_key) {
-                        model_providers[&provider_key] = toml_edit::table();
-                    }
-
-                    if let Some(provider_table) = model_providers[&provider_key].as_table_mut() {
-                        if trimmed.is_empty() {
-                            provider_table.remove(field);
-                        } else {
-                            provider_table[field] = toml_edit::value(trimmed);
-                        }
-                        return Ok(doc.to_string());
-                    }
+                // A new entry takes the form of its siblings.
+                let inline = doc["model_providers"].is_inline_table();
+                let model_providers = doc["model_providers"]
+                    .as_table_like_mut()
+                    .ok_or_else(|| "model_providers is not a table".to_string())?;
+                if !model_providers.contains_key(&provider_key) {
+                    let entry = if inline {
+                        toml_edit::Item::Value(toml_edit::InlineTable::new().into())
+                    } else {
+                        toml_edit::table()
+                    };
+                    model_providers.insert(&provider_key, entry);
                 }
+
+                let provider_table = codex_provider_entry_mut(&mut doc, &provider_key)?
+                    .ok_or_else(|| format!("model_providers.{provider_key} is missing"))?;
+                if trimmed.is_empty() {
+                    provider_table.remove(field);
+                } else {
+                    provider_table.insert(field, toml_edit::value(trimmed));
+                }
+                return Ok(doc.to_string());
             }
 
-            // Fallback: no model_provider or structure mismatch → top-level field
+            // Fallback: no model_provider → top-level field
             if trimmed.is_empty() {
                 doc.as_table_mut().remove(field);
             } else {
@@ -2012,22 +2044,14 @@ pub fn remove_codex_toml_base_url_if(toml_str: &str, predicate: impl Fn(&str) ->
         .map(str::to_string);
 
     if let Some(provider_key) = model_provider {
-        if let Some(model_providers) = doc
-            .get_mut("model_providers")
-            .and_then(|v| v.as_table_mut())
-        {
-            if let Some(provider_table) = model_providers
-                .get_mut(provider_key.as_str())
-                .and_then(|v| v.as_table_mut())
-            {
-                let should_remove = provider_table
-                    .get("base_url")
-                    .and_then(|item| item.as_str())
-                    .map(&predicate)
-                    .unwrap_or(false);
-                if should_remove {
-                    provider_table.remove("base_url");
-                }
+        if let Ok(Some(provider_table)) = codex_provider_entry_mut(&mut doc, &provider_key) {
+            let should_remove = provider_table
+                .get("base_url")
+                .and_then(|item| item.as_str())
+                .map(&predicate)
+                .unwrap_or(false);
+            if should_remove {
+                provider_table.remove("base_url");
             }
         }
     }
@@ -2793,6 +2817,135 @@ base_url = "https://old.api/v1"
         // Comments should be preserved
         assert!(result.contains("# My Codex config"));
         assert!(result.contains("# Provider section"));
+    }
+
+    /// CCS-252: the provider entry in each inline or dotted form Codex reads.
+    const INLINE_PROVIDER_CONFIGS: [&str; 3] = [
+        r#"model_provider = "custom"
+model = "gpt-5"
+
+[model_providers]
+custom = { name = "relay", base_url = "https://relay.example/v1", wire_api = "chat" }
+"#,
+        r#"model_provider = "custom"
+model = "gpt-5"
+model_providers = { custom = { name = "relay", base_url = "https://relay.example/v1", wire_api = "chat" } }
+"#,
+        r#"model_provider = "custom"
+model = "gpt-5"
+model_providers.custom.name = "relay"
+model_providers.custom.base_url = "https://relay.example/v1"
+model_providers.custom.wire_api = "chat"
+"#,
+    ];
+
+    fn custom_provider(config: &str) -> toml::Value {
+        let parsed: toml::Value = toml::from_str(config).expect("valid toml");
+        assert!(
+            parsed.get("base_url").is_none(),
+            "top-level base_url: {config}"
+        );
+        assert!(
+            parsed.get("wire_api").is_none(),
+            "top-level wire_api: {config}"
+        );
+        assert!(
+            parsed.get("experimental_bearer_token").is_none(),
+            "top-level token: {config}"
+        );
+        parsed["model_providers"]["custom"].clone()
+    }
+
+    #[test]
+    fn field_updates_reach_inline_and_dotted_provider_entries() {
+        for input in INLINE_PROVIDER_CONFIGS {
+            let proxied = update_codex_toml_field(input, "base_url", "http://127.0.0.1:5000/v1")
+                .and_then(|text| update_codex_toml_field(&text, "wire_api", "responses"))
+                .unwrap();
+            let provider = custom_provider(&proxied);
+            assert_eq!(
+                provider["base_url"].as_str(),
+                Some("http://127.0.0.1:5000/v1"),
+                "{proxied}"
+            );
+            assert_eq!(provider["wire_api"].as_str(), Some("responses"));
+            assert_eq!(provider["name"].as_str(), Some("relay"));
+
+            let cleared = update_codex_toml_field(&proxied, "base_url", "").unwrap();
+            assert!(
+                custom_provider(&cleared).get("base_url").is_none(),
+                "{cleared}"
+            );
+        }
+    }
+
+    #[test]
+    fn local_base_url_is_removed_from_inline_and_dotted_provider_entries() {
+        for input in INLINE_PROVIDER_CONFIGS {
+            let proxied =
+                update_codex_toml_field(input, "base_url", "http://127.0.0.1:5000/v1").unwrap();
+            let cleaned =
+                remove_codex_toml_base_url_if(&proxied, |url| url.starts_with("http://127.0.0.1"));
+            assert!(
+                custom_provider(&cleaned).get("base_url").is_none(),
+                "{cleaned}"
+            );
+
+            let kept = remove_codex_toml_base_url_if(input, |url| url.starts_with("http://127."));
+            assert_eq!(
+                custom_provider(&kept)["base_url"].as_str(),
+                Some("https://relay.example/v1")
+            );
+        }
+    }
+
+    #[test]
+    fn bearer_tokens_are_set_read_and_removed_in_inline_and_dotted_provider_entries() {
+        for input in INLINE_PROVIDER_CONFIGS {
+            let with_token =
+                prepare_codex_provider_live_config(&json!({"OPENAI_API_KEY": "sk-relay"}), input)
+                    .unwrap();
+            assert_eq!(
+                custom_provider(&with_token)["experimental_bearer_token"].as_str(),
+                Some("sk-relay"),
+                "{with_token}"
+            );
+            assert_eq!(
+                extract_codex_experimental_bearer_token(&with_token).as_deref(),
+                Some("sk-relay")
+            );
+
+            let kept =
+                remove_codex_experimental_bearer_token_if(&with_token, |t| t == "other").unwrap();
+            assert_eq!(
+                extract_codex_experimental_bearer_token(&kept).as_deref(),
+                Some("sk-relay")
+            );
+            let removed =
+                remove_codex_experimental_bearer_token_if(&with_token, |t| t == "sk-relay")
+                    .unwrap();
+            assert!(custom_provider(&removed)
+                .get("experimental_bearer_token")
+                .is_none());
+            assert_eq!(extract_codex_experimental_bearer_token(&removed), None);
+        }
+    }
+
+    #[test]
+    fn provider_fields_are_not_written_to_the_top_level_when_the_entry_is_not_a_table() {
+        for input in [
+            "model_provider = \"custom\"\nmodel_providers = 3\n",
+            "model_provider = \"custom\"\n[model_providers]\ncustom = \"relay\"\n",
+        ] {
+            assert!(
+                update_codex_toml_field(input, "base_url", "http://127.0.0.1:5000/v1").is_err()
+            );
+            assert!(
+                prepare_codex_provider_live_config(&json!({"OPENAI_API_KEY": "sk"}), input)
+                    .is_err(),
+                "{input}"
+            );
+        }
     }
 
     #[test]
