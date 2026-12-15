@@ -2386,6 +2386,7 @@
       "empty": "リポジトリがありません",
       "invalidUrl": "リポジトリ URL の形式が無効です",
       "addSuccess": "リポジトリ {{owner}}/{{name}} を追加しました。検出スキル: {{count}} 件",
+      "addSuccessDiscoveryFailed": "リポジトリ {{owner}}/{{name}} を追加しましたが、スキルを検出できませんでした",
       "addFailed": "追加に失敗しました",
       "removeSuccess": "リポジトリ {{owner}}/{{name}} を削除しました",
       "removeFailed": "削除に失敗しました",

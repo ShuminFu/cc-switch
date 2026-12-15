@@ -2386,6 +2386,7 @@
       "empty": "No repositories",
       "invalidUrl": "Invalid repository URL format",
       "addSuccess": "Repository {{owner}}/{{name}} added, detected {{count}} skills",
+      "addSuccessDiscoveryFailed": "Repository {{owner}}/{{name}} added, but its skills could not be detected",
       "addFailed": "Failed to add",
       "removeSuccess": "Repository {{owner}}/{{name}} removed",
       "removeFailed": "Failed to remove",

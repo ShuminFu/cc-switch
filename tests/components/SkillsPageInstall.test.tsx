@@ -1,7 +1,14 @@
 import { createRef } from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi, beforeEach } from "vitest";
+import { toast } from "sonner";
 
 import {
   SkillsPage,
@@ -16,6 +23,7 @@ import type {
 } from "@/lib/api/skills";
 
 const installMutateAsyncMock = vi.fn();
+const addRepoMutateAsyncMock = vi.fn();
 let discoverableSkillsMock: DiscoverableSkill[] = [];
 let skillReposMock: SkillRepo[] = [];
 const refetchDiscoverableMock = vi.fn();
@@ -56,6 +64,7 @@ vi.mock("sonner", () => ({
     success: vi.fn(),
     error: vi.fn(),
     info: vi.fn(),
+    warning: vi.fn(),
   },
 }));
 
@@ -78,7 +87,7 @@ vi.mock("@/hooks/useSkills", () => ({
     refetch: vi.fn(),
   }),
   useAddSkillRepo: () => ({
-    mutateAsync: vi.fn(),
+    mutateAsync: addRepoMutateAsyncMock,
   }),
   useRemoveSkillRepo: () => ({
     mutateAsync: vi.fn(),
@@ -365,5 +374,136 @@ describe("SkillsPage - skills.sh search ignores IME Enter (CCS-277)", () => {
 
     fireEvent.keyDown(input, { key: "Enter" });
     expect(await screen.findByText("Agent Browser A")).toBeInTheDocument();
+  });
+});
+
+describe("SkillsPage - adding a repository (CCS-280)", () => {
+  beforeEach(() => {
+    discoverableSkillsMock = [];
+    skillReposMock = [];
+    searchCache.clear();
+    addRepoMutateAsyncMock.mockReset().mockResolvedValue(true);
+    refetchDiscoverableMock.mockReset().mockResolvedValue({
+      isError: false,
+      data: [],
+    });
+  });
+
+  const openRepoManager = () => {
+    const ref = createRef<SkillsPageHandle>();
+    render(<SkillsPage ref={ref} initialApp="claude" />);
+    act(() => ref.current?.openRepoManager());
+    return {
+      url: screen.getByLabelText("skills.repo.url"),
+      branch: screen.getByLabelText("skills.repo.branch"),
+      add: screen.getByRole("button", { name: "skills.repo.add" }),
+    };
+  };
+
+  it("keeps the inputs and shows the backend message when the add fails", async () => {
+    // Tauri rejects with the command's String error.
+    addRepoMutateAsyncMock.mockRejectedValue("invalid branch name: a b");
+    const { url, branch, add } = openRepoManager();
+    fireEvent.change(url, { target: { value: "owner-b/repo-b" } });
+    fireEvent.change(branch, { target: { value: "a b" } });
+
+    fireEvent.click(add);
+
+    expect(
+      await screen.findByText("invalid branch name: a b"),
+    ).toBeInTheDocument();
+    expect(url).toHaveValue("owner-b/repo-b");
+    expect(branch).toHaveValue("a b");
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it("disables Add while the request runs and adds once", async () => {
+    let finish!: (value: boolean) => void;
+    addRepoMutateAsyncMock.mockReturnValue(
+      new Promise<boolean>((res) => (finish = res)),
+    );
+    const { url, add } = openRepoManager();
+    fireEvent.change(url, { target: { value: "owner-b/repo-b" } });
+
+    fireEvent.click(add);
+    fireEvent.click(add);
+
+    expect(add).toBeDisabled();
+    expect(addRepoMutateAsyncMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      finish(true);
+    });
+    expect(add).toBeEnabled();
+    expect(url).toHaveValue("");
+  });
+
+  it("reports the detected skill count after a successful add", async () => {
+    refetchDiscoverableMock.mockResolvedValue({
+      isError: false,
+      data: [
+        makeDiscoverableSkill({ repoOwner: "owner-b", repoName: "repo-b" }),
+      ],
+    });
+    const { url, add } = openRepoManager();
+    fireEvent.change(url, { target: { value: "owner-b/repo-b" } });
+
+    fireEvent.click(add);
+
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith("skills.repo.addSuccess", {
+        closeButton: true,
+      }),
+    );
+    expect(refetchDiscoverableMock).toHaveBeenCalledWith({
+      throwOnError: true,
+    });
+  });
+
+  it("does not claim 0 skills when discovery fails after the add", async () => {
+    // Like react-query's refetch: resolves with the error unless throwOnError.
+    refetchDiscoverableMock.mockImplementation(
+      async (options?: { throwOnError?: boolean }) => {
+        if (options?.throwOnError) throw "github rate limited";
+        return { isError: true, error: "github rate limited", data: [] };
+      },
+    );
+    const { url, add } = openRepoManager();
+    fireEvent.change(url, { target: { value: "owner-b/repo-b" } });
+
+    fireEvent.click(add);
+
+    await waitFor(() =>
+      expect(toast.warning).toHaveBeenCalledWith(
+        "skills.repo.addSuccessDiscoveryFailed",
+        { description: "github rate limited", closeButton: true },
+      ),
+    );
+    expect(toast.success).not.toHaveBeenCalled();
+    // The repository was added, so the form is cleared.
+    expect(url).toHaveValue("");
+  });
+
+  it.each([
+    ["https://github.com/owner-b/repo-b/", "main"],
+    ["https://github.com/owner-b/repo-b.git", "main"],
+    ["https://github.com/owner-b/repo-b/tree/dev", "dev"],
+  ])("accepts %s", async (input, expectedBranch) => {
+    const { url, add } = openRepoManager();
+    fireEvent.change(url, { target: { value: input } });
+
+    fireEvent.click(add);
+
+    await waitFor(() =>
+      expect(addRepoMutateAsyncMock).toHaveBeenCalledWith({
+        owner: "owner-b",
+        name: "repo-b",
+        branch: expectedBranch,
+        enabled: true,
+      }),
+    );
+    expect(
+      screen.queryByText("skills.repo.invalidUrl"),
+    ).not.toBeInTheDocument();
   });
 });

@@ -280,31 +280,41 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
       toast.info(t("skills.uninstallInMainPanel"));
     };
 
+    // A failed add rejects, so RepoManagerPanel keeps the inputs and shows
+    // the error inline.
     const handleAddRepo = async (repo: SkillRepo) => {
+      await addRepoMutation.mutateAsync(repo);
+      // Await discovery so we can report the real count
+      let freshSkills: DiscoverableSkill[];
       try {
-        await addRepoMutation.mutateAsync(repo);
-        // Await discovery so we can report the real count
-        const { data: freshSkills } = await refetchDiscoverable();
-        const count =
-          freshSkills?.filter(
-            (s) =>
-              s.repoOwner === repo.owner &&
-              s.repoName === repo.name &&
-              (s.repoBranch || "main") === (repo.branch || "main"),
-          ).length ?? 0;
-        toast.success(
-          t("skills.repo.addSuccess", {
+        // refetch() resolves even when the query fails, so surface errors explicitly.
+        const result = await refetchDiscoverable({ throwOnError: true });
+        if (result.isError) throw result.error;
+        freshSkills = result.data ?? [];
+      } catch (error) {
+        toast.warning(
+          t("skills.repo.addSuccessDiscoveryFailed", {
             owner: repo.owner,
             name: repo.name,
-            count,
           }),
-          { closeButton: true },
+          { description: String(error), closeButton: true },
         );
-      } catch (error) {
-        toast.error(t("common.error"), {
-          description: String(error),
-        });
+        return;
       }
+      const count = freshSkills.filter(
+        (s) =>
+          s.repoOwner === repo.owner &&
+          s.repoName === repo.name &&
+          (s.repoBranch || "main") === (repo.branch || "main"),
+      ).length;
+      toast.success(
+        t("skills.repo.addSuccess", {
+          owner: repo.owner,
+          name: repo.name,
+          count,
+        }),
+        { closeButton: true },
+      );
     };
 
     const handleRemoveRepo = async (owner: string, name: string) => {

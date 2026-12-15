@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -7,10 +7,12 @@ import { Trash2, ExternalLink, Plus } from "lucide-react";
 import { settingsApi } from "@/lib/api";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import type { DiscoverableSkill, SkillRepo } from "@/lib/api/skills";
+import { extractErrorMessage } from "@/utils/errorUtils";
 
 interface RepoManagerPanelProps {
   repos: SkillRepo[];
   skills: DiscoverableSkill[];
+  /** Rejects when the repository could not be added. */
   onAdd: (repo: SkillRepo) => Promise<void>;
   onRemove: (owner: string, name: string) => Promise<void>;
   onClose: () => void;
@@ -27,6 +29,8 @@ export function RepoManagerPanel({
   const [repoUrl, setRepoUrl] = useState("");
   const [branch, setBranch] = useState("");
   const [error, setError] = useState("");
+  const [adding, setAdding] = useState(false);
+  const addingRef = useRef(false);
 
   const getSkillCount = (repo: SkillRepo) =>
     skills.filter(
@@ -36,22 +40,33 @@ export function RepoManagerPanel({
         (skill.repoBranch || "main") === (repo.branch || "main"),
     ).length;
 
+  // Accepts `owner/name` or a GitHub URL as copied from the browser: a
+  // trailing slash, a `.git` suffix and a `/tree/<branch>/...` path are fine
+  // (the segment after `tree` is the branch).
   const parseRepoUrl = (
     url: string,
-  ): { owner: string; name: string } | null => {
+  ): { owner: string; name: string; branch?: string } | null => {
     let cleaned = url.trim();
     cleaned = cleaned.replace(/^https?:\/\/github\.com\//, "");
-    cleaned = cleaned.replace(/\.git$/, "");
+    cleaned = cleaned.replace(/\/+$/, "");
 
     const parts = cleaned.split("/");
-    if (parts.length === 2 && parts[0] && parts[1]) {
-      return { owner: parts[0], name: parts[1] };
+    let urlBranch: string | undefined;
+    if (parts.length >= 4 && parts[2] === "tree" && parts[3]) {
+      urlBranch = parts[3];
+      parts.length = 2;
+    }
+    if (parts.length === 2) {
+      const owner = parts[0];
+      const name = parts[1].replace(/\.git$/, "");
+      if (owner && name) return { owner, name, branch: urlBranch };
     }
 
     return null;
   };
 
   const handleAdd = async () => {
+    if (addingRef.current) return;
     setError("");
 
     const parsed = parseRepoUrl(repoUrl);
@@ -60,18 +75,23 @@ export function RepoManagerPanel({
       return;
     }
 
+    addingRef.current = true;
+    setAdding(true);
     try {
       await onAdd({
         owner: parsed.owner,
         name: parsed.name,
-        branch: branch || "main",
+        branch: branch || parsed.branch || "main",
         enabled: true,
       });
 
       setRepoUrl("");
       setBranch("");
     } catch (e) {
-      setError(e instanceof Error ? e.message : t("skills.repo.addFailed"));
+      setError(extractErrorMessage(e) || t("skills.repo.addFailed"));
+    } finally {
+      addingRef.current = false;
+      setAdding(false);
     }
   };
 
@@ -124,6 +144,7 @@ export function RepoManagerPanel({
           )}
           <Button
             onClick={handleAdd}
+            disabled={adding}
             className="bg-primary text-primary-foreground hover:bg-primary/90"
             type="button"
           >
