@@ -629,6 +629,21 @@ const RAW_POOL_MAX_PER_KEY: usize = 8;
 /// Distinct (scheme, host, port, proxy) keys kept in the pool.
 const RAW_POOL_MAX_KEYS: usize = 64;
 
+#[cfg(test)]
+thread_local! {
+    /// A shorter idle timeout for the test running on this thread.
+    static RAW_POOL_IDLE_TIMEOUT_OVERRIDE: std::cell::Cell<Option<std::time::Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn raw_pool_idle_timeout() -> std::time::Duration {
+    #[cfg(test)]
+    if let Some(timeout) = RAW_POOL_IDLE_TIMEOUT_OVERRIDE.with(std::cell::Cell::get) {
+        return timeout;
+    }
+    RAW_POOL_IDLE_TIMEOUT
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct RawPoolKey {
     scheme: String,
@@ -649,29 +664,39 @@ fn raw_pool() -> &'static RawPool {
 /// closed (`Connection: close`, an early-dropped body, an error) or that sat
 /// idle too long is never handed out.
 fn raw_pool_checkout(key: &RawPoolKey) -> Option<RawConn> {
+    let idle_timeout = raw_pool_idle_timeout();
     let mut pool = raw_pool().lock().unwrap_or_else(|e| e.into_inner());
     let conns = pool.get_mut(key)?;
-    conns.retain(|conn| {
-        !conn.sender.is_closed() && conn.last_used.elapsed() < RAW_POOL_IDLE_TIMEOUT
-    });
+    conns.retain(|conn| !conn.sender.is_closed() && conn.last_used.elapsed() < idle_timeout);
     let index = conns.iter().position(|conn| conn.sender.is_ready())?;
     Some(conns.swap_remove(index))
 }
 
-/// Park a connection after its response head arrived. It becomes eligible for
-/// reuse only once hyper finished the response body on a keep-alive connection.
+/// Hand a connection back after its response head arrived. hyper reports a
+/// keep-alive connection ready only once the response body was read to the end,
+/// so it is parked then and its idle clock starts there: a stream can outlast
+/// the idle timeout. A connection that closes instead is dropped.
 fn raw_pool_checkin(key: RawPoolKey, mut conn: RawConn) {
+    tokio::spawn(async move {
+        if conn.sender.ready().await.is_ok() {
+            raw_pool_park(key, conn);
+        }
+    });
+}
+
+/// Park an idle connection for reuse.
+fn raw_pool_park(key: RawPoolKey, mut conn: RawConn) {
     if conn.sender.is_closed() {
         return;
     }
     conn.last_used = std::time::Instant::now();
+    let idle_timeout = raw_pool_idle_timeout();
     let mut pool = raw_pool().lock().unwrap_or_else(|e| e.into_inner());
     if !pool.contains_key(&key) && pool.len() >= RAW_POOL_MAX_KEYS {
         // Make room: drop keys with nothing usable left, else the stalest key.
         pool.retain(|_, conns| {
-            conns.retain(|conn| {
-                !conn.sender.is_closed() && conn.last_used.elapsed() < RAW_POOL_IDLE_TIMEOUT
-            });
+            conns
+                .retain(|conn| !conn.sender.is_closed() && conn.last_used.elapsed() < idle_timeout);
             !conns.is_empty()
         });
         if pool.len() >= RAW_POOL_MAX_KEYS {
@@ -1441,6 +1466,8 @@ mod tests {
         /// Answer the first request on a connection, then read the next one in
         /// full and close without answering.
         DropSecond,
+        /// Send the head and half the body, then the rest after this pause.
+        Slow(std::time::Duration),
     }
 
     /// HTTP/1.1 server that serves many requests per connection, counts accepted
@@ -1508,6 +1535,14 @@ mod tests {
                                 KeepAliveReply::Close => {
                                     b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
                                         .to_vec()
+                                }
+                                KeepAliveReply::Slow(pause) => {
+                                    let head = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\no";
+                                    if socket.write_all(head).await.is_err() {
+                                        return;
+                                    }
+                                    tokio::time::sleep(pause).await;
+                                    b"k".to_vec()
                                 }
                                 KeepAliveReply::Large => {
                                     let body = vec![b'x'; 4 * 1024 * 1024];
@@ -1718,6 +1753,58 @@ mod tests {
             server.accepts(),
             2,
             "a half-read connection must not be reused"
+        );
+    }
+
+    /// Shortens the raw pool's idle timeout for the test on this thread.
+    struct IdleTimeoutOverride;
+
+    impl IdleTimeoutOverride {
+        fn set(timeout: std::time::Duration) -> Self {
+            RAW_POOL_IDLE_TIMEOUT_OVERRIDE.with(|cell| cell.set(Some(timeout)));
+            Self
+        }
+    }
+
+    impl Drop for IdleTimeoutOverride {
+        fn drop(&mut self) {
+            RAW_POOL_IDLE_TIMEOUT_OVERRIDE.with(|cell| cell.set(None));
+        }
+    }
+
+    /// CCS-227: the idle clock starts when the response body is finished, so a
+    /// connection whose stream outlasted the idle timeout is still reused.
+    #[tokio::test]
+    async fn connection_that_streamed_past_the_idle_timeout_is_reused() {
+        let idle_timeout = std::time::Duration::from_millis(500);
+        let _timeout = IdleTimeoutOverride::set(idle_timeout);
+        let server = KeepAliveServer::start(KeepAliveReply::Slow(idle_timeout * 2)).await;
+
+        assert_eq!(read_body(send_raw(server.addr).await).await, "ok");
+        settle().await;
+        assert_eq!(read_body(send_raw(server.addr).await).await, "ok");
+
+        assert_eq!(
+            server.accepts(),
+            1,
+            "the connection that finished streaming must be reused"
+        );
+    }
+
+    #[tokio::test]
+    async fn connection_idle_past_the_timeout_after_its_body_is_discarded() {
+        let idle_timeout = std::time::Duration::from_millis(300);
+        let _timeout = IdleTimeoutOverride::set(idle_timeout);
+        let server = KeepAliveServer::start(KeepAliveReply::Slow(idle_timeout / 3)).await;
+
+        assert_eq!(read_body(send_raw(server.addr).await).await, "ok");
+        tokio::time::sleep(idle_timeout * 2).await;
+        assert_eq!(read_body(send_raw(server.addr).await).await, "ok");
+
+        assert_eq!(
+            server.accepts(),
+            2,
+            "a connection idle past the timeout must not be reused"
         );
     }
 }
