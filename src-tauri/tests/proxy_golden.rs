@@ -68,6 +68,13 @@ fn every_case_has_parseable_input_and_expected() {
                 );
                 let input = dir.join(format!("{case}.input.sse"));
                 let sse = std::fs::read_to_string(&input).unwrap();
+                if sse.trim_start().starts_with('{') {
+                    // A JSON body answering a streaming request (CCS-055): the
+                    // converters replay it as SSE. It must be one valid document.
+                    serde_json::from_str::<Value>(&sse)
+                        .unwrap_or_else(|e| panic!("{}: invalid JSON body: {e}", input.display()));
+                    continue;
+                }
                 for block in sse.split("\n\n").filter(|b| !b.trim().is_empty()) {
                     for line in block.lines() {
                         assert!(
