@@ -398,6 +398,74 @@ pub fn try_acquire_gui_writer_lock(dir: &std::path::Path) -> GuiLockOutcome {
     }
 }
 
+/// Whether a process other than this GUI holds the writer lock in `dir`
+/// (CCS-066). The GUI's own lock never counts, and a lock that cannot be
+/// opened at all (the `Io` outcome) means no other owner: then the GUI is
+/// the only writer and repairs live configs itself.
+pub fn writer_lock_owned_elsewhere_in(dir: &std::path::Path) -> bool {
+    if gui_holds_writer_lock() {
+        return false;
+    }
+    match lock::current_holder(dir) {
+        Some(held) => !held_by_this_process(&held),
+        None => false,
+    }
+}
+
+/// [`writer_lock_owned_elsewhere_in`] for the GUI's lock directory.
+pub fn writer_lock_owned_elsewhere() -> bool {
+    writer_lock_owned_elsewhere_in(&gui_lock_dir())
+}
+
+fn held_by_this_process(held: &LockHeld) -> bool {
+    held.holder
+        .as_ref()
+        .is_some_and(|h| h.owner == LockOwner::Gui && h.pid == std::process::id())
+}
+
+/// What the startup check found about the writer lock (CCS-066).
+#[derive(Debug)]
+pub enum GuiLockState {
+    /// This GUI process holds the lock.
+    Held,
+    /// Nobody holds it, but it could not be taken (I/O error): the GUI is
+    /// the only writer and acts as the owner.
+    NoOwner(String),
+    /// Another process holds it.
+    HeldElsewhere(LockHeld),
+}
+
+/// Startup's last attempt at the lock after the short retry. Treats a lock
+/// taken by this process's own retry thread (it may win the race between
+/// the holder check and the acquire) as held.
+pub fn resolve_gui_writer_lock(dir: &std::path::Path) -> GuiLockState {
+    if gui_holds_writer_lock() {
+        return GuiLockState::Held;
+    }
+    if let Some(held) = lock::current_holder(dir) {
+        if held_by_this_process(&held) {
+            set_gui_holds_writer_lock(true);
+            return GuiLockState::Held;
+        }
+        return GuiLockState::HeldElsewhere(held);
+    }
+    match try_acquire_gui_writer_lock(dir) {
+        GuiLockOutcome::Acquired => {
+            set_gui_holds_writer_lock(true);
+            GuiLockState::Held
+        }
+        GuiLockOutcome::Held(held) => {
+            if gui_holds_writer_lock() || held_by_this_process(&held) {
+                set_gui_holds_writer_lock(true);
+                GuiLockState::Held
+            } else {
+                GuiLockState::HeldElsewhere(held)
+            }
+        }
+        GuiLockOutcome::Io(e) => GuiLockState::NoOwner(e),
+    }
+}
+
 /// Called by the desktop app at launch: take the writer lock for the GUI's
 /// lifetime so `ccs` write commands refuse to run while the app is open.
 ///
@@ -426,12 +494,21 @@ pub fn acquire_gui_writer_lock() -> GuiLockOutcome {
                 .spawn(move || {
                     let mut attempt = 0u32;
                     loop {
+                        // Startup may have taken the lock itself (review B11).
+                        if gui_holds_writer_lock() {
+                            GUI_LOCK_RETRY_PENDING.store(false, Ordering::SeqCst);
+                            return;
+                        }
                         let wait = if headless {
                             GUI_LOCK_HEADLESS_RETRY
                         } else {
                             Duration::from_millis(500)
                         };
                         std::thread::sleep(wait);
+                        if gui_holds_writer_lock() {
+                            GUI_LOCK_RETRY_PENDING.store(false, Ordering::SeqCst);
+                            return;
+                        }
                         if let GuiLockOutcome::Acquired = try_acquire_gui_writer_lock(&dir) {
                             set_gui_holds_writer_lock(true);
                             GUI_LOCK_RETRY_PENDING.store(false, Ordering::SeqCst);
@@ -461,6 +538,64 @@ pub fn acquire_gui_writer_lock() -> GuiLockOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review B11: a lock file that cannot be created (here the config dir
+    /// is a regular file) means no other owner, so startup recovery and the
+    /// exit restore are not disabled forever.
+    #[test]
+    #[serial_test::serial]
+    fn unusable_lock_file_counts_as_no_other_owner() {
+        set_gui_holds_writer_lock(false);
+        let tmp = tempfile::tempdir().unwrap();
+        let not_a_dir = tmp.path().join("file");
+        std::fs::write(&not_a_dir, b"x").unwrap();
+        assert!(!writer_lock_owned_elsewhere_in(&not_a_dir));
+        match resolve_gui_writer_lock(&not_a_dir) {
+            GuiLockState::NoOwner(_) => {}
+            other => panic!("expected NoOwner, got {other:?}"),
+        }
+        assert!(!gui_holds_writer_lock());
+    }
+
+    /// Review B11: when this process's own retry thread took the lock but
+    /// has not set the flag yet, startup sees the lock as held, not as held
+    /// by "another CC Switch process".
+    #[test]
+    #[serial_test::serial]
+    fn lock_taken_by_this_process_resolves_as_held() {
+        set_gui_holds_writer_lock(false);
+        let tmp = tempfile::tempdir().unwrap();
+        // What the retry thread does before it sets the flag.
+        assert!(matches!(
+            try_acquire_gui_writer_lock(tmp.path()),
+            GuiLockOutcome::Acquired
+        ));
+        assert!(!gui_holds_writer_lock());
+        assert!(!writer_lock_owned_elsewhere_in(tmp.path()));
+        assert!(matches!(
+            resolve_gui_writer_lock(tmp.path()),
+            GuiLockState::Held
+        ));
+        assert!(gui_holds_writer_lock());
+        set_gui_holds_writer_lock(false);
+    }
+
+    /// Another owner (here a headless proxy) is reported as such.
+    #[test]
+    #[serial_test::serial]
+    fn lock_held_by_headless_proxy_resolves_as_elsewhere() {
+        set_gui_holds_writer_lock(false);
+        let tmp = tempfile::tempdir().unwrap();
+        let _headless = WriterLock::try_acquire(tmp.path(), LockOwner::HeadlessProxy).unwrap();
+        assert!(writer_lock_owned_elsewhere_in(tmp.path()));
+        match resolve_gui_writer_lock(tmp.path()) {
+            GuiLockState::HeldElsewhere(held) => {
+                assert_eq!(held.owner(), Some(LockOwner::HeadlessProxy))
+            }
+            other => panic!("expected HeldElsewhere, got {other:?}"),
+        }
+        assert!(!gui_holds_writer_lock());
+    }
 
     #[test]
     fn headless_flag_detection_skips_argv0() {

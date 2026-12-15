@@ -1202,3 +1202,100 @@ async fn access_settings_changed_during_start_reach_the_running_listener() {
     }
     service.stop().await.expect("stop proxy");
 }
+
+/// Review B11 (CCS-066): a GUI running without the writer lock (the lock
+/// file could not be created, or the user chose Continue after the holder
+/// left) still restores its own takeover on exit. Only a takeover owned by
+/// the process that holds the lock is left in place.
+#[tokio::test]
+#[serial]
+async fn exit_restores_the_guis_own_takeover_without_the_lock() {
+    use crate::cli::lock::{LockOwner, WriterLock};
+
+    let _home = TempHome::new();
+    crate::settings::reload_settings().expect("reload settings");
+    crate::cli::set_gui_holds_writer_lock(false);
+    let db = Arc::new(Database::memory().expect("init db"));
+    let service = ProxyService::new(db.clone());
+    let original = json!({
+        "env": {
+            "ANTHROPIC_AUTH_TOKEN": "sk-direct",
+            "ANTHROPIC_BASE_URL": "https://real.example"
+        }
+    });
+    let taken_over = json!({
+        "env": {
+            "ANTHROPIC_AUTH_TOKEN": PROXY_TOKEN_PLACEHOLDER,
+            "ANTHROPIC_BASE_URL": "http://127.0.0.1:15721"
+        }
+    });
+    service.write_claude_live(&original).expect("seed live");
+    service
+        .backup_live_config_strict(&AppType::Claude)
+        .await
+        .expect("backup live");
+    service
+        .write_claude_live(&taken_over)
+        .expect("taken-over live");
+
+    // A headless proxy holds the lock: its takeover stays.
+    let dir = crate::cli::gui_lock_dir();
+    let headless = WriterLock::try_acquire(&dir, LockOwner::HeadlessProxy).expect("headless lock");
+    assert!(crate::cli::writer_lock_owned_elsewhere());
+    assert!(!crate::restore_takeover_on_exit(&db, &service).await);
+    assert_eq!(service.read_claude_live().expect("read live"), taken_over);
+
+    // Nobody holds the lock: the takeover is the GUI's own and is restored.
+    drop(headless);
+    assert!(!crate::cli::writer_lock_owned_elsewhere());
+    assert!(crate::restore_takeover_on_exit(&db, &service).await);
+    assert_eq!(service.read_claude_live().expect("read live"), original);
+    assert!(db.get_live_backup("claude").await.unwrap().is_none());
+}
+
+/// Review B11 (CCS-066): an interrupted Codex switch journal is repaired
+/// only by the writer-lock holder; without the lock the journal and the
+/// live files stay as the lock holder left them.
+#[tokio::test]
+#[serial]
+async fn codex_journal_recovery_waits_for_the_writer_lock() {
+    let _home = TempHome::new();
+    crate::settings::reload_settings().expect("reload settings");
+    let db = Arc::new(Database::memory().expect("init db"));
+    let service = ProxyService::new(db.clone());
+
+    let auth_path = crate::codex_config::get_codex_auth_path();
+    let config_path = crate::codex_config::get_codex_config_path();
+    std::fs::create_dir_all(auth_path.parent().unwrap()).unwrap();
+    std::fs::write(&auth_path, r#"{"OPENAI_API_KEY":"sk-new"}"#).unwrap();
+    std::fs::write(&config_path, "model = \"new\"\n").unwrap();
+    let journal_path = crate::config::get_app_config_dir()
+        .join("journal")
+        .join("codex-live.json");
+    std::fs::create_dir_all(journal_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &journal_path,
+        serde_json::to_string(&json!({
+            "auth_path": auth_path,
+            "config_path": config_path,
+            "auth": r#"{"OPENAI_API_KEY":"sk-old"}"#,
+            "config": "model = \"old\"\n",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    assert!(!crate::startup_takeover_recovery(&db, &service, false).await);
+    assert!(journal_path.exists());
+    assert_eq!(
+        std::fs::read_to_string(&config_path).unwrap(),
+        "model = \"new\"\n"
+    );
+
+    assert!(crate::startup_takeover_recovery(&db, &service, true).await);
+    assert!(!journal_path.exists());
+    assert_eq!(
+        std::fs::read_to_string(&config_path).unwrap(),
+        "model = \"old\"\n"
+    );
+}

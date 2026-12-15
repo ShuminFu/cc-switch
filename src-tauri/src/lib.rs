@@ -1586,27 +1586,7 @@ async fn cleanup_before_exit_inner(app_handle: &tauri::AppHandle) {
     if let Some(state) = app_handle.try_state::<store::AppState>() {
         let proxy_service = &state.proxy_service;
 
-        // 退出时也需要兜底：代理可能已崩溃/未运行，但 Live 接管残留仍在（占位符/备份）。
-        let has_backups = match state.db.has_any_live_backup().await {
-            Ok(v) => v,
-            Err(e) => {
-                log::error!("退出时检查 Live 备份失败: {e}");
-                false
-            }
-        };
-        let live_taken_over = proxy_service.detect_takeover_in_live_configs();
-        // CCS-066: without the writer lock the takeover belongs to another
-        // process (a headless proxy); its backups are not ours to restore.
-        let needs_restore = (has_backups || live_taken_over) && crate::cli::gui_holds_writer_lock();
-
-        if needs_restore {
-            log::info!("检测到接管残留，开始恢复 Live 配置（保留代理状态）...");
-            // 使用 keep_state 版本，保留 settings 表中的代理状态
-            if let Err(e) = proxy_service.stop_with_restore_keep_state().await {
-                log::error!("退出时恢复 Live 配置失败: {e}");
-            } else {
-                log::info!("已恢复 Live 配置（代理状态已保留，下次启动将自动恢复）");
-            }
+        if restore_takeover_on_exit(&state.db, proxy_service).await {
             flush_usage_writes_on_exit(&state.db);
             return;
         }
@@ -1621,6 +1601,46 @@ async fn cleanup_before_exit_inner(app_handle: &tauri::AppHandle) {
         }
         flush_usage_writes_on_exit(&state.db);
     }
+}
+
+/// Exit-time restore of takeover residue. Returns whether a restore ran.
+///
+/// CCS-066: the restore is skipped only when another process (a headless
+/// proxy) holds the writer lock and this GUI's proxy is not running: then
+/// the takeover is that process's. A takeover the GUI made itself while
+/// running without the lock (Continue in the startup dialog, or a lock file
+/// that cannot be created) is still restored (review B11).
+pub(crate) async fn restore_takeover_on_exit(
+    db: &database::Database,
+    proxy_service: &services::ProxyService,
+) -> bool {
+    // 退出时也需要兜底：代理可能已崩溃/未运行，但 Live 接管残留仍在（占位符/备份）。
+    let has_backups = match db.has_any_live_backup().await {
+        Ok(v) => v,
+        Err(e) => {
+            log::error!("退出时检查 Live 备份失败: {e}");
+            false
+        }
+    };
+    let live_taken_over = proxy_service.detect_takeover_in_live_configs();
+    if !(has_backups || live_taken_over) {
+        return false;
+    }
+    let ours = crate::cli::gui_holds_writer_lock()
+        || proxy_service.is_running().await
+        || !crate::cli::writer_lock_owned_elsewhere();
+    if !ours {
+        log::info!("Takeover belongs to the process holding the writer lock; leaving it in place");
+        return false;
+    }
+    log::info!("检测到接管残留，开始恢复 Live 配置（保留代理状态）...");
+    // 使用 keep_state 版本，保留 settings 表中的代理状态
+    if let Err(e) = proxy_service.stop_with_restore_keep_state().await {
+        log::error!("退出时恢复 Live 配置失败: {e}");
+    } else {
+        log::info!("已恢复 Live 配置（代理状态已保留，下次启动将自动恢复）");
+    }
+    true
 }
 
 /// 退出前等待使用量写线程把已入队的请求日志写入数据库（有超时上限）。
@@ -1772,8 +1792,13 @@ fn run_startup_imports(
         let db_for_codex_history_migration = app_state.db.clone();
         tauri::async_runtime::spawn_blocking(move || {
             // Repair a Codex switch interrupted between the auth.json and
-            // config.toml writes before anything reads them.
-            recover_codex_live_journal_at_startup();
+            // config.toml writes before anything reads them. Only when no
+            // other process holds the writer lock: its switch may still be
+            // in progress (review B11). `startup_takeover_recovery` retries
+            // once the GUI owns the lock.
+            if !crate::cli::writer_lock_owned_elsewhere() {
+                recover_codex_live_journal_at_startup();
+            }
 
             // one-shot data migrations (CFG-10): registry, Codex-active gate
             crate::migrations::run_pending(&db_for_codex_history_migration);
@@ -2312,6 +2337,9 @@ pub(crate) async fn startup_takeover_recovery(
         );
         return false;
     }
+    // A Codex journal skipped by the import phase (the lock was still held
+    // elsewhere then) is repaired now that this process owns the live files.
+    recover_codex_live_journal_at_startup();
     // 检查是否有 Live 备份（表示上次异常退出时可能处于接管状态）
     let has_backups = match db.has_any_live_backup().await {
         Ok(v) => v,
@@ -2345,17 +2373,17 @@ async fn confirm_writer_lock_on_startup(app: &tauri::AppHandle) -> bool {
             return true;
         }
         let dir = crate::cli::gui_lock_dir();
-        let holder = crate::cli::lock::current_holder(&dir);
-        if holder.is_none() {
-            // Released in the meantime: take it now.
-            if let crate::cli::GuiLockOutcome::Acquired =
-                crate::cli::try_acquire_gui_writer_lock(&dir)
-            {
-                crate::cli::set_gui_holds_writer_lock(true);
+        let holder = match crate::cli::resolve_gui_writer_lock(&dir) {
+            crate::cli::GuiLockState::Held => return true,
+            crate::cli::GuiLockState::NoOwner(e) => {
+                // No other process owns anything: act as the owner, or the
+                // live configs would never be repaired (review B11).
+                log::warn!("Writer lock unavailable ({e}); no other process holds it");
                 return true;
             }
-        }
-        let texts = writer_lock_dialog_texts(&startup_dialog_language(), holder.as_ref());
+            crate::cli::GuiLockState::HeldElsewhere(held) => held,
+        };
+        let texts = writer_lock_dialog_texts(&startup_dialog_language(), Some(&holder));
         let continue_anyway = app
             .dialog()
             .message(&texts.message)
@@ -2368,7 +2396,8 @@ async fn confirm_writer_lock_on_startup(app: &tauri::AppHandle) -> bool {
             .blocking_show();
         if continue_anyway {
             // Raced with the holder exiting while the dialog was open.
-            return crate::cli::gui_holds_writer_lock();
+            return crate::cli::gui_holds_writer_lock()
+                || !crate::cli::writer_lock_owned_elsewhere_in(&dir);
         }
         log::info!("User chose to quit: the CC Switch database is in use by another process");
         app.exit(0);
