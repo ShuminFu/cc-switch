@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crate::error::AppError;
 use crate::proxy::http_client;
-use crate::services::remote_listing::{parse_propfind_members, DavMember};
+use crate::services::remote_listing::{parse_propfind_members, DavMember, ObjectHead};
 use crate::services::sync_protocol::{
     conditional_header_unsupported, ConditionalPut, PutPrecondition,
 };
@@ -410,11 +410,11 @@ async fn read_body_limited(
     Ok(bytes)
 }
 
-/// HEAD request returning `(etag, content_length)`. Returns `None` on 404.
-pub async fn head_meta(
+/// HEAD request returning the object's metadata. Returns `None` on 404.
+pub(crate) async fn head_meta(
     url: &str,
     auth: &WebDavAuth,
-) -> Result<Option<(Option<String>, Option<u64>)>, AppError> {
+) -> Result<Option<ObjectHead>, AppError> {
     let client = http_client::get();
     let resp = apply_auth(
         client
@@ -434,17 +434,7 @@ pub async fn head_meta(
     if !resp.status().is_success() {
         return Err(webdav_status_error("HEAD", resp.status(), url));
     }
-    let etag = resp
-        .headers()
-        .get("etag")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
-    let size = resp
-        .headers()
-        .get(reqwest::header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<u64>().ok());
-    Ok(Some((etag, size)))
+    Ok(Some(ObjectHead::from_headers(resp.headers())))
 }
 
 /// DELETE a remote resource. A missing resource (404) is not an error.

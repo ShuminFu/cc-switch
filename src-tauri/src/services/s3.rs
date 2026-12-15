@@ -12,7 +12,7 @@ use crate::url_redact::redact_url_for_log;
 
 use crate::error::AppError;
 use crate::proxy::http_client;
-use crate::services::remote_listing::parse_list_objects_v2;
+use crate::services::remote_listing::{parse_list_objects_v2, ObjectHead};
 use crate::services::sync_protocol::{
     conditional_header_unsupported, ConditionalPut, PutPrecondition,
 };
@@ -747,7 +747,7 @@ async fn read_body_limited(
 pub(crate) async fn head_object_meta(
     creds: &S3Credentials,
     key: &str,
-) -> Result<Option<(Option<String>, Option<u64>)>, AppError> {
+) -> Result<Option<ObjectHead>, AppError> {
     let target = make_target(object_url_parts(creds, key))?;
 
     let client = http_client::get();
@@ -777,17 +777,7 @@ pub(crate) async fn head_object_meta(
     if !resp.status().is_success() {
         return Err(s3_status_error("HEAD", resp.status(), &target.url_str));
     }
-    let etag = resp
-        .headers()
-        .get("etag")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
-    let size = resp
-        .headers()
-        .get(reqwest::header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<u64>().ok());
-    Ok(Some((etag, size)))
+    Ok(Some(ObjectHead::from_headers(resp.headers())))
 }
 
 /// Delete an S3 object. A missing object is not an error.
@@ -1676,7 +1666,7 @@ mod integration_tests {
         let r = head_object_meta(&creds, key).await;
         assert!(r.is_ok(), "HEAD failed: {:?}", r.err());
         assert_eq!(
-            r.unwrap().and_then(|(_, size)| size),
+            r.unwrap().and_then(|head| head.size),
             Some(data.len() as u64)
         );
         println!("PASS: head_object_meta OK");

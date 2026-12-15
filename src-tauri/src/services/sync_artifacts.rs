@@ -6,8 +6,10 @@
 //!    This does not lock out a writer that read the same manifest: on S3 the
 //!    ETag is the content MD5, so re-writing identical bytes keeps the ETag.
 //!    The conditional manifest PUT in step 3 is what serializes writers;
-//! 2. PUT each artifact to `artifacts/<sha256>.<ext>`, skipped when a HEAD
-//!    shows the object already exists with the expected size;
+//! 2. PUT each artifact to `artifacts/<sha256>.<ext>`, skipped when the
+//!    manifest read before references it and a HEAD shows it with the expected
+//!    size. An unreferenced object of that name (left by a failed upload) is
+//!    written again, which renews its modification time for step 6;
 //! 3. PUT `manifest.json` — the single commit point (conditional for auto upload);
 //! 4. re-HEAD the committed manifest's artifacts and re-upload any that are
 //!    missing (e.g. collected by a concurrent writer's GC);
@@ -17,7 +19,8 @@
 //!    references them — and a one-time removal of the legacy v2 objects;
 //! 6. a sweep of `artifacts/` for objects that no manifest references and that
 //!    are older than [`ORPHAN_ARTIFACT_GRACE_HOURS`]: what uploads that failed
-//!    or lost a manifest conflict left behind (CCS-225).
+//!    or lost a manifest conflict left behind (CCS-225). Each one is HEADed
+//!    again right before its delete and kept if it was written since.
 //!
 //! Because artifacts are never overwritten in place, a failure before step 3
 //! leaves the previously committed snapshot intact, and whichever manifest
@@ -42,12 +45,7 @@ use super::sync_protocol::{
 /// references them.
 pub(crate) const ORPHAN_ARTIFACT_GRACE_HOURS: i64 = 24;
 
-/// Metadata from a HEAD request.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct ObjectHead {
-    pub etag: Option<String>,
-    pub size: Option<u64>,
-}
+pub(crate) use super::remote_listing::ObjectHead;
 
 /// An object found by [`SnapshotStore::list`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,7 +160,15 @@ pub(crate) async fn commit_snapshot<S: SnapshotStore>(
         }
     }
 
-    // 2. Content-addressed artifacts; skip what is already there.
+    // 2. Content-addressed artifacts; skip what the manifest we read already
+    //    keeps alive. An object that is present but unreferenced is an orphan
+    //    that a concurrent sweep may have listed as old: writing it again
+    //    renews its modification time, and the sweep re-checks that time right
+    //    before it deletes anything (CCS-225).
+    let reusable = previous
+        .as_ref()
+        .map(referenced_objects)
+        .unwrap_or_default();
     let artifacts = [
         (REMOTE_DB_SQL, snapshot.db_sql, "application/sql"),
         (REMOTE_SKILLS_ZIP, snapshot.skills_zip, "application/zip"),
@@ -177,7 +183,7 @@ pub(crate) async fn commit_snapshot<S: SnapshotStore>(
             )
         })?;
         let name = artifact_object_name(manifest.version, logical, meta)?;
-        if artifact_present(store, &name, meta.size).await? {
+        if reusable.contains(&name) && artifact_present(store, &name, meta.size).await? {
             log::debug!("[Sync] Artifact {name} already on remote, skipping upload");
         } else {
             store.put(&name, bytes.clone(), content_type).await?;
@@ -276,9 +282,12 @@ pub(crate) async fn commit_snapshot<S: SnapshotStore>(
 /// names of the content-addressed shape are considered. Returns the number of
 /// objects removed; a failed delete is logged and skipped.
 ///
-/// An upload in progress that found such an object and skipped uploading it
-/// re-uploads it after its commit (step 4), so a sweep racing that upload can
-/// only lose an artifact in the few requests between that check and the delete.
+/// An upload that reuses such an object writes it again before its commit
+/// (step 2), and each object is HEADed again right before its delete and kept
+/// when it was modified after the cutoff (or is gone, or the HEAD fails). A
+/// HEAD without `Last-Modified` falls back to the listing's time. What remains
+/// is an upload that rewrites the object, commits and re-checks it (step 4)
+/// entirely between that HEAD and the delete.
 pub(crate) async fn sweep_orphan_artifacts<S: SnapshotStore>(
     store: &S,
     manifest_hash: &str,
@@ -314,6 +323,18 @@ pub(crate) async fn sweep_orphan_artifacts<S: SnapshotStore>(
 
     let mut removed = 0;
     for name in candidates.iter().filter(|name| !referenced.contains(*name)) {
+        match store.head(name).await {
+            Ok(Some(head)) if head.last_modified.is_some_and(|at| at > cutoff) => {
+                log::debug!("[Sync] Orphaned artifact {name} was written again, keeping it");
+                continue;
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => continue,
+            Err(e) => {
+                log::warn!("[Sync] Failed to re-check orphaned artifact {name}: {e}");
+                continue;
+            }
+        }
         match store.delete(name).await {
             Ok(()) => removed += 1,
             Err(e) => log::warn!("[Sync] Failed to delete orphaned artifact {name}: {e}"),
@@ -729,6 +750,7 @@ mod tests {
             Ok(self.objects.borrow().get(name).map(|(b, v)| ObjectHead {
                 etag: Some(Self::etag(*v)),
                 size: (!self.head_without_size.get()).then_some(b.len() as u64),
+                last_modified: self.modified.borrow().get(name).copied(),
             }))
         }
         async fn put(&self, name: &str, bytes: Vec<u8>, _ct: &str) -> Result<(), AppError> {
@@ -1101,6 +1123,142 @@ mod tests {
                 .unwrap(),
         );
         assert!(!store.has(&orphan_zip));
+    }
+
+    /// `inner`, except that once the sweep has read the manifest, another
+    /// device runs a full auto upload of `upload` at the sweep's first HEAD or
+    /// DELETE of an artifact.
+    struct UploadDuringSweep<'a> {
+        inner: &'a FakeStore,
+        manifest_read: std::cell::Cell<bool>,
+        upload: RefCell<Option<LocalSnapshot>>,
+    }
+
+    impl UploadDuringSweep<'_> {
+        async fn upload_once(&self, name: &str) {
+            if !self.manifest_read.get() || !name.starts_with(REMOTE_ARTIFACTS_DIR) {
+                return;
+            }
+            let upload = self.upload.borrow_mut().take();
+            if let Some(snapshot) = upload {
+                let read = self.inner.manifest();
+                committed(
+                    commit_snapshot(self.inner, snapshot, Some(read))
+                        .await
+                        .unwrap(),
+                );
+            }
+        }
+    }
+
+    impl SnapshotStore for UploadDuringSweep<'_> {
+        async fn get(
+            &self,
+            name: &str,
+            max_bytes: usize,
+        ) -> Result<Option<(Vec<u8>, Option<String>)>, AppError> {
+            let got = self.inner.get(name, max_bytes).await;
+            if name == REMOTE_MANIFEST {
+                self.manifest_read.set(true);
+            }
+            got
+        }
+        async fn head(&self, name: &str) -> Result<Option<ObjectHead>, AppError> {
+            self.upload_once(name).await;
+            self.inner.head(name).await
+        }
+        async fn put(&self, name: &str, bytes: Vec<u8>, ct: &str) -> Result<(), AppError> {
+            self.inner.put(name, bytes, ct).await
+        }
+        async fn put_conditional(
+            &self,
+            name: &str,
+            bytes: Vec<u8>,
+            ct: &str,
+            precondition: Option<&PutPrecondition>,
+        ) -> Result<ConditionalPut, AppError> {
+            self.inner
+                .put_conditional(name, bytes, ct, precondition)
+                .await
+        }
+        async fn delete(&self, name: &str) -> Result<(), AppError> {
+            self.upload_once(name).await;
+            self.inner.delete(name).await
+        }
+        async fn list(&self, dir: &str) -> Result<Vec<ListedObject>, AppError> {
+            self.inner.list(dir).await
+        }
+    }
+
+    /// CCS-225 follow-up: a sweep lists two old orphans and checks its
+    /// manifest; then another device uploads a snapshot made of exactly those
+    /// orphans. The upload writes them again before committing and the sweep
+    /// re-checks their age before deleting, so the new manifest stays whole.
+    #[tokio::test]
+    async fn sweep_spares_orphans_that_an_upload_reuses_meanwhile() {
+        let store = FakeStore::default();
+        let hash = committed(
+            commit_snapshot(&store, snapshot("db-0", "s-0"), None)
+                .await
+                .unwrap(),
+        );
+        // Left two days ago by an upload that failed before its commit.
+        let reused = snapshot("db-B", "s-B");
+        let orphans = [
+            object_name(&reused, REMOTE_DB_SQL),
+            object_name(&reused, REMOTE_SKILLS_ZIP),
+        ];
+        store.write(&orphans[0], reused.db_sql.clone());
+        store.write(&orphans[1], reused.skills_zip.clone());
+        for orphan in &orphans {
+            store.backdate(orphan, 2 * ORPHAN_ARTIFACT_GRACE_HOURS);
+        }
+
+        let racing = UploadDuringSweep {
+            inner: &store,
+            manifest_read: std::cell::Cell::new(false),
+            upload: RefCell::new(Some(reused)),
+        };
+        let removed = sweep_orphan_artifacts(&racing, &hash, Utc::now())
+            .await
+            .unwrap();
+        assert!(racing.upload.borrow().is_none(), "the upload ran mid-sweep");
+        assert_eq!(removed, 0);
+        for orphan in &orphans {
+            assert!(
+                store.has(orphan),
+                "{orphan} is referenced by the new manifest"
+            );
+        }
+        assert_eq!(
+            download(&store).await.unwrap(),
+            ("db-B".to_string(), "s-B".to_string())
+        );
+    }
+
+    /// An object the previous manifest does not reference is written again
+    /// even when it is present with the right size; a referenced one is not.
+    #[tokio::test]
+    async fn present_but_unreferenced_artifact_is_written_again() {
+        let store = FakeStore::default();
+        let leftover = artifact("db-1", "sql");
+        store.write(&leftover, b"db-1".to_vec());
+        store.backdate(&leftover, 2 * ORPHAN_ARTIFACT_GRACE_HOURS);
+        committed(
+            commit_snapshot(&store, snapshot("db-1", "s"), None)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(store.puts_of(&leftover), 1, "the leftover is rewritten");
+        let head = store.head(&leftover).await.unwrap().unwrap();
+        assert!(head.last_modified.unwrap() > Utc::now() - chrono::Duration::hours(1));
+
+        committed(
+            commit_snapshot(&store, snapshot("db-1", "s-2"), None)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(store.puts_of(&leftover), 1, "referenced now, so skipped");
     }
 
     /// The scenarios the live WebDAV/S3 tests run, against the fake store.

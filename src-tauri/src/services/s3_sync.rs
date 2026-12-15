@@ -110,11 +110,7 @@ impl SnapshotStore for S3Store<'_> {
     }
 
     async fn head(&self, name: &str) -> Result<Option<ObjectHead>, AppError> {
-        Ok(
-            s3::head_object_meta(self.creds, &s3_key(self.settings, name))
-                .await?
-                .map(|(etag, size)| ObjectHead { etag, size }),
-        )
+        s3::head_object_meta(self.creds, &s3_key(self.settings, name)).await
     }
 
     async fn put(&self, name: &str, bytes: Vec<u8>, content_type: &str) -> Result<(), AppError> {

@@ -1,5 +1,6 @@
 //! Parsers for the directory listings that the sync orphan sweep reads
-//! (CCS-225): a WebDAV `PROPFIND` multistatus and an S3 `ListObjectsV2` page.
+//! (CCS-225): a WebDAV `PROPFIND` multistatus and an S3 `ListObjectsV2` page,
+//! and the object metadata of a HEAD response.
 //!
 //! Both are small, flat XML documents, so a minimal scanner is enough: element
 //! names are compared without their namespace prefix (`D:`, `d:`, `ns0:` or a
@@ -7,6 +8,27 @@
 //! CDATA), and anything malformed ends the scan instead of failing.
 
 use chrono::{DateTime, Utc};
+
+/// What a HEAD response says about an object (WebDAV and S3 alike).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ObjectHead {
+    pub etag: Option<String>,
+    /// `Content-Length`.
+    pub size: Option<u64>,
+    /// `Last-Modified`.
+    pub last_modified: Option<DateTime<Utc>>,
+}
+
+impl ObjectHead {
+    pub(crate) fn from_headers(headers: &reqwest::header::HeaderMap) -> Self {
+        let text = |name| headers.get(name).and_then(|v| v.to_str().ok());
+        Self {
+            etag: text(reqwest::header::ETAG).map(str::to_string),
+            size: text(reqwest::header::CONTENT_LENGTH).and_then(|v| v.trim().parse().ok()),
+            last_modified: text(reqwest::header::LAST_MODIFIED).and_then(parse_http_date),
+        }
+    }
+}
 
 /// One member of a WebDAV collection listing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -348,5 +370,34 @@ mod tests {
         assert_eq!(parse_iso_date("2026-12-15T09:52:01.000Z"), Some(expected));
         assert_eq!(parse_http_date("yesterday"), None);
         assert_eq!(parse_iso_date(""), None);
+    }
+
+    #[test]
+    fn head_metadata_is_read_from_the_response_headers() {
+        use reqwest::header::{HeaderMap, HeaderValue, CONTENT_LENGTH, ETAG, LAST_MODIFIED};
+        let mut headers = HeaderMap::new();
+        headers.insert(ETAG, HeaderValue::from_static("\"abc\""));
+        headers.insert(CONTENT_LENGTH, HeaderValue::from_static(" 42 "));
+        headers.insert(
+            LAST_MODIFIED,
+            HeaderValue::from_static("Tue, 15 Dec 2026 09:52:01 GMT"),
+        );
+        let head = ObjectHead::from_headers(&headers);
+        assert_eq!(head.etag.as_deref(), Some("\"abc\""));
+        assert_eq!(head.size, Some(42));
+        assert_eq!(
+            head.last_modified,
+            parse_http_date("Tue, 15 Dec 2026 09:52:01 GMT")
+        );
+        assert!(head.last_modified.is_some());
+
+        headers.insert(LAST_MODIFIED, HeaderValue::from_static("soon"));
+        headers.remove(CONTENT_LENGTH);
+        let head = ObjectHead::from_headers(&headers);
+        assert_eq!((head.size, head.last_modified), (None, None));
+        assert_eq!(
+            ObjectHead::from_headers(&HeaderMap::new()),
+            ObjectHead::default()
+        );
     }
 }

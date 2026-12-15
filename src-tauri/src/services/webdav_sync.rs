@@ -134,9 +134,7 @@ impl SnapshotStore for DavStore<'_> {
 
     async fn head(&self, name: &str) -> Result<Option<ObjectHead>, AppError> {
         let url = remote_file_url(self.settings, self.layout, name)?;
-        Ok(head_meta(&url, self.auth)
-            .await?
-            .map(|(etag, size)| ObjectHead { etag, size }))
+        head_meta(&url, self.auth).await
     }
 
     async fn put(&self, name: &str, bytes: Vec<u8>, content_type: &str) -> Result<(), AppError> {
