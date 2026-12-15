@@ -215,7 +215,7 @@ export function ProvidersView({
       providerKey?: string;
       addToLive?: boolean;
     } = {
-      name: `${provider.name} copy`,
+      name: t("common.copyName", { name: provider.name }),
       settingsConfig: deepClone(provider.settingsConfig),
       websiteUrl: provider.websiteUrl,
       category: provider.category,

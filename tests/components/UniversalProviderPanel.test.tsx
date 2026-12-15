@@ -1,0 +1,114 @@
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import i18n from "i18next";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { UniversalProviderPanel } from "@/components/universal/UniversalProviderPanel";
+import { UniversalProviderFormModal } from "@/components/universal/UniversalProviderFormModal";
+import { universalProvidersApi } from "@/lib/api/providers";
+import en from "@/i18n/locales/en.json";
+import ja from "@/i18n/locales/ja.json";
+import zh from "@/i18n/locales/zh.json";
+import zhTW from "@/i18n/locales/zh-TW.json";
+import type { UniversalProvider } from "@/types";
+
+// framer-motion measures layout via window.scrollTo, which jsdom does not implement.
+window.scrollTo = vi.fn() as unknown as typeof window.scrollTo;
+
+vi.mock("sonner", () => ({
+  toast: { success: vi.fn(), error: vi.fn() },
+}));
+
+vi.mock("@/components/JsonEditor", () => ({ default: () => null }));
+
+const gateway: UniversalProvider = {
+  id: "gateway-1",
+  name: "官方网关",
+  providerType: "newapi",
+  apps: { claude: true, codex: true, gemini: false },
+  baseUrl: "https://gw.example.com",
+  apiKey: "sk-test",
+  models: { codex: { model: "gpt-5.5", reasoningEffort: "high" } },
+  createdAt: 1,
+};
+
+beforeAll(() => {
+  i18n.addResourceBundle("zh", "translation", zh, true, true);
+  i18n.addResourceBundle("ja", "translation", ja, true, true);
+});
+
+afterEach(async () => {
+  // Unmount before restoring the API spies or switching the language back:
+  // the panel reloads its list when `t` changes.
+  cleanup();
+  vi.restoreAllMocks();
+  await i18n.changeLanguage("zh");
+});
+
+afterAll(() => {
+  i18n.removeResourceBundle("ja", "translation");
+});
+
+describe("localized copy names (CCS-237)", () => {
+  it.each([
+    ["en", en, "官方 copy"],
+    ["zh", zh, "官方 副本"],
+    ["zh-TW", zhTW, "官方 副本"],
+    ["ja", ja, "官方 のコピー"],
+  ] as const)("common.copyName in %s", (lng, bundle, expected) => {
+    i18n.addResourceBundle(lng, "translation", bundle, true, true);
+    expect(i18n.t("common.copyName", { lng, name: "官方" })).toBe(expected);
+  });
+
+  it("names a duplicated universal provider with the UI language's suffix", async () => {
+    const getAll = vi
+      .spyOn(universalProvidersApi, "getAll")
+      .mockResolvedValue({ [gateway.id]: gateway });
+    const upsert = vi
+      .spyOn(universalProvidersApi, "upsert")
+      .mockResolvedValue(true);
+    const sync = vi
+      .spyOn(universalProvidersApi, "sync")
+      .mockResolvedValue(true);
+
+    render(<UniversalProviderPanel />);
+    fireEvent.click(await screen.findByTitle(zh.universalProvider.duplicate));
+
+    // The handler upserts, syncs, then reloads the list.
+    await waitFor(() => expect(getAll).toHaveBeenCalledTimes(2));
+    expect(upsert).toHaveBeenCalledTimes(1);
+    const copy = upsert.mock.calls[0][0];
+    expect(sync).toHaveBeenCalledWith(copy.id);
+    expect(copy.name).toBe("官方网关 副本");
+    expect(copy.id).not.toBe(gateway.id);
+  });
+
+  it("translates the Codex Reasoning Effort label", async () => {
+    await i18n.changeLanguage("ja");
+    render(
+      <UniversalProviderFormModal
+        isOpen
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+        editingProvider={gateway}
+      />,
+    );
+
+    expect(
+      screen.getByText(ja.universalProvider.reasoningEffort),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Reasoning Effort")).not.toBeInTheDocument();
+  });
+});

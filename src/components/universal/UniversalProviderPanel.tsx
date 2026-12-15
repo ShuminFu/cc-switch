@@ -176,7 +176,7 @@ export function UniversalProviderPanel() {
       const duplicated: UniversalProvider = {
         ...deepClone(provider),
         id: crypto.randomUUID(),
-        name: `${provider.name} copy`,
+        name: t("common.copyName", { name: provider.name }),
         createdAt: Date.now(),
       };
       try {

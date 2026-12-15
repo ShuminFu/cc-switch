@@ -1,7 +1,9 @@
 import { Suspense, type ComponentType } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
+import i18n from "i18next";
+import zh from "@/i18n/locales/zh.json";
 import { providersApi } from "@/lib/api/providers";
 import {
   resetProviderState,
@@ -189,6 +191,16 @@ const renderApp = (AppComponent: ComponentType) => {
 };
 
 describe("App integration with MSW", () => {
+  beforeAll(() => {
+    // Duplicated names come from common.copyName (CCS-237); the tests run in zh.
+    i18n.addResource(
+      "zh",
+      "translation",
+      "common.copyName",
+      zh.common.copyName,
+    );
+  });
+
   beforeEach(() => {
     resetProviderState();
     toastSuccessMock.mockReset();
@@ -238,7 +250,7 @@ describe("App integration with MSW", () => {
     fireEvent.click(screen.getByText("switch"));
     fireEvent.click(screen.getByText("duplicate"));
     await waitFor(() =>
-      expect(screen.getByTestId("provider-list").textContent).toMatch(/copy/),
+      expect(screen.getByTestId("provider-list").textContent).toMatch(/ 副本/),
     );
 
     fireEvent.click(screen.getByText("open-website"));
@@ -329,7 +341,7 @@ describe("App integration with MSW", () => {
     await waitFor(() => {
       const providerList = screen.getByTestId("provider-list").textContent;
       expect(providerList).toContain("deepseek-copy-2");
-      expect(providerList).toContain("DeepSeek copy");
+      expect(providerList).toContain("DeepSeek 副本");
     });
 
     expect(toastErrorMock).not.toHaveBeenCalledWith(
