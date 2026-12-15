@@ -1,7 +1,7 @@
 import type { AppId } from "@/lib/api/types";
 import type { Provider } from "@/types";
 import {
-  extractCodexBaseUrl,
+  extractCodexEffectiveBaseUrl,
   extractCodexExperimentalBearerToken,
   extractCodexModelName,
 } from "@/utils/providerConfigUtils";
@@ -185,7 +185,7 @@ const codexCodec: ProviderCodec = {
   appId: "codex",
   defaultConfig: CODEX_DEFAULT_CONFIG,
   getEndpoint: (config) =>
-    nonEmpty(extractCodexBaseUrl(str(asRecord(config)?.config))),
+    nonEmpty(extractCodexEffectiveBaseUrl(str(asRecord(config)?.config))),
   getApiKey: (config) => str(asRecord(asRecord(config)?.auth)?.OPENAI_API_KEY),
   hasApiKeyField: (config) =>
     has(asRecord(asRecord(config)?.auth), "OPENAI_API_KEY"),

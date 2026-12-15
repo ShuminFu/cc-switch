@@ -75,6 +75,32 @@ base_url = "https://codex.example.com/v1"
     });
   });
 
+  // Mirrors codex_share_fields_read_implicit_openai_base_url (backend).
+  it("reads the implicit openai_base_url of a Codex provider", () => {
+    const provider: Provider = {
+      id: "c2",
+      name: "Codex Implicit",
+      settingsConfig: {
+        auth: { OPENAI_API_KEY: "sk-auth" },
+        config: 'openai_base_url = "https://x"\nmodel = "gpt-5"\n',
+      },
+    };
+    expect(parse(buildProviderDeeplink(provider, "codex")).endpoint).toBe(
+      "https://x",
+    );
+    const custom: Provider = {
+      ...provider,
+      settingsConfig: {
+        auth: { OPENAI_API_KEY: "sk-auth" },
+        config:
+          'model_provider = "relay"\nopenai_base_url = "https://x"\nmodel = "gpt-5"\n',
+      },
+    };
+    expect(
+      parse(buildProviderDeeplink(custom, "codex")).endpoint,
+    ).toBeUndefined();
+  });
+
   it("round-trips a Gemini provider", () => {
     const provider: Provider = {
       id: "g",
