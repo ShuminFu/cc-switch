@@ -403,12 +403,15 @@ pub(crate) fn loopback_proxy_port(value: &str) -> Option<u16> {
             ip.is_loopback() || ip.is_unspecified() || ip.to_ipv4_mapped().is_some_and(is_local_v4)
         }
     };
-    let loopback = match parsed.host()? {
-        // Non-special schemes (socks5) keep IPv4 literals as opaque domains
-        url::Host::Domain(domain) => {
-            domain.eq_ignore_ascii_case("localhost")
-                || domain.parse::<IpAddr>().is_ok_and(is_loopback_ip)
-        }
+    let host = match parsed.host()? {
+        // Non-special schemes (socks5) keep IPv4 literals as opaque domains,
+        // short forms such as 127.1 or 0 included: read them as an http host,
+        // the way the system resolver does (CCS-216 follow-up).
+        url::Host::Domain(domain) => url::Host::parse(domain).ok()?,
+        host => host.to_owned(),
+    };
+    let loopback = match host {
+        url::Host::Domain(domain) => domain.eq_ignore_ascii_case("localhost"),
         url::Host::Ipv4(ip) => is_loopback_ip(IpAddr::V4(ip)),
         url::Host::Ipv6(ip) => is_loopback_ip(IpAddr::V6(ip)),
     };
@@ -485,6 +488,12 @@ mod tests {
             ("socks5://0.0.0.0:1080", Some(1080)),
             ("http://[::]:15721", Some(15721)),
             ("http://[::ffff:0.0.0.0]:15721", Some(15721)),
+            // Short IPv4 forms behind a socks scheme (CCS-216 follow-up).
+            ("socks5://127.1:15721", Some(15721)),
+            ("socks5://0:15721", Some(15721)),
+            ("socks5h://0x7f.1:1080", Some(1080)),
+            ("http://127.1:15721", Some(15721)),
+            ("socks5://10.1:1080", None),
             ("http://192.168.1.10:15721", None),
             ("http://example.com:15721", None),
         ] {
