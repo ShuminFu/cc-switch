@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Check,
@@ -72,6 +72,9 @@ export function ProfileSwitcher({ activeApp }: ProfileSwitcherProps) {
   const applyMutation = useApplyProfileMutation();
   const clearMutation = useClearProfileMutation();
   const createMutation = useCreateProfileMutation();
+  // Set synchronously so a second Enter before the re-render cannot create a
+  // duplicate profile.
+  const creatingRef = useRef(false);
 
   // Profile 仅作用于受支持的应用——在其他应用的标签页展示会误导用户
   // 以为当前应用也被切换了，因此只在有所属分组的应用页面渲染
@@ -96,10 +99,18 @@ export function ProfileSwitcher({ activeApp }: ProfileSwitcherProps) {
     setNewName("");
   };
 
-  const handleCreate = () => {
+  const handleCreate = async () => {
     const name = newName.trim();
-    if (!name) return;
-    createMutation.mutate({ name, scope }, { onSuccess: closeCreateDialog });
+    if (!name || creatingRef.current) return;
+    creatingRef.current = true;
+    try {
+      await createMutation.mutateAsync({ name, scope });
+      closeCreateDialog();
+    } catch {
+      // useCreateProfileMutation's onError already shows the toast.
+    } finally {
+      creatingRef.current = false;
+    }
   };
 
   return (
@@ -226,7 +237,7 @@ export function ProfileSwitcher({ activeApp }: ProfileSwitcherProps) {
               placeholder={t("profiles.namePlaceholder")}
               autoFocus
               onKeyDown={(e) => {
-                if (e.key === "Enter") handleCreate();
+                if (e.key === "Enter") void handleCreate();
               }}
             />
           </div>
@@ -235,7 +246,7 @@ export function ProfileSwitcher({ activeApp }: ProfileSwitcherProps) {
               {t("common.cancel")}
             </Button>
             <Button
-              onClick={handleCreate}
+              onClick={() => void handleCreate()}
               disabled={!newName.trim() || createMutation.isPending}
             >
               {t("common.confirm")}

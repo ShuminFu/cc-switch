@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Pencil, Trash2, X } from "lucide-react";
 import {
@@ -46,6 +46,9 @@ export function ProfileManageDialog({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState("");
   const [confirm, setConfirm] = useState<PendingConfirm | null>(null);
+  // Set synchronously so a second Enter before the re-render cannot send
+  // another update.
+  const renamingRef = useRef(false);
 
   const profiles = data?.profiles ?? [];
 
@@ -59,10 +62,18 @@ export function ProfileManageDialog({
     setEditingName("");
   };
 
-  const saveRename = () => {
+  const saveRename = async () => {
     const name = editingName.trim();
-    if (!name || !editingId) return;
-    updateMutation.mutate({ id: editingId, name }, { onSuccess: cancelRename });
+    if (!name || !editingId || renamingRef.current) return;
+    renamingRef.current = true;
+    try {
+      await updateMutation.mutateAsync({ id: editingId, name });
+      cancelRename();
+    } catch {
+      // useUpdateProfileMutation's onError already shows the toast.
+    } finally {
+      renamingRef.current = false;
+    }
   };
 
   const handleConfirm = () => {
@@ -82,7 +93,17 @@ export function ProfileManageDialog({
           }
         }}
       >
-        <DialogContent className="max-w-md">
+        <DialogContent
+          className="max-w-md"
+          onEscapeKeyDown={(event) => {
+            // Escape while renaming only cancels the rename; Radix handles
+            // Escape on the document before the input sees it.
+            if (editingId) {
+              event.preventDefault();
+              cancelRename();
+            }
+          }}
+        >
           <DialogHeader className="space-y-3 border-b-0 bg-transparent pb-0">
             <DialogTitle>{t("profiles.manageTitle")}</DialogTitle>
             <DialogDescription>
@@ -108,8 +129,7 @@ export function ProfileManageDialog({
                       className="h-7 flex-1"
                       autoFocus
                       onKeyDown={(e) => {
-                        if (e.key === "Enter") saveRename();
-                        if (e.key === "Escape") cancelRename();
+                        if (e.key === "Enter") void saveRename();
                       }}
                     />
                     <Button
@@ -117,7 +137,7 @@ export function ProfileManageDialog({
                       size="icon"
                       className="h-7 w-7"
                       title={t("common.confirm")}
-                      onClick={saveRename}
+                      onClick={() => void saveRename()}
                       disabled={!editingName.trim() || updateMutation.isPending}
                     >
                       <Check className="h-3.5 w-3.5" />
