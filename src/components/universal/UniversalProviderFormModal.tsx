@@ -260,6 +260,13 @@ export function UniversalProviderFormModal({
     [t],
   );
 
+  // Cancel, back and Escape wait for a running save: the form closes once
+  // it succeeds, or stays to show why it failed.
+  const handleClose = useCallback(() => {
+    if (savingRef.current) return;
+    onClose();
+  }, [onClose]);
+
   // 提交表单
   const handleSubmit = useCallback(async () => {
     const provider = buildProvider();
@@ -296,7 +303,7 @@ export function UniversalProviderFormModal({
 
   const footer = (
     <>
-      <Button variant="outline" onClick={onClose}>
+      <Button variant="outline" onClick={handleClose} disabled={saving}>
         {t("common.cancel", { defaultValue: "取消" })}
       </Button>
       {isEditMode && onSaveAndSync ? (
@@ -326,7 +333,7 @@ export function UniversalProviderFormModal({
           ? t("universalProvider.edit", { defaultValue: "编辑统一供应商" })
           : t("universalProvider.add", { defaultValue: "添加统一供应商" })
       }
-      onClose={onClose}
+      onClose={handleClose}
       footer={footer}
     >
       <div className="space-y-6">

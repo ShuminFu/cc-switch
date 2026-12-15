@@ -372,6 +372,28 @@ describe("universal provider form saves (CCS-254)", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("ignores Cancel, back and Escape while the save runs (CCS-254 follow-up)", async () => {
+    let finish!: (saved: boolean) => void;
+    const onSave = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const { onClose, add } = renderNewProviderForm(onSave);
+    fireEvent.click(add);
+
+    fireEvent.click(screen.getByRole("button", { name: zh.common.cancel }));
+    fireEvent.click(screen.getByRole("button", { name: zh.common.back }));
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+
+    await act(async () => {
+      finish(true);
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("saves a cleared Codex model as unset, not as an empty string", async () => {
     const onSaveAndSync = vi.fn().mockResolvedValue(true);
     const onClose = vi.fn();
