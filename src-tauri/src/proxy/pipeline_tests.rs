@@ -12,6 +12,7 @@ use http::Extensions;
 use serde_json::{json, Value};
 
 use super::circuit_breaker::{CircuitBreakerConfig, CircuitState};
+use super::failover_switch::FailoverSwitchManager;
 use super::forwarder::{ForwardError, ForwardResult, RequestForwarder};
 use super::provider_router::ProviderRouter;
 use super::test_harness::{MockUpstream, Reply};
@@ -150,7 +151,78 @@ async fn failover_tries_providers_in_order_and_returns_first_success() {
     );
     let status = fx.forwarder.status_handle().read().await.clone();
     assert_eq!(status.success_requests, 1);
+    // Nothing takes the app over here, so no switch happens and none is counted.
+    assert_eq!(status.failover_count, 0);
+}
+
+/// CCS-212: one failover followed by ten concurrent successes on the new
+/// provider, all started while the old provider was current, switch once and
+/// count one failover.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn burst_after_a_failover_counts_one_switch() {
+    let _home = crate::test_support::TestHome::new();
+    crate::settings::reload_settings().unwrap();
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let failing = MockUpstream::always(Reply::json(503, SERVER_ERROR)).await;
+    let healthy = MockUpstream::always(Reply::json(200, OK_MESSAGE)).await;
+    let old = claude_provider("old", &failing.url());
+    let new = claude_provider("new", &healthy.url());
+    let db = Arc::new(Database::memory().unwrap());
+    db.save_provider("claude", &old).unwrap();
+    db.save_provider("claude", &new).unwrap();
+    db.set_current_provider("claude", "old").unwrap();
+    crate::settings::set_current_provider(&AppType::Claude, Some("old")).unwrap();
+    db.set_takeover_enabled("claude", true).unwrap();
+    let manager = Arc::new(FailoverSwitchManager::with_proxy_service(
+        db.clone(),
+        crate::services::ProxyService::new(db.clone()),
+    ));
+    let forwarder = RequestForwarder::for_tests(
+        Arc::new(ProviderRouter::new(db.clone())),
+        db.clone(),
+        1,
+        Duration::from_secs(30),
+        Duration::from_secs(30),
+    )
+    .with_failover_manager(manager, "old");
+
+    let failover = forward(
+        &forwarder,
+        vec![old, new.clone()],
+        messages_body(),
+        HeaderMap::new(),
+    )
+    .await
+    .served("the new provider serves the failover");
+    assert_eq!(failover.provider.id, "new");
+    let burst = (0..10).map(|_| {
+        forward(
+            &forwarder,
+            vec![new.clone()],
+            messages_body(),
+            HeaderMap::new(),
+        )
+    });
+    for result in futures::future::join_all(burst).await {
+        assert_eq!(result.served("burst request").provider.id, "new");
+    }
+
+    let status = forwarder.status_handle();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while status.read().await.failover_count == 0 {
+        assert!(tokio::time::Instant::now() < deadline, "no switch counted");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // The burst's switch attempts find the target already current.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let status = status.read().await.clone();
+    assert_eq!(status.success_requests, 11);
     assert_eq!(status.failover_count, 1);
+    assert_eq!(
+        crate::settings::get_effective_current_provider(&db, &AppType::Claude).unwrap(),
+        Some("new".to_string())
+    );
 }
 
 #[tokio::test]

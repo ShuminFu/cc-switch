@@ -286,19 +286,37 @@ impl ProxyService {
         Ok(())
     }
 
+    /// Switch the proxy target of `app_type` to `provider_id` (failover,
+    /// failback and enabling failover). A no-op when the switch to it is already
+    /// committed, decided under the switch lock before any write, so the
+    /// requests of a burst that failed over to the same provider rewrite the
+    /// live config once (CCS-212).
     pub async fn hot_switch_provider(
         &self,
         app_type: &str,
         provider_id: &str,
     ) -> Result<HotSwitchOutcome, String> {
         let _guard = self.switch_locks.lock_for_app(app_type).await;
-        self.hot_switch_provider_inner(app_type, provider_id).await
+        self.hot_switch_provider_locked(app_type, provider_id, true)
+            .await
     }
 
+    /// The manual switch (the caller holds the switch lock): re-applies the
+    /// provider even when it already is the current one.
     pub(crate) async fn hot_switch_provider_inner(
         &self,
         app_type: &str,
         provider_id: &str,
+    ) -> Result<HotSwitchOutcome, String> {
+        self.hot_switch_provider_locked(app_type, provider_id, false)
+            .await
+    }
+
+    async fn hot_switch_provider_locked(
+        &self,
+        app_type: &str,
+        provider_id: &str,
+        skip_if_committed: bool,
     ) -> Result<HotSwitchOutcome, String> {
         let app_type_enum =
             AppType::from_str(app_type).map_err(|_| format!("无效的应用类型: {app_type}"))?;
@@ -327,6 +345,22 @@ impl ProxyService {
                 .map_err(|e| format!("读取当前供应商失败: {e}"))?;
         let previous_local_provider_id = crate::settings::get_current_provider(&app_type_enum);
         let logical_target_changed = previous_provider_id.as_deref() != Some(provider_id);
+
+        // A committed switch ends by pointing both the device's current provider
+        // and the DB flag at the target; nothing is left to write.
+        if skip_if_committed
+            && previous_local_provider_id.as_deref() == Some(provider_id)
+            && self
+                .db
+                .get_current_provider(app_type)
+                .map_err(|e| format!("读取当前供应商失败: {e}"))?
+                .as_deref()
+                == Some(provider_id)
+        {
+            return Ok(HotSwitchOutcome {
+                logical_target_changed: false,
+            });
+        }
 
         let has_backup = self
             .db

@@ -20,6 +20,9 @@ pub struct FailoverSwitchManager {
     /// 正在处理中的切换（key = "app_type:provider_id"）
     pending_switches: Arc<RwLock<HashSet<String>>>,
     db: Arc<Database>,
+    /// The proxy service to switch through when there is no app handle.
+    #[cfg(test)]
+    test_proxy_service: Option<crate::services::ProxyService>,
 }
 
 impl FailoverSwitchManager {
@@ -27,6 +30,20 @@ impl FailoverSwitchManager {
         Self {
             pending_switches: Arc::new(RwLock::new(HashSet::new())),
             db,
+            #[cfg(test)]
+            test_proxy_service: None,
+        }
+    }
+
+    /// A manager that switches through `proxy_service` without an app handle.
+    #[cfg(test)]
+    pub(crate) fn with_proxy_service(
+        db: Arc<Database>,
+        proxy_service: crate::services::ProxyService,
+    ) -> Self {
+        Self {
+            test_proxy_service: Some(proxy_service),
+            ..Self::new(db)
         }
     }
 
@@ -35,8 +52,8 @@ impl FailoverSwitchManager {
     /// 如果相同的切换已在进行中，则跳过；否则执行切换逻辑。
     ///
     /// # Returns
-    /// - `Ok(true)` - 切换成功执行
-    /// - `Ok(false)` - 切换已在进行中，跳过
+    /// - `Ok(true)` - 切换成功执行（当前供应商确实变了）
+    /// - `Ok(false)` - 切换已在进行中、目标已是当前供应商或未接管，跳过
     /// - `Err(e)` - 切换过程中发生错误
     pub async fn try_switch(
         &self,
@@ -93,25 +110,29 @@ impl FailoverSwitchManager {
             return Ok(false);
         }
 
+        let app_state = app_handle.and_then(|app| app.try_state::<crate::store::AppState>());
+        let proxy_service = app_state.as_ref().map(|state| &state.proxy_service);
+        #[cfg(test)]
+        let proxy_service = proxy_service.or(self.test_proxy_service.as_ref());
+        let Some(proxy_service) = proxy_service else {
+            return Ok(false);
+        };
+
         log::info!("[FO-001] 切换: {app_type} → {provider_name}");
 
-        let mut switched = false;
+        // A burst of requests that failed over together all ask for the same
+        // target; only the first switch changes anything (CCS-212).
+        let switched = proxy_service
+            .hot_switch_provider(app_type, provider_id)
+            .await
+            .map_err(AppError::Message)?
+            .logical_target_changed;
+        if !switched {
+            return Ok(false);
+        }
 
         if let Some(app) = app_handle {
-            if let Some(app_state) = app.try_state::<crate::store::AppState>() {
-                switched = app_state
-                    .proxy_service
-                    .hot_switch_provider(app_type, provider_id)
-                    .await
-                    .map_err(AppError::Message)?
-                    .logical_target_changed;
-
-                if !switched {
-                    return Ok(false);
-                }
-
-                crate::tray::refresh_tray_menu(app);
-            }
+            crate::tray::refresh_tray_menu(app);
 
             // 发射事件到前端
             let event_data = serde_json::json!({
@@ -124,6 +145,61 @@ impl FailoverSwitchManager {
             }
         }
 
-        Ok(switched)
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_config::AppType;
+    use crate::provider::Provider;
+    use crate::services::ProxyService;
+    use crate::test_support::TestHome;
+    use serde_json::json;
+    use serial_test::serial;
+
+    /// CCS-212: a second switch to the provider that is already current
+    /// returns false before writing anything, so the live config is written
+    /// once.
+    #[tokio::test]
+    #[serial]
+    async fn repeated_switch_to_the_current_provider_writes_live_config_once() {
+        let _home = TestHome::new();
+        crate::settings::reload_settings().unwrap();
+        let db = Arc::new(Database::memory().unwrap());
+        for id in ["a", "b"] {
+            let provider = Provider::with_id(
+                id.to_string(),
+                id.to_uppercase(),
+                json!({"env": {"ANTHROPIC_API_KEY": format!("{id}-key")}}),
+                None,
+            );
+            db.save_provider("claude", &provider).unwrap();
+        }
+        db.set_current_provider("claude", "a").unwrap();
+        crate::settings::set_current_provider(&AppType::Claude, Some("a")).unwrap();
+        db.set_takeover_enabled("claude", true).unwrap();
+        db.save_live_backup("claude", "{\"env\":{}}").await.unwrap();
+        let manager =
+            FailoverSwitchManager::with_proxy_service(db.clone(), ProxyService::new(db.clone()));
+        let live_path = crate::config::get_claude_settings_path();
+
+        assert!(manager.try_switch(None, "claude", "b", "B").await.unwrap());
+        assert!(
+            live_path.exists(),
+            "the first switch writes the live config"
+        );
+        std::fs::remove_file(&live_path).unwrap();
+
+        assert!(!manager.try_switch(None, "claude", "b", "B").await.unwrap());
+        assert!(
+            !live_path.exists(),
+            "the second switch must not rewrite the live config"
+        );
+        assert_eq!(
+            crate::settings::get_effective_current_provider(&db, &AppType::Claude).unwrap(),
+            Some("b".to_string())
+        );
     }
 }

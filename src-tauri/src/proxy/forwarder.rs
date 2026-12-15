@@ -376,15 +376,20 @@ impl StatusRecorder<'_> {
         status.success_requests += 1;
         status.last_error = None;
         if fwd.current_provider_id_at_start.as_str() != provider.id.as_str() {
-            status.failover_count += 1;
-            // 异步触发供应商切换，更新 UI/托盘，并把“当前供应商”同步为实际使用的 provider
+            // 异步触发供应商切换，更新 UI/托盘，并把“当前供应商”同步为实际使用的 provider。
+            // 只有真正发生切换才计一次故障转移：同一批请求都会走到这里（CCS-212）。
             let fm = fwd.failover_manager.clone();
             let ah = fwd.app_handle.clone();
+            let status = fwd.status.clone();
             let pid = provider.id.clone();
             let pname = provider.name.clone();
             let at = self.app_type.to_string();
             tokio::spawn(async move {
-                let _ = fm.try_switch(ah.as_ref(), &at, &pid, &pname).await;
+                match fm.try_switch(ah.as_ref(), &at, &pid, &pname).await {
+                    Ok(true) => status.write().await.failover_count += 1,
+                    Ok(false) => {}
+                    Err(e) => log::warn!("[{at}] 故障转移切换到 {pid} 失败: {e}"),
+                }
             });
         }
         recompute_success_rate(&mut status);
@@ -3065,6 +3070,18 @@ impl RequestForwarder {
 
     pub(crate) fn status_handle(&self) -> Arc<RwLock<ProxyStatus>> {
         self.status.clone()
+    }
+
+    /// Switch providers through `manager`, as requests that started while
+    /// `current_provider_id` was the current provider.
+    pub(crate) fn with_failover_manager(
+        mut self,
+        manager: Arc<FailoverSwitchManager>,
+        current_provider_id: &str,
+    ) -> Self {
+        self.failover_manager = manager;
+        self.current_provider_id_at_start = current_provider_id.to_string();
+        self
     }
 }
 
