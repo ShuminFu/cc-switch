@@ -24,6 +24,61 @@ pub mod sync_credentials;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+/// `Debug` view of a credential: `<redacted>` (or `None`) instead of the
+/// value, so `{:?}` of a token-bearing struct never prints the token
+/// (CCS-042).
+pub struct Redacted<'a, T: ?Sized>(pub &'a T);
+
+impl std::fmt::Debug for Redacted<'_, String> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_empty() {
+            "\"\""
+        } else {
+            "<redacted>"
+        })
+    }
+}
+
+impl std::fmt::Debug for Redacted<'_, Option<String>> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(v) => f.debug_tuple("Some").field(&Redacted(v)).finish(),
+            None => f.write_str("None"),
+        }
+    }
+}
+
+/// Implement `Debug` for a struct, printing the `secret { .. }` fields as
+/// [`Redacted`]:
+///
+/// ```ignore
+/// debug_redacted!(Token { expires_at } secret { token });
+/// ```
+macro_rules! debug_redacted {
+    ($ty:ident { $($field:ident),* $(,)? } secret { $($secret:ident),+ $(,)? }) => {
+        impl std::fmt::Debug for $ty {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.debug_struct(stringify!($ty))
+                    $(.field(stringify!($field), &self.$field))*
+                    $(.field(stringify!($secret), &$crate::secrets::Redacted(&self.$secret)))+
+                    .finish()
+            }
+        }
+    };
+}
+pub(crate) use debug_redacted;
+
+/// A stable pseudonym for an account identifier (GitHub login or id,
+/// ChatGPT account id) in info-and-above logs (CCS-042): `acct#` plus the
+/// first 8 hex digits of its SHA-256. Lines about the same account still
+/// correlate, but an attached log does not name the account.
+pub fn log_id(id: impl AsRef<str>) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(id.as_ref().as_bytes());
+    let hex: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
+    format!("acct#{hex}")
+}
+
 /// Keychain service name (matches the Tauri bundle identifier).
 pub const KEYCHAIN_SERVICE: &str = "com.ccswitch.desktop";
 
@@ -229,6 +284,25 @@ pub fn backend() -> &'static dyn SecretBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn log_ids_are_stable_pseudonyms() {
+        let id = log_id("octocat");
+        assert_eq!(id, log_id(String::from("octocat")));
+        assert_ne!(id, log_id("hubot"));
+        assert!(id.starts_with("acct#") && !id.contains("octocat"));
+    }
+
+    #[test]
+    fn redacted_debug_hides_values() {
+        assert_eq!(format!("{:?}", Redacted(&"tok".to_string())), "<redacted>");
+        assert_eq!(format!("{:?}", Redacted(&String::new())), "\"\"");
+        assert_eq!(
+            format!("{:?}", Redacted(&Some("tok".to_string()))),
+            "Some(<redacted>)"
+        );
+        assert_eq!(format!("{:?}", Redacted(&None::<String>)), "None");
+    }
 
     #[test]
     fn memory_backend_round_trip() {

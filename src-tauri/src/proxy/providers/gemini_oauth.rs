@@ -24,11 +24,13 @@ const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const REFRESH_BUFFER_MS: i64 = 60_000;
 const REFRESH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct CachedToken {
     access_token: String,
     expires_at_ms: i64,
 }
+
+crate::secrets::debug_redacted!(CachedToken { expires_at_ms } secret { access_token });
 
 impl CachedToken {
     fn is_fresh(&self, now_ms: i64) -> bool {

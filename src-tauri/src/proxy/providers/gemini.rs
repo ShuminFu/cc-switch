@@ -14,13 +14,15 @@ use crate::proxy::error::ProxyError;
 pub struct GeminiAdapter;
 
 /// OAuth 凭证结构
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct OAuthCredentials {
     pub access_token: String,
     pub refresh_token: Option<String>,
     pub client_id: Option<String>,
     pub client_secret: Option<String>,
 }
+
+crate::secrets::debug_redacted!(OAuthCredentials { client_id } secret { access_token, refresh_token, client_secret });
 
 impl OAuthCredentials {
     /// 检查是否需要刷新 token（有 refresh_token 但没有有效的 access_token）

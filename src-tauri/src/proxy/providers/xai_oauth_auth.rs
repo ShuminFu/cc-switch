@@ -88,7 +88,7 @@ struct DeviceCodeResponse {
     interval: u64,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 struct OAuthTokenResponse {
     access_token: String,
     #[serde(default)]
@@ -98,6 +98,8 @@ struct OAuthTokenResponse {
     #[serde(default)]
     expires_in: Option<i64>,
 }
+
+crate::secrets::debug_redacted!(OAuthTokenResponse { expires_in } secret { access_token, refresh_token, id_token });
 
 #[derive(Debug, Clone, Default, Deserialize)]
 struct XaiTokenClaims {
@@ -111,11 +113,13 @@ struct XaiTokenClaims {
     name: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct CachedAccessToken {
     token: String,
     expires_at_ms: i64,
 }
+
+crate::secrets::debug_redacted!(CachedAccessToken { expires_at_ms } secret { token });
 
 impl CachedAccessToken {
     fn is_expiring_soon(&self) -> bool {
@@ -131,7 +135,7 @@ struct PendingDeviceCode {
     next_poll_at_ms: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct XaiAccountData {
     account_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -141,6 +145,8 @@ struct XaiAccountData {
     #[serde(default)]
     requires_reauth: bool,
 }
+
+crate::secrets::debug_redacted!(XaiAccountData { account_id, login, authenticated_at, requires_reauth } secret { refresh_token });
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct XaiOAuthAccount {
@@ -1000,6 +1006,42 @@ fn format_oauth_error(status: reqwest::StatusCode, value: &serde_json::Value) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn token_structs_do_not_debug_print_tokens() {
+        let secret = "xai-secret-value-123";
+        let dumps = [
+            format!(
+                "{:?}",
+                OAuthTokenResponse {
+                    access_token: secret.into(),
+                    refresh_token: Some(secret.into()),
+                    id_token: None,
+                    expires_in: None,
+                }
+            ),
+            format!(
+                "{:?}",
+                CachedAccessToken {
+                    token: secret.into(),
+                    expires_at_ms: 0,
+                }
+            ),
+            format!(
+                "{:?}",
+                XaiAccountData {
+                    account_id: "a".into(),
+                    login: None,
+                    refresh_token: secret.into(),
+                    authenticated_at: 0,
+                    requires_reauth: false,
+                }
+            ),
+        ];
+        for dump in dumps {
+            assert!(!dump.contains(secret), "{dump}");
+        }
+    }
 
     fn unsigned_jwt(payload: &serde_json::Value) -> String {
         let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"none"}"#);

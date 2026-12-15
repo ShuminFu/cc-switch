@@ -5,7 +5,7 @@
 /// 认证信息
 ///
 /// 包含 API Key 和对应的认证策略
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AuthInfo {
     /// API Key
     pub api_key: String,
@@ -14,6 +14,8 @@ pub struct AuthInfo {
     /// OAuth access_token（用于 GoogleOAuth 策略）
     pub access_token: Option<String>,
 }
+
+crate::secrets::debug_redacted!(AuthInfo { strategy } secret { api_key, access_token });
 
 impl AuthInfo {
     /// 创建新的认证信息

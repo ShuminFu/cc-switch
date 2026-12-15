@@ -314,7 +314,7 @@ pub struct GitHubDeviceCodeResponse {
 }
 
 /// GitHub OAuth Token 响应
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct GitHubOAuthResponse {
     access_token: Option<String>,
     token_type: Option<String>,
@@ -323,14 +323,18 @@ struct GitHubOAuthResponse {
     error_description: Option<String>,
 }
 
+crate::secrets::debug_redacted!(GitHubOAuthResponse { token_type, scope, error, error_description } secret { access_token });
+
 /// Copilot Token
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct CopilotToken {
     /// JWT Token
     pub token: String,
     /// 过期时间戳（Unix 秒）
     pub expires_at: i64,
 }
+
+crate::secrets::debug_redacted!(CopilotToken { expires_at } secret { token });
 
 impl CopilotToken {
     /// 检查令牌是否即将过期（提前 60 秒）
@@ -351,13 +355,15 @@ impl CopilotToken {
 pub(crate) const TOKEN_REFRESH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Copilot Token API 响应
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct CopilotTokenResponse {
     token: String,
     expires_at: i64,
     #[allow(dead_code)]
     refresh_in: Option<i64>,
 }
+
+crate::secrets::debug_redacted!(CopilotTokenResponse { expires_at, refresh_in } secret { token });
 
 /// GitHub 用户信息
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -418,7 +424,7 @@ pub struct CopilotAuthStatus {
 }
 
 /// 账号数据（内部存储结构）
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct GitHubAccountData {
     /// GitHub OAuth Token
     ///
@@ -434,8 +440,10 @@ struct GitHubAccountData {
     pub github_domain: String,
 }
 
+crate::secrets::debug_redacted!(GitHubAccountData { user, authenticated_at, github_domain } secret { github_token });
+
 /// 持久化存储结构（v3 多账号 + 默认账号格式）
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize, Default)]
 struct CopilotAuthStore {
     /// 存储格式版本（3 = 多账号 + 默认账号格式）
     #[serde(default)]
@@ -452,6 +460,8 @@ struct CopilotAuthStore {
     #[serde(skip_serializing_if = "Option::is_none")]
     authenticated_at: Option<i64>,
 }
+
+crate::secrets::debug_redacted!(CopilotAuthStore { version, accounts, default_account_id, authenticated_at } secret { github_token });
 
 /// Copilot 认证管理器（支持多账号）
 pub struct CopilotAuthManager {
@@ -527,7 +537,10 @@ impl CopilotAuthManager {
 
     /// 移除指定账号
     pub async fn remove_account(&self, account_id: &str) -> Result<(), CopilotAuthError> {
-        log::info!("[CopilotAuth] 移除账号: {account_id}");
+        log::info!(
+            "[CopilotAuth] 移除账号: {account_id}",
+            account_id = crate::secrets::log_id(account_id)
+        );
 
         {
             let mut accounts = self.accounts.write().await;
@@ -616,7 +629,10 @@ impl CopilotAuthManager {
         // 持久化
         self.save_to_disk().await?;
 
-        log::info!("[CopilotAuth] 添加账号成功: {}", user.login);
+        log::info!(
+            "[CopilotAuth] 添加账号成功: {}",
+            crate::secrets::log_id(&user.login)
+        );
 
         Ok(account)
     }
@@ -793,7 +809,10 @@ impl CopilotAuthManager {
         }
 
         // 需要刷新
-        log::info!("[CopilotAuth] 账号 {account_id} 的 Copilot Token 需要刷新");
+        log::info!(
+            "[CopilotAuth] 账号 {account_id} 的 Copilot Token 需要刷新",
+            account_id = crate::secrets::log_id(account_id)
+        );
 
         let refresh_lock = self.get_refresh_lock(account_id).await;
         let _refresh_guard = refresh_lock.lock().await;
@@ -822,7 +841,7 @@ impl CopilotAuthManager {
             .await
         {
             log::warn!(
-                "[CopilotAuth] 账号 {account_id} 的 GitHub token 最近被拒绝，跳过刷新（需要重新登录）"
+                "[CopilotAuth] 账号 {account_id} 的 GitHub token 最近被拒绝，跳过刷新（需要重新登录）", account_id = crate::secrets::log_id(account_id)
             );
             return Err(CopilotAuthError::GitHubTokenInvalid);
         }
@@ -842,7 +861,8 @@ impl CopilotAuthManager {
                 );
                 if let Some(token) = self.cached_unexpired_token(account_id).await {
                     log::warn!(
-                        "[CopilotAuth] 账号 {account_id} 刷新被拒绝，沿用尚未过期的缓存 Token"
+                        "[CopilotAuth] 账号 {account_id} 刷新被拒绝，沿用尚未过期的缓存 Token",
+                        account_id = crate::secrets::log_id(account_id)
                     );
                     return Ok(token);
                 }
@@ -853,7 +873,7 @@ impl CopilotAuthManager {
                 // buffer must not reject requests the cached token can serve.
                 if let Some(token) = self.cached_unexpired_token(account_id).await {
                     log::warn!(
-                        "[CopilotAuth] 账号 {account_id} 刷新失败（{error}），沿用尚未过期的缓存 Token"
+                        "[CopilotAuth] 账号 {account_id} 刷新失败（{error}），沿用尚未过期的缓存 Token", account_id = crate::secrets::log_id(account_id)
                     );
                     return Ok(token);
                 }
@@ -964,7 +984,8 @@ impl CopilotAuthManager {
             return false;
         };
         log::info!(
-            "[Copilot] upstream model_not_supported, refreshing model list for {account_id}"
+            "[Copilot] upstream model_not_supported, refreshing model list for {account_id}",
+            account_id = crate::secrets::log_id(&account_id)
         );
         self.invalidate_models_cache(&account_id).await;
         true
@@ -984,7 +1005,10 @@ impl CopilotAuthManager {
         let api_base = self.get_api_endpoint(account_id).await;
         let models_url = format!("{}/models", api_base);
 
-        log::info!("[CopilotAuth] 获取账号 {account_id} 的 Copilot 可用模型");
+        log::info!(
+            "[CopilotAuth] 获取账号 {account_id} 的 Copilot 可用模型",
+            account_id = crate::secrets::log_id(account_id)
+        );
 
         let response = crate::proxy::http_client::get()
             .get(&models_url)
@@ -1071,7 +1095,10 @@ impl CopilotAuthManager {
             (account.github_token.clone(), account.github_domain.clone())
         };
 
-        log::info!("[CopilotAuth] 获取账号 {account_id} 的 Copilot 使用量");
+        log::info!(
+            "[CopilotAuth] 获取账号 {account_id} 的 Copilot 使用量",
+            account_id = crate::secrets::log_id(account_id)
+        );
 
         let response = crate::proxy::http_client::get()
             .get(copilot_usage_url(&domain))
@@ -1482,7 +1509,10 @@ impl CopilotAuthManager {
             .await
             .map_err(|e| CopilotAuthError::ParseError(e.to_string()))?;
 
-        log::info!("[CopilotAuth] 获取用户信息成功: {}", user.login);
+        log::info!(
+            "[CopilotAuth] 获取用户信息成功: {}",
+            crate::secrets::log_id(&user.login)
+        );
 
         Ok(user)
     }
@@ -1529,7 +1559,7 @@ impl CopilotAuthManager {
 
         log::info!(
             "[CopilotAuth] 账号 {} 的 Copilot Token 获取成功，过期时间: {}",
-            account_id,
+            crate::secrets::log_id(account_id),
             token_response.expires_at
         );
 
@@ -1672,6 +1702,56 @@ impl CopilotAuthManager {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn token_structs_do_not_debug_print_tokens() {
+        let secret = "ghu_secret_value_123";
+        let account = GitHubAccountData {
+            github_token: secret.into(),
+            user: GitHubUser {
+                login: "octo".into(),
+                id: 1,
+                avatar_url: None,
+            },
+            authenticated_at: 0,
+            github_domain: "github.com".into(),
+        };
+        let mut accounts = HashMap::new();
+        accounts.insert("1".to_string(), account.clone());
+        let dumps = [
+            format!("{account:?}"),
+            format!(
+                "{:?}",
+                CopilotAuthStore {
+                    version: 1,
+                    accounts,
+                    default_account_id: None,
+                    github_token: Some(secret.into()),
+                    authenticated_at: None,
+                }
+            ),
+            format!(
+                "{:?}",
+                CopilotToken {
+                    token: secret.into(),
+                    expires_at: 0,
+                }
+            ),
+            format!(
+                "{:?}",
+                GitHubOAuthResponse {
+                    access_token: Some(secret.into()),
+                    token_type: None,
+                    scope: None,
+                    error: None,
+                    error_description: None,
+                }
+            ),
+        ];
+        for dump in dumps {
+            assert!(!dump.contains(secret), "{dump}");
+        }
+    }
 
     #[test]
     fn test_copilot_token_expiry() {

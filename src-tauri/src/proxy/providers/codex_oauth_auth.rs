@@ -137,7 +137,7 @@ struct DevicePollSuccess {
 }
 
 /// OAuth Token 响应
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 struct OAuthTokenResponse {
     access_token: String,
     refresh_token: Option<String>,
@@ -146,6 +146,8 @@ struct OAuthTokenResponse {
     #[serde(default)]
     expires_in: Option<i64>,
 }
+
+crate::secrets::debug_redacted!(OAuthTokenResponse { expires_in } secret { access_token, refresh_token, id_token });
 
 /// 解析后的 JWT claims（仅关心 chatgpt_account_id 等字段）
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -165,7 +167,7 @@ struct OpenAiAuthClaim {
 }
 
 /// 缓存的 access_token（含过期时间）
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct CachedAccessToken {
     token: String,
     /// 过期时间戳（毫秒）
@@ -175,6 +177,8 @@ struct CachedAccessToken {
     /// 会误判一个旧 token 是刚刷新的。
     obtained_at_ms: i64,
 }
+
+crate::secrets::debug_redacted!(CachedAccessToken { expires_at_ms, obtained_at_ms } secret { token });
 
 impl CachedAccessToken {
     fn is_expiring_soon(&self) -> bool {
@@ -246,7 +250,7 @@ struct AccountLoginContext<'a> {
 }
 
 /// 持久化的账号数据
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct CodexAccountData {
     /// 本地稳定账号 ID（同时作为 HashMap 的 key）
     pub account_id: String,
@@ -269,6 +273,8 @@ struct CodexAccountData {
     #[serde(default)]
     pub token_updated_at_ms: i64,
 }
+
+crate::secrets::debug_redacted!(CodexAccountData { account_id, chatgpt_account_id, email, authenticated_at, token_updated_at_ms } secret { refresh_token, id_token });
 
 /// 公开的账号信息（返回给前端，复用 GitHubAccount 结构）
 impl From<&CodexAccountData> for GitHubAccount {
@@ -341,7 +347,7 @@ struct CodexOAuthStore {
 }
 
 /// 写入托管 Codex `auth.json` 所需的完整可刷新 token 束。
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct ManagedTokenBundle {
     pub chatgpt_account_id: String,
     pub access_token: String,
@@ -352,16 +358,20 @@ pub(crate) struct ManagedTokenBundle {
     pub last_refresh: String,
 }
 
+crate::secrets::debug_redacted!(ManagedTokenBundle { chatgpt_account_id, last_refresh } secret { access_token, id_token, refresh_token });
+
 /// How long a refresh token rejected by `auth.openai.com` (401/403) is not
 /// retried, so parallel requests do not stampede the auth server (PROV-09).
 const REFRESH_FAILURE_BACKOFF: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 /// A refresh token that was rejected, and when.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct RefreshFailure {
     refresh_token: String,
     at: std::time::Instant,
 }
+
+crate::secrets::debug_redacted!(RefreshFailure { at } secret { refresh_token });
 
 /// Codex OAuth 认证管理器（多账号）
 pub struct CodexOAuthManager {
@@ -861,7 +871,10 @@ impl CodexOAuthManager {
             }
         }
 
-        log::info!("[CodexOAuth] 账号 {account_id} 的 access_token 需要刷新");
+        log::info!(
+            "[CodexOAuth] 账号 {account_id} 的 access_token 需要刷新",
+            account_id = crate::secrets::log_id(account_id)
+        );
 
         let refresh_lock = self.get_refresh_lock(account_id).await;
         let _guard = refresh_lock.lock().await;
@@ -921,7 +934,10 @@ impl CodexOAuthManager {
             .refresh_recently_rejected(account_id, &refresh_token)
             .await
         {
-            log::warn!("[CodexOAuth] 账号 {account_id} 的 refresh_token 最近被拒绝，跳过刷新请求");
+            log::warn!(
+                "[CodexOAuth] 账号 {account_id} 的 refresh_token 最近被拒绝，跳过刷新请求",
+                account_id = crate::secrets::log_id(account_id)
+            );
             Err(CodexOAuthError::RefreshTokenInvalid)
         } else {
             let result = self.refresh_with_token(&refresh_token).await;
@@ -966,7 +982,7 @@ impl CodexOAuthManager {
                         // PERF-44: keep serving with the cached token while it is valid.
                         if let Some(token) = self.cached_unexpired_token(account_id).await {
                             log::warn!(
-                        "[CodexOAuth] 账号 {account_id} 刷新失败（{error}），沿用尚未过期的 access_token"
+                        "[CodexOAuth] 账号 {account_id} 刷新失败（{error}），沿用尚未过期的 access_token", account_id = crate::secrets::log_id(account_id)
                     );
                             return Ok(token);
                         }
@@ -979,7 +995,7 @@ impl CodexOAuthManager {
                 // PERF-44: keep serving with the cached token while it is valid.
                 if let Some(token) = self.cached_unexpired_token(account_id).await {
                     log::warn!(
-                        "[CodexOAuth] 账号 {account_id} 刷新失败（{error}），沿用尚未过期的 access_token"
+                        "[CodexOAuth] 账号 {account_id} 刷新失败（{error}），沿用尚未过期的 access_token", account_id = crate::secrets::log_id(account_id)
                     );
                     return Ok(token);
                 }
@@ -1069,7 +1085,8 @@ impl CodexOAuthManager {
             // The manager token remains valid; a later provider write will
             // retry the live synchronization without rolling it back.
             log::warn!(
-                "[CodexOAuth] 同步刷新后的 Codex live auth 失败（account={account_id}）: {err}"
+                "[CodexOAuth] 同步刷新后的 Codex live auth 失败（account={account_id}）: {err}",
+                account_id = crate::secrets::log_id(account_id)
             );
         }
 
@@ -1464,7 +1481,10 @@ impl CodexOAuthManager {
     }
 
     pub async fn remove_account(&self, account_id: &str) -> Result<(), CodexOAuthError> {
-        log::info!("[CodexOAuth] 移除账号: {account_id}");
+        log::info!(
+            "[CodexOAuth] 移除账号: {account_id}",
+            account_id = crate::secrets::log_id(account_id)
+        );
         // Wait for all in-flight refresh/adopt operations before deleting. New
         // token work is blocked until the account, cache, lock and disk state
         // have been removed as one lifecycle transition.
@@ -2167,6 +2187,63 @@ fn extract_account_metadata_from_tokens(
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn token_structs_do_not_debug_print_tokens() {
+        let secret = "tok-secret-value-123";
+        let dumps = [
+            format!(
+                "{:?}",
+                OAuthTokenResponse {
+                    access_token: secret.into(),
+                    refresh_token: Some(secret.into()),
+                    id_token: Some(secret.into()),
+                    expires_in: Some(60),
+                }
+            ),
+            format!(
+                "{:?}",
+                CachedAccessToken {
+                    token: secret.into(),
+                    expires_at_ms: 1,
+                    obtained_at_ms: 0,
+                }
+            ),
+            format!(
+                "{:?}",
+                RefreshFailure {
+                    refresh_token: secret.into(),
+                    at: std::time::Instant::now(),
+                }
+            ),
+            format!(
+                "{:?}",
+                CodexAccountData {
+                    account_id: "acct".into(),
+                    chatgpt_account_id: None,
+                    email: None,
+                    refresh_token: secret.into(),
+                    authenticated_at: 0,
+                    id_token: Some(secret.into()),
+                    token_updated_at_ms: 0,
+                }
+            ),
+            format!(
+                "{:?}",
+                ManagedTokenBundle {
+                    chatgpt_account_id: "acct".into(),
+                    access_token: secret.into(),
+                    id_token: None,
+                    refresh_token: secret.into(),
+                    last_refresh: String::new(),
+                }
+            ),
+        ];
+        for dump in dumps {
+            assert!(!dump.contains(secret), "{dump}");
+            assert!(dump.contains("<redacted>"), "{dump}");
+        }
+    }
 
     /// Minimal HTTP mock: answers every request with `status` + `body` after
     /// `delay`, counting hits. Returns the base URL.

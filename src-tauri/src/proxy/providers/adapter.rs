@@ -60,7 +60,76 @@ pub trait ProviderAdapter: Send + Sync {
 /// Adapters call this for every header value derived from user-pasted
 /// material so a malformed key surfaces as a 401 instead of panicking
 /// the worker via `HeaderValue::from_str(...).unwrap()`.
+///
+/// The value is marked sensitive (CCS-042), so `Debug` prints `Sensitive`
+/// instead of the credential and HTTP/2 never adds it to the HPACK table.
 pub fn auth_header_value(s: &str) -> Result<http::HeaderValue, ProxyError> {
-    http::HeaderValue::from_str(s)
-        .map_err(|e| ProxyError::AuthError(format!("invalid auth header value: {e}")))
+    let mut value = http::HeaderValue::from_str(s)
+        .map_err(|e| ProxyError::AuthError(format!("invalid auth header value: {e}")))?;
+    value.set_sensitive(true);
+    Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proxy::providers::auth::AuthStrategy;
+
+    const KEY: &str = "sk-test-secret-key-0123456789";
+    const TOKEN: &str = "ya29.oauth-access-token-0123456789";
+
+    /// Every credential-bearing header any adapter returns, for every auth
+    /// strategy, is marked sensitive, and `{:?}` of it and of the AuthInfo
+    /// never shows the key.
+    #[test]
+    fn auth_headers_are_sensitive_for_every_strategy() {
+        let adapters: Vec<(&str, Box<dyn ProviderAdapter>)> = vec![
+            (
+                "claude",
+                Box::new(super::super::claude::ClaudeAdapter::new()),
+            ),
+            ("codex", Box::new(super::super::codex::CodexAdapter::new())),
+            (
+                "gemini",
+                Box::new(super::super::gemini::GeminiAdapter::new()),
+            ),
+        ];
+        let strategies = [
+            AuthStrategy::Anthropic,
+            AuthStrategy::ClaudeAuth,
+            AuthStrategy::Bearer,
+            AuthStrategy::Google,
+            AuthStrategy::GoogleOAuth,
+            AuthStrategy::GitHubCopilot,
+            AuthStrategy::CodexOAuth,
+            AuthStrategy::XaiOAuth,
+        ];
+        for (name, adapter) in &adapters {
+            for strategy in strategies {
+                let mut auth = AuthInfo::new(KEY.to_string(), strategy);
+                if strategy == AuthStrategy::GoogleOAuth {
+                    auth.access_token = Some(TOKEN.to_string());
+                }
+                let headers = adapter.get_auth_headers(&auth).unwrap();
+                assert!(!headers.is_empty(), "{name} {strategy:?}");
+                for (header, value) in &headers {
+                    let bytes = value.as_bytes();
+                    let carries_secret = [KEY, TOKEN]
+                        .iter()
+                        .any(|s| bytes.windows(s.len()).any(|w| w == s.as_bytes()));
+                    if carries_secret
+                        || matches!(
+                            header.as_str(),
+                            "authorization" | "x-api-key" | "x-goog-api-key" | "api-key"
+                        )
+                    {
+                        assert!(value.is_sensitive(), "{name} {strategy:?} {header}");
+                        assert!(!format!("{value:?}").contains(KEY));
+                    }
+                }
+                let debug = format!("{auth:?}");
+                assert!(!debug.contains(KEY) && !debug.contains(TOKEN), "{debug}");
+            }
+        }
+    }
 }

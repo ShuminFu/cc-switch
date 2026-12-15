@@ -174,7 +174,9 @@ async fn copilot_token(
     result.map_err(|e| {
         log::error!(
             "[Copilot] token refresh failed (account={}): {e}",
-            account_id.as_deref().unwrap_or("default")
+            account_id
+                .as_deref()
+                .map_or_else(|| "default".to_string(), crate::secrets::log_id)
         );
         ProxyError::AuthError(format!("GitHub Copilot authentication failed: {e}"))
     })
