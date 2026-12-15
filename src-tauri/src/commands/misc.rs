@@ -3208,6 +3208,28 @@ fn is_provider_launch_file_name(name: &str) -> bool {
         || (name.starts_with("cc_switch_launcher_")
             && (name.ends_with(".sh") || name.ends_with(".bat")))
         || (name.starts_with("cc_switch_claude_") && name.ends_with(".bat"))
+        || is_legacy_running_script_name(name)
+}
+
+/// `cc_switch_<label>_<pid>.sh` / `.bat`: the scripts `launch_terminal_running`
+/// wrote to the temp dir before CCS-259, and the Windows tool scripts
+/// (`cc_switch_<label>_<pid>_<seq>.bat`) a crash left behind.
+fn is_legacy_running_script_name(name: &str) -> bool {
+    let Some(stem) = name.strip_prefix("cc_switch_").and_then(|rest| {
+        rest.strip_suffix(".sh")
+            .or_else(|| rest.strip_suffix(".bat"))
+    }) else {
+        return false;
+    };
+    let Some((label, pid)) = stem.rsplit_once('_') else {
+        return false;
+    };
+    !label.is_empty()
+        && label
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        && !pid.is_empty()
+        && pid.chars().all(|c| c.is_ascii_digit())
 }
 
 fn remove_stale_launch_files(
@@ -4802,6 +4824,40 @@ mod tests {
         assert!(!dir.path().join("claude_my-provider_12345.json").exists());
         assert!(!current.exists());
         assert!(!dir.path().join("cc_switch_launcher_42.sh").exists());
+    }
+
+    /// CCS-259 follow-up: the scripts older versions wrote to the temp dir as
+    /// `cc_switch_<label>_<pid>.sh` / `.bat` are swept too; look-alikes are not.
+    #[test]
+    fn legacy_temp_running_scripts_are_swept() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = [
+            "cc_switch_hermes_dashboard_4242.sh",
+            "cc_switch_session_resume_17.bat",
+            "cc_switch_codex_update_4242_3.bat",
+        ];
+        let others = [
+            "cc_switch_notes.sh",
+            "cc_switch_hermes_dashboard_12a.sh",
+            "cc_switch__4242.sh",
+            "cc_switch_hermes_4242.txt",
+            "other_hermes_4242.sh",
+        ];
+        for name in legacy.iter().chain(&others) {
+            std::fs::write(dir.path().join(name), "x").unwrap();
+        }
+        let max_age = std::time::Duration::from_secs(24 * 60 * 60);
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(25 * 60 * 60);
+        assert_eq!(
+            remove_stale_launch_files(dir.path(), max_age, later, LaunchFileMatch::Strict),
+            legacy.len()
+        );
+        for name in legacy {
+            assert!(!dir.path().join(name).exists(), "{name}");
+        }
+        for name in others {
+            assert!(dir.path().join(name).exists(), "{name}");
+        }
     }
 
     #[test]
