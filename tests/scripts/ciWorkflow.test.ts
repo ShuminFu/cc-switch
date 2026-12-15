@@ -41,7 +41,9 @@ describe(".github/workflows/ci.yml", () => {
     }
     // Frontend Checks still runs on Rust-only PRs: it holds the version,
     // command-registry and tauri.conf.json contract checks (review B01).
-    expect(job("frontend")).toContain("needs.changes.outputs.backend == 'true'");
+    expect(job("frontend")).toContain(
+      "needs.changes.outputs.backend == 'true'",
+    );
     expect(job("frontend")).not.toContain("needs.frontend");
   });
 
