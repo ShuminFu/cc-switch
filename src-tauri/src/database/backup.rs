@@ -837,7 +837,7 @@ impl Database {
 
         let backup_dir = get_app_config_dir().join("backups");
         // Security: the name must stay inside the backups directory (CCS-210)
-        let backup_path = backup_file_path(&backup_dir, filename)?;
+        let backup_path = existing_backup_path(&backup_dir, filename)?;
 
         match fs::metadata(&backup_path) {
             Ok(meta) if meta.is_file() => {
@@ -964,7 +964,7 @@ impl Database {
             ));
         }
         let backup_dir = get_app_config_dir().join("backups");
-        let old_path = backup_file_path(&backup_dir, old_filename)?;
+        let old_path = existing_backup_path(&backup_dir, old_filename)?;
 
         // Clean new name
         let trimmed = new_name.trim();
@@ -998,7 +998,7 @@ impl Database {
             ));
         }
 
-        let new_path = backup_file_path(&backup_dir, &new_filename)?;
+        let new_path = new_backup_path(&backup_dir, &new_filename)?;
 
         if !old_path.exists() {
             return Err(AppError::InvalidInput(format!(
@@ -1025,7 +1025,7 @@ impl Database {
             ));
         }
 
-        let backup_path = backup_file_path(&get_app_config_dir().join("backups"), filename)?;
+        let backup_path = existing_backup_path(&get_app_config_dir().join("backups"), filename)?;
         if !backup_path.exists() {
             return Err(AppError::InvalidInput(format!(
                 "Backup file not found: {filename}"
@@ -1124,22 +1124,43 @@ fn invalid_backup_file_name() -> AppError {
     )
 }
 
-/// Path of the existing backup `filename` inside `backup_dir`, refusing names
-/// that could point anywhere else (CCS-210). Windows applies the full
-/// [`is_portable_backup_file_name`] rules; elsewhere a backup renamed before
-/// those rules existed (`before 12:30.db`) can still be restored or deleted.
-fn backup_file_path(backup_dir: &Path, filename: &str) -> Result<PathBuf, AppError> {
-    let valid = if cfg!(windows) {
-        is_portable_backup_file_name(filename)
-    } else {
-        is_single_file_name(filename)
-    };
-    if !valid {
+/// Path of the existing backup `filename` inside `backup_dir` (CCS-210). Any
+/// name [`Database::list_backups`] shows can be restored, renamed or deleted,
+/// also one from before the rules for new names (`before 12:30.db`, or
+/// `C:x.db` on Unix), but it must be a single path component naming an entry
+/// of the directory, so it cannot point anywhere else: a drive-relative name,
+/// `..` or an NTFS stream (`x.db:s`) is no entry there.
+fn existing_backup_path(backup_dir: &Path, filename: &str) -> Result<PathBuf, AppError> {
+    let mut components = Path::new(filename).components();
+    if !matches!(
+        (components.next(), components.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    ) {
+        return Err(invalid_backup_file_name());
+    }
+    let listed = fs::read_dir(backup_dir).is_ok_and(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .any(|entry| entry.file_name() == std::ffi::OsStr::new(filename))
+    });
+    let path = backup_dir.join(filename);
+    if !listed || path.parent() != Some(backup_dir) {
+        return Err(AppError::InvalidInput(format!(
+            "Backup file not found: {filename}"
+        )));
+    }
+    Ok(path)
+}
+
+/// Path for the new backup name `filename` inside `backup_dir`: it must be a
+/// valid backup file name on every platform ([`is_portable_backup_file_name`]).
+fn new_backup_path(backup_dir: &Path, filename: &str) -> Result<PathBuf, AppError> {
+    if !is_portable_backup_file_name(filename) {
         return Err(invalid_backup_file_name());
     }
     let path = backup_dir.join(filename);
     // `join` replaces the whole path for an absolute or drive-relative name;
-    // the checks above already refuse those, this keeps it that way.
+    // the check above already refuses those, this keeps it that way.
     if path.parent() != Some(backup_dir) {
         return Err(invalid_backup_file_name());
     }
@@ -1794,26 +1815,63 @@ mod tests {
     }
 
     /// CCS-210: `C:x.db` is relative to drive C's current directory on Windows,
-    /// so delete and restore refuse it even where it is an ordinary file name.
+    /// so delete, restore and rename refuse such names unless one is an entry
+    /// of the backups directory, which only happens on Unix (follow-up).
     #[test]
     #[serial]
-    fn delete_and_restore_refuse_drive_relative_backup_names() {
+    fn backup_names_that_are_no_entry_of_the_backups_dir_are_refused() {
         let _home = TestHome::new();
         update_settings(AppSettings::default()).expect("reset settings");
         let db = Database::init().expect("init file db");
         save_provider(&db, "keep");
-        let backup = make_backups(&db, 1).remove(0);
-        #[cfg(unix)]
-        fs::copy(&backup, backups_dir().join("C:x.db")).expect("copy");
+        make_backups(&db, 1);
         let before = list_backup_files();
 
-        for name in ["C:x.db", "d:backup.db", "C:..\\x.db"] {
-            let err = Database::delete_backup(name).expect_err(name);
-            assert_invalid_backup_name(&err, name);
-            let err = db.restore_from_backup(name).expect_err(name);
-            assert_invalid_backup_name(&err, name);
+        for name in [
+            "C:x.db",
+            "d:backup.db",
+            "C:..\\x.db",
+            "../x.db",
+            "nested/x.db",
+        ] {
+            assert!(Database::delete_backup(name).is_err(), "{name}");
+            assert!(db.restore_from_backup(name).is_err(), "{name}");
+            assert!(Database::rename_backup(name, "renamed").is_err(), "{name}");
             assert_eq!(list_backup_files(), before, "{name}: no file touched");
             assert_eq!(provider_ids(&db), vec!["keep".to_string()], "{name}");
+        }
+        for name in ["../x.db", "nested/x.db"] {
+            let err = Database::delete_backup(name).expect_err(name);
+            assert_invalid_backup_name(&err, name);
+        }
+    }
+
+    /// CCS-210 follow-up: every name `list_backups` shows stays usable, also
+    /// Unix names the rules for new names refuse (`C:x.db`, `a..b.db`).
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn listed_unix_backup_names_can_be_restored_renamed_and_deleted() {
+        let _home = TestHome::new();
+        update_settings(AppSettings::default()).expect("reset settings");
+        let db = Database::init().expect("init file db");
+        let backup = make_backups(&db, 1).remove(0);
+        for name in ["C:x.db", "a..b.db", "tab\tname.db"] {
+            fs::copy(&backup, backups_dir().join(name)).expect("copy");
+            assert!(
+                Database::list_backups()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry.filename == name),
+                "{name:?} is listed"
+            );
+            db.restore_from_backup(name).expect(name);
+            let renamed = Database::rename_backup(name, "legacy").expect(name);
+            assert!(!backups_dir().join(name).exists(), "{name:?}");
+            Database::delete_backup(&renamed).expect(name);
+            fs::copy(&backup, backups_dir().join(name)).expect("copy");
+            Database::delete_backup(name).expect(name);
+            assert!(!backups_dir().join(name).exists(), "{name:?}");
         }
     }
 
