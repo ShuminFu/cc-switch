@@ -96,13 +96,23 @@ jobs:
             number=$(gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" \
               --label upstream-sync --body-file "$RUNNER_TEMP/drift.md" | sed 's#.*/##')
           fi
-          labels=$(gh issue view "$number" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')
-          if [ "$SCHEMA_ALERT" = "true" ] && ! grep -qx upstream-schema-change <<<"$labels"; then
-            # The alert, once per change: label the issue and comment, which
-            # notifies subscribers.
+          if [ "$SCHEMA_ALERT" = "true" ]; then
             gh issue edit "$number" --repo "$GITHUB_REPOSITORY" --add-label upstream-schema-change
-            gh issue comment "$number" --repo "$GITHUB_REPOSITORY" \
-              --body "Upstream SCHEMA_VERSION differs from the fork's baseline. See the report above; renumber fork migrations before the next sync."
+            # One comment per change (which notifies subscribers): each alert
+            # comment carries a hidden marker naming upstream's SCHEMA_VERSION
+            # and the fork baseline; comment again whenever the last alerted
+            # pair differs from this run's.
+            marker=$(jq -r .schemaAlertMarker "$RUNNER_TEMP/drift.json")
+            last=$(gh issue view "$number" --repo "$GITHUB_REPOSITORY" --json comments \
+              --jq '[.comments[].body | select(contains("<!-- upstream-schema-alert:"))] | last // ""')
+            if [[ "$last" != *"$marker"* ]]; then
+              jq -r .schemaAlertComment "$RUNNER_TEMP/drift.json" > "$RUNNER_TEMP/schema-alert.md"
+              gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/schema-alert.md"
+            fi
+          else
+            # Back in line with the baseline: clear the label so the next
+            # change is visible again.
+            gh issue edit "$number" --repo "$GITHUB_REPOSITORY" --remove-label upstream-schema-change 2>/dev/null || true
           fi
           echo "Drift report in issue #$number"
 

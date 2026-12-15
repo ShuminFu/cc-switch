@@ -69,6 +69,37 @@ export function schemaAlert(upstreamVersion, baselineVersion) {
   );
 }
 
+export const SCHEMA_ALERT_MARKER_PREFIX = "<!-- upstream-schema-alert:";
+
+/**
+ * Hidden marker for the schema alert comment. It names the upstream
+ * SCHEMA_VERSION and the fork baseline, so the workflow comments once per
+ * distinct change instead of once per label (review B03).
+ */
+export function schemaAlertMarker(summary) {
+  return `${SCHEMA_ALERT_MARKER_PREFIX} upstream=${summary.upstreamSchemaVersion ?? "unknown"} baseline=${summary.baselineSchemaVersion ?? "unknown"} -->`;
+}
+
+export function schemaAlertComment(summary) {
+  return [
+    schemaAlertMarker(summary),
+    `Upstream SCHEMA_VERSION is now **${summary.upstreamSchemaVersion}**, the fork's baseline is **${summary.baselineSchemaVersion}**. See the report above; renumber fork migrations before the next sync.`,
+  ].join("\n");
+}
+
+/**
+ * True when the most recent schema alert comment does not carry this
+ * change's marker (the workflow applies the same rule with jq).
+ */
+export function needsSchemaAlertComment(summary, commentBodies) {
+  if (!summary.schemaAlert) return false;
+  const alerts = commentBodies
+    .map(String)
+    .filter((body) => body.includes(SCHEMA_ALERT_MARKER_PREFIX));
+  const last = alerts.at(-1);
+  return !last || !last.includes(schemaAlertMarker(summary));
+}
+
 export function issueTitle(summary) {
   const parts = [
     `Upstream drift: ${summary.aheadCommits} commits`,
@@ -243,7 +274,16 @@ function main(argv) {
   if (json)
     fs.writeFileSync(
       json,
-      JSON.stringify({ ...summary, title: issueTitle(summary) }, null, 2),
+      JSON.stringify(
+        {
+          ...summary,
+          title: issueTitle(summary),
+          schemaAlertMarker: schemaAlertMarker(summary),
+          schemaAlertComment: schemaAlertComment(summary),
+        },
+        null,
+        2,
+      ),
     );
   if (summary.schemaAlert) {
     console.log(

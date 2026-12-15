@@ -8,9 +8,12 @@ import {
   collectDrift,
   countConflictHunks,
   issueTitle,
+  needsSchemaAlertComment,
   parseMergeTree,
   parseSchemaVersion,
   renderReport,
+  schemaAlertComment,
+  schemaAlertMarker,
 } from "../../scripts/ci/upstream-drift.mjs";
 
 // CCS-045: weekly upstream drift report.
@@ -129,6 +132,29 @@ describe("collectDrift on a scratch repository", () => {
   });
 });
 
+describe("schema alert comments", () => {
+  const at = (upstream: number, baseline = 18) => ({
+    upstreamSchemaVersion: upstream,
+    baselineSchemaVersion: baseline,
+    schemaAlert: upstream !== baseline,
+  });
+
+  it("comments again whenever the alerted value changes", () => {
+    const first = schemaAlertComment(at(19));
+    expect(first).toContain(schemaAlertMarker(at(19)));
+    expect(needsSchemaAlertComment(at(19), [])).toBe(true);
+    expect(needsSchemaAlertComment(at(19), ["hi", first])).toBe(false);
+    // Upstream moves on: 19 -> 20 must alert again.
+    expect(needsSchemaAlertComment(at(20), [first])).toBe(true);
+    // The fork re-baselines to 20 and upstream goes to 21.
+    const second = schemaAlertComment(at(21, 20));
+    expect(needsSchemaAlertComment(at(21, 20), [first])).toBe(true);
+    // Only the most recent alert counts: 19 again after 21 alerts again.
+    expect(needsSchemaAlertComment(at(19), [first, second])).toBe(true);
+    expect(needsSchemaAlertComment(at(18), [first])).toBe(false);
+  });
+});
+
 describe(".github/workflows/upstream-sync.yml", () => {
   const wf = read(".github/workflows/upstream-sync.yml");
 
@@ -144,6 +170,14 @@ describe(".github/workflows/upstream-sync.yml", () => {
     expect(wf).toContain("--label upstream-sync");
     expect(wf).toContain("upstream-schema-change");
     expect(wf).toContain("issues: write");
+  });
+
+  it("alerts once per SCHEMA_VERSION change, not once per label (review B03)", () => {
+    // The old step skipped the alert whenever the label was present and never
+    // removed it, so only the first change was ever announced.
+    expect(wf).not.toMatch(/grep -qx upstream-schema-change/);
+    expect(wf).toContain(".schemaAlertMarker");
+    expect(wf).toContain("--remove-label upstream-schema-change");
   });
 
   it("never pushes to main; the mirror is a separate branch", () => {
