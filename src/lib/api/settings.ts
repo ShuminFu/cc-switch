@@ -413,6 +413,7 @@ export const backupsApi = {
     filename: string,
     keepUsageHistory: boolean,
   ): Promise<string> {
+    if (keepUsageHistory) return await backupsApi.restoreDbBackup(filename);
     return await call(
       commands.restoreDbBackupWithOptions(filename, keepUsageHistory),
     );

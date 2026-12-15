@@ -131,8 +131,6 @@ describe("Skill uninstall warnings and unmanaged conflicts (SVC-38, SVC-45)", ()
       get_installed_skills: [skill],
       get_skill_backups: [],
       scan_unmanaged_skills: [],
-      // An available update pins the Uninstall action next to Update.
-      check_skill_updates: [{ id: "a", name: "Alpha" }],
       uninstall_skill_unified: {
         backupPath: "/b/alpha",
         warnings: ["/home/u/.codex/skills/alpha: permission denied"],
@@ -144,10 +142,8 @@ describe("Skill uninstall warnings and unmanaged conflicts (SVC-38, SVC-45)", ()
       </QueryClientProvider>,
     );
     await screen.findByText("Alpha");
-    fireEvent.click(screen.getByText("skills.checkUpdates"));
-    fireEvent.click(
-      await screen.findByRole("button", { name: "skills.uninstall" }),
-    );
+    // Upstream's skill rows show the Uninstall action directly.
+    fireEvent.click(screen.getByTitle("skills.uninstall"));
     const dialog = await screen.findByRole("dialog");
     const buttons = Array.from(dialog.querySelectorAll("button"));
     fireEvent.click(buttons[buttons.length - 1]);

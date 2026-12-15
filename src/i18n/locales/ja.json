@@ -535,7 +535,8 @@
         "safetyHint": "インポート、復元、または同期ダウンロードでデータベースが置き換えられる前に自動作成"
       },
       "openFolderFailed": "バックアップフォルダーを開けませんでした",
-      "showInFolder": "フォルダーで表示"
+      "showInFolder": "フォルダーで表示",
+      "keepUsageHistory": "バックアップ以降にこのデバイスで記録された利用履歴を保持する"
     },
     "webdavSync": {
       "title": "WebDAV クラウド同期",
@@ -1013,7 +1014,13 @@
     "revertImportConfirmTitle": "インポートを元に戻しますか？",
     "revertImportFailed": "インポートを元に戻せませんでした: {{message}}",
     "revertImportSuccess": "インポートを元に戻しました",
-    "unsavedChanges": "未保存の変更があります"
+    "unsavedChanges": "未保存の変更があります",
+    "search": {
+      "label": "設定を検索",
+      "noResults": "一致する設定はありません",
+      "placeholder": "設定を検索…",
+      "shortcut": "設定を検索"
+    }
   },
   "apps": {
     "claude": "Claude",
@@ -2189,7 +2196,8 @@
     "retry": "更新を再試行",
     "openReleases": "リリースページを開く",
     "openConfigDir": "設定フォルダを開く",
-    "quit": "終了"
+    "quit": "終了",
+    "checkFailed": "更新を確認できませんでした（オフラインの可能性があります）。アップグレードを再試行するか、バックアップを復元できます。"
   },
   "errors": {
     "usage_query_failed": "利用状況の取得に失敗しました",
@@ -2197,7 +2205,8 @@
     "configLoadFailedMessage": "設定ファイルを読み込めません:\n{{path}}\n\nエラー詳細:\n{{detail}}\n\nJSON が正しいか確認するか、同じディレクトリのバックアップファイル（config.json.bak など）から復元してください。\n\nアプリを終了して修正してください。",
     "frontendCrashTitle": "画面で問題が発生しました",
     "frontendCrashMessage": "エラー情報をアプリ診断ログに保存しようとしました。画面を再読み込みし、問題が続く場合は Issue にログを添付してください。",
-    "reloadInterface": "画面を再読み込み"
+    "reloadInterface": "画面を再読み込み",
+    "configLoadFailedRestoreGuide": "バックアップを手動で復元する方法：\n{{url}}"
   },
   "presetSelector": {
     "title": "設定タイプを選択",
@@ -2715,7 +2724,9 @@
     "delete": {
       "success": "環境変数を削除しました",
       "error": "環境変数の削除に失敗しました",
-      "undo": "元に戻す"
+      "undo": "元に戻す",
+      "skippedDescription": "{{names}} はプロセス環境（launchd、systemd、~/.zshenv、または親シェル）から来ています。設定されている場所で削除してから、CC Switch を再起動してください。",
+      "skippedTitle": "{{count}} 個の変数を CC Switch で削除できませんでした"
     },
     "backup": {
       "location": "バックアップ場所: {{path}}"
@@ -2732,6 +2743,11 @@
     "restore": {
       "success": "環境変数を復元しました",
       "error": "環境変数の復元に失敗しました"
+    },
+    "profile": {
+      "copied": "環境変数をコピーしました（API キーを含みます）",
+      "copy": "シェルプロファイルとしてコピー",
+      "copyFailed": "環境変数をエクスポートできませんでした"
     }
   },
   "skills": {
@@ -2902,7 +2918,10 @@
       "successSingle": "スキル {{name}} をインストールしました",
       "successMultiple": "{{count}} 件のスキルをインストールしました",
       "noSkillsFound": "ZIP ファイルにスキルが見つかりません（SKILL.md が必要です）"
-    }
+    },
+    "uninstallWarnings": "一部のファイルを削除できませんでした。手動で削除してください",
+    "unmanagedConflict": "名前の競合",
+    "unmanagedConflictHint": "{{name}} という名前の管理対象スキルがありますが、このアプリでは有効になっておらず、このフォルダーは CC Switch のコピーではありません。インポートする前に、どちらのバージョンを使うか確認してください。"
   },
   "deeplink": {
     "confirmImport": "プロバイダーのインポートを確認",
@@ -3058,7 +3077,22 @@
     "comingSoon": {
       "title": "近日公開",
       "description": "エージェント管理機能は現在開発中です。強力な自律機能にご期待ください。"
-    }
+    },
+    "create": "エージェントを作成",
+    "created": "エージェント {{name}} を作成しました",
+    "description": "~/.claude/agents にある Claude Code のサブエージェントです。Claude Code の次回起動時に読み込まれます。",
+    "empty": "サブエージェントはまだありません。作成して始めましょう。",
+    "field": {
+      "description": "このエージェントを使用するタイミング",
+      "model": "モデル",
+      "name": "名前",
+      "nameInvalid": "小文字の英字、数字、ハイフンを使用してください。",
+      "prompt": "システムプロンプト",
+      "tools": "ツール"
+    },
+    "invalid": "frontmatter が無効です",
+    "invalidHint": "frontmatter には name と description が必要です。ないと Claude Code はこのファイルを無視します。",
+    "new": "新しいエージェント"
   },
   "health": {
     "operational": "正常",
@@ -3280,7 +3314,15 @@
       "stopFailed": "ルーティングサービスの停止に失敗しました: {{detail}}"
     },
     "stoppedWithRestore": "ルーティングサービスが停止し、すべてのルーティング設定が復元されました",
-    "stopWithRestoreFailed": "停止に失敗しました: {{detail}}"
+    "stopWithRestoreFailed": "停止に失敗しました: {{detail}}",
+    "inspector": {
+      "empty": "今日のリクエストはありません",
+      "errorsOnly": "エラーのみ",
+      "lastError": "最新のエラー：{{error}}",
+      "lastRequestAt": "最新のリクエスト：{{time}}",
+      "openDetail": "{{time}} のリクエスト {{status}} {{model}}",
+      "title": "最近のリクエスト"
+    }
   },
   "streamCheck": {
     "reachable": "{{providerName}} は接続可能 ({{responseTimeMs}}ms)",
@@ -3650,7 +3692,10 @@
     "deleteNow": "リクエストログを今すぐ削除",
     "description": "リクエストごとのメタデータ（モデル、トークン、ステータス、セッション ID、エラー）はこの期間保持され、その後日次の使用量集計にまとめられます。リクエストとレスポンスの本文は保存されません。",
     "pruned": "{{count}} 件のリクエストログを削除しました（使用量の集計は保持されます）",
-    "title": "リクエストログの保持期間"
+    "title": "リクエストログの保持期間",
+    "keepForever": "無期限に保持",
+    "streamCheckDescription": "プロバイダーの接続チェック結果は、指定した日数が経過すると削除されます。",
+    "streamCheckTitle": "接続チェックログの保持期間"
   },
   "policy": {
     "allowedEndpoints": "許可されたエンドポイント:",
@@ -3668,5 +3713,123 @@
     "json": "JSON (.json)",
     "markdown": "Markdown (.md)",
     "saved": "セッションを {{path}} にエクスポートしました"
+  },
+  "shortcuts": {
+    "description": "現在のページで使用できるショートカットです。",
+    "show": "キーボードショートカットを表示",
+    "title": "キーボードショートカット"
+  },
+  "startupWarnings": {
+    "configDirUnavailable": {
+      "description": "設定されたデータディレクトリ {{path}} が存在しません。CC Switch はデフォルトのディレクトリを使用しています。設定 > 詳細 > 設定ディレクトリ を確認してください。",
+      "title": "データディレクトリを使用できません"
+    },
+    "generic": {
+      "title": "起動時の警告"
+    },
+    "proxyRestoreFailed": {
+      "description": "{{app}} のプロキシ引き継ぎの復元に失敗しました：{{error}}。設定 > ルーティング を開いて再度有効にしてください。",
+      "title": "プロキシ引き継ぎを復元できませんでした"
+    },
+    "settingsCorrupt": {
+      "description": "settings.json が無効だったため、{{path}} に退避しました。現在はデフォルト設定を使用しています。設定で確認してください。",
+      "title": "設定ファイルを読み込めませんでした"
+    }
+  },
+  "workbench": {
+    "audit": {
+      "action": "操作",
+      "actor": "ソース",
+      "empty": "記録されたイベントはまだありません。",
+      "entity": "対象",
+      "export": "JSONL をエクスポート",
+      "exported": "監査ログを {{path}} に保存しました",
+      "filter": "操作、ソース、ID で絞り込む",
+      "time": "時刻"
+    },
+    "bundle": {
+      "applied": "インポート完了：追加 {{added}} 件、更新 {{updated}} 件、スキップ {{skipped}} 件",
+      "chooseFile": "ファイルを選択…",
+      "enterKey": "キーを入力（任意）",
+      "export": "エクスポート…",
+      "exportTitle": "共有バンドルをエクスポート",
+      "exported": "プロバイダー {{providers}} 件、MCP サーバー {{mcp}} 件、プロンプト {{prompts}} 件を保存しました（シークレット {{secrets}} 件を削除）",
+      "import": "{{count}} 件をインポート",
+      "importDescription": "項目は既存のデータにマージされ、何も有効化されません。既存の項目は許可した場合にのみ置き換えられ、そのキーは保持されます。",
+      "importTitle": "共有バンドルをインポート",
+      "mcp": "MCP サーバー",
+      "overwrite": "差分のある既存項目を置き換える",
+      "prompts": "プロンプト",
+      "secretsWarning": "このファイルには API キーが含まれます。信頼できる経路でのみ共有してください。",
+      "statusConflict": "既存 — 差分あり",
+      "statusIdentical": "変更なし",
+      "statusNew": "新規",
+      "stripSecrets": "API キーとトークンを削除",
+      "subtitle": "キーを含めずにプロバイダー、MCP サーバー、プロンプトを共有",
+      "title": "共有バンドル"
+    },
+    "history": {
+      "deleted": "削除済み",
+      "description": "各プロバイダーの直近 50 バージョンです。切り替え時に使用中の設定から書き戻された変更も含みます。API キーが履歴に保存されることはありません。",
+      "empty": "記録された変更はまだありません。",
+      "entities": "履歴のあるプロバイダー",
+      "moreChanges": "他 {{count}} 件",
+      "pick": "プロバイダーを選択するとバージョンが表示されます。",
+      "restore": "このバージョンを復元",
+      "restoreConfirm": "このプロバイダーを {{when}} のバージョンで置き換えますか？使用中のプロバイダーの場合、ライブ設定が書き換えられます。現在の API キーは保持されます。",
+      "restored": "バージョンを復元しました",
+      "restoredMissingKeys": "バージョンを復元しました。API キーを再入力してください（履歴には保存されません）。",
+      "subtitle": "何がどこから変更されたかを確認し、ロールバック",
+      "title": "変更履歴と監査ログ",
+      "versions": "{{count}} バージョン"
+    },
+    "projectUsage": {
+      "cost": "コスト",
+      "description": "リクエストをセッションに照合し、セッションの Git リポジトリごとにまとめます。",
+      "empty": "この期間に記録されたリクエストはありません。",
+      "lastDays": "過去 {{count}} 日間",
+      "project": "プロジェクト",
+      "range": "期間",
+      "requests": "リクエスト",
+      "sessions": "セッション",
+      "title": "プロジェクト別の利用状況",
+      "tokens": "トークン",
+      "total": "合計",
+      "unattributed": "未分類"
+    },
+    "promptCopy": {
+      "activate": "コピー先で有効なプロンプトにする",
+      "copy": "コピー",
+      "description": "「{{name}}」を他のアプリのプロンプト一覧にコピーします。CC Switch 以外で編集された既存のプロンプトファイルは、バックアッププロンプトとして保持されます。",
+      "done": "プロンプトを {{count}} 個のアプリにコピーしました",
+      "title": "他のアプリで使用"
+    },
+    "recovery": {
+      "description": "現在のデータベースはバックアップフォルダーに保持されるため、後からアップグレードすることもできます。バックアップ以降の変更は含まれません。",
+      "restore": "復元して再起動",
+      "title": "または、このバージョンで開けるバックアップを復元"
+    },
+    "sessionCost": {
+      "title": "記録されたリクエスト {{requests}} 件 · 入力 {{input}} / 出力 {{output}} トークン"
+    },
+    "tools": {
+      "activated": "プロファイルをツールの設定ファイルに書き込みました",
+      "active": "使用中",
+      "addProfile": "プロファイルを追加",
+      "apply": "適用",
+      "deleteConfirm": "プロファイル「{{name}}」を削除しますか？ツールの設定ファイルは変更されません。",
+      "deleteProfile": "プロファイルを削除",
+      "description": "専用タブのない CLI ツールのエンドポイント、キー、モデルを切り替えます。一覧にあるキーのみ変更し、他の設定やコメントは保持され、元のファイルはバックアップされます。{{dir}} に JSON 記述ファイルを置くとツールを追加できます。",
+      "detected": "検出済み",
+      "editProfile": "プロファイルを編集",
+      "importLive": "現在の設定をインポート",
+      "importedName": "現在の設定",
+      "noProfiles": "プロファイルはまだありません。",
+      "notDetected": "未検出",
+      "profileName": "プロファイル名",
+      "secretKept": "保存済み — 空欄のままで保持",
+      "subtitle": "Qwen Code、Aider などのエンドポイント、キー、モデルのプロファイル",
+      "title": "その他の CLI ツール"
+    }
   }
 }

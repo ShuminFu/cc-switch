@@ -357,12 +357,16 @@ const StandardPromptPanel = React.forwardRef<
           />
         )}
 
-        <PromptCopyDialog
-          appId={appId}
-          promptId={copyingId}
-          promptName={copyingId ? prompts[copyingId]?.name : undefined}
-          onClose={() => setCopyingId(null)}
-        />
+        {/* Mounted only while copying: it needs the query client, and the
+            prompt list itself does not. */}
+        {copyingId && (
+          <PromptCopyDialog
+            appId={appId}
+            promptId={copyingId}
+            promptName={prompts[copyingId]?.name}
+            onClose={() => setCopyingId(null)}
+          />
+        )}
       </div>
     );
   },
