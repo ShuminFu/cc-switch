@@ -845,18 +845,33 @@ fn build_tool_action_line(
         // update 锚定到命令行实际命中的那处（写回同一个 node / brew / 原生安装器），
         // 而非裸 `npm` 落到 PATH 第一个 npm；install 走「上游推荐 || npm 兜底」短路链
         // （有 native installer 的工具如 claude/opencode/hermes），其余仍裸 npm。
-        let command = match action {
+        let (command, anchor_dir) = match action {
             ToolLifecycleAction::Update => {
                 let installs = enumerate_tool_installations(tool);
-                installs_anchored_command(tool, &installs)
-                    .unwrap_or_else(|| static_fallback_command(tool))
+                match installs_anchored_command(tool, &installs) {
+                    Some(command) => {
+                        let anchor_dir = default_install(&installs)
+                            .and_then(|inst| Path::new(&inst.path).parent())
+                            .map(Path::to_path_buf);
+                        (command, anchor_dir)
+                    }
+                    None => (static_fallback_command(tool), None),
+                }
             }
-            ToolLifecycleAction::Install => install_command_for(tool),
+            ToolLifecycleAction::Install => (install_command_for(tool), None),
         };
         if command.is_empty() {
             return Err(format!("Unsupported tool action target: {tool}"));
         }
-        Ok(command)
+        // The script runs in a non-login `bash -c` that inherits the app's PATH
+        // (CCS-268): set the tool's PATH per tool, with the anchored install's
+        // directory first so its npm/CLI finds the node next to it, and the search
+        // paths after the app's PATH so a bare `npm` resolves for GUI launches.
+        let path = tool_child_path(anchor_dir.as_deref(), &build_tool_search_paths(tool));
+        Ok(format!(
+            "export PATH={}\n{command}",
+            shell_single_quote(&path.to_string_lossy())
+        ))
     }
 }
 
@@ -1884,6 +1899,35 @@ fn build_tool_search_paths(tool: &str) -> Vec<std::path::PathBuf> {
     search_paths
 }
 
+/// PATH for a child that runs a CLI tool: its `--version` probe and its
+/// install/update script (CCS-268). An app started from Finder/Dock or a desktop
+/// session gets a PATH without the user's node managers, while npm and the
+/// npm-installed CLIs are `#!/usr/bin/env node` scripts. `first` (the tool's own
+/// bin directory, which holds node for nvm/fnm/mise/Homebrew) leads, the app's
+/// PATH keeps its order after it, so a terminal launch resolves as before, and
+/// the other `search_paths` follow as a fallback.
+fn tool_child_path(
+    first: Option<&Path>,
+    search_paths: &[std::path::PathBuf],
+) -> std::ffi::OsString {
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(dir) = first {
+        push_unique_path(&mut dirs, dir.to_path_buf());
+    }
+    if let Some(app_path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&app_path) {
+            push_unique_path(&mut dirs, dir);
+        }
+    }
+    for dir in search_paths {
+        push_unique_path(&mut dirs, dir.clone());
+    }
+    // A directory the separator cannot carry (`:` on Unix, `"` on Windows) is
+    // left out instead of failing the whole PATH.
+    dirs.retain(|dir| std::env::join_paths(std::iter::once(dir)).is_ok());
+    std::env::join_paths(dirs).unwrap_or_default()
+}
+
 #[cfg(target_os = "windows")]
 fn is_windows_command_script(path: &Path) -> bool {
     path.extension()
@@ -1907,7 +1951,7 @@ fn windows_runnable_sibling_for_extensionless_tool(path: &Path) -> Option<std::p
 #[cfg(target_os = "windows")]
 fn run_windows_tool_version_command(
     tool_path: &Path,
-    new_path: &str,
+    new_path: &std::ffi::OsStr,
 ) -> Result<std::process::Output, ProbeRunError> {
     use std::process::Command;
 
@@ -1939,9 +1983,6 @@ fn scan_cli_version(tool: &str) -> ShellProbe {
     use std::process::Command;
 
     let search_paths = build_tool_search_paths(tool);
-    let current_path = std::env::var_os("PATH")
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_default();
 
     // 记录"可执行文件存在、但 `--version` 非零退出"时的首个诊断信息。
     // 典型场景：工具已安装但当前环境跑不起来（如 openclaw 要求 Node v22.19+）。
@@ -1949,11 +1990,7 @@ fn scan_cli_version(tool: &str) -> ShellProbe {
     let mut exec_diagnostic: Option<String> = None;
 
     for path in &search_paths {
-        #[cfg(target_os = "windows")]
-        let new_path = format!("{};{}", path.display(), current_path);
-
-        #[cfg(not(target_os = "windows"))]
-        let new_path = format!("{}:{}", path.display(), current_path);
+        let new_path = tool_child_path(Some(path), &search_paths);
 
         for tool_path in tool_executable_candidates(tool, path) {
             if !tool_path.exists() {
@@ -2134,19 +2171,13 @@ fn enumerate_tool_installations(tool: &str) -> Vec<ToolInstallation> {
     use std::process::Command;
 
     let search_paths = build_tool_search_paths(tool);
-    let current_path = std::env::var_os("PATH")
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_default();
     let path_default = resolve_path_default(tool);
 
     let mut seen: std::collections::HashSet<std::path::PathBuf> = std::collections::HashSet::new();
     let mut installs: Vec<ToolInstallation> = Vec::new();
 
     for dir in &search_paths {
-        #[cfg(target_os = "windows")]
-        let new_path = format!("{};{}", dir.display(), current_path);
-        #[cfg(not(target_os = "windows"))]
-        let new_path = format!("{}:{}", dir.display(), current_path);
+        let new_path = tool_child_path(Some(dir), &search_paths);
 
         for tool_path in tool_executable_candidates(tool, dir) {
             if !tool_path.exists() {
@@ -4163,6 +4194,113 @@ mod tests {
         )
         .expect("the next run starts and succeeds");
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    fn write_executable(path: &Path, content: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, content).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// CCS-268: the anchored install's directory leads, the app's PATH keeps its
+    /// order, and the search paths only fill in after it.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn tool_child_path_keeps_the_app_path_between_the_anchor_and_the_search_paths() {
+        let mut env = crate::test_support::EnvVarGuard::new();
+        env.set("PATH", "/usr/bin::/bin");
+        let search_paths = [
+            PathBuf::from("/home/u/.local/bin"),
+            PathBuf::from("/usr/bin"),
+            PathBuf::from("/odd:dir"),
+            PathBuf::from("/home/u/.nvm/versions/node/v20.0.0/bin"),
+        ];
+
+        assert_eq!(
+            tool_child_path(Some(Path::new("/opt/anchor/bin")), &search_paths),
+            std::ffi::OsString::from(
+                "/opt/anchor/bin:/usr/bin:/bin:/home/u/.local/bin:/home/u/.nvm/versions/node/v20.0.0/bin"
+            )
+        );
+        assert_eq!(
+            tool_child_path(None, &search_paths),
+            std::ffi::OsString::from(
+                "/usr/bin:/bin:/home/u/.local/bin:/home/u/.nvm/versions/node/v20.0.0/bin"
+            )
+        );
+    }
+
+    /// CCS-268: an update anchored to an nvm install runs with that nvm bin
+    /// directory first in PATH, so the anchored npm's `#!/usr/bin/env node`
+    /// finds the node next to it although the app's PATH has none.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn nvm_anchored_update_runs_with_the_nvm_bin_dir_first_in_path() {
+        let mut home = crate::test_support::TestHome::new();
+        home.env().set("PATH", "/usr/bin:/bin");
+        let bin = home.path().join(".nvm/versions/node/v20.0.0/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let log = home.path().join("node.log");
+        write_executable(
+            &bin.join("node"),
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n%s\\n' \"$PATH\" \"$*\" > '{}'\n",
+                log.display()
+            ),
+        );
+        write_executable(&bin.join("npm"), "#!/usr/bin/env node\n");
+        write_executable(&bin.join("grok"), "#!/bin/sh\necho 0.1.0\n");
+
+        let script =
+            build_tool_lifecycle_command(&["grok"], ToolLifecycleAction::Update, None).unwrap();
+        let npm_line = format!(
+            "{} i -g @xai-official/grok@latest",
+            bin.join("npm").display()
+        );
+        assert!(script.contains(&npm_line), "{script}");
+        run_tool_lifecycle_serialized(|| Ok(script), "tool_update", TOOL_LIFECYCLE_TIMEOUT)
+            .expect("the anchored update runs");
+
+        let logged = std::fs::read_to_string(&log).expect("the nvm node ran the anchored npm");
+        let mut lines = logged.lines();
+        let child_path = lines.next().unwrap();
+        assert_eq!(std::env::split_paths(child_path).next(), Some(bin.clone()));
+        assert_eq!(lines.next(), Some(npm_line.as_str()));
+    }
+
+    /// CCS-268: with a GUI-like PATH that has no npm, a bare `npm i -g` install
+    /// finds the npm in a tool search directory.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn install_finds_npm_in_the_search_paths_when_the_app_path_has_none() {
+        if ["/usr/bin/npm", "/bin/npm"]
+            .iter()
+            .any(|npm| Path::new(npm).exists())
+        {
+            eprintln!("skipped: a system npm in /usr/bin or /bin would run instead of the fake");
+            return;
+        }
+        let mut home = crate::test_support::TestHome::new();
+        home.env().set("PATH", "/usr/bin:/bin");
+        let bin = home.path().join(".npm-global").join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let log = home.path().join("npm.log");
+        write_executable(
+            &bin.join("npm"),
+            &format!("#!/bin/sh\necho \"$*\" > '{}'\n", log.display()),
+        );
+
+        let script =
+            build_tool_lifecycle_command(&["codex"], ToolLifecycleAction::Install, None).unwrap();
+        run_tool_lifecycle_serialized(|| Ok(script), "tool_install", TOOL_LIFECYCLE_TIMEOUT)
+            .expect("the install finds npm");
+
+        let logged = std::fs::read_to_string(&log).expect("the search-path npm ran");
+        assert_eq!(logged.trim(), "i -g @openai/codex@latest");
     }
 
     #[cfg(unix)]
