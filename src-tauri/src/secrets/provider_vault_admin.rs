@@ -207,10 +207,13 @@ fn vault_refs(db: &Database) -> Result<Vec<String>, AppError> {
 }
 
 #[cfg(test)]
+type NamespaceSwitchHook = Box<dyn FnOnce(&Database)>;
+
+#[cfg(test)]
 thread_local! {
     /// Test seam: runs in [`ensure_namespace`] after the first copy and
     /// before the namespace is recorded.
-    static BEFORE_NAMESPACE_SWITCH: std::cell::RefCell<Option<Box<dyn FnOnce(&Database)>>> =
+    static BEFORE_NAMESPACE_SWITCH: std::cell::RefCell<Option<NamespaceSwitchHook>> =
         const { std::cell::RefCell::new(None) };
 }
 
