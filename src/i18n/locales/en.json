@@ -2232,6 +2232,7 @@
       "toggleFailed": "Failed to toggle memory",
       "saveSuccess": "Memory saved",
       "saveFailed": "Failed to save memory",
+      "unsavedChanges": "Unsaved changes",
       "loadFailed": "Failed to read memory file",
       "openConfig": "Adjust limits in Hermes Web UI",
       "runtimeNote": "Changes apply on Hermes restart or new session."

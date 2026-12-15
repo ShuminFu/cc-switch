@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { ExternalLink } from "lucide-react";
@@ -17,34 +17,37 @@ import { useDarkMode } from "@/hooks/useDarkMode";
 import type { HermesMemoryKind } from "@/types";
 import { cn } from "@/lib/utils";
 
+type MemoryDrafts = Partial<Record<HermesMemoryKind, string>>;
+
 interface MemoryTabPaneProps {
   kind: HermesMemoryKind;
   limit: number;
   enabled: boolean;
+  /** Content of the file on disk; undefined until the first load finishes. */
+  savedContent: string | undefined;
+  isLoading: boolean;
+  /** Unsaved edits, or undefined when the user has not typed in this tab. */
+  draft: string | undefined;
+  onDraftChange: (kind: HermesMemoryKind, content: string) => void;
 }
 
 const MemoryTabPane: React.FC<MemoryTabPaneProps> = ({
   kind,
   limit,
   enabled,
+  savedContent,
+  isLoading,
+  draft,
+  onDraftChange,
 }) => {
   const { t } = useTranslation();
   const darkMode = useDarkMode();
-  const { data, isLoading } = useHermesMemory(kind, true);
   const saveMutation = useSaveHermesMemory();
   const toggleMutation = useToggleHermesMemoryEnabled();
-  const [content, setContent] = useState("");
-  const [loaded, setLoaded] = useState(false);
-
-  // Hydrate local dirty buffer from query data only on first load. Later
-  // refetches (e.g. after a successful save) must not clobber in-flight user
-  // edits — the caller owns `content` until they click Save again.
-  useEffect(() => {
-    if (!loaded && data !== undefined) {
-      setContent(data);
-      setLoaded(true);
-    }
-  }, [data, loaded]);
+  const loaded = savedContent !== undefined;
+  // Once the user types, the draft owns the content: later refetches (e.g.
+  // after a successful save) must not clobber it until they click Save again.
+  const content = draft ?? savedContent ?? "";
 
   const handleSave = async () => {
     try {
@@ -94,7 +97,7 @@ const MemoryTabPane: React.FC<MemoryTabPaneProps> = ({
       ) : (
         <MarkdownEditor
           value={content}
-          onChange={setContent}
+          onChange={(next) => onDraftChange(kind, next)}
           darkMode={darkMode}
           minHeight="calc(100vh - 320px)"
         />
@@ -126,16 +129,46 @@ const MemoryTabPane: React.FC<MemoryTabPaneProps> = ({
   );
 };
 
+const UnsavedMarker: React.FC = () => {
+  const { t } = useTranslation();
+  const label = t("hermes.memory.unsavedChanges");
+  return (
+    <>
+      <span
+        aria-hidden="true"
+        title={label}
+        className="ml-1.5 inline-block h-1.5 w-1.5 rounded-full bg-current"
+      />
+      <span className="sr-only">{label}</span>
+    </>
+  );
+};
+
 const HermesMemoryPanel: React.FC = () => {
   const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState<HermesMemoryKind>("memory");
   const openHermesWebUI = useOpenHermesWebUI();
   const { data: limits } = useHermesMemoryLimits(true);
+  const memoryQuery = useHermesMemory("memory", true);
+  const userQuery = useHermesMemory("user", true);
+  // Drafts live here rather than in the tab panes: Radix unmounts the
+  // inactive TabsContent, so pane state was lost on every tab switch.
+  const [drafts, setDrafts] = useState<MemoryDrafts>({});
+
+  const handleDraftChange = useCallback(
+    (kind: HermesMemoryKind, content: string) => {
+      setDrafts((prev) => ({ ...prev, [kind]: content }));
+    },
+    [],
+  );
 
   const memoryLimit = limits?.memory ?? 2200;
   const userLimit = limits?.user ?? 1375;
   const memoryEnabled = limits?.memoryEnabled ?? true;
   const userEnabled = limits?.userEnabled ?? true;
+  const memoryDirty =
+    drafts.memory !== undefined && drafts.memory !== memoryQuery.data;
+  const userDirty = drafts.user !== undefined && drafts.user !== userQuery.data;
 
   return (
     <div className="flex flex-col h-full">
@@ -148,8 +181,12 @@ const HermesMemoryPanel: React.FC = () => {
           <TabsList>
             <TabsTrigger value="memory">
               {t("hermes.memory.agentTab")}
+              {memoryDirty && <UnsavedMarker />}
             </TabsTrigger>
-            <TabsTrigger value="user">{t("hermes.memory.userTab")}</TabsTrigger>
+            <TabsTrigger value="user">
+              {t("hermes.memory.userTab")}
+              {userDirty && <UnsavedMarker />}
+            </TabsTrigger>
           </TabsList>
           <Button
             variant="outline"
@@ -166,10 +203,22 @@ const HermesMemoryPanel: React.FC = () => {
             kind="memory"
             limit={memoryLimit}
             enabled={memoryEnabled}
+            savedContent={memoryQuery.data}
+            isLoading={memoryQuery.isLoading}
+            draft={drafts.memory}
+            onDraftChange={handleDraftChange}
           />
         </TabsContent>
         <TabsContent value="user" className="flex-1 px-6 pb-4 mt-4">
-          <MemoryTabPane kind="user" limit={userLimit} enabled={userEnabled} />
+          <MemoryTabPane
+            kind="user"
+            limit={userLimit}
+            enabled={userEnabled}
+            savedContent={userQuery.data}
+            isLoading={userQuery.isLoading}
+            draft={drafts.user}
+            onDraftChange={handleDraftChange}
+          />
         </TabsContent>
       </Tabs>
     </div>
