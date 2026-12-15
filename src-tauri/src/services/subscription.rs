@@ -152,15 +152,15 @@ async fn read_keychain_secret(
     tokio::task::spawn_blocking(move || {
         let mut cmd = std::process::Command::new(&program);
         cmd.args(&args);
-        match crate::process_util::output_with_deadline(cmd, timeout) {
-            Ok(Some(output)) if output.status.success() => String::from_utf8(output.stdout)
+        match crate::process_util::output_with_deadline(&mut cmd, timeout) {
+            Ok(output) if output.status.success() => String::from_utf8(output.stdout)
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .map(KeychainRead::Found)
                 .unwrap_or(KeychainRead::Missing),
-            Ok(Some(_)) | Err(_) => KeychainRead::Missing,
-            Ok(None) => KeychainRead::TimedOut,
+            Ok(_) | Err(crate::process_util::DeadlineError::Io(_)) => KeychainRead::Missing,
+            Err(crate::process_util::DeadlineError::TimedOut) => KeychainRead::TimedOut,
         }
     })
     .await

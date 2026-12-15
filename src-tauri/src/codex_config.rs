@@ -834,13 +834,13 @@ fn run_codex_cli_candidate(
     let mut cmd = Command::new(candidate);
     cmd.args(["debug", "models", "--bundled"]);
     crate::process_util::hide_console_window(&mut cmd);
-    match crate::process_util::output_with_deadline(cmd, timeout) {
-        Ok(Some(output)) => Some(output),
-        Ok(None) => {
+    match crate::process_util::output_with_deadline(&mut cmd, timeout) {
+        Ok(output) => Some(output),
+        Err(crate::process_util::DeadlineError::TimedOut) => {
             log::warn!("`{label} debug models --bundled` timed out after {timeout:?}; killed");
             None
         }
-        Err(err) => {
+        Err(crate::process_util::DeadlineError::Io(err)) => {
             log::debug!("failed to run `{label} debug models --bundled`: {err}");
             None
         }

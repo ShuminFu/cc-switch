@@ -3,6 +3,7 @@
 use crate::app_config::AppType;
 use crate::error::{AppError, CommandError};
 use crate::init_status::{InitErrorPayload, SkillsMigrationPayload};
+use crate::process_util::{output_with_deadline, DeadlineError};
 use crate::services::ProviderService;
 use once_cell::sync::Lazy;
 use regex::Regex;
@@ -28,169 +29,6 @@ const VERSION_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 const TOOL_LIFECYCLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 /// Per-request timeout for "latest version" lookups.
 const LATEST_VERSION_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
-#[derive(Debug)]
-enum ProbeRunError {
-    Io(std::io::Error),
-    TimedOut,
-}
-
-/// Run `cmd` like `Command::output()`, but give up after `timeout`: the
-/// process (and, on Unix, its whole process group, so a shell's children go
-/// too) is killed and [`ProbeRunError::TimedOut`] is returned. Output is read
-/// only until the deadline as well: when the process exits but something it
-/// left running in the background keeps the pipes open, that process group is
-/// killed at the deadline and the output read so far is returned.
-fn output_with_timeout(
-    cmd: &mut std::process::Command,
-    timeout: std::time::Duration,
-) -> Result<std::process::Output, ProbeRunError> {
-    use std::io::Read;
-    use std::process::Stdio;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt as _;
-        // A session of its own: the child leads a new process group, so the
-        // whole tree can be killed, and has no controlling terminal. In a mere
-        // background process group, an interactive shell (`$SHELL -lic`)
-        // stops itself with SIGTTIN when the app runs under a terminal
-        // (`tauri dev`, a terminal launch, `cargo test`).
-        // SAFETY: setsid() is async-signal-safe and touches no Rust state.
-        unsafe {
-            cmd.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-    }
-    let mut child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(ProbeRunError::Io)?;
-
-    let stdout = PipeReader::spawn(
-        child
-            .stdout
-            .take()
-            .map(|p| Box::new(p) as Box<dyn Read + Send>),
-    );
-    let stderr = PipeReader::spawn(
-        child
-            .stderr
-            .take()
-            .map(|p| Box::new(p) as Box<dyn Read + Send>),
-    );
-
-    let deadline = std::time::Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if std::time::Instant::now() >= deadline => {
-                kill_process_tree(&mut child);
-                let _ = child.wait();
-                // Reader threads finish once the killed processes close the pipes.
-                return Err(ProbeRunError::TimedOut);
-            }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(25)),
-            Err(e) => {
-                kill_process_tree(&mut child);
-                let _ = child.wait();
-                return Err(ProbeRunError::Io(e));
-            }
-        }
-    };
-    // A background process the child started can hold the pipes open after
-    // the child exited, and the caller may hold `TOOL_LIFECYCLE_LOCK`: read
-    // until the deadline, then kill what is left of the process group.
-    if !(stdout.wait_for_eof(deadline) && stderr.wait_for_eof(deadline)) {
-        log::warn!("a process left running by a probe kept its output open; killing it");
-        kill_process_tree(&mut child);
-        let grace = std::time::Instant::now() + std::time::Duration::from_millis(500);
-        stdout.wait_for_eof(grace);
-        stderr.wait_for_eof(grace);
-    }
-    Ok(std::process::Output {
-        status,
-        stdout: stdout.take(),
-        stderr: stderr.take(),
-    })
-}
-
-/// Reads a child's pipe on its own thread. The bytes read so far can be taken
-/// at any time, so a pipe that never closes cannot block the caller.
-struct PipeReader {
-    buf: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
-    eof: std::sync::mpsc::Receiver<()>,
-}
-
-impl PipeReader {
-    fn spawn(pipe: Option<Box<dyn std::io::Read + Send>>) -> Self {
-        use std::io::Read as _;
-        let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let (eof_tx, eof) = std::sync::mpsc::channel();
-        let shared = buf.clone();
-        std::thread::spawn(move || {
-            if let Some(mut pipe) = pipe {
-                let mut chunk = [0u8; 8192];
-                loop {
-                    match pipe.read(&mut chunk) {
-                        Ok(0) => break,
-                        Ok(n) => shared
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .extend_from_slice(&chunk[..n]),
-                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                        Err(_) => break,
-                    }
-                }
-            }
-            let _ = eof_tx.send(());
-        });
-        Self { buf, eof }
-    }
-
-    /// Wait until the pipe is closed or `deadline` passes; `true` when closed.
-    fn wait_for_eof(&self, deadline: std::time::Instant) -> bool {
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        !matches!(
-            self.eof.recv_timeout(remaining),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-        )
-    }
-
-    fn take(&self) -> Vec<u8> {
-        std::mem::take(&mut *self.buf.lock().unwrap_or_else(|e| e.into_inner()))
-    }
-}
-
-fn kill_process_tree(child: &mut std::process::Child) {
-    #[cfg(unix)]
-    {
-        // The child leads its own session and process group (setsid above).
-        let _ = std::process::Command::new("kill")
-            .args(["-9", "--", &format!("-{}", child.id())])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("taskkill")
-            .args(["/PID", &child.id().to_string(), "/T", "/F"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-    }
-    let _ = child.kill();
-}
 
 fn probe_timeout_message() -> String {
     format!("timeout ({}s)", VERSION_PROBE_TIMEOUT.as_secs())
@@ -450,7 +288,7 @@ fn run_tool_lifecycle_silently(
     use std::process::Command;
     // command_line 是 bash 风格脚本（含 `set -e` 与多行命令）；强制用 bash 执行，
     // 避免用户默认 shell 为 fish/zsh 时 `set -e` 等语义不一致。
-    let output = output_with_timeout(Command::new("bash").arg("-c").arg(command_line), timeout);
+    let output = output_with_deadline(Command::new("bash").arg("-c").arg(command_line), timeout);
     finish_lifecycle_run(output, timeout)
 }
 
@@ -469,7 +307,7 @@ fn run_tool_lifecycle_silently(
     std::fs::write(&bat_file, command_line)
         .map_err(|e| AppError::Message(format!("写入批处理文件失败: {e}")))?;
 
-    let output = output_with_timeout(
+    let output = output_with_deadline(
         Command::new("cmd")
             .arg("/C")
             .arg(&bat_file)
@@ -485,12 +323,12 @@ fn run_tool_lifecycle_silently(
 /// with its process group) gets its own localized error, so the toast says
 /// what happened instead of showing a truncated installer log (CCS-261).
 fn finish_lifecycle_run(
-    output: Result<std::process::Output, ProbeRunError>,
+    output: Result<std::process::Output, DeadlineError>,
     timeout: std::time::Duration,
 ) -> Result<(), AppError> {
     match output {
         Ok(output) => finish_lifecycle_output(&output).map_err(AppError::Message),
-        Err(ProbeRunError::TimedOut) => {
+        Err(DeadlineError::TimedOut) => {
             let minutes = timeout.as_millis().div_ceil(60_000).to_string();
             Err(AppError::localized_with_params(
                 "settings.toolActionTimedOut",
@@ -503,7 +341,7 @@ fn finish_lifecycle_run(
                 vec![("minutes", minutes)],
             ))
         }
-        Err(ProbeRunError::Io(e)) => Err(AppError::Message(format!("启动安装进程失败: {e}"))),
+        Err(DeadlineError::Io(e)) => Err(AppError::Message(format!("启动安装进程失败: {e}"))),
     }
 }
 
@@ -1342,7 +1180,7 @@ fn try_get_version(tool: &str) -> ShellProbe {
             .filter(|s| is_valid_shell(s))
             .unwrap_or_else(|| "sh".to_string());
         let flag = default_flag_for_shell(&shell);
-        output_with_timeout(
+        output_with_deadline(
             Command::new(shell)
                 .arg(flag)
                 .arg(format!("{tool} --version")),
@@ -1351,7 +1189,7 @@ fn try_get_version(tool: &str) -> ShellProbe {
     };
 
     match output {
-        Err(ProbeRunError::TimedOut) => ShellProbe::FoundButFailed(probe_timeout_message()),
+        Err(DeadlineError::TimedOut) => ShellProbe::FoundButFailed(probe_timeout_message()),
         Ok(out) => {
             let stdout = decode_command_output(&out.stdout).trim().to_string();
             let stderr = decode_command_output(&out.stderr).trim().to_string();
@@ -1373,7 +1211,7 @@ fn try_get_version(tool: &str) -> ShellProbe {
                 }
             }
         }
-        Err(ProbeRunError::Io(e)) => {
+        Err(DeadlineError::Io(e)) => {
             log::debug!("[ToolVersion] failed to run {tool} --version: {e}");
             ShellProbe::NotFound(NOT_INSTALLED.to_string())
         }
@@ -1578,7 +1416,7 @@ fn try_get_version_wsl(
         ("sh".to_string(), "-c", cmd)
     };
 
-    let output = output_with_timeout(
+    let output = output_with_deadline(
         Command::new("wsl.exe")
             .args(["-d", distro, "--", &shell, flag, &cmd])
             .creation_flags(CREATE_NO_WINDOW),
@@ -1586,7 +1424,7 @@ fn try_get_version_wsl(
     );
 
     match output {
-        Err(ProbeRunError::TimedOut) => {
+        Err(DeadlineError::TimedOut) => {
             ShellProbe::FoundButFailed(format!("[WSL:{distro}] {}", probe_timeout_message()))
         }
         Ok(out) => {
@@ -1617,7 +1455,7 @@ fn try_get_version_wsl(
                 }
             }
         }
-        Err(ProbeRunError::Io(e)) => {
+        Err(DeadlineError::Io(e)) => {
             ShellProbe::NotFound(format!("[WSL:{distro}] exec failed: {e}"))
         }
     }
@@ -2029,14 +1867,14 @@ fn windows_runnable_sibling_for_extensionless_tool(path: &Path) -> Option<std::p
 fn run_windows_tool_version_command(
     tool_path: &Path,
     new_path: &std::ffi::OsStr,
-) -> Result<std::process::Output, ProbeRunError> {
+) -> Result<std::process::Output, DeadlineError> {
     use std::process::Command;
 
     if is_windows_command_script(tool_path) {
         let path = tool_path.to_string_lossy();
         let command = format!("call {} --version", win_quote_path_for_batch(&path));
         let mut cmd = Command::new("cmd");
-        return output_with_timeout(
+        return output_with_deadline(
             cmd.args(["/D", "/S", "/C"])
                 .raw_arg(&command)
                 .env("PATH", new_path)
@@ -2045,7 +1883,7 @@ fn run_windows_tool_version_command(
         );
     }
 
-    output_with_timeout(
+    output_with_deadline(
         Command::new(tool_path)
             .arg("--version")
             .env("PATH", new_path)
@@ -2078,14 +1916,14 @@ fn scan_cli_version(tool: &str) -> ShellProbe {
             let output = run_windows_tool_version_command(&tool_path, &new_path);
 
             #[cfg(not(target_os = "windows"))]
-            let output = output_with_timeout(
+            let output = output_with_deadline(
                 Command::new(&tool_path)
                     .arg("--version")
                     .env("PATH", &new_path),
                 VERSION_PROBE_TIMEOUT,
             );
 
-            if let Err(ProbeRunError::TimedOut) = output {
+            if let Err(DeadlineError::TimedOut) = output {
                 if exec_diagnostic.is_none() {
                     exec_diagnostic = Some(probe_timeout_message());
                 }
@@ -2205,7 +2043,7 @@ fn login_shell_command_path(command: &str) -> Option<std::path::PathBuf> {
         .unwrap_or_else(|| "sh".to_string());
     let flag = default_flag_for_shell(&shell);
     // 交互式登录 shell 可能被很慢的 rc 拖住：与版本探测同一期限（CCS-261）
-    let out = output_with_timeout(
+    let out = output_with_deadline(
         Command::new(shell)
             .arg(flag)
             .arg(format!("command -v {command}")),
@@ -2260,7 +2098,7 @@ fn with_npm(npm: &Path, command: &str) -> String {
 fn resolve_path_default(tool: &str) -> Option<std::path::PathBuf> {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
-    let out = output_with_timeout(
+    let out = output_with_deadline(
         Command::new("cmd")
             .args(["/C", &format!("where {tool}")])
             .creation_flags(CREATE_NO_WINDOW),
@@ -2311,7 +2149,7 @@ fn enumerate_tool_installations(tool: &str) -> Vec<ToolInstallation> {
             #[cfg(target_os = "windows")]
             let output = run_windows_tool_version_command(&tool_path, &new_path);
             #[cfg(not(target_os = "windows"))]
-            let output = output_with_timeout(
+            let output = output_with_deadline(
                 Command::new(&tool_path)
                     .arg("--version")
                     .env("PATH", &new_path),
@@ -2337,8 +2175,8 @@ fn enumerate_tool_installations(tool: &str) -> Vec<ToolInstallation> {
                     };
                     (None, false, error)
                 }
-                Err(ProbeRunError::TimedOut) => (None, false, Some(probe_timeout_message())),
-                Err(ProbeRunError::Io(e)) => (None, false, Some(e.to_string())),
+                Err(DeadlineError::TimedOut) => (None, false, Some(probe_timeout_message())),
+                Err(DeadlineError::Io(e)) => (None, false, Some(e.to_string())),
             };
 
             let is_path_default = path_default.as_ref() == Some(&real);
@@ -4221,57 +4059,6 @@ pub async fn set_window_theme(window: tauri::Window, theme: String) -> Result<()
 mod tests {
     use super::*;
 
-    /// CCS-165: a `--version` that hangs is killed at the deadline, including
-    /// the children of the shell that ran it.
-    #[cfg(unix)]
-    #[test]
-    fn hanging_probe_times_out_and_its_process_group_is_killed() {
-        let dir = tempfile::tempdir().unwrap();
-        let pid_file = dir.path().join("pid");
-        let script = format!("sleep 60 & echo $! > '{}'; wait", pid_file.display());
-        let started = std::time::Instant::now();
-        let result = output_with_timeout(
-            std::process::Command::new("sh").arg("-c").arg(script),
-            std::time::Duration::from_millis(500),
-        );
-        let elapsed = started.elapsed();
-
-        assert!(matches!(result, Err(ProbeRunError::TimedOut)), "{result:?}");
-        assert!(elapsed < std::time::Duration::from_secs(5), "{elapsed:?}");
-
-        let pid = std::fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .to_string();
-        assert!(
-            wait_until_gone(&pid),
-            "the shell's sleeping child must be killed"
-        );
-    }
-
-    /// CCS-261 follow-up: a probe that exits while a process it started in
-    /// the background still holds its stdout returns at the deadline with its
-    /// output, and that process is killed, so `TOOL_LIFECYCLE_LOCK` is freed.
-    #[cfg(unix)]
-    #[test]
-    fn background_process_holding_the_output_is_killed_at_the_deadline() {
-        let started = std::time::Instant::now();
-        let output = output_with_timeout(
-            std::process::Command::new("sh")
-                .arg("-c")
-                .arg("sleep 60 & echo $!"),
-            std::time::Duration::from_millis(500),
-        )
-        .expect("the probe itself finished");
-        let elapsed = started.elapsed();
-
-        assert!(output.status.success(), "{output:?}");
-        assert!(elapsed < std::time::Duration::from_secs(5), "{elapsed:?}");
-        let pid = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        assert!(pid.parse::<u32>().is_ok(), "{output:?}");
-        assert!(wait_until_gone(&pid), "the background sleep must be killed");
-    }
-
     /// CCS-261 follow-up: when the app has a controlling terminal (`tauri dev`,
     /// a terminal launch, `cargo test` in a shell), an interactive login shell
     /// probe must still finish instead of stopping itself with SIGTTIN. The
@@ -4292,7 +4079,7 @@ mod tests {
             );
             let home = tempfile::tempdir().unwrap();
             let started = Instant::now();
-            let output = output_with_timeout(
+            let output = output_with_deadline(
                 std::process::Command::new("bash")
                     .args(["-lic", "echo probe-ok"])
                     .env("HOME", home.path()),
@@ -4366,24 +4153,6 @@ mod tests {
         );
     }
 
-    /// Polls `kill -0 <target>` until it fails (target gone) or ~2 s pass.
-    #[cfg(unix)]
-    fn wait_until_gone(target: &str) -> bool {
-        for _ in 0..40 {
-            let alive = std::process::Command::new("kill")
-                .args(["-0", "--", target])
-                .stderr(std::process::Stdio::null())
-                .status()
-                .unwrap()
-                .success();
-            if !alive {
-                return true;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        false
-    }
-
     /// CCS-261: an install whose `--version` hangs is reported as not runnable
     /// once the probe deadline passes instead of blocking the enumeration.
     #[cfg(unix)]
@@ -4446,7 +4215,7 @@ mod tests {
 
         let pgid = std::fs::read_to_string(&group_file).unwrap();
         assert!(
-            wait_until_gone(&format!("-{}", pgid.trim())),
+            crate::test_support::wait_until_gone(&format!("-{}", pgid.trim())),
             "the run's process group must be killed"
         );
 
@@ -4662,21 +4431,6 @@ mod tests {
             "the terminal was not reaped: {:?}",
             std::fs::read_to_string(proc_entry.join("stat"))
         );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn probe_output_is_collected_before_the_deadline() {
-        let out = output_with_timeout(
-            std::process::Command::new("sh")
-                .arg("-c")
-                .arg("echo 1.2.3; echo warn >&2"),
-            VERSION_PROBE_TIMEOUT,
-        )
-        .expect("runs");
-        assert!(out.status.success());
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1.2.3");
-        assert_eq!(String::from_utf8_lossy(&out.stderr).trim(), "warn");
     }
 
     #[test]

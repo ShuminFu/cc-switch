@@ -168,6 +168,25 @@ mod tests {
     }
 }
 
+/// Polls `kill -0 <target>` (a pid, or `-<pgid>` for a process group) until it
+/// fails (the target is gone) or ~2 s pass; `true` when the target is gone.
+#[cfg(unix)]
+pub(crate) fn wait_until_gone(target: &str) -> bool {
+    for _ in 0..40 {
+        let alive = std::process::Command::new("kill")
+            .args(["-0", "--", target])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        if !alive {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    false
+}
+
 /// Loopback HTTP helpers for transport-contract tests of the quota / balance
 /// services (connection refused → `Err`, 401 → `Ok(success:false)`, 5xx → `Ok`
 /// with the status in the error).
