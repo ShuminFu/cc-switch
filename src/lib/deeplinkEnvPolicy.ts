@@ -120,6 +120,18 @@ export function isLocalOrPrivateHost(host: string): boolean {
 export type UsageHostWarning = "local" | "differentHost" | null;
 
 /**
+ * The comma-separated endpoints of a link, trimmed, without empty entries;
+ * the first is the primary. Mirrors `split_endpoints` in
+ * `src-tauri/src/deeplink/provider.rs`, so the dialog lists what is imported.
+ */
+export function splitEndpoints(endpoint: string | undefined | null): string[] {
+  return (endpoint ?? "")
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+}
+
+/**
  * Warn when the usage script would talk to a loopback/private host, or to a
  * host other than the provider endpoint (the API key may be sent there).
  */
@@ -130,8 +142,7 @@ export function usageHostWarning(
   const usageHost = hostOf(usageBaseUrl);
   if (!usageHost) return null;
   if (isLocalOrPrivateHost(usageHost)) return "local";
-  const primary = endpoint?.split(",")[0];
-  const endpointHost = hostOf(primary);
+  const endpointHost = hostOf(splitEndpoints(endpoint)[0]);
   if (endpointHost && endpointHost !== usageHost) return "differentHost";
   return null;
 }

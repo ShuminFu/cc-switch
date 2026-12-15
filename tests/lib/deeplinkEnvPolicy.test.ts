@@ -3,6 +3,7 @@ import {
   isAllowedClaudeEnvKey,
   isDangerousEnvKey,
   isLocalOrPrivateHost,
+  splitEndpoints,
   usageHostWarning,
 } from "@/lib/deeplinkEnvPolicy";
 
@@ -88,5 +89,21 @@ describe("deep-link env policy (CCS-140)", () => {
       ),
     ).toBeNull();
     expect(usageHostWarning("https://api.example.com", undefined)).toBeNull();
+  });
+
+  it("reads endpoints like the backend: trimmed, empty entries skipped (CCS-201 follow-up)", () => {
+    expect(
+      splitEndpoints(" ,https://a.example.com , ,https://b.example.com,"),
+    ).toEqual(["https://a.example.com", "https://b.example.com"]);
+    expect(splitEndpoints(undefined)).toEqual([]);
+    expect(splitEndpoints(" , ")).toEqual([]);
+
+    // The primary endpoint is the first non-empty one.
+    expect(
+      usageHostWarning(",https://a.example.com", "https://b.example.com/u"),
+    ).toBe("differentHost");
+    expect(
+      usageHostWarning(" ,https://a.example.com", "https://a.example.com/u"),
+    ).toBeNull();
   });
 });

@@ -681,3 +681,36 @@ describe("DeepLinkImportDialog Codex env keys and final config (CCS-201)", () =>
     expect(imports).toHaveLength(0);
   });
 });
+
+describe("DeepLinkImportDialog endpoint list (CCS-201 follow-up)", () => {
+  it("lists endpoints the way the import reads them", async () => {
+    await renderDialog({
+      ...providerRequest("Endpoints"),
+      endpoint: " ,https://a.example.com, ,https://b.example.com",
+    });
+
+    const primary = await screen.findByText("https://a.example.com", {
+      exact: false,
+    });
+    expect(primary).toHaveTextContent("deeplink.primaryEndpoint");
+    const secondary = screen.getByText("https://b.example.com", {
+      exact: false,
+    });
+    expect(secondary).not.toHaveTextContent("deeplink.primaryEndpoint");
+    // No row for the empty entries.
+    expect(primary.parentElement!.children).toHaveLength(2);
+  });
+
+  it("does not call a single endpoint primary", async () => {
+    await renderDialog({
+      ...providerRequest("Single"),
+      endpoint: "https://a.example.com,",
+    });
+
+    const only = await screen.findByText("https://a.example.com", {
+      exact: false,
+    });
+    expect(only).not.toHaveTextContent("deeplink.primaryEndpoint");
+    expect(only.parentElement!.children).toHaveLength(1);
+  });
+});

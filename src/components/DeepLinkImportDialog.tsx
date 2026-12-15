@@ -21,6 +21,7 @@ import { extractErrorMessage, translateCommandError } from "@/utils/errorUtils";
 import {
   isAllowedClaudeEnvKey,
   isDangerousEnvKey,
+  splitEndpoints,
   usageHostWarning,
 } from "@/lib/deeplinkEnvPolicy";
 import { toast } from "sonner";
@@ -450,6 +451,8 @@ export function DeepLinkImportDialog() {
     request?.endpoint,
     request?.usageBaseUrl,
   );
+  // Listed the way the import reads them: trimmed, empty entries skipped.
+  const endpoints = splitEndpoints(request?.endpoint);
 
   // Helper to mask sensitive values
   const maskValue = (key: string, value: string): string => {
@@ -591,7 +594,7 @@ export function DeepLinkImportDialog() {
                       {t("deeplink.endpoint")}
                     </div>
                     <div className="col-span-2 text-sm break-all space-y-1">
-                      {request.endpoint?.split(",").map((ep, idx) => (
+                      {endpoints.map((ep, idx) => (
                         <div
                           key={idx}
                           className={
@@ -599,8 +602,8 @@ export function DeepLinkImportDialog() {
                           }
                         >
                           {idx === 0 ? "🔹 " : "└ "}
-                          {ep.trim()}
-                          {idx === 0 && request.endpoint?.includes(",") && (
+                          {ep}
+                          {idx === 0 && endpoints.length > 1 && (
                             <span className="text-xs text-muted-foreground ml-2">
                               ({t("deeplink.primaryEndpoint")})
                             </span>
