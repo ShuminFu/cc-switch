@@ -18,7 +18,7 @@ use chrono::{Local, Utc};
 use rusqlite::{backup::Backup, params_from_iter, Connection};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -158,9 +158,9 @@ impl MigrationFailures {
     }
 }
 
-/// Result of the most recent run of each Codex history migration in this
-/// process, so the settings UI can show pending / failed items instead of
-/// leaving them only in the log.
+/// Result of the most recent run of each Codex history migration, so the
+/// settings UI can show pending / failed items instead of leaving them only in
+/// the log.
 #[derive(Debug, Clone, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexHistoryMigrationStatus {
@@ -179,60 +179,131 @@ enum MigrationKind {
     OfficialUnify,
 }
 
-static LAST_MIGRATION_STATUS: std::sync::Mutex<[(usize, MigrationFailures); 3]> =
-    std::sync::Mutex::new([
-        (
-            0,
-            MigrationFailures {
-                count: 0,
-                messages: Vec::new(),
-            },
-        ),
-        (
-            0,
-            MigrationFailures {
-                count: 0,
-                messages: Vec::new(),
-            },
-        ),
-        (
-            0,
-            MigrationFailures {
-                count: 0,
-                messages: Vec::new(),
-            },
-        ),
-    ]);
+impl MigrationKind {
+    fn key(self) -> &'static str {
+        match self {
+            Self::ThirdPartyBucket => "thirdPartyBucket",
+            Self::ProviderTemplate => "providerTemplate",
+            Self::OfficialUnify => "officialUnify",
+        }
+    }
+}
 
-fn record_migration_status(kind: MigrationKind, pending: usize, failures: &MigrationFailures) {
+/// The last incomplete run of one migration, as saved in
+/// [`MIGRATION_STATUS_FILE`].
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecordedMigrationStatus {
+    pending_items: usize,
+    failed_items: usize,
+    #[serde(default)]
+    failures: Vec<String>,
+    recorded_at: String,
+}
+
+/// Incomplete migrations by [`MigrationKind::key`], kept on disk so a restart
+/// still reports them before this run's migrations finish (CCS-260).
+const MIGRATION_STATUS_FILE: &str = "codex-history-migration-status.json";
+
+/// [`MIGRATION_STATUS_FILE`] in memory; loaded on first use.
+static LAST_MIGRATION_STATUS: std::sync::Mutex<Option<BTreeMap<String, RecordedMigrationStatus>>> =
+    std::sync::Mutex::new(None);
+
+fn migration_status_path() -> PathBuf {
+    get_app_config_dir().join(MIGRATION_STATUS_FILE)
+}
+
+fn load_migration_status() -> BTreeMap<String, RecordedMigrationStatus> {
+    let path = migration_status_path();
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return BTreeMap::new(),
+        Err(err) => {
+            log::warn!("Failed to read {}: {err}", path.display());
+            return BTreeMap::new();
+        }
+    };
+    serde_json::from_slice(&bytes).unwrap_or_else(|err| {
+        log::warn!("Ignoring unreadable {}: {err}", path.display());
+        BTreeMap::new()
+    })
+}
+
+fn with_migration_status<R>(
+    f: impl FnOnce(&mut BTreeMap<String, RecordedMigrationStatus>) -> R,
+) -> R {
     let mut status = LAST_MIGRATION_STATUS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    status[kind as usize] = (pending, failures.clone());
+    f(status.get_or_insert_with(load_migration_status))
 }
 
-/// Pending / failed counts from the latest run of each Codex history migration.
-pub fn codex_history_migration_status() -> CodexHistoryMigrationStatus {
-    let status = LAST_MIGRATION_STATUS
+/// Save the outcome of a migration run; a run with nothing pending or failed
+/// clears the kind's entry.
+fn record_migration_status(kind: MigrationKind, pending: usize, failures: &MigrationFailures) {
+    with_migration_status(|status| {
+        let changed = if pending > 0 || failures.count > 0 {
+            status.insert(
+                kind.key().to_string(),
+                RecordedMigrationStatus {
+                    pending_items: pending,
+                    failed_items: failures.count,
+                    failures: failures.messages.clone(),
+                    recorded_at: Utc::now().to_rfc3339(),
+                },
+            );
+            true
+        } else {
+            status.remove(kind.key()).is_some()
+        };
+        if !changed {
+            return;
+        }
+        let saved = serde_json::to_vec_pretty(status)
+            .map_err(|err| AppError::JsonSerialize { source: err })
+            .and_then(|bytes| atomic_write_private(&migration_status_path(), &bytes));
+        if let Err(err) = saved {
+            log::warn!("Failed to save the Codex history migration status: {err}");
+        }
+    });
+}
+
+/// A migration that is complete or no longer wanted has nothing pending.
+fn clear_migration_status(kind: MigrationKind) {
+    record_migration_status(kind, 0, &MigrationFailures::default());
+}
+
+/// Drop the in-memory status, as a restart does.
+#[cfg(test)]
+fn forget_migration_status() {
+    *LAST_MIGRATION_STATUS
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut result = CodexHistoryMigrationStatus::default();
-    for (pending, failures) in status.iter() {
-        result.pending_items += pending;
-        result.failed_items += failures.count;
-        for message in &failures.messages {
-            if result.failures.len() < MAX_REPORTED_FAILURES {
-                result.failures.push(message.clone());
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
+/// Pending / failed counts from the latest run of each Codex history
+/// migration, including runs before the last restart that left it incomplete.
+pub fn codex_history_migration_status() -> CodexHistoryMigrationStatus {
+    with_migration_status(|status| {
+        let mut result = CodexHistoryMigrationStatus::default();
+        for recorded in status.values() {
+            result.pending_items += recorded.pending_items;
+            result.failed_items += recorded.failed_items;
+            for message in &recorded.failures {
+                if result.failures.len() < MAX_REPORTED_FAILURES {
+                    result.failures.push(message.clone());
+                }
             }
         }
-    }
-    result
+        result
+    })
 }
 
 pub fn maybe_migrate_codex_third_party_history_provider_bucket(
     db: &Database,
 ) -> Result<CodexHistoryProviderBucketMigrationOutcome, AppError> {
     if crate::settings::is_codex_third_party_history_provider_bucket_migrated() {
+        clear_migration_status(MigrationKind::ThirdPartyBucket);
         return Ok(CodexHistoryProviderBucketMigrationOutcome {
             skipped_reason: Some("already_migrated".to_string()),
             ..Default::default()
@@ -251,6 +322,7 @@ pub fn maybe_migrate_codex_third_party_history_provider_bucket(
                 scanned_history_files: true,
             },
         )?;
+        clear_migration_status(MigrationKind::ThirdPartyBucket);
         return Ok(CodexHistoryProviderBucketMigrationOutcome {
             skipped_reason: Some("no_third_party_provider_ids".to_string()),
             ..Default::default()
@@ -317,6 +389,7 @@ pub fn maybe_migrate_codex_provider_template_bucket(
     db: &Database,
 ) -> Result<CodexProviderTemplateBucketMigrationOutcome, AppError> {
     if crate::settings::is_codex_provider_template_migrated() {
+        clear_migration_status(MigrationKind::ProviderTemplate);
         return Ok(CodexProviderTemplateBucketMigrationOutcome {
             skipped_reason: Some("already_migrated".to_string()),
             ..Default::default()
@@ -360,12 +433,14 @@ pub fn maybe_migrate_codex_provider_template_bucket(
 pub fn maybe_migrate_codex_official_history_to_unified_bucket(
 ) -> Result<CodexHistoryProviderBucketMigrationOutcome, AppError> {
     if !crate::settings::unify_codex_session_history() {
+        clear_migration_status(MigrationKind::OfficialUnify);
         return Ok(CodexHistoryProviderBucketMigrationOutcome {
             skipped_reason: Some("unify_toggle_off".to_string()),
             ..Default::default()
         });
     }
     if !crate::settings::unify_codex_migrate_existing_requested() {
+        clear_migration_status(MigrationKind::OfficialUnify);
         return Ok(CodexHistoryProviderBucketMigrationOutcome {
             skipped_reason: Some("stock_migration_not_requested".to_string()),
             ..Default::default()
@@ -377,6 +452,7 @@ pub fn maybe_migrate_codex_official_history_to_unified_bucket(
     // 挡住新目录的迁移（迁移幂等，重跑无害）。
     let codex_dir_key = canonical_dir_string(&codex_dir);
     if crate::settings::is_codex_official_history_unify_migrated_for_dir(&codex_dir_key) {
+        clear_migration_status(MigrationKind::OfficialUnify);
         return Ok(CodexHistoryProviderBucketMigrationOutcome {
             skipped_reason: Some("already_migrated".to_string()),
             ..Default::default()
@@ -2562,6 +2638,66 @@ base_url = "https://proxy.example/v1"
             Some(DEFERRED_ACTIVE_SESSIONS)
         );
         assert!(!crate::settings::is_codex_third_party_history_provider_bucket_migrated());
+    }
+
+    /// CCS-260: an incomplete run is still reported after a restart, before
+    /// the new run finishes, and a later run that completes clears it.
+    #[test]
+    #[serial_test::serial]
+    fn an_incomplete_migration_is_reported_after_a_restart() {
+        let home = crate::test_support::TestHome::new();
+        crate::settings::update_settings(crate::settings::AppSettings::default()).unwrap();
+        forget_migration_status();
+        let session_dir = home.path().join(".codex/sessions/2026/07/01");
+        fs::create_dir_all(&session_dir).unwrap();
+        // Just written, so Codex may still be writing it: deferred.
+        fs::write(
+            session_dir.join("rollout.jsonl"),
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s1\",\"model_provider\":\"kimi\"}}\n",
+        )
+        .unwrap();
+        let outcome = maybe_migrate_codex_third_party_history_provider_bucket(&kimi_db()).unwrap();
+        assert_eq!(outcome.deferred_jsonl_files, 1);
+
+        forget_migration_status();
+        let status = codex_history_migration_status();
+        assert_eq!(status.pending_items, 1);
+        assert_eq!(status.failed_items, 0);
+
+        // No third-party provider is left, so the next run marks the
+        // migration complete, and the saved status goes with it.
+        let empty_db = Database::memory().expect("memory db");
+        let outcome = maybe_migrate_codex_third_party_history_provider_bucket(&empty_db).unwrap();
+        assert_eq!(
+            outcome.skipped_reason.as_deref(),
+            Some("no_third_party_provider_ids")
+        );
+        assert_eq!(codex_history_migration_status().pending_items, 0);
+        forget_migration_status();
+        assert_eq!(codex_history_migration_status().pending_items, 0);
+    }
+
+    /// CCS-260: failures are saved too, and an unreadable status file is
+    /// ignored rather than failing the status command.
+    #[test]
+    #[serial_test::serial]
+    fn saved_failures_are_reported_and_a_bad_status_file_is_ignored() {
+        let _home = crate::test_support::TestHome::new();
+        forget_migration_status();
+        let mut failures = MigrationFailures::default();
+        failures.record("state_5.sqlite", &AppError::Message("locked".to_string()));
+        record_migration_status(MigrationKind::OfficialUnify, 2, &failures);
+
+        forget_migration_status();
+        let status = codex_history_migration_status();
+        assert_eq!(status.pending_items, 2);
+        assert_eq!(status.failed_items, 1);
+        assert_eq!(status.failures.len(), 1);
+        assert!(status.failures[0].contains("locked"));
+
+        fs::write(migration_status_path(), "not json").unwrap();
+        forget_migration_status();
+        assert_eq!(codex_history_migration_status().failed_items, 0);
     }
 
     fn kimi_db() -> Database {
