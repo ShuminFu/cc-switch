@@ -43,6 +43,8 @@ export function LogConfigPanel() {
       console.error("Failed to save log config:", e);
       toast.error(String(e));
       queryClient.setQueryData(settingsKeys.logConfig, previous);
+      // A change made meanwhile may have been saved: reload what is saved.
+      void queryClient.invalidateQueries({ queryKey: settingsKeys.logConfig });
     }
   };
 

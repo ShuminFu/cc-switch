@@ -55,6 +55,8 @@ export function RectifierConfigPanel() {
       console.error("Failed to save rectifier config:", e);
       toast.error(String(e));
       queryClient.setQueryData(settingsKeys.rectifier, previous);
+      // A change made meanwhile may have been saved: reload what is saved.
+      void queryClient.invalidateQueries({ queryKey: settingsKeys.rectifier });
     }
   };
 
@@ -72,6 +74,8 @@ export function RectifierConfigPanel() {
       console.error("Failed to save optimizer config:", e);
       toast.error(String(e));
       queryClient.setQueryData(settingsKeys.optimizer, previous);
+      // A change made meanwhile may have been saved: reload what is saved.
+      void queryClient.invalidateQueries({ queryKey: settingsKeys.optimizer });
     }
   };
 

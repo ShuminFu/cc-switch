@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import { RectifierConfigPanel } from "@/components/settings/RectifierConfigPanel";
 import type { OptimizerConfig, RectifierConfig } from "@/lib/api/settings";
 import { server } from "../msw/server";
@@ -124,4 +125,45 @@ describe("RectifierConfigPanel load failures (CCS-288)", () => {
     await user.click(optimizerSwitches()[0]);
     expect(writes).toEqual([]);
   });
+});
+
+describe("RectifierConfigPanel save failures (CCS-288 follow-up)", () => {
+  it.each([
+    {
+      name: "rectifier",
+      command: "set_rectifier_config",
+      switches: rectifierSwitches,
+      savedMeanwhile: () => {
+        rectifierReply = { ...savedRectifier, requestThinkingSignature: true };
+      },
+    },
+    {
+      name: "optimizer",
+      command: "set_optimizer_config",
+      switches: optimizerSwitches,
+      savedMeanwhile: () => {
+        optimizerReply = { ...savedOptimizer, thinkingOptimizer: true };
+      },
+    },
+  ])(
+    "reloads the saved $name config after a rejected save",
+    async ({ command, switches, savedMeanwhile }) => {
+      server.use(
+        http.post(`${TAURI_ENDPOINT}/${command}`, () =>
+          HttpResponse.text("disk full", { status: 500 }),
+        ),
+      );
+      const user = renderPanel();
+      await waitFor(() => expect(switches()[0]).toBeEnabled());
+      expect(switches()[1]).not.toBeChecked();
+
+      // Another change whose save went through meanwhile.
+      savedMeanwhile();
+      await user.click(switches()[0]);
+
+      await waitFor(() => expect(switches()[1]).toBeChecked());
+      expect(switches()[0]).toBeChecked();
+      expect(toast.error).toHaveBeenCalled();
+    },
+  );
 });

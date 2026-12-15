@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import { LogConfigPanel } from "@/components/settings/LogConfigPanel";
 import type { LogConfig } from "@/lib/api/settings";
 import { server } from "../msw/server";
@@ -63,5 +64,38 @@ describe("LogConfigPanel load failures (CCS-288)", () => {
     await waitFor(() =>
       expect(writes).toEqual([{ enabled: false, level: "debug" }]),
     );
+  });
+});
+
+describe("LogConfigPanel save failures (CCS-288 follow-up)", () => {
+  it("reloads the saved config after a rejected save", async () => {
+    loadReply = saved;
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/set_log_config`, () =>
+        HttpResponse.text("disk full", { status: 500 }),
+      ),
+    );
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <LogConfigPanel />
+      </QueryClientProvider>,
+    );
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByRole("switch")).toBeEnabled());
+    expect(screen.getByRole("combobox")).toHaveTextContent(
+      "settings.advanced.logConfig.levels.debug",
+    );
+
+    // Another change whose save went through meanwhile.
+    loadReply = { enabled: true, level: "warn" };
+    await user.click(screen.getByRole("switch"));
+
+    await waitFor(() =>
+      expect(screen.getByRole("combobox")).toHaveTextContent(
+        "settings.advanced.logConfig.levels.warn",
+      ),
+    );
+    expect(screen.getByRole("switch")).toBeChecked();
+    expect(toast.error).toHaveBeenCalled();
   });
 });
