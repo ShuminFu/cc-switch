@@ -2299,7 +2299,8 @@
       "userRegistry": "使用者環境變數 (登錄檔)",
       "systemRegistry": "系統環境變數 (登錄檔)",
       "systemEnv": "系統環境變數",
-      "inheritedHint": "此變數繼承自登入工作階段（shell 設定、launchd 或 systemd），無法在此刪除。請在設定它的位置移除，然後重新啟動終端機或重新登入。"
+      "inheritedHint": "此變數繼承自登入工作階段（shell 設定、launchd 或 systemd），無法在此刪除。請在設定它的位置移除，然後重新啟動終端機或重新登入。",
+      "adminRequiredHint": "這是系統層級的環境變數，只有系統管理員才能刪除。請以系統管理員身分執行 CC Switch，或在「系統內容 > 環境變數」中移除。"
     },
     "delete": {
       "success": "環境變數已成功刪除",

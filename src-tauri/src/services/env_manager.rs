@@ -25,6 +25,22 @@ pub struct BackupInfo {
     /// environment), so it stays in effect until the terminal/session restarts.
     #[serde(default)]
     pub restart_required: bool,
+    /// Type and raw bytes of every deleted registry value (Windows), so a
+    /// restore brings back REG_EXPAND_SZ / REG_MULTI_SZ values exactly (CCS-285).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub registry_values: Vec<RegistryValueBackup>,
+}
+
+/// One registry value as it was before deletion (Windows).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RegistryValueBackup {
+    /// The conflict's `source_path`: the user or the system environment key.
+    pub source_path: String,
+    pub var_name: String,
+    /// The registry value type (`REG_SZ` = 1, `REG_EXPAND_SZ` = 2, ...).
+    pub value_type: u32,
+    pub bytes: Vec<u8>,
 }
 
 /// One rc-file line that was replaced by a no-op marker.
@@ -49,11 +65,34 @@ pub struct EnvFileSnapshot {
     pub content: String,
 }
 
+/// Refuse any conflict whose name matches no keyword of its app (CCS-285):
+/// the list comes back from the frontend, and deletion must never reach an
+/// unrelated variable such as `Path`.
+fn ensure_names_match_their_app(conflicts: &[EnvConflict]) -> Result<(), String> {
+    for conflict in conflicts {
+        let app = conflict.app.as_deref().unwrap_or_default();
+        if !super::env_checker::matches_app_keywords(app, &conflict.var_name) {
+            return Err(format!(
+                "{name} 不是 {app} 相关的环境变量，拒绝删除 / {name} is not an environment variable of {app}; refusing to delete it",
+                name = conflict.var_name
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Delete environment variables with automatic backup
 #[cfg(target_os = "windows")]
 pub fn delete_env_vars(conflicts: Vec<EnvConflict>) -> Result<BackupInfo, String> {
-    // Step 1: Create backup
-    let backup_info = create_backup(&conflicts, Vec::new(), Vec::new())?;
+    ensure_names_match_their_app(&conflicts)?;
+
+    // Step 1: Re-read every value (it must still be what the scan showed) and
+    // back it up with its registry type (CCS-285)
+    let registry_values = conflicts
+        .iter()
+        .map(read_registry_value)
+        .collect::<Result<Vec<_>, String>>()?;
+    let backup_info = create_backup(&conflicts, Vec::new(), Vec::new(), registry_values)?;
 
     // Step 2: Delete variables
     let mut result = Ok(());
@@ -120,6 +159,7 @@ fn broadcast_environment_change() {
 /// file, and each rc file is replaced atomically.
 #[cfg(not(target_os = "windows"))]
 pub fn delete_env_vars(conflicts: Vec<EnvConflict>) -> Result<BackupInfo, String> {
+    ensure_names_match_their_app(&conflicts)?;
     let mut targets: Vec<(String, usize, String)> = Vec::new();
     for conflict in &conflicts {
         match conflict.source_type.as_str() {
@@ -155,7 +195,7 @@ pub fn delete_env_vars(conflicts: Vec<EnvConflict>) -> Result<BackupInfo, String
             )
         })
         .unzip();
-    let mut backup_info = create_backup(&conflicts, edits.concat(), snapshots)?;
+    let mut backup_info = create_backup(&conflicts, edits.concat(), snapshots, Vec::new())?;
 
     for plan in &plans {
         write_rc_atomically(&plan.resolved_path, plan.new_content.as_bytes()).map_err(|e| {
@@ -298,6 +338,7 @@ fn create_backup(
     conflicts: &[EnvConflict],
     file_edits: Vec<EnvFileEdit>,
     file_snapshots: Vec<EnvFileSnapshot>,
+    registry_values: Vec<RegistryValueBackup>,
 ) -> Result<BackupInfo, String> {
     // Get backup directory
     let backup_dir = get_backup_dir()?;
@@ -320,6 +361,7 @@ fn create_backup(
         file_edits,
         file_snapshots,
         restart_required: false,
+        registry_values,
     };
 
     // Write backup file
@@ -339,31 +381,53 @@ fn get_backup_dir() -> Result<PathBuf, String> {
     Ok(home.join(".cc-switch").join("backups"))
 }
 
+/// Open the environment key a scanned conflict came from: only the exact user
+/// or system environment key is accepted (CCS-285).
+#[cfg(target_os = "windows")]
+fn open_environment_key(source_path: &str, write: bool) -> Result<RegKey, String> {
+    use super::env_checker::{HKCU_ENVIRONMENT, HKLM_ENVIRONMENT, HKLM_ENVIRONMENT_SUBKEY};
+    let flags = if write { KEY_ALL_ACCESS } else { KEY_READ };
+    match source_path {
+        HKCU_ENVIRONMENT => RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey_with_flags("Environment", flags)
+            .map_err(|e| format!("打开注册表失败: {e}")),
+        HKLM_ENVIRONMENT => RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey_with_flags(HKLM_ENVIRONMENT_SUBKEY, flags)
+            .map_err(|e| format!("打开系统注册表失败 (需要管理员权限): {e}")),
+        other => Err(format!("未知的注册表路径: {other}")),
+    }
+}
+
+/// The registry value of a conflict as it is now, which must still be the
+/// value the scan showed (CCS-285).
+#[cfg(target_os = "windows")]
+fn read_registry_value(conflict: &EnvConflict) -> Result<RegistryValueBackup, String> {
+    use std::fmt::Write as _;
+    if conflict.source_type != "system" {
+        return Err(format!("未知的环境变量来源类型: {}", conflict.source_type));
+    }
+    let key = open_environment_key(&conflict.source_path, false)?;
+    let stale = || format!("{} 已改变，请重新检测后再试", conflict.var_name);
+    let value = key.get_raw_value(&conflict.var_name).map_err(|_| stale())?;
+    let mut shown = String::new();
+    if write!(shown, "{value}").is_err() || shown != conflict.var_value {
+        return Err(stale());
+    }
+    Ok(RegistryValueBackup {
+        source_path: conflict.source_path.clone(),
+        var_name: conflict.var_name.clone(),
+        value_type: value.vtype as u32,
+        bytes: value.bytes,
+    })
+}
+
 /// Delete a single environment variable
 #[cfg(target_os = "windows")]
 fn delete_single_env(conflict: &EnvConflict) -> Result<(), String> {
     match conflict.source_type.as_str() {
-        "system" => {
-            if conflict.source_path.contains("HKEY_CURRENT_USER") {
-                let hkcu = RegKey::predef(HKEY_CURRENT_USER)
-                    .open_subkey_with_flags("Environment", KEY_ALL_ACCESS)
-                    .map_err(|e| format!("打开注册表失败: {}", e))?;
-
-                hkcu.delete_value(&conflict.var_name)
-                    .map_err(|e| format!("删除注册表项失败: {}", e))?;
-            } else if conflict.source_path.contains("HKEY_LOCAL_MACHINE") {
-                let hklm = RegKey::predef(HKEY_LOCAL_MACHINE)
-                    .open_subkey_with_flags(
-                        "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment",
-                        KEY_ALL_ACCESS,
-                    )
-                    .map_err(|e| format!("打开系统注册表失败 (需要管理员权限): {}", e))?;
-
-                hklm.delete_value(&conflict.var_name)
-                    .map_err(|e| format!("删除系统注册表项失败: {}", e))?;
-            }
-            Ok(())
-        }
+        "system" => open_environment_key(&conflict.source_path, true)?
+            .delete_value(&conflict.var_name)
+            .map_err(|e| format!("删除注册表项失败: {e}")),
         "file" => Err("Windows 系统不应该有文件类型的环境变量".to_string()),
         _ => Err(format!("未知的环境变量来源类型: {}", conflict.source_type)),
     }
@@ -400,6 +464,9 @@ pub fn restore_from_backup(backup_path: String) -> Result<(), String> {
         if conflict.source_type == "file" && !backup_info.file_edits.is_empty() {
             continue; // 已通过 file_edits 精确恢复
         }
+        #[cfg(target_os = "windows")]
+        restore_windows_env(conflict, &backup_info.registry_values)?;
+        #[cfg(not(target_os = "windows"))]
         restore_single_env(conflict)?;
         #[cfg(target_os = "windows")]
         std::env::set_var(&conflict.var_name, &conflict.var_value);
@@ -472,6 +539,45 @@ fn restore_rc_edits(edits: &[EnvFileEdit]) -> Result<(), String> {
         write_rc_atomically(&path, content.as_bytes())?;
     }
     Ok(())
+}
+
+/// Restore one variable from its raw registry value when the backup has it
+/// (CCS-285), else from the displayed value as REG_SZ (older backups).
+#[cfg(target_os = "windows")]
+fn restore_windows_env(
+    conflict: &EnvConflict,
+    registry_values: &[RegistryValueBackup],
+) -> Result<(), String> {
+    let raw = registry_values
+        .iter()
+        .find(|v| v.source_path == conflict.source_path && v.var_name == conflict.var_name);
+    let Some(raw) = raw else {
+        return restore_single_env(conflict);
+    };
+    let vtype = [
+        REG_NONE,
+        REG_SZ,
+        REG_EXPAND_SZ,
+        REG_BINARY,
+        REG_DWORD,
+        REG_DWORD_BIG_ENDIAN,
+        REG_LINK,
+        REG_MULTI_SZ,
+        REG_RESOURCE_LIST,
+        REG_FULL_RESOURCE_DESCRIPTOR,
+        REG_RESOURCE_REQUIREMENTS_LIST,
+        REG_QWORD,
+    ]
+    .into_iter()
+    .find(|t| t.clone() as u32 == raw.value_type)
+    .ok_or_else(|| format!("未知的注册表值类型: {}", raw.value_type))?;
+    let value = winreg::RegValue {
+        bytes: raw.bytes.clone(),
+        vtype,
+    };
+    open_environment_key(&raw.source_path, true)?
+        .set_raw_value(&raw.var_name, &value)
+        .map_err(|e| format!("恢复注册表项失败: {e}"))
 }
 
 /// Restore a single environment variable
@@ -548,13 +654,43 @@ mod tests {
         use serial_test::serial;
 
         fn file_conflict(path: &Path, line: usize, name: &str) -> EnvConflict {
+            let app = ["claude", "codex", "gemini"]
+                .into_iter()
+                .find(|app| super::super::super::env_checker::matches_app_keywords(app, name));
             EnvConflict {
                 var_name: name.to_string(),
                 var_value: "ignored".to_string(),
                 source_type: "file".to_string(),
                 source_path: format!("{}:{line}", path.display()),
                 deletable: true,
+                app: app.map(str::to_string),
             }
+        }
+
+        /// CCS-285: a conflict whose name matches no keyword of its app is
+        /// refused before anything is backed up or edited.
+        #[test]
+        #[serial]
+        fn names_that_match_no_keyword_of_their_app_are_rejected() {
+            let home = TestHome::new();
+            let rc = home.path().join(".profile");
+            let content = "export PATH=/x\nexport OPENAI_API_KEY=k\n";
+            fs::write(&rc, content).unwrap();
+
+            let unrelated = file_conflict(&rc, 1, "PATH");
+            let mut wrong_app = file_conflict(&rc, 2, "OPENAI_API_KEY");
+            wrong_app.app = Some("claude".to_string());
+            let mut no_app = file_conflict(&rc, 2, "OPENAI_API_KEY");
+            no_app.app = None;
+            for conflict in [unrelated, wrong_app, no_app] {
+                let name = conflict.var_name.clone();
+                let err = delete_env_vars(vec![conflict]).unwrap_err();
+                assert!(err.contains("refusing to delete"), "{name}: {err}");
+            }
+            assert_eq!(fs::read_to_string(&rc).unwrap(), content);
+            assert!(!get_backup_dir().unwrap().exists());
+
+            delete_env_vars(vec![file_conflict(&rc, 2, "OPENAI_API_KEY")]).unwrap();
         }
 
         #[test]
@@ -569,6 +705,7 @@ mod tests {
                 source_type: "system".to_string(),
                 source_path: "Process Environment".to_string(),
                 deletable: false,
+                app: Some("claude".to_string()),
             };
 
             let err = delete_env_vars(vec![
@@ -752,6 +889,57 @@ mod tests {
             assert_eq!(mode, 0o640);
             let leftovers: Vec<_> = fs::read_dir(&dotfiles).unwrap().collect();
             assert_eq!(leftovers.len(), 1, "temp file left behind");
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    mod windows_registry {
+        use super::super::*;
+        use crate::test_support::TestHome;
+        use serial_test::serial;
+        use winreg::enums::{HKEY_CURRENT_USER, KEY_ALL_ACCESS, REG_EXPAND_SZ};
+        use winreg::{RegKey, RegValue};
+
+        /// CCS-285: deleting and restoring a REG_EXPAND_SZ value brings it
+        /// back as REG_EXPAND_SZ with the same bytes.
+        #[test]
+        #[serial]
+        fn deleting_and_restoring_keeps_reg_expand_sz() {
+            let _home = TestHome::new();
+            let name = format!("CC_SWITCH_TEST_ANTHROPIC_{}", std::process::id());
+            let key = RegKey::predef(HKEY_CURRENT_USER)
+                .open_subkey_with_flags("Environment", KEY_ALL_ACCESS)
+                .expect("open HKCU\\Environment");
+            let bytes: Vec<u8> = "%USERPROFILE%\\.claude"
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            key.set_raw_value(
+                name.as_str(),
+                &RegValue {
+                    bytes: bytes.clone(),
+                    vtype: REG_EXPAND_SZ,
+                },
+            )
+            .expect("write test value");
+
+            let conflict = crate::services::env_checker::check_env_conflicts("claude")
+                .expect("scan")
+                .into_iter()
+                .find(|c| c.var_name == name)
+                .expect("scanned");
+            let deleted = delete_env_vars(vec![conflict]);
+            let gone = key.get_raw_value(name.as_str()).is_err();
+            let restored = deleted
+                .and_then(|backup| restore_from_backup(backup.backup_path))
+                .and_then(|()| key.get_raw_value(name.as_str()).map_err(|e| e.to_string()));
+            let _ = key.delete_value(name.as_str());
+
+            assert!(gone, "deleted");
+            let restored = restored.expect("restored");
+            assert_eq!(restored.vtype, REG_EXPAND_SZ);
+            assert_eq!(restored.bytes, bytes);
         }
     }
 }

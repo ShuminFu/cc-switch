@@ -56,6 +56,7 @@ mod tests {
             source_type: source_type.to_string(),
             source_path: "Process Environment".to_string(),
             deletable: false,
+            app: None,
         };
         assert!(process_env_not_deletable(&[conflict("file")]).is_none());
         let err = CommandError::from_app_error(

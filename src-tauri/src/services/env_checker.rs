@@ -14,6 +14,10 @@ pub struct EnvConflict {
     /// environment) and cannot be deleted from here.
     #[serde(default = "default_deletable")]
     pub deletable: bool,
+    /// The app whose keywords the name matched; deletion re-checks the name
+    /// against them (CCS-285).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
 }
 
 fn default_deletable() -> bool {
@@ -24,6 +28,18 @@ fn default_deletable() -> bool {
 use winreg::enums::*;
 #[cfg(target_os = "windows")]
 use winreg::RegKey;
+
+/// `source_path` of user environment variables (Windows registry).
+#[cfg(target_os = "windows")]
+pub(crate) const HKCU_ENVIRONMENT: &str = "HKEY_CURRENT_USER\\Environment";
+/// `source_path` of system environment variables (Windows registry).
+#[cfg(target_os = "windows")]
+pub(crate) const HKLM_ENVIRONMENT: &str =
+    "HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment";
+/// The subkey of `HKEY_LOCAL_MACHINE` that holds the system environment.
+#[cfg(target_os = "windows")]
+pub(crate) const HKLM_ENVIRONMENT_SUBKEY: &str =
+    "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment";
 
 /// Check environment variables for conflicts
 pub fn check_env_conflicts(app: &str) -> Result<Vec<EnvConflict>, String> {
@@ -37,7 +53,19 @@ pub fn check_env_conflicts(app: &str) -> Result<Vec<EnvConflict>, String> {
     #[cfg(not(target_os = "windows"))]
     conflicts.extend(check_shell_configs(&keywords)?);
 
+    let app = app.to_lowercase();
+    for conflict in &mut conflicts {
+        conflict.app = Some(app.clone());
+    }
     Ok(conflicts)
+}
+
+/// Whether `name` contains one of the keywords of `app`, as the scan matches.
+pub(crate) fn matches_app_keywords(app: &str, name: &str) -> bool {
+    let name = name.to_uppercase();
+    get_keywords_for_app(app)
+        .iter()
+        .any(|keyword| name.contains(keyword))
 }
 
 /// Get relevant keywords for each app
@@ -63,25 +91,29 @@ fn check_system_env(keywords: &[&str]) -> Result<Vec<EnvConflict>, String> {
                     var_name: name.clone(),
                     var_value: value.to_string(),
                     source_type: "system".to_string(),
-                    source_path: "HKEY_CURRENT_USER\\Environment".to_string(),
+                    source_path: HKCU_ENVIRONMENT.to_string(),
                     deletable: true,
+                    app: None,
                 });
             }
         }
     }
 
     // Check HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Session Manager\Environment
-    if let Ok(hklm) = RegKey::predef(HKEY_LOCAL_MACHINE)
-        .open_subkey("SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment")
-    {
+    if let Ok(hklm) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(HKLM_ENVIRONMENT_SUBKEY) {
+        // Only an elevated process may change the system environment (CCS-285).
+        let writable = RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey_with_flags(HKLM_ENVIRONMENT_SUBKEY, KEY_SET_VALUE)
+            .is_ok();
         for (name, value) in hklm.enum_values().filter_map(Result::ok) {
             if keywords.iter().any(|k| name.to_uppercase().contains(k)) {
                 conflicts.push(EnvConflict {
                     var_name: name.clone(),
                     var_value: value.to_string(),
                     source_type: "system".to_string(),
-                    source_path: "HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment".to_string(),
-                    deletable: true,
+                    source_path: HKLM_ENVIRONMENT.to_string(),
+                    deletable: writable,
+                    app: None,
                 });
             }
         }
@@ -104,6 +136,7 @@ fn check_system_env(keywords: &[&str]) -> Result<Vec<EnvConflict>, String> {
                 source_path: "Process Environment".to_string(),
                 // 继承自登录会话，CC Switch 无法删除
                 deletable: false,
+                app: None,
             });
         }
     }
@@ -151,6 +184,7 @@ fn check_shell_configs(keywords: &[&str]) -> Result<Vec<EnvConflict>, String> {
                         source_type: "file".to_string(),
                         source_path: format!("{}:{}", file_path, line_num + 1),
                         deletable: true,
+                        app: None,
                     });
                 }
             }
@@ -320,6 +354,30 @@ mod tests {
         )
         .unwrap();
         assert!(c.deletable);
+    }
+
+    /// CCS-285: every scanned entry names its app, and the keyword check
+    /// that deletion relies on matches like the scan.
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    #[serial_test::serial]
+    fn scanned_conflicts_name_their_app() {
+        let _home = crate::test_support::TestHome::new();
+        std::env::set_var("CCS285_ANTHROPIC_PROBE", "1");
+        let conflicts = check_env_conflicts("Claude").unwrap();
+        std::env::remove_var("CCS285_ANTHROPIC_PROBE");
+        let probe = conflicts
+            .iter()
+            .find(|c| c.var_name == "CCS285_ANTHROPIC_PROBE")
+            .expect("scanned");
+        assert_eq!(probe.app.as_deref(), Some("claude"));
+        assert!(conflicts.iter().all(|c| c.app.as_deref() == Some("claude")));
+
+        assert!(matches_app_keywords("claude", "my_anthropic_key"));
+        assert!(matches_app_keywords("gemini", "GOOGLE_GEMINI_API_KEY"));
+        assert!(!matches_app_keywords("claude", "OPENAI_API_KEY"));
+        assert!(!matches_app_keywords("claude", "Path"));
+        assert!(!matches_app_keywords("unknown", "ANTHROPIC_API_KEY"));
     }
 
     #[test]

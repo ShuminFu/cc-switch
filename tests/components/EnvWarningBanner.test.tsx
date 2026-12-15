@@ -114,6 +114,65 @@ describe("EnvWarningBanner", () => {
     expect(screen.getByText("env.source.inheritedHint")).toBeInTheDocument();
   });
 
+  it("explains that system-wide entries need an administrator (CCS-285)", () => {
+    const systemWide: EnvConflict = {
+      varName: "OPENAI_BASE_URL",
+      varValue: "https://example.invalid",
+      sourceType: "system",
+      sourcePath:
+        "HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment",
+      deletable: false,
+      app: "codex",
+    };
+    render(
+      <EnvWarningBanner
+        conflicts={[systemWide]}
+        onDismiss={() => {}}
+        onDeleted={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByText("env.actions.expand"));
+
+    expect(screen.getByLabelText("OPENAI_BASE_URL")).toBeDisabled();
+    expect(
+      screen.getByText("env.source.adminRequiredHint"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("env.source.inheritedHint"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("sends each conflict back with the app it was scanned for (CCS-285)", async () => {
+    const deleteBodies: unknown[] = [];
+    server.use(
+      http.post("http://tauri.local/delete_env_vars", async ({ request }) => {
+        deleteBodies.push(await request.json());
+        return HttpResponse.json({
+          backupPath: BACKUP_PATH,
+          timestamp: "20260101_000000",
+          conflicts: [conflict],
+        });
+      }),
+    );
+    const scanned: EnvConflict = { ...conflict, app: "claude" };
+    render(
+      <EnvWarningBanner
+        conflicts={[scanned]}
+        onDismiss={() => {}}
+        onDeleted={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByText("env.actions.expand"));
+    fireEvent.click(screen.getByLabelText("ANTHROPIC_API_KEY"));
+    fireEvent.click(screen.getByText("env.actions.deleteSelected"));
+    fireEvent.click(screen.getByText("env.confirm.confirm"));
+
+    await waitFor(() =>
+      expect(deleteBodies).toEqual([{ conflicts: [scanned] }]),
+    );
+  });
+
   it("tells the user to restart when the variable stays in the session (CCS-135)", async () => {
     server.use(
       http.post("http://tauri.local/delete_env_vars", () =>

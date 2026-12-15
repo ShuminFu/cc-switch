@@ -19,6 +19,8 @@ export interface EnvConflict {
    * 缺省视为可删除（兼容旧数据）。
    */
   deletable?: boolean;
+  /** 扫描时匹配的应用；删除时后端据此重新校验变量名（CCS-285） */
+  app?: string;
 }
 
 /**

@@ -242,7 +242,11 @@ export function EnvWarningBanner({
                             </p>
                             {!deletable && (
                               <p className="text-xs text-yellow-800 dark:text-yellow-200 mt-1">
-                                {t("env.source.inheritedHint")}
+                                {conflict.sourcePath.includes(
+                                  "HKEY_LOCAL_MACHINE",
+                                )
+                                  ? t("env.source.adminRequiredHint")
+                                  : t("env.source.inheritedHint")}
                               </p>
                             )}
                           </div>
