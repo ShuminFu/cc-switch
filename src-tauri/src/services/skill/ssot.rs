@@ -236,15 +236,33 @@ pub(crate) fn replace(source: &Path, dest: &Path) -> Result<()> {
 
 const ASIDE_MARKER: &str = ".old-";
 
+/// `<pid>-<nonce>`, the suffix [`sibling`] gives its directories. App skills
+/// directories are the user's, so only names with this suffix are swept.
+fn is_swap_suffix(suffix: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    suffix
+        .split_once('-')
+        .is_some_and(|(pid, nonce)| digits(pid) && digits(nonce))
+}
+
+/// `.name.staging-<pid>-<nonce>`.
+fn is_staging_leftover(entry_name: &str) -> bool {
+    entry_name.starts_with('.')
+        && entry_name
+            .rfind(STAGING_MARKER)
+            .is_some_and(|idx| is_swap_suffix(&entry_name[idx + STAGING_MARKER.len()..]))
+}
+
 /// `.name.old-<pid>-<nonce>` -> (`name`, sort key).
 fn parse_aside(entry_name: &str) -> Option<(String, String)> {
     let rest = entry_name.strip_prefix('.')?;
     let idx = rest.rfind(ASIDE_MARKER)?;
     let (name, suffix) = rest.split_at(idx);
-    if name.is_empty() {
+    let suffix = &suffix[ASIDE_MARKER.len()..];
+    if name.is_empty() || !is_swap_suffix(suffix) {
         return None;
     }
-    Some((name.to_string(), suffix[ASIDE_MARKER.len()..].to_string()))
+    Some((name.to_string(), suffix.to_string()))
 }
 
 /// Clean up after a crash under `root`.
@@ -264,7 +282,7 @@ pub(crate) fn sweep_leftovers(root: &Path) {
         if !name.starts_with('.') {
             continue;
         }
-        if name.contains(STAGING_MARKER) {
+        if is_staging_leftover(&name) {
             if let Err(e) = remove_any(&entry.path()) {
                 log::warn!("Failed to sweep {}: {e}", entry.path().display());
             }
@@ -376,6 +394,23 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, vec!["s".to_string(), "t".to_string()]);
+    }
+
+    #[test]
+    fn sweep_leaves_dot_directories_it_did_not_create() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for own in [".notes.old-draft", ".cache.staging-area", ".x.old-1-"] {
+            write(&root.join(own), "user data");
+        }
+        write(&root.join("notes"), "current");
+
+        sweep_leftovers(root);
+
+        for own in [".notes.old-draft", ".cache.staging-area", ".x.old-1-"] {
+            assert!(root.join(own).join("SKILL.md").exists(), "{own}");
+        }
+        assert!(!root.join("x").exists());
     }
 
     #[test]

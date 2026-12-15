@@ -53,13 +53,8 @@ pub(crate) fn run(app_state: &AppState) {
         Err(e) => log::warn!("✗ Failed to initialize default skill repos: {e}"),
     }
 
-    // 1.05. Finish or roll back a skill storage migration cut short by a crash.
-    match crate::services::skill::SkillService::recover_interrupted_storage_migration(&app_state.db)
-    {
-        Ok(true) => log::info!("✓ Recovered an interrupted skill storage migration"),
-        Ok(false) => {}
-        Err(e) => log::warn!("✗ Failed to recover skill storage migration: {e}"),
-    }
+    // 1.05. Recover skill writes cut short by a crash.
+    recover_interrupted_skill_writes(app_state);
 
     // 1.1. Skills 统一管理迁移
     migrate_skills_to_ssot_if_pending(app_state);
@@ -92,6 +87,19 @@ pub(crate) fn run(app_state: &AppState) {
     }
 
     import_from_live_configs(app_state);
+}
+
+/// 1.05. Finish or roll back a skill storage migration cut short by a crash,
+/// then, with or without one, undo interrupted skill swaps in the SSOT and
+/// every app's skills directory (CCS-246).
+fn recover_interrupted_skill_writes(app_state: &AppState) {
+    use crate::services::skill::SkillService;
+    match SkillService::recover_interrupted_storage_migration(&app_state.db) {
+        Ok(true) => log::info!("✓ Recovered an interrupted skill storage migration"),
+        Ok(false) => {}
+        Err(e) => log::warn!("✗ Failed to recover skill storage migration: {e}"),
+    }
+    SkillService::sweep_interrupted_swaps();
 }
 
 /// 1.1. Skills 统一管理迁移：当数据库迁移到 v3 结构后，自动从各应用目录导入到 SSOT。
@@ -325,5 +333,35 @@ mod tests {
         // Second start: tables are no longer empty, nothing is imported twice.
         import_from_live_configs(&state);
         assert_eq!(state.db.get_all_mcp_servers().unwrap().len(), 1);
+    }
+
+    #[test]
+    #[serial]
+    fn startup_undoes_interrupted_skill_swaps_without_a_migration_marker() {
+        use crate::services::skill::SkillService;
+        let write_skill = |dir: &std::path::Path, body: &str| {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("SKILL.md"), body).unwrap();
+        };
+        let _home = TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let state = temp_state();
+        // A crash between the two renames of an update: `foo`'s only copy is
+        // set aside in the SSOT, and a copy-mode sync left a staging copy.
+        let ssot = SkillService::get_ssot_dir().unwrap();
+        write_skill(&ssot.join(".foo.old-1-100"), "only copy");
+        let app_dir = SkillService::get_app_skills_dir(&AppType::Claude).unwrap();
+        write_skill(&app_dir.join(".bar.staging-1-101"), "half copied");
+        write_skill(&app_dir.join("bar"), "synced");
+
+        recover_interrupted_skill_writes(&state);
+
+        assert_eq!(
+            std::fs::read_to_string(ssot.join("foo/SKILL.md")).unwrap(),
+            "only copy"
+        );
+        assert!(!ssot.join(".foo.old-1-100").exists());
+        assert!(!app_dir.join(".bar.staging-1-101").exists());
+        assert!(app_dir.join("bar/SKILL.md").exists());
     }
 }

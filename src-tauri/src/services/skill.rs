@@ -1739,6 +1739,27 @@ impl SkillService {
         Ok(true)
     }
 
+    /// Undo skill swaps a crash cut short, in the current SSOT and in every
+    /// app's skills directory (CCS-246): a skill whose only copy was left set
+    /// aside is put back, and staging copies are deleted. Installs, updates,
+    /// restores and copy-mode syncs all swap, so startup runs this whether or
+    /// not a storage migration was interrupted.
+    pub fn sweep_interrupted_swaps() {
+        let _lock = Self::lock_mutations();
+        let mut roots = vec![Self::ssot_dir_for(
+            crate::settings::get_skill_storage_location(),
+        )];
+        for app in AppType::all() {
+            match Self::get_app_skills_dir(&app) {
+                Ok(dir) => roots.push(dir),
+                Err(e) => log::warn!("Cannot resolve the {} skills dir: {e}", app.as_str()),
+            }
+        }
+        for root in &roots {
+            ssot::sweep_leftovers(root);
+        }
+    }
+
     pub fn list_backups() -> Result<Vec<SkillBackupEntry>> {
         let backup_dir = Self::get_backup_dir()?;
         let mut entries = Vec::new();
