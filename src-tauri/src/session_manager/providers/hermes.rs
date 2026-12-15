@@ -78,11 +78,27 @@ fn scan_sessions_sqlite() -> Vec<SessionMeta> {
         return Vec::new();
     }
 
-    // Query sessions — use flexible column access via pragma
-    let columns = get_table_columns(&conn, "sessions");
+    // Read only the columns the list needs (never system prompts or model
+    // configs), so every session can be listed without a row cap (CCS-233).
+    let available = get_table_columns(&conn, "sessions");
+    let columns: Vec<String> = SESSION_LIST_COLUMNS
+        .iter()
+        .filter(|column| available.iter().any(|name| name == *column))
+        .map(|column| column.to_string())
+        .collect();
+    if !columns.iter().any(|column| column == "id") {
+        return Vec::new();
+    }
 
-    let query = "SELECT * FROM sessions ORDER BY rowid DESC LIMIT 500";
-    let mut stmt = match conn.prepare(query) {
+    let query = format!(
+        "SELECT {} FROM sessions ORDER BY rowid DESC",
+        columns
+            .iter()
+            .map(|column| format!("\"{column}\""))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let mut stmt = match conn.prepare(&query) {
         Ok(s) => s,
         Err(_) => return Vec::new(),
     };
@@ -101,8 +117,23 @@ fn scan_sessions_sqlite() -> Vec<SessionMeta> {
         }
     }
 
+    // Most recent activity first, whatever order the rows were inserted in.
+    sessions.sort_by_key(|session| std::cmp::Reverse(session.last_active_at));
     sessions
 }
+
+/// Columns of Hermes' `sessions` table that the session list reads; the scan
+/// selects the ones a given database has.
+const SESSION_LIST_COLUMNS: &[&str] = &[
+    "id",
+    "title",
+    "cwd",
+    "directory",
+    "started_at",
+    "created_at",
+    "ended_at",
+    "updated_at",
+];
 
 fn sqlite_row_to_session_meta(row: &Value, db_source: &str) -> Option<SessionMeta> {
     let obj = row.as_object()?;
@@ -256,8 +287,14 @@ pub fn delete_session_sqlite(session_id: &str, source: &str) -> Result<bool, Str
         .unchecked_transaction()
         .map_err(|e| format!("Failed to begin transaction: {e}"))?;
 
-    // Delete messages first (child records)
-    let _ = tx.execute("DELETE FROM messages WHERE session_id = ?1", [session_id]);
+    // Delete messages first (child records). Only a database without a
+    // messages table may skip this; any other failure rolls the delete back
+    // instead of orphaning the messages (CCS-233).
+    if let Err(e) = tx.execute("DELETE FROM messages WHERE session_id = ?1", [session_id]) {
+        if !e.to_string().contains("no such table") {
+            return Err(format!("Failed to delete Hermes session messages: {e}"));
+        }
+    }
 
     let deleted = tx
         .execute("DELETE FROM sessions WHERE id = ?1", [session_id])
@@ -484,8 +521,22 @@ pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
     Ok(messages)
 }
 
-/// Delete a Hermes JSONL session file.
-pub fn delete_session(_root: &Path, path: &Path, _session_id: &str) -> Result<bool, String> {
+/// Delete a Hermes JSONL session file, after checking that it still holds the
+/// requested session (CCS-233).
+pub fn delete_session(_root: &Path, path: &Path, session_id: &str) -> Result<bool, String> {
+    let meta = parse_jsonl_session(path).ok_or_else(|| {
+        format!(
+            "Failed to parse Hermes session metadata: {}",
+            path.display()
+        )
+    })?;
+    if meta.session_id != session_id {
+        return Err(format!(
+            "Hermes session ID mismatch: expected {session_id}, found {}",
+            meta.session_id
+        ));
+    }
+
     std::fs::remove_file(path).map_err(|e| {
         format!(
             "Failed to delete Hermes session file {}: {e}",
@@ -599,5 +650,115 @@ mod tests {
 
         delete_session(dir.path(), &path, "session").expect("should delete");
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn delete_session_refuses_a_file_that_holds_another_session() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("s1.jsonl");
+        std::fs::write(&path, "{\"type\":\"session\",\"id\":\"replaced\"}\n").unwrap();
+
+        let err = delete_session(dir.path(), &path, "s1").expect_err("id mismatch");
+        assert!(err.contains("mismatch"), "{err}");
+        assert!(path.exists());
+
+        delete_session(dir.path(), &path, "replaced").expect("matching id deletes");
+        assert!(!path.exists());
+    }
+
+    /// An isolated Hermes home with an empty `state.db` holding a `sessions`
+    /// table and, when asked, a `messages` table.
+    fn hermes_state_db(with_messages: bool) -> (crate::test_support::TestHome, String, Connection) {
+        let mut home = crate::test_support::TestHome::new();
+        let dir = home.path().join("hermes-home");
+        home.env().set("HERMES_HOME", &dir);
+        crate::settings::reload_settings().expect("reload settings");
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = Connection::open(dir.join("state.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, system_prompt TEXT,
+                                    started_at REAL, ended_at REAL);",
+        )
+        .unwrap();
+        if with_messages {
+            conn.execute_batch(
+                "CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT,
+                                        content TEXT, created_at REAL);",
+            )
+            .unwrap();
+        }
+        let source = format!("sqlite:{}#s1", dir.join("state.db").display());
+        (home, source, conn)
+    }
+
+    fn count(conn: &Connection, sql: &str) -> i64 {
+        conn.query_row(sql, [], |row| row.get(0)).unwrap()
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_failing_messages_delete_keeps_the_session_and_its_messages() {
+        let (_home, source, conn) = hermes_state_db(true);
+        conn.execute_batch(
+            "INSERT INTO sessions (id, started_at) VALUES ('s1', 1700000000);
+             INSERT INTO messages (session_id, role, content) VALUES ('s1', 'user', 'hi');
+             CREATE TRIGGER keep_messages BEFORE DELETE ON messages
+             BEGIN SELECT RAISE(ABORT, 'database is locked'); END;",
+        )
+        .unwrap();
+
+        let err = delete_session_sqlite("s1", &source).expect_err("the messages delete fails");
+        assert!(err.contains("messages"), "{err}");
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM sessions"), 1);
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM messages"), 1);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_database_without_a_messages_table_still_deletes_the_session() {
+        let (_home, source, conn) = hermes_state_db(false);
+        conn.execute(
+            "INSERT INTO sessions (id, started_at) VALUES ('s1', 1700000000)",
+            [],
+        )
+        .unwrap();
+
+        assert!(delete_session_sqlite("s1", &source).unwrap());
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM sessions"), 0);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn the_sqlite_scan_lists_every_session_by_last_activity() {
+        let (_home, _source, conn) = hermes_state_db(true);
+        let tx = conn.unchecked_transaction().unwrap();
+        // Inserted oldest first; the first one is still the most recently active.
+        for i in 0..600_i64 {
+            let started = 1_700_000_000 + i * 60;
+            let ended = if i == 0 { 1_800_000_000 } else { started + 30 };
+            tx.execute(
+                "INSERT INTO sessions (id, title, system_prompt, started_at, ended_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![
+                    format!("s{i}"),
+                    format!("Session {i}"),
+                    "x".repeat(1000),
+                    started as f64,
+                    ended as f64
+                ],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+
+        let sessions = scan_sessions_sqlite();
+        assert_eq!(sessions.len(), 600);
+        assert_eq!(sessions[0].session_id, "s0");
+        assert_eq!(sessions[1].session_id, "s599");
+        assert_eq!(sessions[599].session_id, "s1");
+        assert!(sessions
+            .windows(2)
+            .all(|pair| pair[0].last_active_at >= pair[1].last_active_at));
+        assert_eq!(sessions[0].title.as_deref(), Some("Session 0"));
     }
 }
