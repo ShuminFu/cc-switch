@@ -19,6 +19,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   beforeEach,
 } from "vitest";
@@ -32,11 +33,13 @@ import en from "@/i18n/locales/en.json";
 import ja from "@/i18n/locales/ja.json";
 import zh from "@/i18n/locales/zh.json";
 import zhTW from "@/i18n/locales/zh-TW.json";
-import type {
-  InstalledSkill,
-  SkillBackupEntry,
-  SkillUpdateCheckResult,
-  SkillUpdateInfo,
+import { CommandError } from "@/lib/api/invoke";
+import {
+  skillsApi,
+  type InstalledSkill,
+  type SkillBackupEntry,
+  type SkillUpdateCheckResult,
+  type SkillUpdateInfo,
 } from "@/lib/api/skills";
 import { skillKeys } from "@/lib/query/keys";
 import type { VisibleApps } from "@/types";
@@ -914,6 +917,37 @@ describe("UnifiedSkillsPanel with the real query hooks (CCS-279)", () => {
     expect(await within(dialog).findByText("Alpha Skill")).toBeInTheDocument();
     expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
   });
+
+  it.each([
+    [
+      "a backend message",
+      new CommandError("get_skill_backups", "backup folder is unreadable"),
+      "backup folder is unreadable",
+    ],
+    ["an error without a message", new Error(""), ""],
+  ])(
+    "shows the listing failure with %s (CCS-280 follow-up)",
+    async (_label, failure, detail) => {
+      const getBackups = vi.spyOn(skillsApi, "getBackups");
+      onTestFinished(() => getBackups.mockRestore());
+      getBackups.mockRejectedValue(failure);
+      const ref = renderPanel();
+
+      await act(async () => {
+        await ref.current?.openRestoreFromBackup();
+      });
+
+      const dialog = screen.getByRole("dialog", {
+        name: "skills.restoreFromBackup.title",
+      });
+      expect(within(dialog).getByRole("alert").textContent).toBe(
+        `skills.restoreFromBackup.loadFailed${detail}`,
+      );
+      expect(
+        within(dialog).queryByText("skills.restoreFromBackup.empty"),
+      ).not.toBeInTheDocument();
+    },
+  );
 
   it("drops an uninstalled skill from Update All", async () => {
     const updateCalls: string[] = [];

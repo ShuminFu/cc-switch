@@ -42,6 +42,7 @@ import type {
 } from "@/lib/api/skills";
 import { formatSkillError } from "@/lib/errors/skillErrorParser";
 import { isSubmitEnter } from "@/utils/domUtils";
+import { extractErrorMessage } from "@/utils/errorUtils";
 
 export type SkillsPageSource = "repos" | "skillssh";
 
@@ -297,7 +298,10 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
             owner: repo.owner,
             name: repo.name,
           }),
-          { description: String(error), closeButton: true },
+          {
+            description: extractErrorMessage(error) || undefined,
+            closeButton: true,
+          },
         );
         return;
       }

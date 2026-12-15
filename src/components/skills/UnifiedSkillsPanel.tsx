@@ -43,6 +43,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { extractErrorMessage } from "@/utils/errorUtils";
 
 interface UnifiedSkillsPanelProps {
   onOpenDiscovery: () => void;
@@ -514,7 +515,9 @@ const UnifiedSkillsPanel = React.forwardRef<
         backups={skillBackups}
         isDeleting={deleteBackupMutation.isPending}
         isLoading={isFetchingSkillBackups}
-        loadError={skillBackupsError ? String(skillBackupsError) : null}
+        loadError={
+          skillBackupsError ? extractErrorMessage(skillBackupsError) : null
+        }
         onRetry={() => void refetchSkillBackups()}
         onDelete={handleDeleteBackup}
         isRestoring={restoreBackupMutation.isPending}
@@ -665,7 +668,10 @@ interface RestoreSkillsDialogProps {
   backups: SkillBackupEntry[];
   isDeleting: boolean;
   isLoading: boolean;
-  /** Why the last backup listing failed; shown instead of the list. */
+  /**
+   * Why the last backup listing failed ("" when the error has no message);
+   * null when it did not fail. A failure is shown instead of the list.
+   */
   loadError: string | null;
   onRetry: () => void;
   isRestoring: boolean;
@@ -707,15 +713,17 @@ const RestoreSkillsDialog: React.FC<RestoreSkillsDialogProps> = ({
             <div className="py-10 text-center text-sm text-muted-foreground">
               {t("common.loading")}
             </div>
-          ) : loadError ? (
+          ) : loadError !== null ? (
             <div className="py-10 text-center text-sm">
               <div role="alert">
                 <p className="text-destructive">
                   {t("skills.restoreFromBackup.loadFailed")}
                 </p>
-                <p className="mt-1 break-all text-xs text-muted-foreground">
-                  {loadError}
-                </p>
+                {loadError && (
+                  <p className="mt-1 break-all text-xs text-muted-foreground">
+                    {loadError}
+                  </p>
+                )}
               </div>
               <Button
                 type="button"

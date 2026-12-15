@@ -41,8 +41,9 @@ export function RepoManagerPanel({
     ).length;
 
   // Accepts `owner/name` or a GitHub URL as copied from the browser: a
-  // trailing slash, a `.git` suffix and a `/tree/<branch>/...` path are fine
-  // (the segment after `tree` is the branch).
+  // trailing slash, a `.git` suffix and a `/tree/<branch>` path are fine.
+  // Everything after `tree` is the branch, as branch names may contain `/`;
+  // the branch field overrides it.
   const parseRepoUrl = (
     url: string,
   ): { owner: string; name: string; branch?: string } | null => {
@@ -53,7 +54,7 @@ export function RepoManagerPanel({
     const parts = cleaned.split("/");
     let urlBranch: string | undefined;
     if (parts.length >= 4 && parts[2] === "tree" && parts[3]) {
-      urlBranch = parts[3];
+      urlBranch = parts.slice(3).join("/");
       parts.length = 2;
     }
     if (parts.length === 2) {

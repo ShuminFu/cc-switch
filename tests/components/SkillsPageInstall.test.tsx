@@ -15,6 +15,7 @@ import {
   getSkillsPageHeaderActions,
   type SkillsPageHandle,
 } from "@/components/skills/SkillsPage";
+import { CommandError } from "@/lib/api/invoke";
 import type {
   DiscoverableSkill,
   SkillRepo,
@@ -485,9 +486,39 @@ describe("SkillsPage - adding a repository (CCS-280)", () => {
   });
 
   it.each([
+    ["an Error", new Error("github rate limited")],
+    [
+      "a CommandError",
+      new CommandError("discover_available_skills", "github rate limited"),
+    ],
+  ])(
+    "shows only the message when discovery fails with %s (CCS-280 follow-up)",
+    async (_label, failure) => {
+      refetchDiscoverableMock.mockImplementation(
+        async (options?: { throwOnError?: boolean }) => {
+          if (options?.throwOnError) throw failure;
+          return { isError: true, error: failure, data: [] };
+        },
+      );
+      const { url, add } = openRepoManager();
+      fireEvent.change(url, { target: { value: "owner-b/repo-b" } });
+
+      fireEvent.click(add);
+
+      await waitFor(() =>
+        expect(toast.warning).toHaveBeenCalledWith(
+          "skills.repo.addSuccessDiscoveryFailed",
+          { description: "github rate limited", closeButton: true },
+        ),
+      );
+    },
+  );
+
+  it.each([
     ["https://github.com/owner-b/repo-b/", "main"],
     ["https://github.com/owner-b/repo-b.git", "main"],
     ["https://github.com/owner-b/repo-b/tree/dev", "dev"],
+    ["https://github.com/owner-b/repo-b/tree/feature/x", "feature/x"],
   ])("accepts %s", async (input, expectedBranch) => {
     const { url, add } = openRepoManager();
     fireEvent.change(url, { target: { value: input } });
