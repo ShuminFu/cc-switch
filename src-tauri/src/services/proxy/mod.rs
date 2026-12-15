@@ -25,6 +25,7 @@ use tokio::sync::RwLock;
 mod claude_fields;
 mod error;
 mod hot_switch;
+mod live_edits;
 mod live_io;
 mod restore;
 mod takeover;

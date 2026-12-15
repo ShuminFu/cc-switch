@@ -8,8 +8,32 @@ impl ProxyService {
         &self,
         provider: &Provider,
     ) -> Result<(), TakeoverError> {
+        self.sync_claude_live_from_provider_keeping_edits(provider, None)
+            .await
+    }
+
+    /// Rebuild the taken-over Claude live file for `provider`. With the config
+    /// the live file was projected from (`edit_base`: the previous provider's
+    /// effective settings or the previous backup), keys the client added
+    /// since (enabledPlugins, hooks, permissions, …) are carried over
+    /// (CCS-052).
+    pub(crate) async fn sync_claude_live_from_provider_keeping_edits(
+        &self,
+        provider: &Provider,
+        edit_base: Option<&Value>,
+    ) -> Result<(), TakeoverError> {
         let effective_provider = self.claude_provider_with_effective_settings(provider)?;
         let mut effective_settings = effective_provider.settings_config.clone();
+        if let Some(edit_base) = edit_base {
+            if let Ok(live) = self.read_claude_live() {
+                live_edits::carry_json_additions(
+                    &mut effective_settings,
+                    &live,
+                    edit_base,
+                    &live_edits::claude_path_is_owned,
+                );
+            }
+        }
         let (proxy_url, _) = self.build_proxy_urls().await?;
 
         Self::apply_claude_takeover_fields_for_provider(
@@ -49,6 +73,19 @@ impl ProxyService {
                 &mut effective_settings,
                 existing_live,
             )?;
+            // CCS-052: trusted projects Codex recorded during takeover.
+            if let (Some(target), Some(live)) = (
+                effective_settings.get("config").and_then(Value::as_str),
+                existing_live.get("config").and_then(Value::as_str),
+            ) {
+                if let Some(merged) = live_edits::carry_toml_table_entries(
+                    target,
+                    live,
+                    &live_edits::CODEX_CLIENT_TABLES,
+                ) {
+                    effective_settings["config"] = json!(merged);
+                }
+            }
         }
         let (_, proxy_codex_base_url) = self.build_proxy_urls().await?;
 
@@ -489,8 +526,26 @@ impl ProxyService {
                 .await?;
 
                 if matches!(app_type_enum, AppType::Claude) {
-                    self.sync_claude_live_from_provider_while_proxy_active(&provider)
-                        .await?;
+                    // CCS-052: what the live file was projected from. The
+                    // previous provider's effective settings tell its own keys
+                    // apart from keys the client or user added; without one,
+                    // fall back to the previous backup.
+                    let edit_base = previous_provider
+                        .as_ref()
+                        .and_then(|previous| {
+                            self.claude_provider_with_effective_settings(previous).ok()
+                        })
+                        .map(|previous| previous.settings_config)
+                        .or_else(|| {
+                            previous_backup.as_ref().and_then(|backup| {
+                                serde_json::from_str::<Value>(&backup.original_config).ok()
+                            })
+                        });
+                    self.sync_claude_live_from_provider_keeping_edits(
+                        &provider,
+                        edit_base.as_ref(),
+                    )
+                    .await?;
                 } else if live_taken_over && matches!(app_type_enum, AppType::Codex) {
                     self.sync_codex_live_from_provider_while_proxy_active_guarded(
                         &provider,

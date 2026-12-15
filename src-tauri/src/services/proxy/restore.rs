@@ -18,6 +18,7 @@ impl ProxyService {
         if let Ok(Some(backup)) = self.db.get_live_backup(app_type_str).await {
             let config: Value = serde_json::from_str(&backup.original_config)
                 .map_err(|e| format!("解析 {app_type_str} 备份失败: {e}"))?;
+            let config = self.restore_config_with_live_edits(app_type, &config);
             self.write_live_config_for_app(app_type, &config)?;
             log::info!("{app_type_str} Live 配置已恢复");
         }
@@ -85,6 +86,8 @@ impl ProxyService {
                     "{app_type_str} 备份本身已是代理占位符（异常历史状态），跳过备份，改走 SSOT 重建 Live"
                 );
             } else {
+                // CCS-052: keep what the client added to live during takeover.
+                let config = self.restore_config_with_live_edits(app_type, &config);
                 self.write_live_config_for_app(app_type, &config)?;
                 log::info!("{app_type_str} Live 配置已从备份恢复");
                 return Ok(());

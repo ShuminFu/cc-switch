@@ -1302,7 +1302,12 @@ pub(crate) fn sync_live_for_provider_respecting_takeover(
     }
 
     // Takeover owns live: update the restore source, and refresh proxy-safe
-    // projections while the proxy is running.
+    // projections while the proxy is running. The previous backup is what the
+    // live file was projected from; it tells client edits apart (CCS-052).
+    let previous_backup = block_on_async(state.db.get_live_backup(app_type.as_str()))
+        .ok()
+        .flatten()
+        .and_then(|backup| serde_json::from_str::<Value>(&backup.original_config).ok());
     block_on_async(
         state
             .proxy_service
@@ -1318,7 +1323,7 @@ pub(crate) fn sync_live_for_provider_respecting_takeover(
         AppType::Claude => block_on_async(
             state
                 .proxy_service
-                .sync_claude_live_from_provider_while_proxy_active(provider),
+                .sync_claude_live_from_provider_keeping_edits(provider, previous_backup.as_ref()),
         )
         .map_err(|e| AppError::Message(format!("同步 Claude Live 配置失败: {e}")))?,
         AppType::Codex if live_taken_over => block_on_async(
