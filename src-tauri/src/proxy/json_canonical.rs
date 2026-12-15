@@ -54,9 +54,85 @@ pub(crate) fn canonicalize_json_string_if_parseable(value: &str) -> String {
         return value.to_string();
     }
 
-    serde_json::from_str::<Value>(trimmed)
-        .map(|parsed| canonical_json_string(&parsed))
-        .unwrap_or_else(|_| value.to_string())
+    match serde_json::from_str::<Value>(trimmed) {
+        // A number the parsed form cannot hold exactly (an integer beyond
+        // u64/i64, a decimal with more precision than f64) would be silently
+        // changed by re-serialization: keep the text as sent (CCS-057).
+        Ok(parsed) if numbers_are_exact(trimmed) => canonical_json_string(&parsed),
+        _ => value.to_string(),
+    }
+}
+
+/// Whether every number literal in `json` (valid JSON text) survives a
+/// round trip through `serde_json::Value` with its exact value.
+fn numbers_are_exact(json: &str) -> bool {
+    let bytes = json.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    i += if bytes[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            b'-' | b'0'..=b'9' => {
+                let start = i;
+                while i < bytes.len()
+                    && matches!(bytes[i], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')
+                {
+                    i += 1;
+                }
+                if !number_is_exact(&json[start..i]) {
+                    return false;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    true
+}
+
+fn number_is_exact(token: &str) -> bool {
+    if token.parse::<u64>().is_ok() || token.parse::<i64>().is_ok() {
+        return true;
+    }
+    if !token.contains(['.', 'e', 'E']) {
+        // An integer literal outside u64/i64 is stored as a lossy f64.
+        return false;
+    }
+    match token.parse::<f64>() {
+        Ok(float) if float.is_finite() => {
+            decimal_value(token) == decimal_value(&format!("{float:e}"))
+        }
+        _ => false,
+    }
+}
+
+/// A decimal literal as (negative, significant digits, exponent), so that
+/// `1.50`, `15e-1` and `1.5` compare equal.
+fn decimal_value(text: &str) -> Option<(bool, String, i64)> {
+    let (negative, text) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let (mantissa, exponent) = match text.find(['e', 'E']) {
+        Some(at) => (&text[..at], text[at + 1..].parse::<i64>().ok()?),
+        None => (text, 0),
+    };
+    let (int_part, frac_part) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let mut digits = format!("{int_part}{frac_part}");
+    let mut exponent = exponent - frac_part.len() as i64;
+    while digits.ends_with('0') {
+        digits.pop();
+        exponent += 1;
+    }
+    let digits = digits.trim_start_matches('0').to_string();
+    if digits.is_empty() {
+        return Some((false, String::new(), 0));
+    }
+    Some((negative, digits, exponent))
 }
 
 /// Normalize a tool-call `arguments` string into a valid JSON payload.
@@ -107,6 +183,39 @@ pub(crate) fn short_sha256_hex(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn canonicalize_keeps_text_with_numbers_it_cannot_hold_exactly() {
+        for text in [
+            "{\"id\": 123456789012345678901234567890}",
+            "[18446744073709551616]",
+            "[-9223372036854775809]",
+            "{\"x\": 0.1000000000000000000001}",
+            "[1e400]",
+        ] {
+            assert_eq!(canonicalize_json_string_if_parseable(text), text);
+        }
+        for (text, canonical) in [
+            (
+                "{ \"b\": 1, \"a\": 18446744073709551615 }",
+                "{\"a\":18446744073709551615,\"b\":1}",
+            ),
+            (
+                "[-9223372036854775808, 0.1, 2.50, 1e3, -0.0]",
+                "[-9223372036854775808,0.1,2.5,1000.0,-0.0]",
+            ),
+            (
+                "{\"s\": \"1234567890123456789012345 \\\" 9\"}",
+                "{\"s\":\"1234567890123456789012345 \\\" 9\"}",
+            ),
+        ] {
+            assert_eq!(
+                canonicalize_json_string_if_parseable(text),
+                canonical,
+                "{text}"
+            );
+        }
+    }
 
     #[test]
     fn canonical_json_string_sorts_nested_object_keys() {

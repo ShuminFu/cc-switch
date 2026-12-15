@@ -699,23 +699,19 @@ fn append_responses_item_as_chat_message(
                 .get("output")
                 .cloned()
                 .and_then(plan_chat_tool_output_media);
-            let output = if let Some(media_plan) = media_plan {
-                queue_chat_tool_output_media(pending_media, call_id, media_plan.media_parts);
-                media_plan.tool_content
+            let (output, media_parts) = if let Some(media_plan) = media_plan {
+                (media_plan.tool_content, media_plan.media_parts)
             } else {
                 // Cache-sensitive no-media fallback: keep these expressions
                 // byte-for-byte equivalent to the pre-fix conversion.
-                match item.get("output") {
+                let output = match item.get("output") {
                     Some(Value::String(s)) => canonicalize_json_string_if_parseable(s),
                     Some(v) => canonical_json_string(v),
                     None => String::new(),
-                }
+                };
+                (output, Vec::new())
             };
-            messages.push(json!({
-                "role": "tool",
-                "tool_call_id": call_id,
-                "content": output
-            }));
+            push_chat_tool_output(messages, pending_media, call_id, output, media_parts);
         }
         Some("custom_tool_call_output") | Some("tool_search_output") => {
             flush_pending_tool_calls(
@@ -745,17 +741,12 @@ fn append_responses_item_as_chat_message(
                 })
                 .unwrap_or(0);
             let output = if replaced > 0 {
-                queue_chat_tool_output_media(pending_media, call_id, media_parts);
                 canonical_json_string(&transformed_item)
             } else {
                 // Preserve the legacy whole-item representation exactly.
                 canonical_json_string(item)
             };
-            messages.push(json!({
-                "role": "tool",
-                "tool_call_id": call_id,
-                "content": output
-            }));
+            push_chat_tool_output(messages, pending_media, call_id, output, media_parts);
         }
         Some("reasoning") => {
             // reasoning 一律先进入 pending_reasoning，前向附挂到其后的
@@ -871,6 +862,52 @@ fn append_responses_item_as_chat_message(
     }
 
     Ok(())
+}
+
+/// Push one tool output as a `role: tool` message answering an assistant
+/// `tool_calls` entry already in `messages`; its media waits in
+/// `pending_media` for the user message after the run of tool messages.
+///
+/// An output whose call is not in the converted history (a history restore
+/// miss, a client that trimmed the call) would be rejected by Chat upstreams
+/// as an orphan tool message. It is kept as user text instead, queued with the
+/// pending media so the run of tool messages stays contiguous (CCS-057).
+fn push_chat_tool_output(
+    messages: &mut Vec<Value>,
+    pending_media: &mut Vec<Value>,
+    call_id: &str,
+    output: String,
+    media_parts: Vec<Value>,
+) {
+    let known_call = !call_id.is_empty()
+        && messages.iter().any(|message| {
+            message.get("role").and_then(Value::as_str) == Some("assistant")
+                && message
+                    .get("tool_calls")
+                    .and_then(Value::as_array)
+                    .is_some_and(|calls| {
+                        calls
+                            .iter()
+                            .any(|call| call.get("id").and_then(Value::as_str) == Some(call_id))
+                    })
+        });
+    if known_call {
+        queue_chat_tool_output_media(pending_media, call_id, media_parts);
+        messages.push(json!({
+            "role": "tool",
+            "tool_call_id": call_id,
+            "content": output
+        }));
+        return;
+    }
+    log::warn!(
+        "[Codex/Chat] tool output for call_id={call_id:?} has no matching tool call in the history; forwarding it as user text"
+    );
+    pending_media.push(json!({
+        "type": "text",
+        "text": format!("[cc-switch: output of tool call {call_id}, whose call is not in the history]\n{output}")
+    }));
+    pending_media.extend(media_parts);
 }
 
 fn flush_pending_tool_calls(
@@ -3374,6 +3411,103 @@ mod tests {
         );
     }
 
+    /// CCS-057 criterion 1: a text + image content array yields a tool message
+    /// with the text and no base64, then a user message with the image.
+    #[test]
+    fn ccs057_text_and_image_output_array_moves_image_to_user_message() {
+        let url = large_test_image_data_url();
+        let result = convert_test_input(vec![
+            test_function_call("call_1"),
+            test_function_output(
+                "call_1",
+                json!([
+                    {"type": "input_text", "text": "screenshot taken"},
+                    {"type": "input_image", "image_url": url.clone()}
+                ]),
+            ),
+        ]);
+        let messages = result_messages(&result);
+        assert_eq!(message_roles(&result), vec!["assistant", "tool", "user"]);
+        let tool_content = messages[1]["content"].as_str().unwrap();
+        assert!(tool_content.contains("screenshot taken"), "{tool_content}");
+        assert!(!tool_content.contains("base64"), "{tool_content}");
+        let images: Vec<&Value> = messages[2]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|part| part["type"] == "image_url")
+            .collect();
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0]["image_url"]["url"], url);
+    }
+
+    /// CCS-057: an output for an unknown call_id never becomes an orphan
+    /// `role: tool` message; its content is kept as user text.
+    #[test]
+    fn ccs057_orphan_tool_output_becomes_user_text() {
+        let result = convert_test_input(vec![
+            json!({"type": "message", "role": "user", "content": "hi"}),
+            json!({"type": "function_call_output", "call_id": "call_gone", "output": "the result"}),
+        ]);
+        assert!(!message_roles(&result).contains(&"tool"), "{result}");
+        let last = result_messages(&result).last().unwrap();
+        assert_eq!(last["role"], "user");
+        assert!(last["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("the result"));
+    }
+
+    /// CCS-057: an orphan output between two known outputs does not split
+    /// the run of tool messages after the assistant tool_calls.
+    #[test]
+    fn ccs057_orphan_output_keeps_parallel_tool_messages_contiguous() {
+        let result = convert_test_input(vec![
+            test_function_call("call_1"),
+            test_function_call("call_2"),
+            test_function_output("call_1", json!("one")),
+            json!({"type": "function_call_output", "call_id": "call_gone", "output": "lost"}),
+            test_function_output("call_2", json!("two")),
+        ]);
+        assert_eq!(
+            message_roles(&result),
+            vec!["assistant", "tool", "tool", "user"]
+        );
+        let messages = result_messages(&result);
+        assert_eq!(messages[1]["tool_call_id"], "call_1");
+        assert_eq!(messages[2]["tool_call_id"], "call_2");
+        assert!(messages[3]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("lost"));
+    }
+
+    /// CCS-057: string outputs keep today's canonical bytes, but a number the
+    /// canonical form cannot represent exactly is never rewritten.
+    #[test]
+    fn ccs057_string_output_with_huge_integer_is_forwarded_unchanged() {
+        for output in [
+            "{\"id\": 123456789012345678901234567890}",
+            "[18446744073709551616]",
+            "{\"price\": 0.1000000000000000000001}",
+        ] {
+            let result = convert_test_input(vec![
+                test_function_call("call_1"),
+                test_function_output("call_1", json!(output)),
+            ]);
+            assert_eq!(result_messages(&result)[1]["content"], output);
+        }
+        // Exactly representable numbers are still canonicalized (cache key).
+        let result = convert_test_input(vec![
+            test_function_call("call_1"),
+            test_function_output("call_1", json!("{ \"b\": 1, \"a\": 18446744073709551615 }")),
+        ]);
+        assert_eq!(
+            result_messages(&result)[1]["content"],
+            "{\"a\":18446744073709551615,\"b\":1}"
+        );
+    }
+
     #[test]
     fn responses_request_to_chat_flushes_media_before_next_tool_call_batch() {
         let result = convert_test_input(vec![
@@ -3764,23 +3898,30 @@ mod tests {
             assert_eq!(result["messages"][1]["content"], expected);
         }
 
-        for item in [
-            json!({
-                "type": "custom_tool_call_output",
-                "call_id": "call_custom",
-                "status": "completed",
-                "output": {"text": "unchanged"}
-            }),
-            json!({
-                "type": "tool_search_output",
-                "call_id": "call_search",
-                "status": "completed",
-                "output": []
-            }),
+        for (call, item) in [
+            (
+                json!({"type": "custom_tool_call", "call_id": "call_custom", "name": "apply_patch", "input": "x"}),
+                json!({
+                    "type": "custom_tool_call_output",
+                    "call_id": "call_custom",
+                    "status": "completed",
+                    "output": {"text": "unchanged"}
+                }),
+            ),
+            (
+                json!({"type": "tool_search_call", "call_id": "call_search", "arguments": {"query": "x"}}),
+                json!({
+                    "type": "tool_search_output",
+                    "call_id": "call_search",
+                    "status": "completed",
+                    "output": []
+                }),
+            ),
         ] {
             let expected = canonical_json_string(&item);
-            let result = convert_test_input(vec![item]);
-            assert_eq!(result["messages"][0]["content"], expected);
+            let result = convert_test_input(vec![call, item]);
+            assert_eq!(message_roles(&result), vec!["assistant", "tool"]);
+            assert_eq!(result["messages"][1]["content"], expected);
         }
     }
 

@@ -519,20 +519,7 @@ fn convert_input_to_messages(
                 let namespace = item.get("namespace").and_then(|value| value.as_str());
                 let upstream_name = tool_context.chat_name_for_response_function(name, namespace);
                 let args_str = item.get("arguments").and_then(|v| v.as_str()).unwrap_or("");
-                let input: Value = if args_str.trim().is_empty() {
-                    json!({})
-                } else {
-                    serde_json::from_str(args_str).map_err(|error| {
-                        ProxyError::InvalidRequest(format!(
-                            "Invalid function_call arguments for '{name}': {error}"
-                        ))
-                    })?
-                };
-                if !input.is_object() {
-                    return Err(ProxyError::InvalidRequest(format!(
-                        "Function call arguments for '{name}' must be a JSON object"
-                    )));
-                }
+                let input = historical_tool_input(name, call_id, args_str);
                 let input = sanitize_anthropic_tool_use_input(name, input);
                 push_block(
                     &mut messages,
@@ -910,6 +897,30 @@ fn ensure_leading_user_message(messages: &mut Vec<Value>) {
 /// call in an assistant turn to be answered together in the immediately following
 /// user turn. Dropping the whole incomplete assistant turn also avoids modifying a
 /// subset of a signed thinking/tool-use response.
+/// `tool_use.input` for a historical `function_call`. Arguments that are not
+/// a JSON object (truncated JSON from an interrupted turn, a bare value) used
+/// to fail the whole request with InvalidRequest, so every later turn of the
+/// session failed too. They are kept, wrapped, so the call stays paired with
+/// its output (CCS-057).
+fn historical_tool_input(name: &str, call_id: &str, arguments: &str) -> Value {
+    if arguments.trim().is_empty() {
+        return json!({});
+    }
+    match serde_json::from_str::<Value>(arguments) {
+        Ok(input) if input.is_object() => input,
+        parsed => {
+            let reason = match parsed {
+                Ok(_) => "not a JSON object".to_string(),
+                Err(error) => error.to_string(),
+            };
+            log::warn!(
+                "[Codex/Anthropic] historical function_call {name} (call_id={call_id}) has invalid arguments ({reason}); forwarding them wrapped"
+            );
+            json!({ "raw_arguments": arguments })
+        }
+    }
+}
+
 fn drop_incomplete_tool_turns(messages: &mut Vec<Value>) {
     let original = std::mem::take(messages);
     let mut sanitized = Vec::with_capacity(original.len());
@@ -1724,19 +1735,27 @@ mod tests {
     }
 
     #[test]
-    fn test_request_invalid_or_non_object_arguments_error() {
-        for arguments in ["{broken", "[1,2]"] {
+    fn test_request_invalid_or_non_object_arguments_are_wrapped() {
+        // CCS-057: truncated or non-object historical arguments no longer fail
+        // the request (and every later turn); the call stays paired with its
+        // output and keeps the raw text.
+        for arguments in ["{\"path\": \"src/ma", "{broken", "[1,2]"] {
             let input = json!({
                 "model":"c",
                 "input":[
+                    {"role":"user","content":[{"type":"input_text","text":"go"}]},
                     {"type":"function_call","call_id":"c1","name":"t","arguments":arguments},
                     {"type":"function_call_output","call_id":"c1","output":"ok"}
                 ]
             });
-            assert!(matches!(
-                responses_request_to_anthropic(input, 4096),
-                Err(ProxyError::InvalidRequest(_))
-            ));
+            let result = responses_request_to_anthropic(input, 4096).expect(arguments);
+            let messages = result["messages"].as_array().unwrap();
+            let tool_use = &messages[1]["content"][0];
+            assert_eq!(tool_use["type"], "tool_use");
+            assert_eq!(tool_use["id"], "c1");
+            assert_eq!(tool_use["input"], json!({"raw_arguments": arguments}));
+            assert_eq!(messages[2]["content"][0]["type"], "tool_result");
+            assert_eq!(messages[2]["content"][0]["tool_use_id"], "c1");
         }
     }
 
