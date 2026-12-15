@@ -16,6 +16,25 @@ use std::time::Duration;
 /// Upper bounds (seconds) of the per-provider attempt latency histogram
 /// exported on `/metrics` (PROXY-20). Latency is time to upstream response
 /// headers (first byte for streams), not full stream duration.
+/// Longest `last_error` kept for the status endpoints (CCS-040).
+pub const MAX_LAST_ERROR_CHARS: usize = 500;
+
+/// Redact secret shapes (keys, tokens, `?key=` values, proxy tokens), then cut
+/// to [`MAX_LAST_ERROR_CHARS`]. Redacting first means a key cut in half
+/// cannot slip through.
+fn bound_last_error(error: &str) -> String {
+    // Error bodies can be a megabyte; only the head can survive the cut, so
+    // only the head (with room for a secret straddling the limit) is scanned.
+    let head: String = error.chars().take(MAX_LAST_ERROR_CHARS * 4).collect();
+    let redacted = crate::session_manager::index::redact_secrets(&head);
+    if redacted.chars().count() <= MAX_LAST_ERROR_CHARS {
+        return redacted;
+    }
+    let mut out: String = redacted.chars().take(MAX_LAST_ERROR_CHARS - 1).collect();
+    out.push('…');
+    out
+}
+
 pub const LATENCY_BUCKETS_SECS: [f64; 11] = [
     0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0,
 ];
@@ -95,6 +114,9 @@ impl ProxyMetrics {
     }
 
     /// The final outcome of a client request.
+    ///
+    /// `last_error` is served by `/api/status` and the UI, so it is redacted
+    /// and bounded to [`MAX_LAST_ERROR_CHARS`] here (CCS-040).
     pub fn record_outcome(&self, outcome: RequestOutcome) {
         match outcome {
             RequestOutcome::Served { failover } => {
@@ -106,7 +128,7 @@ impl ProxyMetrics {
             }
             RequestOutcome::Failed { error } => {
                 self.failed_requests.fetch_add(1, Ordering::Relaxed);
-                self.detail().last_error = Some(error);
+                self.detail().last_error = Some(bound_last_error(&error));
             }
         }
     }
@@ -114,7 +136,7 @@ impl ProxyMetrics {
     /// Update `last_error` without counting a request (per-attempt failures,
     /// mid-stream failures reported after the request was already counted).
     pub fn set_last_error(&self, error: String) {
-        self.detail().last_error = Some(error);
+        self.detail().last_error = Some(bound_last_error(&error));
     }
 
     /// One upstream attempt finished (PROXY-20): `success` is whether the
@@ -394,6 +416,26 @@ mod tests {
 
         metrics.record_outcome(RequestOutcome::Served { failover: false });
         assert_eq!(metrics.last_error(), None, "success clears last_error");
+    }
+
+    #[test]
+    fn last_error_is_redacted_and_bounded() {
+        let metrics = ProxyMetrics::default();
+        let key = "sk-ant-api03-SECRETSECRETSECRETSECRET";
+        let mut body = format!("{{\"error\":\"invalid key {key}\"}}");
+        body.push_str(&"x".repeat(2 * 1024 * 1024));
+        metrics.set_last_error(format!("Provider P 失败: {body}"));
+        let last = metrics.last_error().unwrap();
+        assert!(last.chars().count() <= MAX_LAST_ERROR_CHARS);
+        assert!(!last.contains("SECRETSECRET"), "{last}");
+
+        metrics.record_outcome(RequestOutcome::Failed {
+            error: format!("connect to https://h/v1?key=SECRET failed {body}"),
+        });
+        let status = metrics.snapshot();
+        let last = status.last_error.unwrap();
+        assert!(last.chars().count() <= MAX_LAST_ERROR_CHARS);
+        assert!(!last.contains("SECRET"), "{last}");
     }
 
     #[test]

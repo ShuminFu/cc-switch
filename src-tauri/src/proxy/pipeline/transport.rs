@@ -192,6 +192,43 @@ pub async fn collect_body(
     }
 }
 
+/// Collect at most `limit` bytes of a body and drop the rest unread (error
+/// bodies are only diagnostics, CCS-040): peak memory stays at `limit` plus
+/// one chunk however large the upstream body is.
+async fn collect_body_prefix(
+    response: ProxyResponse,
+    limit: usize,
+    deadline: Option<(Instant, Duration)>,
+) -> Result<Bytes, ProxyError> {
+    if let ProxyResponse::Buffered { body, .. } = response {
+        return Ok(body.slice(..body.len().min(limit)));
+    }
+    let mut stream = Box::pin(response.bytes_stream());
+    let mut body = BytesMut::new();
+    loop {
+        let next = match deadline {
+            Some((at, limit_dur)) => {
+                let left = remaining(at, "upstream response body", limit_dur)?;
+                tokio::time::timeout(left, stream.next())
+                    .await
+                    .map_err(|_| phase_timeout("upstream response body", limit_dur))?
+            }
+            None => stream.next().await,
+        };
+        let Some(chunk) = next else {
+            return Ok(body.freeze());
+        };
+        let chunk = chunk
+            .map_err(|e| ProxyError::ForwardFailed(format!("Failed to read response body: {e}")))?;
+        let room = limit - body.len();
+        if chunk.len() >= room {
+            body.extend_from_slice(&chunk[..room]);
+            return Ok(body.freeze());
+        }
+        body.extend_from_slice(&chunk);
+    }
+}
+
 /// With failover, success cannot be judged from the response headers alone:
 ///
 /// - non-streaming: buffer the whole body (bounded by the total deadline), so a
@@ -282,9 +319,19 @@ pub async fn read_decoded(
 pub async fn upstream_error(response: ProxyResponse, read_timeout: Duration) -> ProxyError {
     let status = response.status().as_u16();
     let deadline = Some((Instant::now() + read_timeout, read_timeout));
-    let body = match read_decoded(response, MAX_RESPONSE_BODY_BYTES, deadline).await {
-        Ok((_, _, _, decoded)) => {
-            let mut decoded = decoded;
+    let encoding = get_content_encoding(response.headers());
+    let raw = collect_body_prefix(response, MAX_ERROR_BODY_BYTES, deadline).await;
+    let body = match raw {
+        Ok(raw) => {
+            let mut decoded = match encoding {
+                Some(encoding) => {
+                    match decompress_body_with_limit(&encoding, &raw, MAX_ERROR_BODY_BYTES) {
+                        Ok(Some(decompressed)) => decompressed,
+                        _ => raw.to_vec(),
+                    }
+                }
+                None => raw.to_vec(),
+            };
             if decoded.len() > MAX_ERROR_BODY_BYTES {
                 decoded.truncate(MAX_ERROR_BODY_BYTES);
             }
@@ -405,6 +452,34 @@ mod tests {
         );
         let err = collect_body(response, 15, None).await.unwrap_err();
         assert!(matches!(err, ProxyError::ResponseBodyTooLarge(20)));
+    }
+
+    #[tokio::test]
+    async fn huge_error_bodies_are_read_only_up_to_the_cap() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        const CHUNK: usize = 64 * 1024;
+        const TOTAL: usize = 100 * 1024 * 1024;
+        let pulled = Arc::new(AtomicUsize::new(0));
+        let counter = pulled.clone();
+        let stream = futures::stream::iter(0..TOTAL / CHUNK).map(move |_| {
+            counter.fetch_add(CHUNK, Ordering::SeqCst);
+            Ok::<_, std::io::Error>(Bytes::from(vec![b'e'; CHUNK]))
+        });
+        let response =
+            ProxyResponse::streamed(StatusCode::SERVICE_UNAVAILABLE, HeaderMap::new(), stream);
+        match upstream_error(response, Duration::from_secs(5)).await {
+            ProxyError::UpstreamError { status, body } => {
+                assert_eq!(status, 503);
+                assert_eq!(body.unwrap().len(), MAX_ERROR_BODY_BYTES);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        let pulled = pulled.load(Ordering::SeqCst);
+        assert!(
+            pulled <= MAX_ERROR_BODY_BYTES + CHUNK,
+            "read {pulled} bytes of a {TOTAL}-byte error body"
+        );
     }
 
     #[tokio::test]

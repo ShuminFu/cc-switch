@@ -677,6 +677,8 @@ static SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
         | AIza[0-9A-Za-z_\-]{30,}
         | (?i:bearer)\s+[A-Za-z0-9._\-]{20,}
         | eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}
+        | ccsp-[0-9a-f]{32,}
+        | (?i:\b(?:key|api_key|apikey|api-key|token|access_token|secret|sig)=[^&\s\#\x22']+)
         ",
     )
     .expect("secret regex")
@@ -988,6 +990,24 @@ mod tests {
         let red = redact_secrets(text);
         assert!(!red.contains("abcdefghijklmnop"));
         assert!(red.contains("ok"));
+    }
+
+    #[test]
+    fn redaction_masks_query_keys_and_proxy_tokens() {
+        let text = "GET https://h/v1?key=SECRET1&alt=sse failed; retry with ?api_key=SECRET2 \
+                    or &access_token=SECRET3, proxy token ccsp-0123456789abcdef0123456789abcdef01";
+        let red = redact_secrets(text);
+        for secret in [
+            "SECRET1",
+            "SECRET2",
+            "SECRET3",
+            "0123456789abcdef0123456789abcdef",
+        ] {
+            assert!(!red.contains(secret), "{secret}: {red}");
+        }
+        assert!(red.contains("alt=sse"));
+        // Names merely ending in `key` are not query credentials.
+        assert_eq!(redact_secrets("monkey=1"), "monkey=1");
     }
 
     #[test]

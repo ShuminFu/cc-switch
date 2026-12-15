@@ -3752,3 +3752,148 @@ mod tests {
         assert!(fwd.media_retry_should_trigger("Claude", false, &body, &image_unsupported_error()));
     }
 }
+
+/// CCS-040: credentials in an upstream URL never reach the client body, the
+/// log summary, `last_error` or the flight recorder.
+#[cfg(test)]
+mod upstream_url_redaction_tests {
+    use super::*;
+    use crate::proxy::pipeline::metrics::ProxyMetrics;
+    use crate::proxy::pipeline::transport::map_reqwest_send_error;
+    use axum::response::IntoResponse;
+    use std::time::Duration;
+
+    const SECRET: &str = "SECRETkey0123456789";
+    const PASSWORD: &str = "PASSWORDpw0123456789";
+
+    fn url(port: u16) -> String {
+        format!("http://user:{PASSWORD}@127.0.0.1:{port}/v1/messages?key={SECRET}&alt=sse")
+    }
+
+    fn client(timeout: Duration) -> reqwest::Client {
+        reqwest::Client::builder()
+            .no_proxy()
+            .timeout(timeout)
+            .build()
+            .unwrap()
+    }
+
+    async fn assert_no_secret_anywhere(err: ProxyError) {
+        let mut sinks = vec![
+            ("display", err.to_string()),
+            ("debug", format!("{err:?}")),
+            ("log", build_retryable_failure_log("P", 1, 1, &err).1),
+            ("log-multi", build_retryable_failure_log("P", 1, 3, &err).1),
+            (
+                "flight",
+                crate::proxy::flight_recorder::error_excerpt(&err.to_string()),
+            ),
+        ];
+        let metrics = ProxyMetrics::default();
+        metrics.set_last_error(format!("Provider P 失败: {err}"));
+        sinks.push(("last_error", metrics.last_error().unwrap()));
+        let response = err.into_response();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        sinks.push(("client", String::from_utf8_lossy(&body).into_owned()));
+        for (sink, text) in sinks {
+            assert!(!text.contains(SECRET), "{sink}: {text}");
+            assert!(!text.contains(PASSWORD), "{sink}: {text}");
+            assert!(!text.contains("?key="), "{sink}: {text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn connect_failure_does_not_leak_url_credentials() {
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let err = client(Duration::from_secs(5))
+            .get(url(port))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains(SECRET),
+            "precondition: reqwest embeds the URL"
+        );
+        let mapped = map_reqwest_send_error(err);
+        assert!(matches!(mapped, ProxyError::ForwardFailed(_)), "{mapped:?}");
+        assert_no_secret_anywhere(mapped).await;
+    }
+
+    #[tokio::test]
+    async fn timeout_does_not_leak_url_credentials() {
+        // Accepts the connection and never answers.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hold = tokio::spawn(async move {
+            let (_socket, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+        let err = client(Duration::from_millis(200))
+            .get(url(port))
+            .send()
+            .await
+            .unwrap_err();
+        hold.abort();
+        let mapped = map_reqwest_send_error(err);
+        assert!(matches!(mapped, ProxyError::Timeout(_)), "{mapped:?}");
+        assert_no_secret_anywhere(mapped).await;
+    }
+
+    #[tokio::test]
+    async fn hyper_client_errors_carry_no_query_or_userinfo() {
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let target = url(port);
+        let log_target = crate::redact_url_for_log(&target);
+        let cases = crate::proxy::hyper_client::OriginalHeaderCases {
+            cases: vec![("host".into(), b"Host".to_vec())],
+        };
+        for raw in [false, true] {
+            let mut extensions = http::Extensions::new();
+            if raw {
+                extensions.insert(cases.clone());
+            }
+            let mut headers = http::HeaderMap::new();
+            headers.insert(
+                http::header::HOST,
+                format!("127.0.0.1:{port}").parse().unwrap(),
+            );
+            let err = crate::proxy::hyper_client::send_request(
+                target.parse().unwrap(),
+                &log_target,
+                http::Method::POST,
+                headers,
+                extensions,
+                bytes::Bytes::new(),
+                Duration::from_secs(5),
+                None,
+            )
+            .await
+            .err()
+            .expect("connect must fail");
+            assert_no_secret_anywhere(err).await;
+        }
+    }
+
+    #[test]
+    fn logged_targets_drop_userinfo_and_query() {
+        let target = "https://u:p-secret-pass@relay.example/v1?key=K-secret-key";
+        for logged in [
+            crate::redact_url_for_log(target),
+            crate::redact_url_origin_for_log(target),
+            crate::redact_url_for_log_with_secrets(target, &["K-secret-key".to_string()]),
+        ] {
+            assert!(!logged.contains("p-secret-pass"), "{logged}");
+            assert!(!logged.contains("K-secret-key"), "{logged}");
+            assert!(!logged.contains("u:"), "{logged}");
+            assert!(logged.contains("relay.example"), "{logged}");
+        }
+    }
+}
