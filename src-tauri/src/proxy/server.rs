@@ -806,13 +806,21 @@ mod tests {
                 200
             );
             wait_for_health_row(&fx.db, "p1").await;
-            let generation = crate::proxy::config_snapshot::generation();
-            let health_epoch = crate::database::provider_health_epoch();
             let warm_up = activity.take();
             assert!(
                 warm_up.iter().any(|entry| entry == "READ provider_health"),
                 "the authorizer records statements: {warm_up:?}"
             );
+            // Other tests change the process-wide counters at any time. Read them
+            // before a second warm-up, which reloads whatever changed until then,
+            // so any change that could reach the measured requests is seen below.
+            let generation = crate::proxy::config_snapshot::generation();
+            let health_epoch = crate::database::provider_health_epoch();
+            assert_eq!(
+                status_of(&fx.router, messages_request(host, &auth)).await,
+                200
+            );
+            activity.take();
 
             let mut per_request = Vec::new();
             let mut entries = Vec::new();
