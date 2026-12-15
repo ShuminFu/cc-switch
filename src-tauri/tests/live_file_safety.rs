@@ -491,3 +491,76 @@ fn gemini_switch_back_does_not_resurrect_mcp_servers_or_revert_preferences() {
         Some("gemini-2.5-pro")
     );
 }
+
+/// Review B19 (CCS-079): the auto-imported Gemini `default` provider stores
+/// only provider settings. A theme changed while on B survives switching back
+/// to `default`.
+#[test]
+fn gemini_imported_default_does_not_revert_preferences_on_switch_back() {
+    let _env = TestEnv::new();
+    let home = ensure_test_home();
+
+    let gemini_dir = home.join(".gemini");
+    fs::create_dir_all(&gemini_dir).unwrap();
+    let settings_path = gemini_dir.join("settings.json");
+    fs::write(
+        gemini_dir.join(".env"),
+        "GEMINI_API_KEY=live-key\nGOOGLE_GEMINI_BASE_URL=https://example.com\n",
+    )
+    .unwrap();
+    fs::write(
+        &settings_path,
+        "{\n  \"ui\": { \"theme\": \"Dark\" },\n  \"general\": { \"vimMode\": true },\n  \"model\": { \"name\": \"gemini-2.5-pro\" }\n}\n",
+    )
+    .unwrap();
+
+    let config = gemini_config(vec![gemini_provider("b", true)], "");
+    let state = create_test_state_with_config(&config).expect("create test state");
+    // The test state holds B, so drop it to let the default import run.
+    state.db.delete_provider("gemini", "b").expect("remove B");
+    assert!(
+        ProviderService::import_default_config(&state, AppType::Gemini).expect("import default")
+    );
+    let imported = state
+        .db
+        .get_provider_by_id("default", "gemini")
+        .unwrap()
+        .expect("default row");
+    assert_eq!(
+        imported.settings_config["config"],
+        json!({ "model": { "name": "gemini-2.5-pro" } }),
+        "only provider settings are imported: {}",
+        imported.settings_config
+    );
+
+    state
+        .db
+        .save_provider("gemini", &gemini_provider("b", true))
+        .expect("add B");
+    ProviderService::switch(&state, AppType::Gemini, "b").expect("switch to B");
+    let text = fs::read_to_string(&settings_path).unwrap();
+    fs::write(
+        &settings_path,
+        text.replace("\"Dark\"", "\"Light\"")
+            .replace("\"vimMode\": true", "\"vimMode\": false"),
+    )
+    .unwrap();
+
+    ProviderService::switch(&state, AppType::Gemini, "default").expect("switch back");
+    let text = fs::read_to_string(&settings_path).unwrap();
+    let value: serde_json::Value = json_five::from_str(&text).unwrap();
+    assert_eq!(
+        value.pointer("/ui/theme").and_then(|v| v.as_str()),
+        Some("Light"),
+        "theme changed on B survives:\n{text}"
+    );
+    assert_eq!(
+        value.pointer("/general/vimMode").and_then(|v| v.as_bool()),
+        Some(false),
+        "preference changed on B survives:\n{text}"
+    );
+    assert_eq!(
+        value.pointer("/model/name").and_then(|v| v.as_str()),
+        Some("gemini-2.5-pro")
+    );
+}

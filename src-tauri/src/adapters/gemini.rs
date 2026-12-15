@@ -38,10 +38,62 @@ fn read_snapshot(
     }))
 }
 
-/// MCP servers are owned by the `mcp_servers` table, never by a provider.
-fn strip_mcp_servers(snapshot: &mut Value) {
-    if let Some(config) = snapshot.get_mut("config").and_then(Value::as_object_mut) {
-        config.remove("mcpServers");
+/// settings.json paths a Gemini provider can own (review B19, CCS-079).
+///
+/// Everything else in the file (`ui.*`, `general.*` preferences, `tools`, ...)
+/// belongs to the user and is never stored on a provider: storing it made
+/// switching back to that provider revert preferences changed under another
+/// one. `model` and `security.auth.selectedType` are provider settings; the
+/// `general.*` entries are the ones a bundled preset sets explicitly.
+/// `mcpServers` is owned by the `mcp_servers` table.
+const PROVIDER_OWNED_PATHS: &[&[&str]] = &[
+    &["model"],
+    &["security", "auth", "selectedType"],
+    &["general", "previewFeatures"],
+    &["general", "sessionRetention"],
+];
+
+fn lookup<'a>(config: &'a Value, path: &[&str]) -> Option<&'a Value> {
+    path.iter().try_fold(config, |value, key| value.get(*key))
+}
+
+fn insert_path(target: &mut serde_json::Map<String, Value>, path: &[&str], value: Value) {
+    let Some((last, parents)) = path.split_last() else {
+        return;
+    };
+    let mut current = target;
+    for key in parents {
+        let entry = current
+            .entry((*key).to_string())
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        if !entry.is_object() {
+            *entry = Value::Object(serde_json::Map::new());
+        }
+        current = entry.as_object_mut().expect("just made an object");
+    }
+    current.insert((*last).to_string(), value);
+}
+
+/// The provider-owned part of `live_config`, limited to the owned paths for
+/// which `include(path)` returns true.
+fn owned_config(live_config: &Value, include: impl Fn(&[&str]) -> bool) -> Value {
+    let mut owned = serde_json::Map::new();
+    for path in PROVIDER_OWNED_PATHS {
+        if !include(path) {
+            continue;
+        }
+        if let Some(value) = lookup(live_config, path) {
+            insert_path(&mut owned, path, value.clone());
+        }
+    }
+    Value::Object(owned)
+}
+
+/// Replace `snapshot.config` with its provider-owned part.
+fn keep_owned_config(snapshot: &mut Value, include: impl Fn(&[&str]) -> bool) {
+    if let Some(obj) = snapshot.as_object_mut() {
+        let live_config = obj.remove("config").unwrap_or(Value::Null);
+        obj.insert("config".to_string(), owned_config(&live_config, include));
     }
 }
 
@@ -82,7 +134,9 @@ impl AppAdapter for GeminiAdapter {
             "Gemini 配置文件不存在",
             "Gemini configuration file is missing",
         )?;
-        strip_mcp_servers(&mut snapshot);
+        // Only provider settings are imported; the rest of settings.json
+        // (theme, UI and other preferences) stays the user's.
+        keep_owned_config(&mut snapshot, |_| true);
         Ok(snapshot)
     }
 
@@ -91,33 +145,20 @@ impl AppAdapter for GeminiAdapter {
     /// - `mcpServers` is a projection of the `mcp_servers` table (McpService
     ///   re-projects it); storing it made servers deleted in the app come
     ///   back when switching back to this provider.
-    /// - Only the settings.json keys the provider already stores are kept,
-    ///   with their current live values. The rest of the file (theme, UI and
-    ///   other Gemini CLI preferences) belongs to the user; storing it made
-    ///   switching back revert preferences changed under another provider.
+    /// - Only [`PROVIDER_OWNED_PATHS`] the provider already stores are kept,
+    ///   with their current live values. Ownership is never derived from
+    ///   whatever else the row contains (review B19): rows imported before
+    ///   this fix may hold `ui.theme` and other preferences, and keeping
+    ///   them made switching back revert preferences changed under another
+    ///   provider. Such keys are dropped here, on the next switch-away.
     fn backfill(&self, provider: &Provider, live: Value) -> Value {
-        let mut snapshot = live;
-        let owned: Vec<String> = provider
+        let stored = provider
             .settings_config
             .get("config")
-            .and_then(Value::as_object)
-            .map(|config| config.keys().cloned().collect())
-            .unwrap_or_default();
-        if let Some(obj) = snapshot.as_object_mut() {
-            let live_config = obj
-                .remove("config")
-                .and_then(|config| match config {
-                    Value::Object(map) => Some(map),
-                    _ => None,
-                })
-                .unwrap_or_default();
-            let kept: serde_json::Map<String, Value> = live_config
-                .into_iter()
-                .filter(|(key, _)| key != "mcpServers" && owned.contains(key))
-                .collect();
-            obj.insert("config".to_string(), Value::Object(kept));
-        }
-        strip_mcp_servers(&mut snapshot);
+            .cloned()
+            .unwrap_or(Value::Null);
+        let mut snapshot = live;
+        keep_owned_config(&mut snapshot, |path| lookup(&stored, path).is_some());
         snapshot
     }
 
@@ -155,6 +196,48 @@ impl McpProjector for GeminiMcp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review B19: the imported default keeps provider settings only.
+    #[test]
+    fn owned_config_keeps_only_provider_paths() {
+        let live = json!({
+            "model": { "name": "gemini-2.5-pro" },
+            "ui": { "theme": "Dark" },
+            "general": { "vimMode": true, "previewFeatures": true },
+            "security": { "auth": { "selectedType": "gemini-api-key" }, "folderTrust": { "enabled": true } },
+            "mcpServers": { "x": {} }
+        });
+        assert_eq!(
+            owned_config(&live, |_| true),
+            json!({
+                "model": { "name": "gemini-2.5-pro" },
+                "general": { "previewFeatures": true },
+                "security": { "auth": { "selectedType": "gemini-api-key" } }
+            })
+        );
+        assert_eq!(owned_config(&Value::Null, |_| true), json!({}));
+    }
+
+    /// Review B19: a row that stored user preferences (imported before the
+    /// allowlist) loses them on switch-away; they are not provider-owned.
+    #[test]
+    fn backfill_drops_preferences_stored_by_old_rows() {
+        let provider = Provider::with_id(
+            "default".to_string(),
+            "default".to_string(),
+            json!({
+                "env": { "GEMINI_API_KEY": "k" },
+                "config": { "ui": { "theme": "Dark" }, "general": { "vimMode": true } }
+            }),
+            None,
+        );
+        let live = json!({
+            "env": { "GEMINI_API_KEY": "k" },
+            "config": { "ui": { "theme": "Light" }, "general": { "vimMode": false } }
+        });
+        let stored = GeminiAdapter.backfill(&provider, live);
+        assert_eq!(stored["config"], json!({}));
+    }
 
     /// CCS-079: the stored config keeps only the provider's own keys (with
     /// live values) and never `mcpServers`.
