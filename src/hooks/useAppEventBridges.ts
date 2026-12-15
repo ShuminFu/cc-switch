@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { createElement, useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -238,15 +238,25 @@ export function useAppEventBridges(
           ),
         ),
       ].join("; ");
-      const details = [...new Set(failures.map((f) => f.error))].join("\n");
       const kept = failures.some((f) => f.enabledKept)
         ? translate("notifications.proxyTakeoverRestoreKept")
         : undefined;
+      // One element per line: a "\n" in the description renders as a space.
+      const lines = [kept, ...new Set(failures.map((f) => f.error))].filter(
+        (line): line is string => Boolean(line),
+      );
       toast.error(
         translate("notifications.proxyTakeoverRestoreFailed", { apps, reason }),
         {
           id: "proxy-takeover-restore-failed",
-          description: [kept, details].filter(Boolean).join("\n"),
+          description:
+            lines.length > 0
+              ? createElement(
+                  "div",
+                  null,
+                  ...lines.map((line) => createElement("div", null, line)),
+                )
+              : undefined,
           duration: 10000,
         },
       );

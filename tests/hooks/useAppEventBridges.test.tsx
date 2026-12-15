@@ -334,4 +334,32 @@ describe("useAppEventBridges takeover restore failures", () => {
     ).toBeInTheDocument();
     expect(calls.count).toBe(1);
   });
+
+  it("puts the retry hint and each distinct error on a line of its own", async () => {
+    queueRestoreFailures([
+      {
+        appType: "claude",
+        code: "server_start_failed",
+        error: "端口被占用",
+        enabledKept: true,
+      },
+      {
+        appType: "codex",
+        code: "live_config_invalid",
+        error: "config.toml 无法解析",
+        enabledKept: false,
+      },
+    ]);
+    renderBridges();
+
+    expect(
+      await screen.findByText("notifications.proxyTakeoverRestoreFailed"),
+    ).toBeInTheDocument();
+    // Exact matches: lines joined in one text node would match none of them.
+    expect(
+      screen.getByText("notifications.proxyTakeoverRestoreKept"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("端口被占用")).toBeInTheDocument();
+    expect(screen.getByText("config.toml 无法解析")).toBeInTheDocument();
+  });
 });
