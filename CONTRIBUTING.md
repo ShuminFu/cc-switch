@@ -148,6 +148,22 @@ CC Switch ships four UI languages. English is the source language and the fallba
 3. Keep `{{placeholders}}`, brand and product names (Claude Code, Codex, Gemini CLI, OpenCode, ...), and Markdown/HTML tags unchanged in every translation.
 4. Adding a new locale means adding a JSON file next to the others and registering it in `src/i18n/index.ts`; open an issue first.
 
+## Upstream first
+
+This fork tracks [farion1231/cc-switch](https://github.com/farion1231/cc-switch). To keep each
+sync small:
+
+- **Upstream first.** A bug that also exists upstream is fixed upstream (or the upstream fix is
+  merged) rather than re-implemented here. Fork-only fixes say why in the PR.
+- **Keep high-churn files upstream-shaped.** Preset tables (`src/config/*ProviderPresets.ts`),
+  locale files and `CHANGELOG.md` keep upstream's layout; fork additions go at the end or in
+  separate files. Schema changes stay fork migrations after upstream's baseline (AGENTS.md rule 3).
+- **Drift budget: at most 80 upstream commits** (about one upstream release) between syncs. The
+  weekly [Upstream drift](.github/workflows/upstream-sync.yml) workflow keeps one `upstream-sync`
+  issue up to date with the commits upstream is ahead, the files a merge would conflict in, and an
+  alert when upstream's `SCHEMA_VERSION` moves; once the budget is exceeded or the alert fires,
+  schedule a sync.
+
 ## Releases
 
 Maintainers cut releases with [RELEASING.md](RELEASING.md) (version bump, changelog, release notes, tag, package channels, rollback).
@@ -302,6 +318,14 @@ CC Switch 提供四种界面语言。英文是源语言，也是回退语言（`
 2. 所有 UI 文本使用 react-i18next 的 `t()` 函数，不要硬编码用户可见的字符串。如果无法翻译某条文本，请先把英文原文填入其他语言文件，不要缺少键，并在 PR 中注明。
 3. 所有译文中保持 `{{占位符}}`、品牌与产品名称（Claude Code、Codex、Gemini CLI、OpenCode 等）以及 Markdown/HTML 标签不变。
 4. 新增语言需要在同目录添加 JSON 文件，并在 `src/i18n/index.ts` 中注册；请先开 Issue 讨论。
+
+## 上游优先
+
+本 fork 跟踪 [farion1231/cc-switch](https://github.com/farion1231/cc-switch)。为了让每次同步保持小规模：
+
+- **上游优先。** 上游同样存在的问题在上游修复（或合并上游的修复），而不是在这里重新实现。仅 fork 需要的修复请在 PR 中说明原因。
+- **高频变更文件保持上游结构。** 预设表（`src/config/*ProviderPresets.ts`）、语言文件和 `CHANGELOG.md` 保持上游的布局；fork 的新增内容放在末尾或单独的文件中。数据库结构变更始终是上游基线之后的 fork 迁移（AGENTS.md 第 3 条）。
+- **漂移预算：两次同步之间最多 80 个上游提交**（约一个上游版本）。每周运行的 [Upstream drift](.github/workflows/upstream-sync.yml) 工作流会更新同一个 `upstream-sync` issue：上游领先的提交数、合并时会冲突的文件，以及上游 `SCHEMA_VERSION` 变化时的警报；超出预算或出现警报时，请安排一次同步。
 
 ## 发版
 

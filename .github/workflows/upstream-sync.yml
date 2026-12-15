@@ -1,0 +1,127 @@
+name: Upstream drift
+
+# CCS-045: weekly trial merge of upstream's main into the fork's integration
+# branch, reported in one "upstream-sync" issue that is created once and then
+# updated. scripts/ci/upstream-drift.mjs counts the commits upstream is ahead,
+# ranks the conflicting files by conflict hunks, flags an upstream
+# SCHEMA_VERSION that differs from the fork's baseline (their migrations then
+# collide with the fork's), and lists upstream changes to settings.rs,
+# schema.rs and the preset tables. Policy: CONTRIBUTING.md, "Upstream first".
+#
+# Repository variables (optional):
+#   UPSTREAM_SYNC_BASE  branch to compare against (default: the default branch)
+#   UPSTREAM_MIRROR     "true" to fast-forward an `upstream-mirror` branch to
+#                       upstream's main (never main itself: main may carry
+#                       fork-only commits)
+
+on:
+  schedule:
+    - cron: "37 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "Branch to compare upstream against (default: UPSTREAM_SYNC_BASE or the default branch)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_URL: https://github.com/farion1231/cc-switch.git
+
+jobs:
+  drift:
+    name: Upstream drift report
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    env:
+      BASE: ${{ inputs.base || vars.UPSTREAM_SYNC_BASE || github.event.repository.default_branch }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .node-version
+
+      - name: Fetch upstream and the base branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git remote add upstream "$UPSTREAM_URL"
+          git fetch --no-tags upstream main
+          git fetch --no-tags origin "$BASE"
+
+      - name: Trial merge and report
+        id: report
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/ci/upstream-drift.mjs upstream/main "origin/$BASE" \
+            --out "$RUNNER_TEMP/drift.md" --json "$RUNNER_TEMP/drift.json"
+          cat "$RUNNER_TEMP/drift.md" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "title=$(jq -r .title "$RUNNER_TEMP/drift.json")"
+            echo "schema_alert=$(jq -r .schemaAlert "$RUNNER_TEMP/drift.json")"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Open or update the upstream-sync issue
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: ${{ steps.report.outputs.title }}
+          SCHEMA_ALERT: ${{ steps.report.outputs.schema_alert }}
+        run: |
+          set -euo pipefail
+          gh label create upstream-sync --repo "$GITHUB_REPOSITORY" --color 0e8a16 \
+            --description "Weekly upstream drift report (upstream-sync.yml)" 2>/dev/null || true
+          gh label create upstream-schema-change --repo "$GITHUB_REPOSITORY" --color d93f0b \
+            --description "Upstream SCHEMA_VERSION differs from the fork baseline" 2>/dev/null || true
+          number=$(gh issue list --repo "$GITHUB_REPOSITORY" --label upstream-sync --state open \
+            --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body-file "$RUNNER_TEMP/drift.md"
+          else
+            number=$(gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" \
+              --label upstream-sync --body-file "$RUNNER_TEMP/drift.md" | sed 's#.*/##')
+          fi
+          labels=$(gh issue view "$number" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')
+          if [ "$SCHEMA_ALERT" = "true" ] && ! grep -qx upstream-schema-change <<<"$labels"; then
+            # The alert, once per change: label the issue and comment, which
+            # notifies subscribers.
+            gh issue edit "$number" --repo "$GITHUB_REPOSITORY" --add-label upstream-schema-change
+            gh issue comment "$number" --repo "$GITHUB_REPOSITORY" \
+              --body "Upstream SCHEMA_VERSION differs from the fork's baseline. See the report above; renumber fork migrations before the next sync."
+          fi
+          echo "Drift report in issue #$number"
+
+  mirror:
+    name: Fast-forward upstream-mirror
+    runs-on: ubuntu-latest
+    if: vars.UPSTREAM_MIRROR == 'true'
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+
+      - name: Push upstream main to upstream-mirror (fast-forward only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git remote add upstream "$UPSTREAM_URL"
+          git fetch --no-tags upstream main
+          git push origin "refs/remotes/upstream/main:refs/heads/upstream-mirror"
