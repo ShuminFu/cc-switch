@@ -53,6 +53,8 @@ enum Reply {
     Sequence(Vec<Reply>),
     /// 200 JSON body gzip-compressed with `content-encoding: gzip`.
     GzipJson(Value),
+    /// JSON body with the given status and extra response headers.
+    JsonWithHeaders(u16, Vec<(&'static str, &'static str)>, Value),
 }
 
 #[derive(Clone, Debug)]
@@ -199,6 +201,18 @@ async fn mock_handler(
             gzip(value.to_string().as_bytes()),
         )
             .into_response(),
+        Reply::JsonWithHeaders(status, extra, value) => {
+            let mut response = (
+                StatusCode::from_u16(status).unwrap(),
+                [("content-type", "application/json")],
+                value.to_string(),
+            )
+                .into_response();
+            for (name, value) in extra {
+                response.headers_mut().insert(name, value.parse().unwrap());
+            }
+            response
+        }
         Reply::Sequence(_) => unreachable!("nested sequences are not supported"),
     }
 }
@@ -1383,5 +1397,115 @@ async fn keep_alive_comments_keep_a_converted_stream_alive() {
     let types = event_types(&sse_events(&text));
     assert!(!types.iter().any(|t| t == "error"), "{types:?}");
     assert_eq!(types.last().map(String::as_str), Some("message_stop"));
+    harness.stop().await;
+}
+
+/// CCS-078: a 429's retry-after, x-should-retry and rate-limit headers reach
+/// the client, so its own backoff works through the proxy.
+#[tokio::test]
+async fn rate_limit_headers_reach_the_client() {
+    let _guard = serial().lock().await;
+    let upstream = MockUpstream::start(Reply::JsonWithHeaders(
+        429,
+        vec![
+            ("retry-after", "7"),
+            ("x-should-retry", "false"),
+            ("anthropic-ratelimit-requests-remaining", "0"),
+            ("set-cookie", "upstream=1"),
+        ],
+        json!({"type": "error", "error": {"type": "rate_limit_error", "message": "slow down"}}),
+    ))
+    .await;
+    let harness = start_proxy(&[claude_provider("a", &upstream.base_url(), None)], 5).await;
+
+    let response = harness.post("/v1/messages", &simple_request(false)).await;
+    assert_eq!(response.status(), 429);
+    assert_eq!(response.headers()["retry-after"], "7");
+    assert_eq!(response.headers()["x-should-retry"], "false");
+    assert_eq!(
+        response.headers()["anthropic-ratelimit-requests-remaining"],
+        "0"
+    );
+    assert!(response.headers().get("set-cookie").is_none());
+    let body: Value = response.json().await.expect("json");
+    assert_eq!(body["error"]["type"], "rate_limit_error");
+    harness.stop().await;
+}
+
+/// CCS-078: a Claude client behind an OpenAI Chat provider gets Anthropic's
+/// error envelope for upstream 4xx and 5xx, with the provider's message.
+#[tokio::test]
+async fn openai_chat_errors_reach_claude_in_anthropic_shape() {
+    let _guard = serial().lock().await;
+    for status in [400u16, 500] {
+        let upstream = MockUpstream::start(Reply::Json(
+            status,
+            json!({"error": {"message": format!("chat says {status}"), "type": "server_error", "code": null}}),
+        ))
+        .await;
+        let harness = start_proxy(
+            &[claude_provider(
+                "a",
+                &upstream.base_url(),
+                Some("openai_chat"),
+            )],
+            5,
+        )
+        .await;
+        let response = harness.post("/v1/messages", &simple_request(false)).await;
+        assert_eq!(response.status(), status);
+        let body: Value = response.json().await.expect("json");
+        assert_eq!(body["type"], "error", "{body}");
+        let expected = if status == 400 {
+            "invalid_request_error"
+        } else {
+            "api_error"
+        };
+        assert_eq!(body["error"]["type"], expected, "{body}");
+        assert_eq!(body["error"]["message"], format!("chat says {status}"));
+        harness.stop().await;
+    }
+}
+
+/// CCS-078: malformed JSON is the client's 400 invalid_request_error.
+#[tokio::test]
+async fn malformed_json_is_invalid_request_error() {
+    let _guard = serial().lock().await;
+    let upstream = MockUpstream::start(Reply::Json(200, anthropic_message("unused"))).await;
+    let harness = start_proxy(&[claude_provider("a", &upstream.base_url(), None)], 5).await;
+    let response = harness.post_raw("/v1/messages", "{").await;
+    assert_eq!(response.status(), 400);
+    let body: Value = response.json().await.expect("json");
+    assert_eq!(body["error"]["type"], "invalid_request_error");
+    assert_eq!(upstream.hits(), 0);
+    harness.stop().await;
+}
+
+/// CCS-078: a 65 MiB chunked body is 413 request_too_large, not 500.
+#[tokio::test]
+async fn oversized_body_is_request_too_large() {
+    let _guard = serial().lock().await;
+    let upstream = MockUpstream::start(Reply::Json(200, anthropic_message("unused"))).await;
+    let harness = start_proxy(&[claude_provider("a", &upstream.base_url(), None)], 5).await;
+    // Chunked (no content-length): only the streaming limit can catch it.
+    let chunk = Bytes::from(vec![b'x'; 1024 * 1024]);
+    let chunks = std::iter::once(Bytes::from_static(b"{\"pad\":\""))
+        .chain(std::iter::repeat_n(chunk, 65))
+        .map(Ok::<_, std::io::Error>);
+    let body = reqwest::Body::wrap_stream(futures::stream::iter(chunks));
+    let response = harness
+        .client
+        .post(harness.url("/v1/messages"))
+        .header("content-type", "application/json")
+        .header("anthropic-version", "2023-06-01")
+        .header("x-api-key", "client-placeholder-key")
+        .body(body)
+        .send()
+        .await
+        .expect("send oversized request");
+    assert_eq!(response.status(), 413);
+    let body: Value = response.json().await.expect("json");
+    assert_eq!(body["error"]["type"], "request_too_large");
+    assert_eq!(upstream.hits(), 0);
     harness.stop().await;
 }

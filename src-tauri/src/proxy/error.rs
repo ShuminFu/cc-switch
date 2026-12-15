@@ -40,7 +40,13 @@ pub enum ProxyError {
     ProviderUnhealthy(String),
 
     #[error("upstream returned HTTP {status}: {body:?}")]
-    UpstreamError { status: u16, body: Option<String> },
+    UpstreamError {
+        status: u16,
+        body: Option<String>,
+        /// Allow-listed upstream response headers the client must see
+        /// (retry-after, rate-limit, request id; CCS-078).
+        headers: Option<http::HeaderMap>,
+    },
 
     #[error("maximum number of attempts exceeded")]
     MaxRetriesExceeded,
@@ -56,6 +62,10 @@ pub enum ProxyError {
 
     #[error("invalid request: {0}")]
     InvalidRequest(String),
+
+    /// The client's request body exceeds the proxy limit (CCS-078 / P2-20).
+    #[error("request body exceeds the CC Switch proxy limit")]
+    RequestBodyTooLarge,
 
     #[error("timeout: {0}")]
     Timeout(String),
@@ -87,6 +97,7 @@ impl ProxyError {
             ProxyError::ConfigError(_) => "cc_switch_config_error",
             ProxyError::TransformError(_) => "cc_switch_transform_error",
             ProxyError::InvalidRequest(_) => "cc_switch_invalid_request",
+            ProxyError::RequestBodyTooLarge => "cc_switch_request_too_large",
             ProxyError::AuthError(_) => "cc_switch_auth_error",
             ProxyError::UpstreamError { .. } => "cc_switch_upstream_error",
             ProxyError::DatabaseError(_) => "cc_switch_database_error",
@@ -102,18 +113,141 @@ impl ProxyError {
     /// Map a client request-body JSON parse failure to a 400 client error.
     ///
     /// The serde error carries line/column, which is enough for the client to
-    /// locate the problem. Body *read* failures stay `Internal`.
+    /// locate the problem. Body *read* failures are 400 too, or 413 past the
+    /// size limit (see `pipeline::inbound`).
     pub fn invalid_request_json(err: &serde_json::Error) -> Self {
         ProxyError::InvalidRequest(format!("Request body is not valid JSON: {err}"))
     }
 }
 
+/// Upstream response headers a client needs on an error (CCS-078): retry
+/// scheduling (`retry-after`, `retry-after-ms`, `x-should-retry`), rate-limit
+/// state (`anthropic-ratelimit-*`, `x-ratelimit-*`) and the provider's request
+/// id for support tickets. Everything else (cookies, hop-by-hop, entity
+/// headers of the original body) stays behind.
+pub fn forwardable_upstream_headers(headers: &http::HeaderMap) -> Option<http::HeaderMap> {
+    let mut out = http::HeaderMap::new();
+    for (name, value) in headers {
+        let lower = name.as_str();
+        let allowed = matches!(
+            lower,
+            "retry-after" | "retry-after-ms" | "x-should-retry" | "request-id" | "x-request-id"
+        ) || lower.starts_with("anthropic-ratelimit-")
+            || lower.starts_with("x-ratelimit-");
+        if allowed {
+            out.append(name.clone(), value.clone());
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Anthropic `error.type` for an HTTP status.
+fn anthropic_error_type(status: u16) -> &'static str {
+    match status {
+        400 | 422 => "invalid_request_error",
+        401 => "authentication_error",
+        402 => "billing_error",
+        403 => "permission_error",
+        404 => "not_found_error",
+        408 | 504 => "timeout_error",
+        413 => "request_too_large",
+        429 => "rate_limit_error",
+        529 | 503 => "overloaded_error",
+        s if s >= 500 => "api_error",
+        _ => "invalid_request_error",
+    }
+}
+
+/// Render an upstream error body in Anthropic's shape (CCS-078): Claude
+/// clients only parse `{"type":"error","error":{"type","message"}}`. An
+/// Anthropic envelope is kept as is; OpenAI (`error.message`), Gemini
+/// (`error.message`/`error.status`) and other JSON or text bodies are mapped,
+/// with the message kept.
+pub fn anthropic_error_body(status: u16, body: Option<&str>) -> serde_json::Value {
+    let parsed = body.and_then(|b| serde_json::from_str::<serde_json::Value>(b).ok());
+    if let Some(value) = &parsed {
+        let is_anthropic = value.get("type").and_then(|t| t.as_str()) == Some("error")
+            && value
+                .get("error")
+                .and_then(|e| e.get("type"))
+                .and_then(|t| t.as_str())
+                .is_some();
+        if is_anthropic {
+            return value.clone();
+        }
+    }
+    let message = parsed
+        .as_ref()
+        .and_then(|value| {
+            let error = value.get("error");
+            error
+                .and_then(|e| e.get("message"))
+                .or_else(|| error.filter(|e| e.is_string()))
+                .or_else(|| value.get("message"))
+                .or_else(|| value.get("detail"))
+                .and_then(|m| m.as_str())
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            body.map(str::trim)
+                .filter(|b| !b.is_empty())
+                .map(|b| b.chars().take(2000).collect())
+        })
+        .unwrap_or_else(|| format!("Upstream error (status {status})"));
+    json!({
+        "type": "error",
+        "error": {
+            "type": anthropic_error_type(status),
+            "message": message,
+        }
+    })
+}
+
+/// Copy allow-listed upstream headers onto an error response (CCS-078).
+pub fn apply_upstream_headers(response: &mut Response, headers: Option<&http::HeaderMap>) {
+    if let Some(headers) = headers {
+        for (name, value) in headers {
+            response.headers_mut().append(name.clone(), value.clone());
+        }
+    }
+}
+
+impl ProxyError {
+    /// The error response for a Claude (Anthropic Messages) client: upstream
+    /// errors in Anthropic's shape with their allow-listed headers, every
+    /// other error as [`IntoResponse`] renders it (CCS-078).
+    pub fn into_anthropic_response(self) -> Response {
+        match self {
+            ProxyError::UpstreamError {
+                status,
+                body,
+                headers,
+            } => {
+                let http_status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+                let mut response = (
+                    http_status,
+                    Json(anthropic_error_body(status, body.as_deref())),
+                )
+                    .into_response();
+                apply_upstream_headers(&mut response, headers.as_ref());
+                response
+            }
+            other => other.into_response(),
+        }
+    }
+}
+
 impl IntoResponse for ProxyError {
     fn into_response(self) -> Response {
+        let upstream_headers = match &self {
+            ProxyError::UpstreamError { headers, .. } => headers.clone(),
+            _ => None,
+        };
         let (status, body) = match &self {
             ProxyError::UpstreamError {
                 status: upstream_status,
                 body: upstream_body,
+                ..
             } => {
                 let http_status =
                     StatusCode::from_u16(*upstream_status).unwrap_or(StatusCode::BAD_GATEWAY);
@@ -154,11 +288,18 @@ impl IntoResponse for ProxyError {
                 // Anthropic-style envelope (`type: "error"`) with a stable
                 // machine-readable `code` so clients and the error-rate statistics
                 // can tell proxy-side failures from client mistakes.
+                // Client mistakes use the type Anthropic clients expect
+                // (CCS-078 / B2-20); proxy-side failures stay `proxy_error`.
+                let error_type = match &self {
+                    ProxyError::InvalidRequest(_) => "invalid_request_error",
+                    ProxyError::RequestBodyTooLarge => "request_too_large",
+                    _ => "proxy_error",
+                };
                 let error_body = json!({
                     "type": "error",
                     "error": {
                         "message": message,
-                        "type": "proxy_error",
+                        "type": error_type,
                         "code": self.code(),
                     }
                 });
@@ -167,7 +308,9 @@ impl IntoResponse for ProxyError {
             }
         };
 
-        (status, Json(body)).into_response()
+        let mut response = (status, Json(body)).into_response();
+        apply_upstream_headers(&mut response, upstream_headers.as_ref());
+        response
     }
 }
 
@@ -194,7 +337,8 @@ mod tests {
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["type"], "error");
-        assert_eq!(body["error"]["type"], "proxy_error");
+        // CCS-078: client mistakes carry Anthropic's invalid_request_error.
+        assert_eq!(body["error"]["type"], "invalid_request_error");
         assert_eq!(body["error"]["code"], "cc_switch_invalid_request");
     }
 
@@ -222,6 +366,7 @@ mod tests {
             ProxyError::UpstreamError {
                 status: 500,
                 body: None,
+                headers: None,
             },
             ProxyError::MaxRetriesExceeded,
             ProxyError::DatabaseError("x".into()),
@@ -250,5 +395,80 @@ mod tests {
             body["error"]["code"],
             "cc_switch_all_providers_circuit_open"
         );
+    }
+
+    /// CCS-078: retry and rate-limit headers are forwarded, others stay.
+    #[test]
+    fn forwardable_upstream_headers_keep_only_client_relevant_ones() {
+        let mut headers = http::HeaderMap::new();
+        headers.insert("retry-after", "7".parse().unwrap());
+        headers.insert("x-should-retry", "false".parse().unwrap());
+        headers.insert(
+            "anthropic-ratelimit-requests-remaining",
+            "0".parse().unwrap(),
+        );
+        headers.insert("x-ratelimit-reset-tokens", "6s".parse().unwrap());
+        headers.insert("request-id", "req_1".parse().unwrap());
+        headers.insert("set-cookie", "a=b".parse().unwrap());
+        headers.insert("content-length", "12".parse().unwrap());
+        headers.insert("connection", "close".parse().unwrap());
+        let kept = forwardable_upstream_headers(&headers).expect("some headers");
+        assert_eq!(kept.len(), 5);
+        assert!(kept.get("set-cookie").is_none());
+        assert!(kept.get("content-length").is_none());
+        assert!(forwardable_upstream_headers(&http::HeaderMap::new()).is_none());
+    }
+
+    /// CCS-078: an OpenAI-shaped error becomes an Anthropic envelope.
+    #[test]
+    fn anthropic_error_body_maps_other_shapes() {
+        let openai = r#"{"error":{"message":"Rate limit reached","type":"requests","code":"rate_limit_exceeded"}}"#;
+        let body = anthropic_error_body(429, Some(openai));
+        assert_eq!(body["type"], "error");
+        assert_eq!(body["error"]["type"], "rate_limit_error");
+        assert_eq!(body["error"]["message"], "Rate limit reached");
+
+        let body = anthropic_error_body(502, Some("<html>Bad gateway</html>"));
+        assert_eq!(body["error"]["type"], "api_error");
+        assert_eq!(body["error"]["message"], "<html>Bad gateway</html>");
+
+        let native = r#"{"type":"error","error":{"type":"overloaded_error","message":"busy"}}"#;
+        let body = anthropic_error_body(529, Some(native));
+        assert_eq!(body["error"]["type"], "overloaded_error");
+        assert_eq!(body["error"]["message"], "busy");
+    }
+
+    /// CCS-078: the Claude rendering carries status and forwarded headers.
+    #[tokio::test]
+    async fn anthropic_response_keeps_status_and_headers() {
+        let mut headers = http::HeaderMap::new();
+        headers.insert("retry-after", "7".parse().unwrap());
+        let err = ProxyError::UpstreamError {
+            status: 500,
+            body: Some(r#"{"error":{"message":"boom"}}"#.into()),
+            headers: Some(headers),
+        };
+        let response = err.into_anthropic_response();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(response.headers()["retry-after"], "7");
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["type"], "error");
+        assert_eq!(body["error"]["type"], "api_error");
+        assert_eq!(body["error"]["message"], "boom");
+    }
+
+    /// CCS-078: RequestBodyTooLarge renders as Anthropic's request_too_large.
+    #[tokio::test]
+    async fn request_body_too_large_renders_413() {
+        let response = ProxyError::RequestBodyTooLarge.into_response();
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"]["type"], "request_too_large");
     }
 }

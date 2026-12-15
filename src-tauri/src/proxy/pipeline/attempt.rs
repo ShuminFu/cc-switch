@@ -210,6 +210,7 @@ mod tests {
                 json!({"type": "error", "error": {"type": "invalid_request_error", "message": message}})
                     .to_string(),
             ),
+            headers: None,
         }
     }
 

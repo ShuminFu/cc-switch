@@ -166,7 +166,9 @@ async fn handle_messages_for_app(
 ) -> Result<axum::response::Response, ProxyError> {
     let forwarded = match forward_request(&state, request, route).await? {
         Ok(forwarded) => forwarded,
-        Err(failed) => return Err(failed.error),
+        // CCS-078: Claude clients only parse Anthropic's error envelope, also
+        // when the provider speaks OpenAI or Gemini; rate-limit headers follow.
+        Err(failed) => return Ok(failed.error.into_anthropic_response()),
     };
     let Forwarded {
         ctx,
@@ -969,14 +971,6 @@ async fn handle_codex_xai_native_responses_rewrite(
 ) -> Result<axum::response::Response, ProxyError> {
     let status = response.status();
 
-    // Error bodies (and any non-SSE, non-success response) never contain
-    // restorable function calls; hand them to the generic passthrough so error
-    // shape and usage handling stay identical to the untransformed path.
-    if !status.is_success() {
-        return process_response(response, ctx, state, &CODEX_PARSER_CONFIG, connection_guard)
-            .await;
-    }
-
     if response.is_sse() {
         let mut response_headers = response.headers().clone();
         strip_hop_by_hop_response_headers(&mut response_headers);
@@ -1080,13 +1074,6 @@ async fn handle_codex_chat_to_responses_transform(
     tool_context: transform_codex_chat::CodexToolContext,
 ) -> Result<axum::response::Response, ProxyError> {
     let status = response.status();
-
-    if !status.is_success() {
-        // 上游 Chat 错误体形状与 Responses 不一致（如 MiniMax 的 base_resp、自定义 detail 字段）；
-        // 直接透传会让 Codex 客户端无法识别错误码。这里统一转换为 Responses 风格
-        // `{"error": {message, type, code, param}}`，保留原始 HTTP 状态码。
-        return handle_codex_chat_error_response(response, ctx, status).await;
-    }
 
     if is_stream || response.is_sse() {
         let (stream, upstream_activity) = track_upstream_activity(response.bytes_stream());
@@ -1216,9 +1203,9 @@ async fn handle_codex_chat_to_responses_transform(
 ///
 /// Parallel to `handle_codex_chat_to_responses_transform`: the upstream speaks
 /// Anthropic Messages, and this converts the response back into the Responses form
-/// Codex expects (both streaming and non-streaming). Error bodies reuse
-/// `handle_codex_chat_error_response` (whose extraction logic also works for
-/// Anthropic's `{"error":{type,message}}`). It does not involve codex_chat_history
+/// Codex expects (both streaming and non-streaming). Upstream errors never
+/// reach it: the retry loop turns every non-2xx into an `UpstreamError`, which
+/// `build_codex_proxy_error_response` renders. It does not involve codex_chat_history
 /// (tool ids round-trip natively through Anthropic).
 async fn handle_codex_anthropic_to_responses_transform(
     response: super::hyper_client::ProxyResponse,
@@ -1229,10 +1216,6 @@ async fn handle_codex_anthropic_to_responses_transform(
     codex_tool_context: transform_codex_chat::CodexToolContext,
 ) -> Result<axum::response::Response, ProxyError> {
     let status = response.status();
-
-    if !status.is_success() {
-        return handle_codex_chat_error_response(response, ctx, status).await;
-    }
 
     // Preserve live streaming when the gateway marks SSE correctly or omits an
     // explicit JSON media type. Explicit JSON is buffered below so 2xx error
@@ -1393,76 +1376,10 @@ fn build_codex_anthropic_sse_response(
     Ok((headers, body).into_response())
 }
 
-/// 把上游 Chat Completions 的错误响应转换为 Responses API 错误形状。
-///
-/// 与正常响应分支配套：正常响应已经被改写成 Responses 形式，错误响应若仍保留
-/// Chat 错误体（如 MiniMax 的 `{"base_resp": {"status_code": 2013}}`），Codex
-/// 客户端的错误处理就无法对齐字段。这里读取上游 body、规整成
-/// `{"error": {message, type, code, param}}` 并保留原始 HTTP 状态码。
-async fn handle_codex_chat_error_response(
-    response: super::hyper_client::ProxyResponse,
-    ctx: &RequestContext,
-    status: axum::http::StatusCode,
-) -> Result<axum::response::Response, ProxyError> {
-    let body_timeout = ctx.body_read_timeout();
-    let (mut response_headers, _status, body_bytes) =
-        read_decoded_body(response, ctx.tag, body_timeout).await?;
-
-    // 非 JSON 上游错误体（Cloudflare HTML、纯文本 "Unauthorized" 等）若丢成 None，
-    // 客户端就看不到原始诊断信息；包成 Value::String 走转换函数的字符串分支。
-    let parsed_value: Value = match serde_json::from_slice::<Value>(&body_bytes) {
-        Ok(value) => value,
-        Err(_) => {
-            const MAX_RAW_ERROR_BYTES: usize = 1024;
-            let lossy = String::from_utf8_lossy(&body_bytes);
-            let truncated = if lossy.len() > MAX_RAW_ERROR_BYTES {
-                let mut end = MAX_RAW_ERROR_BYTES;
-                while end > 0 && !lossy.is_char_boundary(end) {
-                    end -= 1;
-                }
-                format!("{}…(truncated)", &lossy[..end])
-            } else {
-                lossy.into_owned()
-            };
-            log::warn!(
-                "[Codex] Chat 错误响应不是合法 JSON，按文本透传: body_bytes={} (content omitted)",
-                body_bytes.len()
-            );
-            Value::String(truncated)
-        }
-    };
-
-    let responses_error = transform_codex_chat::chat_error_to_response_error(Some(&parsed_value));
-
-    strip_entity_headers_for_rebuilt_body(&mut response_headers);
-    strip_hop_by_hop_response_headers(&mut response_headers);
-    // Builder::header 是 append 语义；不先 remove 会和上游 Content-Type 双发。
-    response_headers.remove(axum::http::header::CONTENT_TYPE);
-
-    let mut builder = axum::response::Response::builder().status(status);
-    for (key, value) in response_headers.iter() {
-        builder = builder.header(key, value);
-    }
-    builder = builder.header(
-        axum::http::header::CONTENT_TYPE,
-        axum::http::HeaderValue::from_static("application/json"),
-    );
-
-    let body = serde_json::to_vec(&responses_error).map_err(|e| {
-        log::error!("[Codex] 序列化 Responses 错误体失败: {e}");
-        ProxyError::TransformError(format!("Failed to serialize responses error: {e}"))
-    })?;
-
-    builder.body(axum::body::Body::from(body)).map_err(|e| {
-        log::error!("[Codex] 构建 Responses 错误响应失败: {e}");
-        ProxyError::Internal(format!("Failed to build response: {e}"))
-    })
-}
-
 /// 把转发层（非上游响应）的失败构造成富化的 Codex 错误响应。
 ///
-/// 与 `handle_codex_chat_error_response`（处理上游真实错误响应、复制上游头）不同，
-/// 这里没有上游响应可参照，只产出一个 `application/json` 错误体。状态码走
+/// 上游非 2xx 响应在重试循环里已转成 `UpstreamError`（CCS-078 起携带白名单响应头），
+/// 这里据此产出一个 `application/json` 错误体。状态码走
 /// `map_proxy_error_to_status`，该函数已与 `ProxyError::into_response` 对齐。
 ///
 /// 注意：`endpoint` 经 `endpoint_with_query` 可能携带 query（如 `?beta=true`）并被
@@ -1481,7 +1398,7 @@ fn build_codex_proxy_error_response(
         ProxyError::Internal(format!("Failed to serialize proxy error: {e}"))
     })?;
 
-    axum::response::Response::builder()
+    let mut response = axum::response::Response::builder()
         .status(status)
         .header(
             axum::http::header::CONTENT_TYPE,
@@ -1491,7 +1408,12 @@ fn build_codex_proxy_error_response(
         .map_err(|e| {
             log::error!("[Codex] 构建代理错误响应失败: {e}");
             ProxyError::Internal(format!("Failed to build proxy error response: {e}"))
-        })
+        })?;
+    // CCS-078: retry-after and rate-limit headers reach Codex too.
+    if let ProxyError::UpstreamError { headers, .. } = error {
+        crate::proxy::error::apply_upstream_headers(&mut response, headers.as_ref());
+    }
+    Ok(response)
 }
 
 fn codex_proxy_error_json(
@@ -1501,7 +1423,7 @@ fn codex_proxy_error_json(
     error: &ProxyError,
 ) -> Value {
     let (mut body, upstream_status) = match error {
-        ProxyError::UpstreamError { status, body } => {
+        ProxyError::UpstreamError { status, body, .. } => {
             let parsed_body = body
                 .as_deref()
                 .map(|body| serde_json::from_str::<Value>(body).unwrap_or_else(|_| json!(body)));
@@ -3030,6 +2952,7 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
                 r#"{"base_resp":{"status_code":2013,"status_msg":"upstream gateway failed"}}"#
                     .to_string(),
             ),
+            headers: None,
         };
         let body = codex_proxy_error_json("MiniMax", "abab6.5s", "/responses", &error);
 
@@ -3052,6 +2975,7 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
                  <hr><center>nginx/1.29.6</center>\r\n</body>\r\n</html>"
                     .to_string(),
             ),
+            headers: None,
         };
         let body = codex_proxy_error_json("HCAI", "gpt-5.5", "/responses", &error);
 
@@ -3104,7 +3028,7 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
         assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
         let body = response_json(response).await;
         assert_eq!(body["type"], "error");
-        assert_eq!(body["error"]["type"], "proxy_error");
+        assert_eq!(body["error"]["type"], "invalid_request_error");
         assert_eq!(body["error"]["code"], "cc_switch_invalid_request");
         assert!(body["error"]["message"]
             .as_str()

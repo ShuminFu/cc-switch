@@ -322,6 +322,8 @@ pub async fn read_decoded(
 /// or auth details.
 pub async fn upstream_error(response: ProxyResponse, read_timeout: Duration) -> ProxyError {
     let status = response.status().as_u16();
+    // CCS-078: retry-after, rate-limit state and request ids reach the client.
+    let headers = crate::proxy::error::forwardable_upstream_headers(response.headers());
     let deadline = Some((Instant::now() + read_timeout, read_timeout));
     let encoding = get_content_encoding(response.headers());
     let raw = collect_body_prefix(response, MAX_ERROR_BODY_BYTES, deadline).await;
@@ -358,7 +360,11 @@ pub async fn upstream_error(response: ProxyResponse, read_timeout: Duration) -> 
             None
         }
     };
-    ProxyError::UpstreamError { status, body }
+    ProxyError::UpstreamError {
+        status,
+        body,
+        headers,
+    }
 }
 
 #[cfg(test)]
@@ -484,7 +490,7 @@ mod tests {
         let response =
             ProxyResponse::streamed(StatusCode::SERVICE_UNAVAILABLE, HeaderMap::new(), stream);
         match upstream_error(response, Duration::from_secs(5)).await {
-            ProxyError::UpstreamError { status, body } => {
+            ProxyError::UpstreamError { status, body, .. } => {
                 assert_eq!(status, 503);
                 assert_eq!(body.unwrap().len(), MAX_ERROR_BODY_BYTES);
             }
@@ -586,7 +592,7 @@ mod tests {
             Bytes::from(big),
         );
         match upstream_error(response, Duration::from_secs(1)).await {
-            ProxyError::UpstreamError { status, body } => {
+            ProxyError::UpstreamError { status, body, .. } => {
                 assert_eq!(status, 429);
                 let body = body.unwrap();
                 assert!(body.len() <= MAX_ERROR_BODY_BYTES);

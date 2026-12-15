@@ -76,7 +76,7 @@ pub async fn read_inbound(
     let bytes = body
         .collect()
         .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
+        .map_err(|e| body_read_error(&e))?
         .to_bytes();
     let bytes = if policy.decode_content_encoding {
         decode_request_body(&mut headers, bytes)?
@@ -93,6 +93,20 @@ pub async fn read_inbound(
         extensions,
         body,
     })
+}
+
+/// A request body that could not be read is the client's problem: 413 when
+/// it exceeds the proxy limit (the access guard wraps bodies of unknown size
+/// in `Limited`), 400 otherwise, never 500 (CCS-078 / P2-20, B2-20).
+fn body_read_error(error: &(dyn std::error::Error + 'static)) -> ProxyError {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(err) = source {
+        if err.is::<http_body_util::LengthLimitError>() {
+            return ProxyError::RequestBodyTooLarge;
+        }
+        source = err.source();
+    }
+    ProxyError::InvalidRequest(format!("Failed to read request body: {error}"))
 }
 
 fn parse_body(bytes: &[u8], allow_empty: bool) -> Result<Value, ProxyError> {
@@ -184,6 +198,39 @@ mod tests {
             builder = builder.header(*k, *v);
         }
         builder.body(axum::body::Body::from(body)).unwrap()
+    }
+
+    /// CCS-078: a body past the proxy limit is the client's 413, not a 500.
+    #[tokio::test]
+    async fn oversized_body_is_request_too_large() {
+        let limited = http_body_util::Limited::new(axum::body::Body::from(vec![b'x'; 64]), 16);
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("/v1/messages")
+            .body(axum::body::Body::new(limited))
+            .unwrap();
+        let err = read_inbound(request, BodyPolicy::JSON).await.err().unwrap();
+        assert!(matches!(err, ProxyError::RequestBodyTooLarge), "{err:?}");
+        assert_eq!(
+            crate::proxy::error_mapper::map_proxy_error_to_status(&err),
+            413
+        );
+    }
+
+    /// CCS-078: a body that breaks off mid-read is a 400, not a 500.
+    #[tokio::test]
+    async fn broken_body_is_invalid_request() {
+        let stream = futures::stream::iter(vec![
+            Ok::<_, std::io::Error>(bytes::Bytes::from_static(b"{")),
+            Err(std::io::Error::other("client went away")),
+        ]);
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("/v1/messages")
+            .body(axum::body::Body::from_stream(stream))
+            .unwrap();
+        let err = read_inbound(request, BodyPolicy::JSON).await.err().unwrap();
+        assert!(matches!(err, ProxyError::InvalidRequest(_)), "{err:?}");
     }
 
     #[tokio::test]

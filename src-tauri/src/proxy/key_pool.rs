@@ -446,7 +446,11 @@ context_window = 500000
 
     #[test]
     fn only_429_and_401_rotate() {
-        let e = |status| ProxyError::UpstreamError { status, body: None };
+        let e = |status| ProxyError::UpstreamError {
+            status,
+            body: None,
+            headers: None,
+        };
         assert!(should_rotate(&e(429)));
         assert!(should_rotate(&e(401)));
         assert!(!should_rotate(&e(500)));

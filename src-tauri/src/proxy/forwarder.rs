@@ -612,6 +612,7 @@ impl RequestForwarder {
                     last_error = Some(ProxyError::UpstreamError {
                         status: 429,
                         body: Some(message),
+                        headers: None,
                     });
                     last_provider = Some(provider.clone());
                     continue;
@@ -629,6 +630,7 @@ impl RequestForwarder {
                 last_error = Some(ProxyError::UpstreamError {
                     status: 429,
                     body: Some(budget_err.to_string()),
+                    headers: None,
                 });
                 last_provider = Some(provider.clone());
                 continue;
@@ -1249,7 +1251,7 @@ impl RequestForwarder {
                 // Copilot: a `model_not_supported` 400 means the cached model list
                 // is stale; refresh it so the next request can recover.
                 if route.is_copilot {
-                    if let (ProxyError::UpstreamError { status, body }, Some(copilot)) =
+                    if let (ProxyError::UpstreamError { status, body, .. }, Some(copilot)) =
                         (&err, &self.auth_managers.copilot)
                     {
                         let account = provider
@@ -1748,7 +1750,7 @@ fn build_terminal_failure_log(
 
 fn summarize_proxy_error(error: &ProxyError) -> String {
     match error {
-        ProxyError::UpstreamError { status, body } => {
+        ProxyError::UpstreamError { status, body, .. } => {
             let body_summary = body
                 .as_deref()
                 .map(summarize_upstream_body)
@@ -2040,6 +2042,7 @@ mod tests {
         let error = ProxyError::UpstreamError {
             status: 429,
             body: Some(r#"{"error":{"message":"rate limit exceeded"}}"#.to_string()),
+            headers: None,
         };
 
         let (code, message) = build_retryable_failure_log("PackyCode-response", 1, 1, &error);
@@ -3466,14 +3469,17 @@ mod tests {
             ProxyError::UpstreamError {
                 status: 401,
                 body: None,
+                headers: None,
             },
             ProxyError::UpstreamError {
                 status: 403,
                 body: None,
+                headers: None,
             },
             ProxyError::UpstreamError {
                 status: 429,
                 body: None,
+                headers: None,
             },
             ProxyError::Timeout("timeout".to_string()),
         ] {
@@ -3503,6 +3509,7 @@ mod tests {
                 &ProxyError::UpstreamError {
                     status: 401,
                     body: None,
+                    headers: None,
                 },
                 &provider,
             ),
@@ -3898,6 +3905,7 @@ mod tests {
             body: Some(
                 r#"{"error":{"message":"This model does not support image input"}}"#.to_string(),
             ),
+            headers: None,
         }
     }
     #[test]
@@ -3989,6 +3997,7 @@ mod tests {
                 r#"{"error":{"message":"Failed to deserialize the JSON body into the target type: messages[11]: unknown variant image_url, expected text"}}"#
                     .to_string(),
             ),
+            headers: None,
         };
 
         assert!(fwd.media_retry_should_trigger("Codex", false, &body, &error));
@@ -4032,6 +4041,7 @@ mod tests {
         let context_error = ProxyError::UpstreamError {
             status: 400,
             body: Some(r#"{"error":{"message":"maximum context length exceeded"}}"#.to_string()),
+            headers: None,
         };
 
         assert!(!fwd.media_retry_should_trigger("Codex", false, &body, &context_error));
