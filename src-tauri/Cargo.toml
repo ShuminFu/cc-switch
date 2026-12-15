@@ -113,7 +113,9 @@ sys-locale = "0.3"
 argon2 = "0.5"
 chacha20poly1305 = "0.10"
 keyring = { version = "3.6", default-features = false }
-zeroize = "1"
+# derive (Zeroize, ZeroizeOnDrop) is used by secrets::envelope; on Linux another
+# dependency enables it by feature unification, on Windows/macOS nothing does.
+zeroize = { version = "1", features = ["derive"] }
 # CLI argument parsing for `ccs` and `cc-switch --headless` (PRODUCT-10/11).
 clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 

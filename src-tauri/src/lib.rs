@@ -385,6 +385,33 @@ fn macos_tray_icon() -> Option<Image<'static>> {
     }
 }
 
+/// What [`register_logger_with_fallback`] managed to start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoggerOutcome {
+    FileAndStdout,
+    StdoutOnly,
+    NoLogger,
+}
+
+/// Registers the logger with its log-file target; when that fails, retries
+/// with stdout only, and when that fails too, carries on without a logger.
+/// `register(with_file)` performs one registration attempt.
+fn register_logger_with_fallback<E: std::fmt::Display>(
+    mut register: impl FnMut(bool) -> Result<(), E>,
+) -> LoggerOutcome {
+    match register(true) {
+        Ok(()) => return LoggerOutcome::FileAndStdout,
+        Err(err) => eprintln!("[Log] failed to start the file logger: {err}"),
+    }
+    match register(false) {
+        Ok(()) => LoggerOutcome::StdoutOnly,
+        Err(err) => {
+            eprintln!("[Log] failed to start the stdout logger: {err}");
+            LoggerOutcome::NoLogger
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // 启动计时起点：所有 `startup.phase=` 日志的 since_start_ms 以此为基准
@@ -514,7 +541,14 @@ pub fn run() {
                     );
                 }
 
-                app.handle().plugin(
+                let build_logger = |with_file: bool| {
+                    let mut targets = vec![Target::new(TargetKind::Stdout)];
+                    if with_file {
+                        targets.push(Target::new(TargetKind::Folder {
+                            path: log_dir.clone(),
+                            file_name: Some("cc-switch".into()),
+                        }));
+                    }
                     tauri_plugin_log::Builder::default()
                         // 底层保留 Trace 能力，便于加载用户配置后动态调高级别。
                         // 插件注册后会立即把全局级别收紧到 Info，避免启动阶段全量 Trace。
@@ -537,20 +571,23 @@ pub fn run() {
                         .level_for("tokio_tungstenite", log::LevelFilter::Warn)
                         .level_for("mio", log::LevelFilter::Warn)
                         .level_for("tracing", log::LevelFilter::Warn)
-                        .targets([
-                            Target::new(TargetKind::Stdout),
-                            Target::new(TargetKind::Folder {
-                                path: log_dir,
-                                file_name: Some("cc-switch".into()),
-                            }),
-                        ])
+                        .targets(targets)
                         // KeepSome(4) 保留 4 个轮转归档，加上当前文件最多约 100 MiB。
                         // 轮转仅按大小触发；跨重启继续追加，不再丢失上一次运行的日志。
                         .rotation_strategy(RotationStrategy::KeepSome(4))
                         .max_file_size(20 * 1024 * 1024)
                         .timezone_strategy(TimezoneStrategy::UseLocal)
-                        .build(),
-                )?;
+                        .build()
+                };
+                // A logger that cannot start (e.g. an unwritable log folder)
+                // must not abort setup: fall back to stdout, then to no
+                // logger at all (CCS-011).
+                let outcome = register_logger_with_fallback(|with_file| {
+                    app.handle().plugin(build_logger(with_file))
+                });
+                if outcome != LoggerOutcome::FileAndStdout {
+                    eprintln!("[Log] logger started without the log file: {outcome:?}");
+                }
 
                 // 用户配置存在数据库中，数据库尚未打开时使用保守的 Info 级别。
                 log::set_max_level(log::LevelFilter::Info);
@@ -2703,8 +2740,38 @@ mod tests {
         MAINTENANCE_INTERVAL,
     };
     use super::{database_init_error_texts, migration_error_texts, normalize_dialog_language};
+    use super::{register_logger_with_fallback, LoggerOutcome};
     use crate::database::Database;
     use std::time::{Duration, SystemTime};
+
+    /// CCS-011: a logger that cannot start must not abort app setup. The file
+    /// target is tried first, then stdout only, then no logger at all.
+    #[test]
+    fn logger_registration_falls_back_instead_of_failing() {
+        let mut attempts = Vec::new();
+        let outcome = register_logger_with_fallback(|with_file| {
+            attempts.push(with_file);
+            Ok::<(), String>(())
+        });
+        assert_eq!(outcome, LoggerOutcome::FileAndStdout);
+        assert_eq!(attempts, vec![true]);
+
+        let mut attempts = Vec::new();
+        let outcome = register_logger_with_fallback(|with_file| {
+            attempts.push(with_file);
+            if with_file {
+                Err("log folder not writable".to_string())
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(outcome, LoggerOutcome::StdoutOnly);
+        assert_eq!(attempts, vec![true, false]);
+
+        let outcome =
+            register_logger_with_fallback(|_| Err::<(), _>("logger already set".to_string()));
+        assert_eq!(outcome, LoggerOutcome::NoLogger);
+    }
 
     /// Startup dialogs exist in every UI language (CMD-17).
     #[test]

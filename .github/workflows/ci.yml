@@ -306,6 +306,43 @@ jobs:
           sudo apt-get install -y --no-install-recommends gnome-keyring dbus-x11
           dbus-run-session -- bash -c 'echo -n "ci-keyring" | gnome-keyring-daemon --unlock --components=secrets >/dev/null && cargo test --locked --manifest-path src-tauri/Cargo.toml --lib secrets::tests::keyring_backend_round_trip_when_available -- --exact --nocapture'
 
+  # Lints the cfg(windows) code from Linux in a few minutes, long before the
+  # windows-2022 leg reports (CCS-011). The GNU target shares every
+  # cfg(target_os = "windows") branch with MSVC; the MSVC legs stay the gate.
+  clippy-windows-cross:
+    name: Clippy (Windows cross-check)
+    needs: changes
+    runs-on: ubuntu-22.04
+    if: >-
+      !cancelled() && (github.event_name != 'pull_request'
+      || needs.changes.outputs.backend == 'true')
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust (from rust-toolchain.toml) with the windows-gnu target
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-pc-windows-gnu
+
+      - name: Install MinGW-w64
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri -> target
+          save-if: ${{ github.event_name != 'pull_request' }}
+
+      - name: Create frontend dist placeholder
+        run: mkdir -p dist
+
+      - name: Clippy (x86_64-pc-windows-gnu)
+        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-gnu --all-targets --all-features -- -D warnings
+
   # Compile (and on Linux, test) the ARM64 targets that release.yml ships, so
   # an aarch64-only break fails before a tag is pushed (CI-25).
   backend-arm64:
