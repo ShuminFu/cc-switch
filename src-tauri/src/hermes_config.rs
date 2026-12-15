@@ -30,7 +30,7 @@
 //!     args: ["-y", "@modelcontextprotocol/server-filesystem"]
 //! ```
 
-use crate::config::{atomic_write, get_app_config_dir};
+use crate::config::{atomic_write, atomic_write_secret, get_app_config_dir};
 use crate::error::AppError;
 use crate::settings::{effective_backup_retain_count, get_hermes_override_dir};
 use chrono::Local;
@@ -673,7 +673,7 @@ fn create_hermes_backup(source: &str) -> Result<PathBuf, AppError> {
         counter += 1;
     }
 
-    atomic_write(&backup_path, source.as_bytes())?;
+    atomic_write_secret(&backup_path, source.as_bytes())?;
     cleanup_hermes_backups(&backup_dir)?;
     Ok(backup_path)
 }
@@ -754,7 +754,7 @@ fn write_yaml_section_to_config_locked(
         fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
     }
 
-    atomic_write(&config_path, new_raw.as_bytes())?;
+    atomic_write_secret(&config_path, new_raw.as_bytes())?;
 
     log::debug!(
         "Hermes config section '{}' written to {:?}",
@@ -1106,6 +1106,23 @@ pub fn set_provider(
     let mut normalized = provider_config;
     sanitize_hermes_provider_keys(&mut normalized);
 
+    // `null` in the payload is an explicit delete (CFG-18): the key is dropped
+    // from the entry and not carried over from disk below.
+    let deleted_keys: Vec<String> = normalized
+        .as_object_mut()
+        .map(|obj| {
+            let keys: Vec<String> = obj
+                .iter()
+                .filter(|(_, v)| v.is_null())
+                .map(|(k, _)| k.clone())
+                .collect();
+            for key in &keys {
+                obj.remove(key);
+            }
+            keys
+        })
+        .unwrap_or_default();
+
     // Normalize `models` from UI array to Hermes YAML dict before serializing.
     normalize_provider_models_for_write(&mut normalized);
 
@@ -1146,7 +1163,12 @@ pub fn set_provider(
             (existing.as_mapping(), &mut yaml_val)
         {
             for (k, v) in existing_map {
-                new_map.entry(k.clone()).or_insert_with(|| v.clone());
+                let deleted = k
+                    .as_str()
+                    .is_some_and(|key| deleted_keys.iter().any(|d| d == key));
+                if !deleted {
+                    new_map.entry(k.clone()).or_insert_with(|| v.clone());
+                }
             }
         }
         *existing = yaml_val;
@@ -1168,6 +1190,29 @@ pub fn remove_provider(name: &str) -> Result<HermesWriteOutcome, AppError> {
     let config = read_hermes_config()?;
 
     ensure_provider_writable(&config, name, "remove")?;
+
+    let exists = config
+        .get("custom_providers")
+        .and_then(|v| v.as_sequence())
+        .is_some_and(|seq| {
+            seq.iter()
+                .any(|p| p.get("name").and_then(|n| n.as_str()) == Some(name))
+        });
+    // PRODUCT-71: refuse to leave `model.provider` pointing at a removed entry.
+    let backs_default = config
+        .get("model")
+        .and_then(|m| m.get("provider"))
+        .and_then(|p| p.as_str())
+        .is_some_and(|p| p == name);
+    if exists && backs_default {
+        return Err(AppError::localized(
+            "hermes.providerBacksDefaultModel",
+            format!("供应商 '{name}' 是当前默认模型的来源（model.provider），请先切换到其他供应商再移除"),
+            format!(
+                "Provider '{name}' is the default model provider (model.provider). Switch to another provider before removing it."
+            ),
+        ));
+    }
 
     let mut providers: Vec<serde_yaml::Value> = config
         .get("custom_providers")
@@ -2081,6 +2126,57 @@ custom_providers:
         });
     }
 
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn new_hermes_config_is_created_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        with_test_home(|| {
+            set_provider(
+                "acme",
+                serde_json::json!({"base_url": "https://x.example.com", "api_key": "sk"}),
+            )
+            .unwrap();
+            let mode = fs::metadata(get_hermes_config_path())
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn set_provider_null_deletes_key_while_omitted_keys_survive() {
+        with_test_home(|| {
+            let yaml = "\
+custom_providers:
+  - name: acme
+    base_url: https://old.example.com
+    api_key: sk-old
+    rate_limit_delay: 2
+    headers:
+      X-Org: team
+";
+            let config_path = get_hermes_config_path();
+            fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+            fs::write(&config_path, yaml).unwrap();
+
+            let update = serde_json::json!({
+                "base_url": "https://old.example.com",
+                "api_key": "sk-old",
+                "headers": null
+            });
+            set_provider("acme", update).unwrap();
+
+            let provider = get_provider("acme").unwrap().unwrap();
+            assert!(provider.get("headers").is_none(), "{provider:?}");
+            assert_eq!(provider["rate_limit_delay"], 2);
+            let raw = fs::read_to_string(&config_path).unwrap();
+            assert!(!raw.contains("headers"), "{raw}");
+        });
+    }
+
     #[test]
     #[serial]
     fn get_providers_surfaces_providers_dict_as_read_only() {
@@ -2168,6 +2264,33 @@ providers:
                 format!("{err}").contains("providers:"),
                 "error message should point user at providers dict: {err}"
             );
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn remove_provider_refuses_the_default_model_provider() {
+        with_test_home(|| {
+            let yaml = "\
+model:
+  default: m1
+  provider: openrouter
+custom_providers:
+- name: openrouter
+  base_url: https://openrouter.ai/api/v1
+- name: other
+  base_url: https://other.example.com/v1
+";
+            let config_path = get_hermes_config_path();
+            fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+            fs::write(&config_path, yaml).unwrap();
+
+            let err = remove_provider("openrouter").expect_err("default provider is protected");
+            assert!(err.to_string().contains("model.provider"), "{err}");
+            assert!(get_provider("openrouter").unwrap().is_some());
+
+            remove_provider("other").unwrap();
+            assert!(get_provider("other").unwrap().is_none());
         });
     }
 

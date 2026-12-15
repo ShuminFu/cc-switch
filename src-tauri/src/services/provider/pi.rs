@@ -38,6 +38,7 @@ pub(super) fn add(
     let _guard = block_on_async(state.proxy_service.lock_switch_for_app(app_type.as_str()));
     strip_unsupported_pi_metadata(&mut provider);
     ProviderService::validate_provider_settings(&app_type, &provider)?;
+    crate::features::policy::enforce_provider_config(&provider)?;
     align_native_display_name(&mut provider);
     ProviderService::normalize_usage_script_credential_overrides(&app_type, &mut provider);
 
@@ -124,6 +125,7 @@ pub(super) fn update(
         .ok_or_else(|| AppError::InvalidInput(format!("Pi provider '{original_id}' not found")))?;
     strip_unsupported_pi_metadata(&mut provider);
     ProviderService::validate_provider_settings(&app_type, &provider)?;
+    crate::features::policy::enforce_provider_config(&provider)?;
     ProviderService::normalize_usage_script_credential_overrides(&app_type, &mut provider);
 
     let previous_native =

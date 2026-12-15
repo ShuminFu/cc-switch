@@ -3010,7 +3010,11 @@
     "signedByUnverified": "由自称“{{publisher}}”的密钥签名",
     "signatureKeyId": "密钥 ID {{keyId}}",
     "publisherMismatch": "此名称属于你已知的发布者，但该链接使用了不同的密钥签名，可能是冒充。",
-    "publisherNew": "签名有效，但 CC Switch 之前未见过此密钥。"
+    "publisherNew": "签名有效，但 CC Switch 之前未见过此密钥。",
+    "usageScriptContacts": "启用后，此脚本将访问：{{hosts}}",
+    "usageScriptNoHosts": "此脚本在运行时构建请求 URL，请查看源码以确认其发送数据的目标。",
+    "usageScriptPrivateHosts": "它还会访问本地或私有网络地址：{{hosts}}",
+    "usageScriptSendsKeyTo": "启用后，此脚本可能会将你的 API Key 发送至：{{hosts}}"
   },
   "iconPicker": {
     "search": "搜索图标",
@@ -3613,5 +3617,43 @@
     "apps": "切换应用",
     "pages": "打开页面",
     "shortcuts": "键盘快捷键"
+  },
+  "deeplinkAction": {
+    "failed": "无法处理深度链接：{{error}}",
+    "profileConfirm": "应用",
+    "profileMessage": "某个链接请求应用项目“{{name}}”。",
+    "profileNotFound": "没有名为“{{name}}”的项目",
+    "profileTitle": "应用项目？",
+    "providerNotFound": "{{app}} 中没有名为“{{provider}}”的供应商",
+    "switchConfirm": "切换",
+    "switchMessage": "某个链接请求将 {{app}} 切换到“{{provider}}”。",
+    "switchTitle": "切换供应商？"
+  },
+  "logRetention": {
+    "confirmMessage": "所有请求日志的 Token 和成本计入每日汇总后，这些日志将被删除。用量图表会保留汇总数据，但请求详情将不再可用。",
+    "confirmTitle": "删除请求日志？",
+    "days": "{{count}} 天",
+    "dbSize": "数据库大小：{{size}}",
+    "deleteNow": "立即删除请求日志",
+    "description": "每次请求的元数据（模型、Token、状态、会话 ID、错误）会保留这么久，之后合并到每日用量汇总中。请求和响应内容从不存储。",
+    "pruned": "已删除 {{count}} 条请求日志，用量汇总已保留",
+    "title": "请求日志保留期限"
+  },
+  "policy": {
+    "allowedEndpoints": "允许的端点：",
+    "defaultName": "你的组织",
+    "deniedEndpoints": "禁止的端点：",
+    "disabledFeatures": "已禁用的功能：",
+    "invalid": "由于无法读取，已忽略一个托管策略文件。",
+    "managedBy": "由策略管理：{{name}}",
+    "signatureInvalid": "由于无法验证签名，已忽略一个托管策略文件。",
+    "signed": "已签名"
+  },
+  "sessionExport": {
+    "export": "导出",
+    "failed": "导出失败：{{error}}",
+    "json": "JSON (.json)",
+    "markdown": "Markdown (.md)",
+    "saved": "会话已导出到 {{path}}"
   }
 }

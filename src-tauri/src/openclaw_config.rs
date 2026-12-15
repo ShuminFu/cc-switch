@@ -3,7 +3,7 @@
 //! 处理 `~/.openclaw/openclaw.json` 配置文件的读写操作（JSON5 格式）。
 //! OpenClaw 使用累加式供应商管理，所有供应商配置共存于同一配置文件中。
 
-use crate::config::{atomic_write, get_app_config_dir};
+use crate::config::{atomic_write_secret, get_app_config_dir};
 use crate::error::AppError;
 use crate::settings::{effective_backup_retain_count, get_openclaw_override_dir};
 use chrono::Local;
@@ -299,7 +299,7 @@ impl OpenClawConfigDocument {
             .transpose()?
             .map(|path| path.display().to_string());
 
-        atomic_write(&self.path, next_source.as_bytes())?;
+        atomic_write_secret(&self.path, next_source.as_bytes())?;
 
         let warnings = scan_openclaw_health_from_value(
             &json5::from_str::<Value>(&next_source).map_err(|e| {
@@ -338,7 +338,7 @@ fn create_openclaw_backup(source: &str) -> Result<PathBuf, AppError> {
         counter += 1;
     }
 
-    atomic_write(&backup_path, source.as_bytes())?;
+    atomic_write_secret(&backup_path, source.as_bytes())?;
     cleanup_openclaw_backups(&backup_dir)?;
     Ok(backup_path)
 }
@@ -504,6 +504,27 @@ pub fn remove_provider(id: &str) -> Result<OpenClawWriteOutcome, AppError> {
     let mut config = read_openclaw_config()?;
     let mut removed = false;
 
+    // PRODUCT-71: refuse to strand `agents.defaults.model.primary` on a
+    // provider that is about to disappear from `models.providers`.
+    let provider_exists = config
+        .get("models")
+        .and_then(|models| models.get("providers"))
+        .and_then(Value::as_object)
+        .is_some_and(|providers| providers.contains_key(id));
+    if provider_exists {
+        if let Some(primary) = default_model_primary_for_provider(&config, id) {
+            return Err(AppError::localized(
+                "openclaw.providerBacksDefaultModel",
+                format!(
+                    "供应商 '{id}' 是当前默认模型 '{primary}' 的来源，请先将其他供应商设为默认再移除"
+                ),
+                format!(
+                    "Provider '{id}' backs the default model '{primary}'. Set another provider as default before removing it."
+                ),
+            ));
+        }
+    }
+
     if let Some(providers) = config
         .get_mut("models")
         .and_then(|models| models.get_mut("providers"))
@@ -523,6 +544,19 @@ pub fn remove_provider(id: &str) -> Result<OpenClawWriteOutcome, AppError> {
         })
     });
     write_root_section("models", &models_value)
+}
+
+/// `agents.defaults.model.primary` when it points at provider `id`
+/// (`"<id>/<model>"`).
+fn default_model_primary_for_provider(config: &Value, id: &str) -> Option<String> {
+    let primary = config
+        .get("agents")
+        .and_then(|agents| agents.get("defaults"))
+        .and_then(|defaults| defaults.get("model"))
+        .and_then(|model| model.get("primary"))
+        .and_then(Value::as_str)?;
+    let (provider, _) = primary.split_once('/')?;
+    (provider == id).then(|| primary.to_string())
 }
 
 // ============================================================================
@@ -905,6 +939,25 @@ mod tests {
             let written = fs::read_to_string(get_openclaw_config_path()).unwrap();
             // the key keeps the document's identifier style
             assert!(written.contains("providers: {}"), "{written}");
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn remove_provider_refuses_the_default_models_provider() {
+        let source = r#"{
+  models: { mode: 'merge', providers: { p: { api: 'openai-completions' }, q: { api: 'openai-completions' } } },
+  agents: { defaults: { model: { primary: 'p/m1', fallbacks: ['q/m2'] } } },
+}
+"#;
+        with_test_paths(source, |_| {
+            let err = remove_provider("p").expect_err("default model provider is protected");
+            assert!(err.to_string().contains("p/m1"), "{err}");
+            assert!(get_providers().unwrap().contains_key("p"));
+
+            // A provider that is not the primary can still be removed.
+            remove_provider("q").unwrap();
+            assert!(!get_providers().unwrap().contains_key("q"));
         });
     }
 }

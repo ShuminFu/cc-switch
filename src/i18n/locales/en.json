@@ -3010,7 +3010,11 @@
     "signedByUnverified": "Signed by a key claiming to be “{{publisher}}”",
     "signatureKeyId": "Key ID {{keyId}}",
     "publisherMismatch": "This name belongs to a publisher you already know, but the link is signed with a different key. It may be an impersonation.",
-    "publisherNew": "The signature is valid, but CC Switch has not seen this key before."
+    "publisherNew": "The signature is valid, but CC Switch has not seen this key before.",
+    "usageScriptContacts": "If enabled, this script contacts: {{hosts}}",
+    "usageScriptNoHosts": "This script builds its request URL at runtime; review the source to see where it sends data.",
+    "usageScriptPrivateHosts": "It also targets local or private-network addresses: {{hosts}}",
+    "usageScriptSendsKeyTo": "If enabled, this script can send your API key to: {{hosts}}"
   },
   "iconPicker": {
     "search": "Search Icons",
@@ -3613,5 +3617,43 @@
     "apps": "Switch app",
     "pages": "Open page",
     "shortcuts": "Keyboard shortcuts"
+  },
+  "deeplinkAction": {
+    "failed": "Deep link could not be handled: {{error}}",
+    "profileConfirm": "Apply",
+    "profileMessage": "A link asks to apply the project “{{name}}”.",
+    "profileNotFound": "No project named '{{name}}'",
+    "profileTitle": "Apply project?",
+    "providerNotFound": "No provider '{{provider}}' for {{app}}",
+    "switchConfirm": "Switch",
+    "switchMessage": "A link asks to switch {{app}} to “{{provider}}”.",
+    "switchTitle": "Switch provider?"
+  },
+  "logRetention": {
+    "confirmMessage": "All per-request log rows are deleted after their tokens and costs are added to the daily totals. Usage charts keep their totals but request details are gone.",
+    "confirmTitle": "Delete request logs?",
+    "days": "{{count}} days",
+    "dbSize": "Database size: {{size}}",
+    "deleteNow": "Delete request logs now",
+    "description": "Per-request metadata (model, tokens, status, session id, errors) is kept for this long, then folded into daily usage totals. Request and response bodies are never stored.",
+    "pruned": "Deleted {{count}} request log rows; usage totals were kept",
+    "title": "Request log retention"
+  },
+  "policy": {
+    "allowedEndpoints": "Allowed endpoints:",
+    "defaultName": "your organization",
+    "deniedEndpoints": "Denied endpoints:",
+    "disabledFeatures": "Disabled features:",
+    "invalid": "A managed policy file was ignored because it could not be read.",
+    "managedBy": "Managed by policy: {{name}}",
+    "signatureInvalid": "A managed policy file was ignored because its signature could not be verified.",
+    "signed": "signed"
+  },
+  "sessionExport": {
+    "export": "Export",
+    "failed": "Export failed: {{error}}",
+    "json": "JSON (.json)",
+    "markdown": "Markdown (.md)",
+    "saved": "Session exported to {{path}}"
   }
 }

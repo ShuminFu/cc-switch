@@ -66,6 +66,10 @@ export interface AppEvents {
   /** Payload is a `DeepLinkImportRequestV2` (see `@/lib/api/deeplink`). */
   "deeplink-import": unknown;
   "deeplink-error": DeeplinkErrorPayload;
+  /** A navigation/switch action link is waiting in the backend mailbox. */
+  "deeplink-action": unknown;
+  /** Startup takeover restore failed after a retry (CMD-46). */
+  "proxy-restore-failed": { appType: string; error: string };
   "update-download-progress": UpdateDownloadProgressPayload;
   "startup-progress": unknown;
   "startup-ready": unknown;
@@ -86,6 +90,8 @@ export const APP_EVENT_NAMES = [
   "s3-sync-status-updated",
   "deeplink-import",
   "deeplink-error",
+  "deeplink-action",
+  "proxy-restore-failed",
   "update-download-progress",
   "startup-progress",
   "startup-ready",

@@ -118,6 +118,7 @@ body:
         - OpenCode
         - OpenClaw
         - Hermes Agent
+        - Pi
         - Other / 其他
     validations:
       required: true

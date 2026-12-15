@@ -24,10 +24,12 @@ import {
 } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
 import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
+import { DeepLinkActionHandler } from "@/components/deeplink-actions/DeepLinkActionHandler";
 import { FirstRunWizard } from "@/components/onboarding";
 import OpenClawHealthBanner from "@/components/openclaw/OpenClawHealthBanner";
 import { ErrorBoundary } from "@/app/ErrorBoundary";
 import { EnvConflictBanner } from "@/app/EnvConflictBanner";
+import { ManagedPolicyBanner } from "@/components/policy/ManagedPolicyBanner";
 import {
   NavigationProvider,
   VIEW_PARENT,
@@ -182,6 +184,7 @@ function AppShell() {
         settingsLoaded={Boolean(settingsData)}
       />
       <EnvConflictBanner activeApp={activeApp} />
+      <ManagedPolicyBanner />
 
       <PageHeaderSlotsProvider value={slots}>
         <header
@@ -255,6 +258,7 @@ function AppShell() {
       </PageHeaderSlotsProvider>
 
       <DeepLinkImportDialog />
+      <DeepLinkActionHandler />
       <FirstRunWizard />
       <ProviderCommandPalette navigation={paletteNavigation} />
     </div>
