@@ -1034,7 +1034,11 @@ impl RequestForwarder {
         self.metrics.record_outcome(RequestOutcome::Served {
             failover: after_failover,
         });
-        if self.current_provider_id_at_start != provider.id {
+        if crate::proxy::provider_router::failover_switch_wanted(
+            after_failover,
+            &self.current_provider_id_at_start,
+            &provider.id,
+        ) {
             // 同步 UI/托盘的"当前供应商"；FailoverSwitchManager 对重复目标去重。
             let fm = self.failover_manager.clone();
             let ah = self.app_handle.clone();

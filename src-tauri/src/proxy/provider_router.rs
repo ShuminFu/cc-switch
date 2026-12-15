@@ -23,6 +23,19 @@ pub(crate) fn provider_supports_failover(app_type: &str, provider: &Provider) ->
         || !crate::proxy::providers::is_codex_official_provider(provider)
 }
 
+/// Whether a served request should make its provider the current one (the
+/// forwarder's failover switch plus the B1-16 hold). Only a real failover
+/// counts: an earlier attempt for this request failed or was skipped. A
+/// provider picked first by a model rule or a rotating strategy is not a
+/// failover and must not move the current provider (review B16).
+pub(crate) fn failover_switch_wanted(
+    after_failover: bool,
+    current_at_start: &str,
+    served_id: &str,
+) -> bool {
+    after_failover && current_at_start != served_id
+}
+
 /// The app's effective current provider id from a request snapshot: the same
 /// rule as `settings::get_effective_current_provider` (the device-local
 /// setting when it names a provider in the database, otherwise the database
@@ -155,7 +168,13 @@ impl ProviderRouter {
             // every request (a flaky primary would flip the current provider
             // back and forth). The queue head is tried first again once the
             // hold expires, or right away if the held provider's breaker opens.
-            if self.routing.failover_hold_active(app_type) {
+            // Only for the priority strategy: round-robin / weighted /
+            // least-latency order the list themselves, and a reordered input
+            // would disturb their rotation (review B16).
+            if self.routing.failover_hold_active(app_type)
+                && self.routing.config_for(&self.db, app_type).await.strategy
+                    == crate::proxy::routing::RoutingStrategy::Priority
+            {
                 if let Some(index) = current_id
                     .as_deref()
                     .and_then(|id| result.iter().position(|p| p.id == id))
@@ -947,5 +966,182 @@ mod tests {
             effective_current_provider_id(&snapshot).as_deref(),
             Some("a")
         );
+    }
+
+    /// Simulates what the forwarder does after a request is served: the
+    /// failover switch (current provider + B1-16 hold) only when wanted.
+    fn simulate_served(
+        db: &Database,
+        router: &ProviderRouter,
+        app: AppType,
+        current_at_start: &str,
+        served: &str,
+        after_failover: bool,
+    ) -> bool {
+        if !failover_switch_wanted(after_failover, current_at_start, served) {
+            return false;
+        }
+        db.set_current_provider(app.as_str(), served).unwrap();
+        crate::settings::set_current_provider(&app, Some(served)).unwrap();
+        router.routing().record_failover_switch(app.as_str());
+        true
+    }
+
+    async fn routed_chain(
+        db: &Arc<Database>,
+        router: &ProviderRouter,
+        app: &str,
+        model: &str,
+    ) -> (Option<String>, Vec<String>) {
+        let snapshot = db.proxy_request_snapshot_async(app).await.unwrap();
+        let current = effective_current_provider_id(&snapshot);
+        let selected = router
+            .select_providers_from_snapshot(&snapshot)
+            .await
+            .unwrap();
+        let config = router.routing().config_for(db, app).await;
+        let decision = router.routing().route(app, &config, None, model, selected);
+        (
+            current,
+            decision.providers.into_iter().map(|p| p.id).collect(),
+        )
+    }
+
+    /// Review B16: a non-exclusive rule's provider serving a matching request
+    /// first (no failed attempt) is not a failover. It must not become the
+    /// current provider or start the hold, so a request that matches no rule
+    /// still goes to the queue head.
+    #[tokio::test]
+    #[serial]
+    async fn review_b16_rule_provider_serving_first_is_not_a_failover() {
+        use crate::proxy::routing::{save_routing_config, ModelRoutingRule, RoutingConfig};
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        for (id, sort) in [("g-default", 1), ("g-flash", 2)] {
+            let mut provider = Provider::with_id(id.to_string(), id.to_string(), json!({}), None);
+            provider.sort_index = Some(sort);
+            db.save_provider("gemini", &provider).unwrap();
+            db.add_to_failover_queue("gemini", id).unwrap();
+        }
+        db.set_current_provider("gemini", "g-default").unwrap();
+        crate::settings::set_current_provider(&AppType::Gemini, Some("g-default")).unwrap();
+        let mut config = db.get_proxy_config_for_app("gemini").await.unwrap();
+        config.auto_failover_enabled = true;
+        db.update_proxy_config_for_app(config).await.unwrap();
+        save_routing_config(
+            &db,
+            "gemini",
+            &RoutingConfig {
+                model_rules: vec![ModelRoutingRule {
+                    name: "flash".to_string(),
+                    pattern: "gemini-2.5-flash*".to_string(),
+                    providers: vec!["g-flash".to_string()],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let router = ProviderRouter::new(db.clone());
+
+        let (current, chain) = routed_chain(&db, &router, "gemini", "gemini-2.5-flash").await;
+        assert_eq!(chain[0], "g-flash");
+        let switched = simulate_served(
+            &db,
+            &router,
+            AppType::Gemini,
+            current.as_deref().unwrap(),
+            &chain[0],
+            false,
+        );
+        assert!(!switched, "a rule's first choice is not a failover");
+        assert!(!router.routing().failover_hold_active("gemini"));
+
+        let (current, chain) = routed_chain(&db, &router, "gemini", "gemini-2.5-pro").await;
+        assert_eq!(current.as_deref(), Some("g-default"));
+        assert_eq!(
+            chain[0], "g-default",
+            "unmatched model goes to the queue head"
+        );
+
+        // A real failover still switches and holds.
+        assert!(simulate_served(
+            &db,
+            &router,
+            AppType::Gemini,
+            "g-default",
+            "g-flash",
+            true
+        ));
+        assert!(router.routing().failover_hold_active("gemini"));
+        crate::settings::set_current_provider(&AppType::Gemini, None).ok();
+    }
+
+    /// Review B16: with round-robin, the hold must not reorder the input of
+    /// the strategy. Driving select + route with the forwarder's switch logic
+    /// after every served request still rotates evenly.
+    #[tokio::test]
+    #[serial]
+    async fn review_b16_round_robin_rotates_evenly_with_failover_hold() {
+        use crate::proxy::routing::{save_routing_config, RoutingConfig, RoutingStrategy};
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        let ids = ["p1", "p2", "p3"];
+        for (sort, id) in ids.iter().enumerate() {
+            let mut provider = Provider::with_id(id.to_string(), id.to_string(), json!({}), None);
+            provider.sort_index = Some(sort);
+            db.save_provider("claude", &provider).unwrap();
+            db.add_to_failover_queue("claude", id).unwrap();
+        }
+        db.set_current_provider("claude", "p1").unwrap();
+        crate::settings::set_current_provider(&AppType::Claude, Some("p1")).unwrap();
+        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.auto_failover_enabled = true;
+        db.update_proxy_config_for_app(config).await.unwrap();
+        save_routing_config(
+            &db,
+            "claude",
+            &RoutingConfig {
+                strategy: RoutingStrategy::RoundRobin,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let router = ProviderRouter::new(db.clone());
+
+        let mut first_choices = Vec::new();
+        for i in 0..30 {
+            let (current, chain) = routed_chain(&db, &router, "claude", "claude-x").await;
+            // Every fifth request: the first choice fails and the next serves,
+            // which switches the current provider and starts the hold.
+            let (served, after_failover) = if i % 5 == 4 {
+                (chain[1].clone(), true)
+            } else {
+                (chain[0].clone(), false)
+            };
+            simulate_served(
+                &db,
+                &router,
+                AppType::Claude,
+                current.as_deref().unwrap_or_default(),
+                &chain[0],
+                false,
+            );
+            if after_failover {
+                simulate_served(
+                    &db,
+                    &router,
+                    AppType::Claude,
+                    current.as_deref().unwrap_or_default(),
+                    &served,
+                    true,
+                );
+            }
+            first_choices.push(chain[0].clone());
+        }
+        // Strict rotation in queue order: p1, p2, p3, p1, ...
+        let expected: Vec<String> = (0..30).map(|i| ids[i % 3].to_string()).collect();
+        assert_eq!(first_choices, expected);
+        crate::settings::set_current_provider(&AppType::Claude, None).ok();
     }
 }

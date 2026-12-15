@@ -16,7 +16,10 @@ before the queue head is tried first again, so a primary that fails now and
 then does not flip the current provider back and forth. A failover switch is
 re-checked under the app's switch lock and skipped when the current provider
 changed while the request was in flight, when auto failover was turned off, or
-when the proxy stopped (CCS-076).
+when the proxy stopped (CCS-076). Only a real failover switches: an earlier
+attempt for the same request failed or was skipped. A provider that served
+first because of a model rule or a rotating strategy does not become the
+current provider, and the hold only applies to the priority strategy.
 
 Model rules match the request's model (for Gemini, the model in the URL). A
 non-exclusive rule tries its providers first and keeps the other available
