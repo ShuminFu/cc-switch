@@ -97,6 +97,129 @@ fn sanitize_file_component_strips_path_and_shell_characters() {
     assert_eq!(sanitize_file_component("..."), "provider");
 }
 
+/// CCS-043: the launcher deletes the config (API key) and itself after
+/// `claude` exits and before it execs the interactive shell.
+#[test]
+fn launcher_script_removes_config_before_exec_line() {
+    let config = "/home/me/.cc-switch/tmp/claude_p_1_abc.json";
+    let script_file = Path::new("/home/me/.cc-switch/tmp/cc_switch_launcher_1_abc.sh");
+    let exec_line = build_exec_line("/bin/bash", None);
+    let provider_command = build_provider_command_line("/bin/bash", config, None);
+    let script = build_unix_launcher_script(config, script_file, &provider_command, "", &exec_line);
+    let cleanup =
+        format!("rm -f -- '{config}' '/home/me/.cc-switch/tmp/cc_switch_launcher_1_abc.sh'");
+    let cleanup_at = script.find(&cleanup).expect("cleanup line");
+    let exec_at = script.rfind(&exec_line).expect("exec line");
+    let claude_at = script.find(&provider_command).expect("provider command");
+    assert!(claude_at < cleanup_at, "{script}");
+    assert!(cleanup_at < exec_at, "{script}");
+}
+
+/// CCS-043: two launches in quick succession never share a config or
+/// launcher script path.
+#[test]
+fn consecutive_launches_use_distinct_paths() {
+    let dir = Path::new("/tmp/private");
+    let a = provider_config_file(dir, "p");
+    let b = provider_config_file(dir, "p");
+    assert_ne!(a, b);
+    assert!(a
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .starts_with("claude_p_"));
+    assert_ne!(launcher_script_file(dir), launcher_script_file(dir));
+}
+
+/// CCS-043: the startup sweep removes only stale launcher files.
+#[test]
+fn sweep_removes_only_stale_launcher_files() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let dir = temp.path();
+    for name in [
+        "claude_p_1_a.json",
+        "cc_switch_launcher_1_a.sh",
+        "other.json",
+    ] {
+        std::fs::write(dir.join(name), "x").unwrap();
+    }
+    assert_eq!(
+        sweep_stale_launch_files(dir, std::time::Duration::from_secs(3600)),
+        0,
+        "fresh files are kept"
+    );
+    assert_eq!(sweep_stale_launch_files(dir, std::time::Duration::ZERO), 2);
+    assert!(dir.join("other.json").exists());
+    assert!(!dir.join("claude_p_1_a.json").exists());
+    assert!(!dir.join("cc_switch_launcher_1_a.sh").exists());
+}
+
+/// CCS-043: a PowerShell call keeps a path with an apostrophe intact.
+#[test]
+fn powershell_call_command_doubles_apostrophes() {
+    assert_eq!(
+        powershell_call_command(r"C:\Users\O'Brien\AppData\Local\Temp\x.bat"),
+        r"& 'C:\Users\O''Brien\AppData\Local\Temp\x.bat'"
+    );
+}
+
+/// CCS-043: running the generated script with a stub `claude` and a stub
+/// interactive shell leaves neither the config nor the script behind.
+#[cfg(unix)]
+#[test]
+fn generated_launcher_leaves_no_files_behind() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let bin = temp.path().join("bin");
+    let private = temp.path().join("tmp");
+    std::fs::create_dir_all(&bin).unwrap();
+    ensure_private_dir(&private).unwrap();
+    let seen = temp.path().join("claude-saw-config");
+    let claude = bin.join("claude");
+    std::fs::write(
+        &claude,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = --settings ] && [ -f \"$2\" ] && touch '{}'\n",
+            seen.display()
+        ),
+    )
+    .unwrap();
+    set_test_executable(&claude, true);
+    let stub_shell = bin.join("stub-shell");
+    std::fs::write(&stub_shell, "#!/bin/sh\nexit 0\n").unwrap();
+    set_test_executable(&stub_shell, true);
+
+    let config = provider_config_file(&private, "p");
+    write_claude_config(&config, &[("ANTHROPIC_AUTH_TOKEN".into(), "sk-x".into())]).unwrap();
+    let script_file = launcher_script_file(&private);
+    let config_path = config.to_string_lossy();
+    let script = build_unix_launcher_script(
+        &config_path,
+        &script_file,
+        &build_provider_command_line("/bin/sh", &config_path, Some(temp.path())),
+        &build_final_shell_cd_command("/bin/sh", Some(temp.path())),
+        &build_exec_line(&stub_shell.to_string_lossy(), Some(temp.path())),
+    );
+    write_private_file(&script_file, script.as_bytes()).unwrap();
+
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let status = std::process::Command::new("sh")
+        .arg(&script_file)
+        .env("PATH", path)
+        .status()
+        .expect("run launcher");
+    assert!(status.success());
+    assert!(seen.exists(), "claude did not get the config");
+    let left: Vec<_> = std::fs::read_dir(&private)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(left.is_empty(), "left behind: {left:?}");
+}
+
 #[cfg(unix)]
 #[test]
 fn claude_config_is_written_owner_only_in_private_dir() {

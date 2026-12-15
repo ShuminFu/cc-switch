@@ -2072,6 +2072,11 @@ async fn run_background_startup(app_handle: tauri::AppHandle) {
         Err(e) => log::error!("启动期配置导入任务失败: {e}"),
     }
 
+    // CCS-043: launcher files left by terminals closed mid-session.
+    let _ =
+        tauri::async_runtime::spawn_blocking(crate::services::cli_tools::sweep_private_launch_dir)
+            .await;
+
     // CCS-033: move vault entries of provider ids with special characters to
     // the injective reference format (a no-op once done).
     {

@@ -118,11 +118,9 @@ pub(crate) fn launch_terminal_with_env(
     // directory, readable only by the current user (0600). The launcher
     // deletes it when the terminal session ends.
     let private_dir = private_launch_dir()?;
-    let config_file = private_dir.join(format!(
-        "claude_{}_{}.json",
-        sanitize_file_component(provider_id),
-        std::process::id()
-    ));
+    // CCS-043: a unique name per launch, so two quick launches never share
+    // a config or launcher script.
+    let config_file = provider_config_file(&private_dir, provider_id);
 
     // 创建并写入配置文件
     write_claude_config(&config_file, &env_vars)?;
@@ -217,6 +215,101 @@ pub(crate) fn write_private_file(path: &Path, contents: &[u8]) -> std::io::Resul
     file.flush()
 }
 
+/// Per-launch provider config path in `dir` (CCS-043).
+pub(crate) fn provider_config_file(dir: &Path, provider_id: &str) -> PathBuf {
+    dir.join(format!(
+        "claude_{}_{}.json",
+        sanitize_file_component(provider_id),
+        launch_file_suffix()
+    ))
+}
+
+/// Per-launch macOS/Linux launcher script path in `dir` (CCS-043).
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn launcher_script_file(dir: &Path) -> PathBuf {
+    dir.join(format!("cc_switch_launcher_{}.sh", launch_file_suffix()))
+}
+
+/// Remove launcher files (`claude_*.json`, `cc_switch_launcher_*.sh`) older
+/// than `max_age` from `dir` (CCS-043). A terminal closed while `claude` was
+/// still running skips the launcher's cleanup; this catches those at the
+/// next start. Returns the number of files removed.
+pub(crate) fn sweep_stale_launch_files(dir: &Path, max_age: std::time::Duration) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let now = std::time::SystemTime::now();
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let ours = (name.starts_with("claude_") && name.ends_with(".json"))
+            || (name.starts_with("cc_switch_launcher_") && name.ends_with(".sh"));
+        if !ours {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age >= max_age);
+        if stale && std::fs::remove_file(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Startup sweep of `~/.cc-switch/tmp` (CCS-043): launcher files older than
+/// a day are left over from terminals that were closed mid-session.
+pub(crate) fn sweep_private_launch_dir() {
+    let dir = crate::config::get_app_config_dir().join("tmp");
+    let removed = sweep_stale_launch_files(&dir, std::time::Duration::from_secs(24 * 60 * 60));
+    if removed > 0 {
+        log::info!("Removed {removed} stale terminal launcher file(s)");
+    }
+}
+
+/// Per-launch file name suffix (`<pid>_<random>`, CCS-043): unique across
+/// launches of one app run, so a second launch never overwrites the config
+/// or script the first terminal is about to run.
+pub(crate) fn launch_file_suffix() -> String {
+    let random = uuid::Uuid::new_v4().simple().to_string();
+    format!("{}_{}", std::process::id(), &random[..12])
+}
+
+/// The launcher script that macOS and Linux terminals run (CCS-043). The
+/// config (it holds the API key) and the script delete themselves right
+/// after `claude` exits and before the interactive shell is exec'd: `exec`
+/// replaces the script's shell, so the EXIT trap would never fire on that
+/// path. The trap still covers an early exit.
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn build_unix_launcher_script(
+    config_path: &str,
+    script_file: &Path,
+    provider_command: &str,
+    final_cd_command: &str,
+    exec_line: &str,
+) -> String {
+    let script_path = script_file.to_string_lossy();
+    format!(
+        r#"#!/usr/bin/env sh
+trap 'rm -f "{config_path}" "{script_path}"' EXIT
+echo "Using provider-specific claude config:"
+echo "{config_path}"
+{provider_command}
+{cleanup}
+{final_cd_command}
+{exec_line}
+"#,
+        cleanup = format!(
+            "rm -f -- {} {}",
+            shell_single_quote(config_path),
+            shell_single_quote(&script_path)
+        ),
+    )
+}
+
 /// Restrict a value used in a file name to `[A-Za-z0-9._-]`.
 pub(crate) fn sanitize_file_component(value: &str) -> String {
     let cleaned: String = value
@@ -252,27 +345,18 @@ pub(crate) fn launch_macos_terminal(
     let exec_line = build_exec_line(&shell, cwd);
     let final_cd_command = build_final_shell_cd_command(&shell, cwd);
 
-    let script_file =
-        private_launch_dir()?.join(format!("cc_switch_launcher_{}.sh", std::process::id()));
+    let script_file = launcher_script_file(&private_launch_dir()?);
     let config_path = config_file.to_string_lossy();
     let provider_command = build_provider_command_line(&shell, &config_path, cwd);
 
     // Write the shell script to a temp file
     // 脚本使用 POSIX sh 语法确保可移植性，exec 行切换到用户交互式 shell
-    let script_content = format!(
-        r#"#!/usr/bin/env sh
-trap 'rm -f "{config_path}" "{script_file}"' EXIT
-echo "Using provider-specific claude config:"
-echo "{config_path}"
-{provider_command}
-{final_cd_command}
-{exec_line}
-"#,
-        config_path = config_path,
-        script_file = script_file.display(),
-        provider_command = provider_command,
-        final_cd_command = final_cd_command,
-        exec_line = exec_line,
+    let script_content = build_unix_launcher_script(
+        &config_path,
+        &script_file,
+        &provider_command,
+        &final_cd_command,
+        &exec_line,
     );
 
     write_private_file(&script_file, script_content.as_bytes())
@@ -664,25 +748,16 @@ pub(crate) fn launch_linux_terminal(
     ];
 
     // Create launcher script in the private (0700) directory
-    let script_file =
-        private_launch_dir()?.join(format!("cc_switch_launcher_{}.sh", std::process::id()));
+    let script_file = launcher_script_file(&private_launch_dir()?);
     let config_path = config_file.to_string_lossy();
     let provider_command = build_provider_command_line(&shell, &config_path, cwd);
 
-    let script_content = format!(
-        r#"#!/usr/bin/env sh
-trap 'rm -f "{config_path}" "{script_file}"' EXIT
-echo "Using provider-specific claude config:"
-echo "{config_path}"
-{provider_command}
-{final_cd_command}
-{exec_line}
-"#,
-        config_path = config_path,
-        script_file = script_file.display(),
-        provider_command = provider_command,
-        final_cd_command = final_cd_command,
-        exec_line = exec_line,
+    let script_content = build_unix_launcher_script(
+        &config_path,
+        &script_file,
+        &provider_command,
+        &final_cd_command,
+        &exec_line,
     );
 
     write_private_file(&script_file, script_content.as_bytes())
@@ -767,7 +842,7 @@ pub(crate) fn launch_windows_terminal(
     let preferred = crate::settings::get_preferred_terminal();
     let terminal = preferred.as_deref().unwrap_or("cmd");
 
-    let bat_file = temp_dir.join(format!("cc_switch_claude_{}.bat", std::process::id()));
+    let bat_file = temp_dir.join(format!("cc_switch_claude_{}.bat", launch_file_suffix()));
     let config_path_for_batch = escape_windows_batch_value(&config_file.to_string_lossy());
     let cwd_command = build_windows_cwd_command(cwd);
 
@@ -789,7 +864,7 @@ del \"%~f0\" >nul 2>&1
     std::fs::write(&bat_file, &content).map_err(|e| format!("写入批处理文件失败: {e}"))?;
 
     let bat_path = bat_file.to_string_lossy();
-    let ps_cmd = format!("& '{}'", bat_path);
+    let ps_cmd = powershell_call_command(&bat_path);
 
     // Try the preferred terminal first
     let result = match terminal {
@@ -812,6 +887,13 @@ del \"%~f0\" >nul 2>&1
     }
 
     result
+}
+
+/// `& '<path>'` for PowerShell, with `'` doubled inside the literal (CCS-043:
+/// a user name like `O'Brien` broke the call).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn powershell_call_command(path: &str) -> String {
+    format!("& '{}'", path.replace('\'', "''"))
 }
 
 #[cfg_attr(windows, allow(dead_code))]
@@ -889,7 +971,7 @@ pub(crate) fn run_windows_start_command(args: &[&str], terminal_name: &str) -> R
 /// 保证它是可信字符串（当前只由后端硬编码调用）。
 pub(crate) fn launch_terminal_running(command_line: &str, label: &str) -> Result<(), String> {
     let temp_dir = std::env::temp_dir();
-    let pid = std::process::id();
+    let pid = launch_file_suffix();
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     let (script_file, script_content) = {
@@ -1029,7 +1111,7 @@ read -r _
         std::fs::write(&bat_file, &content).map_err(|e| format!("写入批处理文件失败: {e}"))?;
 
         let bat_path = bat_file.to_string_lossy();
-        let ps_cmd = format!("& '{}'", bat_path);
+        let ps_cmd = powershell_call_command(&bat_path);
 
         let result = match terminal {
             "powershell" => run_windows_start_command(
