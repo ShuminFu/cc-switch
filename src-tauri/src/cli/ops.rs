@@ -106,7 +106,12 @@ fn lock_hint(held: &LockHeld) -> &'static str {
 /// Take the writer lock or explain who has it.
 pub fn acquire_writer(ctx: &Context, owner: LockOwner) -> Result<WriterLock, CliError> {
     match WriterLock::try_acquire(&ctx.config_dir, owner) {
-        Ok(lock) => Ok(lock),
+        Ok(lock) => {
+            // CCS-062: this process now owns the live files; repair a Codex
+            // switch interrupted by a crash before anything reads them.
+            crate::recover_codex_live_journal_at_startup();
+            Ok(lock)
+        }
         Err(AcquireError::Held(held)) => Err(CliError::Locked {
             hint: lock_hint(&held).to_string(),
             held,

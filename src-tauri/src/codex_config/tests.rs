@@ -3667,6 +3667,8 @@ fn interrupted_two_file_write_is_recovered_from_journal() {
         config_path: config.clone(),
         auth: Some(r#"{"OPENAI_API_KEY":"old"}"#.to_string()),
         config: Some("model = \"old\"\n".to_string()),
+        new_auth: None,
+        new_config: None,
     };
     let old_home = std::env::var_os("CC_SWITCH_TEST_HOME");
     std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
@@ -4131,4 +4133,182 @@ fn failed_config_write_restores_both_codex_files_byte_for_byte() {
     assert_eq!(fs::read(&auth_path).unwrap(), old_auth);
     assert_eq!(fs::read(&config_path).unwrap(), old_config);
     assert!(!codex_live_journal_path().exists());
+}
+
+/// Writes a journal for a switch from `old` to `new` content and returns its path.
+fn write_test_journal(
+    auth: &std::path::Path,
+    config: &std::path::Path,
+    old: (&str, &str),
+    new: (&str, &str),
+) -> PathBuf {
+    let journal = CodexLiveJournal {
+        auth_path: auth.to_path_buf(),
+        config_path: config.to_path_buf(),
+        auth: Some(old.0.to_string()),
+        config: Some(old.1.to_string()),
+        new_auth: Some(Some(new.0.to_string())),
+        new_config: Some(Some(new.1.to_string())),
+    };
+    let journal_path = codex_live_journal_path();
+    fs::create_dir_all(journal_path.parent().unwrap()).unwrap();
+    fs::write(&journal_path, serde_json::to_string(&journal).unwrap()).unwrap();
+    journal_path
+}
+
+/// CCS-062 / P5-04: auth.json rewritten after the crash (e.g. `codex login`)
+/// is left as it is; the journal is dropped.
+#[test]
+#[serial_test::serial]
+fn ccs062_recovery_keeps_files_changed_after_the_crash() {
+    let _home = CodexLiveTestHome::new();
+    let auth = get_codex_auth_path();
+    let config = get_codex_config_path();
+    fs::create_dir_all(auth.parent().unwrap()).unwrap();
+    fs::write(&auth, r#"{"OPENAI_API_KEY":"external"}"#).unwrap();
+    fs::write(&config, "model = \"old\"\n").unwrap();
+    let journal_path = write_test_journal(
+        &auth,
+        &config,
+        (r#"{"OPENAI_API_KEY":"old"}"#, "model = \"old\"\n"),
+        (r#"{"OPENAI_API_KEY":"new"}"#, "model = \"new\"\n"),
+    );
+
+    assert!(recover_codex_live_journal().unwrap());
+    assert!(!journal_path.exists(), "the journal is dropped");
+    assert_eq!(
+        fs::read_to_string(&auth).unwrap(),
+        r#"{"OPENAI_API_KEY":"external"}"#
+    );
+    assert_eq!(fs::read_to_string(&config).unwrap(), "model = \"old\"\n");
+}
+
+/// CCS-062: a file still holding what the interrupted write put there is
+/// rolled back.
+#[test]
+#[serial_test::serial]
+fn ccs062_recovery_restores_files_the_interrupted_write_changed() {
+    let _home = CodexLiveTestHome::new();
+    let auth = get_codex_auth_path();
+    let config = get_codex_config_path();
+    fs::create_dir_all(auth.parent().unwrap()).unwrap();
+    fs::write(&auth, r#"{"OPENAI_API_KEY":"new"}"#).unwrap();
+    fs::write(&config, "model = \"old\"\n").unwrap();
+    write_test_journal(
+        &auth,
+        &config,
+        (r#"{"OPENAI_API_KEY":"old"}"#, "model = \"old\"\n"),
+        (r#"{"OPENAI_API_KEY":"new"}"#, "model = \"new\"\n"),
+    );
+
+    assert!(recover_codex_live_journal().unwrap());
+    assert_eq!(
+        fs::read_to_string(&auth).unwrap(),
+        r#"{"OPENAI_API_KEY":"old"}"#
+    );
+}
+
+/// CCS-062: the adapter's read_live performs no writes, even with a pending
+/// journal.
+#[test]
+#[serial_test::serial]
+fn ccs062_read_live_performs_no_writes() {
+    let _home = CodexLiveTestHome::new();
+    let auth = get_codex_auth_path();
+    let config = get_codex_config_path();
+    fs::create_dir_all(auth.parent().unwrap()).unwrap();
+    fs::write(&auth, r#"{"OPENAI_API_KEY":"new"}"#).unwrap();
+    fs::write(&config, "model = \"old\"\n").unwrap();
+    let journal_path = write_test_journal(
+        &auth,
+        &config,
+        (r#"{"OPENAI_API_KEY":"old"}"#, "model = \"old\"\n"),
+        (r#"{"OPENAI_API_KEY":"new"}"#, "model = \"new\"\n"),
+    );
+
+    crate::adapters::adapter_for(&crate::app_config::AppType::Codex)
+        .read_live()
+        .expect("read live");
+
+    assert!(
+        journal_path.exists(),
+        "read_live must not consume the journal"
+    );
+    assert_eq!(
+        fs::read_to_string(&auth).unwrap(),
+        r#"{"OPENAI_API_KEY":"new"}"#
+    );
+}
+
+/// CCS-062 / P5-03: a UI read in the middle of a two-file write (auth.json
+/// written, config.toml pending) must not roll auth.json back; the write
+/// ends with both files from the new provider.
+#[test]
+#[serial_test::serial]
+fn ccs062_read_during_a_paused_write_never_splits_auth_and_config() {
+    let _home = CodexLiveTestHome::new();
+    let auth = get_codex_auth_path();
+    let config = get_codex_config_path();
+    fs::create_dir_all(auth.parent().unwrap()).unwrap();
+    fs::write(&auth, "{\n  \"OPENAI_API_KEY\": \"old\"\n}").unwrap();
+    fs::write(&config, "model = \"old\"\n").unwrap();
+
+    let (paused_tx, paused_rx) = std::sync::mpsc::channel::<()>();
+    let (resume_tx, resume_rx) = std::sync::mpsc::channel::<()>();
+    let resume_rx = std::sync::Mutex::new(resume_rx);
+    let home = std::env::var_os("CC_SWITCH_TEST_HOME");
+    let writer = std::thread::spawn(move || {
+        if let Some(home) = home {
+            std::env::set_var("CC_SWITCH_TEST_HOME", home);
+        }
+        tests_support::set_pause_between_codex_writes(Some(Box::new(move || {
+            paused_tx.send(()).unwrap();
+            let _ = resume_rx.lock().unwrap().recv();
+        })));
+        let result =
+            write_codex_live_atomic(&json!({"OPENAI_API_KEY": "new"}), Some("model = \"new\"\n"));
+        tests_support::set_pause_between_codex_writes(None);
+        result
+    });
+
+    paused_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("writer paused between the two files");
+    // The edit dialog reads the live settings now.
+    let _ = crate::adapters::adapter_for(&crate::app_config::AppType::Codex).read_live();
+    resume_tx.send(()).unwrap();
+    writer.join().unwrap().expect("write succeeds");
+
+    let auth_now: Value = serde_json::from_str(&fs::read_to_string(&auth).unwrap()).unwrap();
+    assert_eq!(auth_now["OPENAI_API_KEY"], "new");
+    assert_eq!(fs::read_to_string(&config).unwrap(), "model = \"new\"\n");
+    assert!(!codex_live_journal_path().exists());
+}
+
+/// CCS-062 / P5-05: a switch whose config.toml write fails leaves the model
+/// catalog file byte-identical to its pre-switch content.
+#[test]
+#[serial_test::serial]
+fn ccs062_failed_config_write_restores_the_model_catalog() {
+    let _home = CodexLiveTestHome::new();
+    let catalog = get_codex_model_catalog_path();
+    let config = get_codex_config_path();
+    fs::create_dir_all(catalog.parent().unwrap()).unwrap();
+    let before = b"{\"models\": [] , \"keep\": \"me\"}\n";
+    fs::write(&catalog, before).unwrap();
+    // config.toml is a non-empty directory: its write fails.
+    fs::create_dir_all(config.join("blocker")).unwrap();
+
+    let settings = json!({
+        "modelCatalog": {"models": [{"model": "kimi-k2", "displayName": "Kimi K2"}]}
+    });
+    let result = write_codex_provider_live_with_catalog(
+        &settings,
+        None,
+        &json!({"OPENAI_API_KEY": "sk-new"}),
+        Some("model = \"kimi-k2\"\n"),
+        CodexCatalogToolProfile::ProxyChat,
+    );
+    assert!(result.is_err(), "the config.toml write fails");
+    assert_eq!(fs::read(&catalog).unwrap(), before.to_vec());
 }

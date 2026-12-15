@@ -996,6 +996,22 @@ struct CodexLiveJournal {
     config_path: PathBuf,
     auth: Option<String>,
     config: Option<String>,
+    /// What this write puts into each file (P5-04). Recovery only rolls a
+    /// file back while it still holds exactly that (or the old) content; a
+    /// file rewritten by someone else since the crash is left alone. `None`
+    /// in journals written by older builds (then recovery restores as before).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    new_auth: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    new_config: Option<Option<String>>,
+}
+
+fn read_journaled_content(path: &Path) -> Option<Option<String>> {
+    match fs::read(path) {
+        Ok(bytes) => Some(Some(String::from_utf8_lossy(&bytes).into_owned())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(None),
+        Err(_) => None,
+    }
 }
 
 fn codex_live_journal_path() -> PathBuf {
@@ -1013,6 +1029,29 @@ fn restore_journaled_file(path: &Path, content: &Option<String>) -> Result<(), A
             }
             Ok(())
         }
+    }
+}
+
+/// Test seam: runs between the auth.json and config.toml writes of
+/// [`write_codex_live_atomic`] on the writing thread.
+#[cfg(test)]
+pub(crate) mod tests_support {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static PAUSE: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn set_pause_between_codex_writes(hook: Option<Box<dyn Fn()>>) {
+        PAUSE.with(|cell| *cell.borrow_mut() = hook);
+    }
+
+    pub(crate) fn pause_between_codex_writes() {
+        PAUSE.with(|cell| {
+            if let Some(hook) = cell.borrow().as_ref() {
+                hook();
+            }
+        });
     }
 }
 
@@ -1044,9 +1083,30 @@ fn recover_codex_live_journal_locked() -> Result<bool, AppError> {
     };
     match serde_json::from_str::<CodexLiveJournal>(&raw) {
         Ok(journal) => {
-            log::warn!("Restoring Codex auth.json/config.toml from an interrupted switch");
-            restore_journaled_file(&journal.auth_path, &journal.auth)?;
-            restore_journaled_file(&journal.config_path, &journal.config)?;
+            // P5-04: a file that holds neither the old nor the new content was
+            // rewritten after the crash (e.g. `codex login`): keep every file
+            // as it is and only drop the journal.
+            let externally_changed =
+                |path: &Path, old: &Option<String>, new: &Option<Option<String>>| {
+                    let Some(new) = new else {
+                        return false;
+                    };
+                    match read_journaled_content(path) {
+                        Some(current) => current != *old && current != *new,
+                        None => true,
+                    }
+                };
+            if externally_changed(&journal.auth_path, &journal.auth, &journal.new_auth)
+                || externally_changed(&journal.config_path, &journal.config, &journal.new_config)
+            {
+                log::warn!(
+                    "Codex auth.json/config.toml changed since an interrupted switch; leaving them as they are"
+                );
+            } else {
+                log::warn!("Restoring Codex auth.json/config.toml from an interrupted switch");
+                restore_journaled_file(&journal.auth_path, &journal.auth)?;
+                restore_journaled_file(&journal.config_path, &journal.config)?;
+            }
         }
         Err(e) => log::warn!("Discarding unreadable Codex live journal: {e}"),
     }
@@ -1087,11 +1147,15 @@ pub fn write_codex_live_atomic(
             Err(e) => Err(AppError::io(path, e)),
         }
     };
+    // The exact bytes write_json_file_secret would write (style-preserving).
+    let auth_text = crate::config::render_json_file(&auth_path, auth)?;
     let journal = CodexLiveJournal {
         auth_path: auth_path.clone(),
         config_path: config_path.clone(),
         auth: read_old(&auth_path)?,
         config: read_old(&config_path)?,
+        new_auth: Some(Some(auth_text)),
+        new_config: Some(Some(cfg_text.clone())),
     };
     let journal_path = codex_live_journal_path();
     // the journal holds credentials: owner-only
@@ -1102,8 +1166,16 @@ pub fn write_codex_live_atomic(
             .as_bytes(),
     )?;
 
-    let result = crate::config::write_json_file_secret(&auth_path, auth)
-        .and_then(|()| crate::config::write_text_file_secret(&config_path, &cfg_text));
+    let auth_text = journal
+        .new_auth
+        .as_ref()
+        .and_then(|text| text.as_deref())
+        .unwrap_or_default();
+    let result = crate::config::write_text_file_secret(&auth_path, auth_text).and_then(|()| {
+        #[cfg(test)]
+        tests_support::pause_between_codex_writes();
+        crate::config::write_text_file_secret(&config_path, &cfg_text)
+    });
     if let Err(e) = result {
         if let Err(restore_err) = restore_journaled_file(&auth_path, &journal.auth)
             .and_then(|()| restore_journaled_file(&config_path, &journal.config))
@@ -1170,6 +1242,10 @@ pub(crate) fn is_custom_codex_model_provider_id(id: &str) -> bool {
 /// should not overwrite the user's ChatGPT login cache.
 pub fn write_codex_live_config_atomic(config_text_opt: Option<&str>) -> Result<(), AppError> {
     let config_path = get_codex_config_path();
+    // A pending two-file journal is repaired first; otherwise a later
+    // recovery would roll this write back (P5-03).
+    let _guard = lock_codex_live_writes();
+    recover_codex_live_journal_locked()?;
     let cfg_text = match config_text_opt {
         Some(config_text) => config_text.to_string(),
         None => String::new(),
@@ -2944,11 +3020,31 @@ pub fn write_codex_provider_live_with_catalog(
     config_text: Option<&str>,
     profile: CodexCatalogToolProfile,
 ) -> Result<(), AppError> {
-    let prepared_config = config_text
+    // P5-05: the catalog is written while the config is prepared, before
+    // the auth/config journal exists. Keep its previous bytes and put them
+    // back if the switch fails, so a failed switch leaves no new catalog
+    // next to the old config.
+    let catalog_path = get_codex_model_catalog_path();
+    let previous_catalog = match fs::read(&catalog_path) {
+        Ok(bytes) => Some(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(None),
+        Err(_) => None,
+    };
+    let result = config_text
         .map(|text| prepare_codex_config_text_with_model_catalog(settings, text, profile))
-        .transpose()?;
-
-    write_codex_live_for_provider(category, auth, prepared_config.as_deref())
+        .transpose()
+        .and_then(|prepared| write_codex_live_for_provider(category, auth, prepared.as_deref()));
+    if result.is_err() {
+        let restored = match &previous_catalog {
+            Some(Some(bytes)) => crate::config::atomic_write(&catalog_path, bytes),
+            Some(None) if catalog_path.exists() => delete_file(&catalog_path),
+            _ => Ok(()),
+        };
+        if let Err(e) = restored {
+            log::warn!("Failed to restore the Codex model catalog after a failed switch: {e}");
+        }
+    }
+    result
 }
 
 /// Extract a provider-scoped `experimental_bearer_token` from Codex `config.toml`.

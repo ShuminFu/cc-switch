@@ -35,13 +35,9 @@ impl AppAdapter for CodexAdapter {
     }
 
     fn read_live(&self) -> Result<Value, AppError> {
-        // repair a switch interrupted between the auth.json and config.toml
-        // writes before the half-applied state is backfilled (CFG-27).
-        // Recovery takes the Codex live-write lock, so it waits for an
-        // in-progress write instead of rolling it back halfway.
-        if let Err(err) = crate::codex_config::recover_codex_live_journal() {
-            log::warn!("Codex live journal recovery failed: {err}");
-        }
+        // Reads never write (CCS-062): an interrupted switch is repaired at
+        // startup (GUI and CLI, once the writer lock is held) and by the
+        // next Codex write, both under the Codex live-write lock.
         let mut result = crate::codex_config::read_codex_live_settings()?;
         // `modelCatalog` is a cc-switch private field that lives only in
         // the DB SSOT plus the `cc-switch-model-catalog.json` projection

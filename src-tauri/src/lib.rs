@@ -2043,7 +2043,7 @@ fn import_live_mcp_servers(app_state: &AppState) -> bool {
     changed
 }
 
-fn recover_codex_live_journal_at_startup() {
+pub(crate) fn recover_codex_live_journal_at_startup() {
     match crate::codex_config::recover_codex_live_journal() {
         Ok(true) => log::warn!("Codex live files restored from an interrupted switch journal"),
         Ok(false) => {}
