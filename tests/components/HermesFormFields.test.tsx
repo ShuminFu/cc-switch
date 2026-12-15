@@ -80,7 +80,9 @@ describe("HermesFormFields", () => {
     expect(contextLength.closest("div.border-l")).toHaveClass(
       "sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_2.25rem]",
     );
-    expect(screen.getByText(/the first model becomes the Hermes default/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/the first model becomes the Hermes default/),
+    ).toBeInTheDocument();
   });
 
   it("keeps model name composition local until the IME commits", () => {

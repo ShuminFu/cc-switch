@@ -18,15 +18,18 @@ use crate::error::AppError;
 /// ## 测试隔离
 ///
 /// 为了让 Windows CI/本地测试能稳定隔离真实用户数据，可通过 `CC_SWITCH_TEST_HOME`
-/// 显式覆盖 home dir（仅用于测试/调试场景）。
+/// 显式覆盖 home dir（仅用于测试/调试场景）。该覆盖只在 `cfg(test)` 或
+/// `test-hooks` feature 下生效（TEST-37）：发布构建忽略此环境变量。
 pub fn get_home_dir() -> PathBuf {
-    if let Ok(home) = std::env::var("CC_SWITCH_TEST_HOME") {
-        let trimmed = home.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
-        }
+    #[cfg(test)]
+    if let Some(home) = thread_test_home() {
+        return home;
+    }
+    if let Some(home) = test_home_override() {
+        return home;
     }
 
+    #[allow(clippy::disallowed_methods)] // the one sanctioned call site (TEST-38)
     dirs::home_dir().unwrap_or_else(|| {
         log::warn!("无法获取用户主目录，回退到当前目录");
         PathBuf::from(".")
@@ -45,12 +48,92 @@ pub enum ConfigDirSource {
     Default,
 }
 
+/// The `CC_SWITCH_TEST_HOME` override, if active.
+///
+/// TEST-37: the override is a test seam, so it is honoured only in unit tests
+/// and in builds with the `test-hooks` feature (enabled for integration tests
+/// through the self-referencing dev-dependency in Cargo.toml). A release build
+/// always returns `None`, so a stray env var cannot redirect the shipped app.
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn test_home_override() -> Option<PathBuf> {
+    let home = std::env::var("CC_SWITCH_TEST_HOME").ok()?;
+    let trimmed = home.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| log::warn!("CC_SWITCH_TEST_HOME override active: home dir = {trimmed}"));
+    Some(PathBuf::from(trimmed))
+}
+
+// TEST-09: a per-thread test home. Unit tests that call
+// `crate::test_support::isolated_home()` get their own home directory without
+// touching process-wide state (env vars, the settings cache), so they need no
+// `#[serial]`. Only visible to code running on the test's own thread (not to
+// tasks a multi-threaded tokio runtime moves elsewhere).
+#[cfg(test)]
+thread_local! {
+    static THREAD_TEST_HOME: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn thread_test_home() -> Option<PathBuf> {
+    THREAD_TEST_HOME.with(|home| home.borrow().clone())
+}
+
+#[cfg(test)]
+pub(crate) fn set_thread_test_home(home: Option<PathBuf>) -> Option<PathBuf> {
+    THREAD_TEST_HOME.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), home))
+}
+
+/// True while the current test thread runs with an isolated home: path
+/// resolution then ignores process-wide overrides (settings dirs, tool env
+/// vars) that concurrently running tests may change. Always false outside
+/// unit tests.
+#[inline]
+pub(crate) fn thread_isolated() -> bool {
+    #[cfg(test)]
+    {
+        thread_test_home().is_some()
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
+/// Release builds ignore `CC_SWITCH_TEST_HOME` (TEST-37).
+#[cfg(not(any(test, feature = "test-hooks")))]
+#[inline]
+pub fn test_home_override() -> Option<PathBuf> {
+    None
+}
+
+/// Expand a leading `~`, `~/` or `~\\` against [`get_home_dir`], so override
+/// directories configured as `~/...` resolve under the test home in tests
+/// (TEST-38) instead of the real profile.
+pub fn expand_tilde(raw: &str) -> PathBuf {
+    if raw == "~" {
+        return get_home_dir();
+    }
+    if let Some(stripped) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        // Upstream (Pi, #6064): split on both separators so `~\pi\agent`
+        // resolves to `<home>/pi/agent` on every platform.
+        return stripped
+            .split(['/', '\\'])
+            .filter(|component| !component.is_empty())
+            .fold(get_home_dir(), |path, component| path.join(component));
+    }
+    PathBuf::from(raw)
+}
+
 /// Read a tool-native directory environment variable (`CODEX_HOME`,
 /// `CLAUDE_CONFIG_DIR`, …). Empty values are ignored and a leading `~` is
-/// expanded. Ignored while `CC_SWITCH_TEST_HOME` isolates the process, so a
+/// expanded. Ignored while a test home isolates the process or thread, so a
 /// developer's own environment can never redirect test writes.
 pub fn tool_env_dir(var: &str) -> Option<PathBuf> {
-    if std::env::var_os("CC_SWITCH_TEST_HOME").is_some_and(|v| !v.is_empty()) {
+    if test_home_override().is_some() || thread_isolated() {
         return None;
     }
     let raw = std::env::var_os(var)?;
@@ -442,6 +525,7 @@ pub fn ensure_private_dir(dir: &Path) -> Result<(), AppError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        #[allow(clippy::disallowed_methods)] // compares against the real profile dir
         let is_home = dirs::home_dir().is_some_and(|home| home == dir);
         if !is_home {
             if let Ok(meta) = fs::metadata(dir) {
@@ -530,6 +614,18 @@ pub fn atomic_write_private(path: &Path, data: &[u8]) -> Result<(), AppError> {
     atomic_write_with_mode(path, data, WriteMode::Private)
 }
 
+/// 流式版本的 [`atomic_write_secret`]：内容由 `write` 写入（经 `BufWriter`），
+/// 不必整体驻留内存（DB-12 SQL 导出）。语义与 `atomic_write_secret` 完全相同：
+/// 跟随符号链接、同目录临时文件 + 替换、父目录 fsync，以及目录不可写 / 目标无法
+/// 被 rename 替换时的原地截断写入回退（决策 3）。回退时 `write` 会被再次调用，
+/// 把内容重新写入已截断的目标文件，因此它必须可重复执行。
+pub fn atomic_write_secret_with(
+    path: &Path,
+    write: &mut dyn FnMut(&mut dyn Write) -> Result<(), AppError>,
+) -> Result<(), AppError> {
+    atomic_write_streaming(path, WriteMode::Secret, write)
+}
+
 /// 临时文件守卫：除非替换成功后 `disarm()`，否则在 drop 时删除临时文件
 struct TempFileGuard {
     path: PathBuf,
@@ -603,7 +699,18 @@ fn is_unreplaceable_target_error(error: &std::io::Error) -> bool {
 /// `WriteMode::Private`：先把已有文件收紧为 0600，再截断写入，避免新凭据在旧的
 /// 组/其他可读权限下短暂（或在 chmod 失败时永久）可读；若无法收紧且文件对组/其他可读，
 /// 则拒绝写入，原文件保持不变。
+#[cfg(test)]
 fn write_in_place(path: &Path, data: &[u8], mode: WriteMode) -> Result<(), AppError> {
+    write_in_place_with(path, mode, &mut |w| {
+        w.write_all(data).map_err(|e| AppError::io(path, e))
+    })
+}
+
+fn write_in_place_with(
+    path: &Path,
+    mode: WriteMode,
+    write: &mut dyn FnMut(&mut dyn Write) -> Result<(), AppError>,
+) -> Result<(), AppError> {
     // 不在 open 时截断：Private 模式需要先收紧权限再写入新内容
     let mut file = fs::OpenOptions::new()
         .write(true)
@@ -628,14 +735,27 @@ fn write_in_place(path: &Path, data: &[u8], mode: WriteMode) -> Result<(), AppEr
     let _ = mode;
 
     file.set_len(0).map_err(|e| AppError::io(path, e))?;
-    file.write_all(data).map_err(|e| AppError::io(path, e))?;
-    file.flush().map_err(|e| AppError::io(path, e))?;
+    {
+        let mut writer = std::io::BufWriter::new(&mut file);
+        write(&mut writer)?;
+        writer.flush().map_err(|e| AppError::io(path, e))?;
+    }
     file.sync_all().map_err(|e| AppError::io(path, e))?;
 
     Ok(())
 }
 
 fn atomic_write_with_mode(path: &Path, data: &[u8], mode: WriteMode) -> Result<(), AppError> {
+    atomic_write_streaming(path, mode, &mut |w| {
+        w.write_all(data).map_err(|e| AppError::io(path, e))
+    })
+}
+
+fn atomic_write_streaming(
+    path: &Path,
+    mode: WriteMode,
+    write: &mut dyn FnMut(&mut dyn Write) -> Result<(), AppError>,
+) -> Result<(), AppError> {
     let target = resolve_write_target(path);
     let path = target.as_path();
 
@@ -700,7 +820,7 @@ fn atomic_write_with_mode(path: &Path, data: &[u8], mode: WriteMode) -> Result<(
                 parent.display(),
                 path.display()
             );
-            return write_in_place(path, data, mode);
+            return write_in_place_with(path, mode, write);
         }
         Err(source) => return Err(AppError::io(parent, source)),
     };
@@ -709,8 +829,11 @@ fn atomic_write_with_mode(path: &Path, data: &[u8], mode: WriteMode) -> Result<(
         armed: true,
     };
 
-    file.write_all(data).map_err(|e| AppError::io(&tmp, e))?;
-    file.flush().map_err(|e| AppError::io(&tmp, e))?;
+    {
+        let mut writer = std::io::BufWriter::new(&mut file);
+        write(&mut writer)?;
+        writer.flush().map_err(|e| AppError::io(&tmp, e))?;
+    }
     file.sync_all().map_err(|e| AppError::io(&tmp, e))?;
     drop(file);
 
@@ -739,7 +862,7 @@ fn atomic_write_with_mode(path: &Path, data: &[u8], mode: WriteMode) -> Result<(
                 "无法通过 rename 替换 {}，回退为原地写入: {source}",
                 path.display()
             );
-            return write_in_place(path, data, mode);
+            return write_in_place_with(path, mode, write);
         }
         Err(source) => {
             return Err(AppError::IoContext {
@@ -1117,6 +1240,20 @@ mod tests {
             .tempdir_in(&root)
             .unwrap();
         assert_atomic_write_replaces_existing_file(dir.path());
+    }
+
+    // TEST-38: `~` expansion of override dirs resolves through the home seam,
+    // so a test home (CC_SWITCH_TEST_HOME) also covers `~/...` overrides.
+    #[test]
+    fn expand_tilde_resolves_against_home_seam() {
+        let home = get_home_dir();
+        assert_eq!(expand_tilde("~"), home);
+        assert_eq!(expand_tilde("~/a/b"), home.join("a/b"));
+        assert_eq!(expand_tilde("~\\c"), home.join("c"));
+        assert_eq!(expand_tilde(r"~\pi\agent"), home.join("pi").join("agent"));
+        assert_eq!(expand_tilde(r"~\pi\agent"), home.join("pi").join("agent"));
+        assert_eq!(expand_tilde("/abs/~/x"), PathBuf::from("/abs/~/x"));
+        assert_eq!(expand_tilde("~user"), PathBuf::from("~user"));
     }
 
     #[test]
@@ -1507,6 +1644,59 @@ mod tests {
         assert_eq!(
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o644
+        );
+    }
+
+    /// The streaming variant (DB-12 export) uses the same in-place fallback as
+    /// the byte variant when the directory is not writable. As root the
+    /// directory stays writable and the rename path runs instead.
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_secret_with_streams_into_existing_file_in_read_only_dir() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("export.sql");
+        fs::write(&path, b"an older and much longer export body").unwrap();
+        let inode = fs::metadata(&path).unwrap().ino();
+
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        let probe = dir.path().join("probe");
+        let dir_writable = fs::write(&probe, b"").is_ok();
+        let _ = fs::remove_file(&probe);
+
+        let result = atomic_write_secret_with(&path, &mut |w| {
+            for chunk in [&b"part1;"[..], b"part2;"] {
+                w.write_all(chunk)
+                    .map_err(|e| AppError::io(Path::new("w"), e))?;
+            }
+            Ok(())
+        });
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        result.unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), b"part1;part2;");
+        assert!(leftover_tmp_files(dir.path()).is_empty());
+        if !dir_writable {
+            assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+        }
+    }
+
+    /// Without the fallback, a streamed write of a new file is created 0600.
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_secret_with_creates_new_file_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested").join("export.sql");
+        atomic_write_secret_with(&path, &mut |w| {
+            w.write_all(b"dump")
+                .map_err(|e| AppError::io(Path::new("w"), e))
+        })
+        .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"dump");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
         );
     }
 

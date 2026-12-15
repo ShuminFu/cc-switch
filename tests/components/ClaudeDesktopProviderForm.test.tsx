@@ -193,7 +193,9 @@ describe("ClaudeDesktopProviderForm", () => {
     ).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("combobox", { name: "Connection Mode" }));
-    await user.click(await screen.findByRole("option", { name: "Model Mapping" }));
+    await user.click(
+      await screen.findByRole("option", { name: "Model Mapping" }),
+    );
 
     expect(screen.getByDisplayValue("upstream-sonnet")).toBeInTheDocument();
   });

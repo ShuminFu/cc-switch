@@ -1501,7 +1501,8 @@
     "moveModelDown": "下移模型",
     "endpointRequiredInline": "请填写 API 端点",
     "endpointInvalid": "请输入有效的 URL，例如 https://api.example.com/v1",
-    "endpointScheme": "端点必须以 http:// 或 https:// 开头"
+    "endpointScheme": "端点必须以 http:// 或 https:// 开头",
+    "chooseModel": "选择模型"
   },
   "copilot": {
     "authSection": "GitHub Copilot 认证",
@@ -2064,7 +2065,9 @@
       "today": "今日",
       "todayLabel": "今日",
       "exceededBadge": "已超出",
-      "exceededToast": "{{provider}} 已达到{{period}}预算上限"
+      "exceededToast": "{{provider}} 已达到{{period}}预算上限",
+      "periodDaily": "每日",
+      "periodMonthly": "每月"
     },
     "customRangeMaxHint": "支持日期和时间，最多 {{days}} 天",
     "export": "导出",

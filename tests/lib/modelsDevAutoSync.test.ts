@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+// (window.setTimeout in modelsDevPricing; the rest of this folder runs under node, TEST-24)
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const {

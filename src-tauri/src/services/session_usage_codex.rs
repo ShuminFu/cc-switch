@@ -3352,6 +3352,8 @@ mod tests {
     #[test]
     #[ignore]
     fn replay_real_codex_corpus() -> Result<(), AppError> {
+        // Reads the developer's real corpus on purpose (manual, #[ignore]).
+        #[allow(clippy::disallowed_methods)]
         let Some(real_home) = dirs::home_dir() else {
             eprintln!("[REPLAY] no home dir, skipping");
             return Ok(());
