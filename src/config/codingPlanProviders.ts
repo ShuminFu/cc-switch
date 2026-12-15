@@ -2,13 +2,14 @@
  * Coding Plan 供应商的 base_url 路由表。
  *
  * 与后端 `src-tauri/src/services/coding_plan.rs::detect_provider` 保持一致：
- * 后端靠 `url.contains(...)` 做子串判断，前端这里用 RegExp 做同效匹配。
+ * 两边都按解析后的 host（及路径前缀）匹配，不做子串判断（CCS-041）。
  * 新增供应商时改这一处即可（UsageScriptModal 下拉 + useProviderActions
  * 新建自动注入 + 托盘识别全部复用）。
  */
 import { createUsageScript } from "@/types";
 import { TEMPLATE_TYPES } from "@/config/constants";
 import { extractCodexBaseUrl } from "@/utils/providerConfigUtils";
+import { urlHostIs, urlHostOf, urlMatches } from "@/utils/urlHost";
 
 export interface CodingPlanProviderEntry {
   /** 与后端 QuotaTier 的 `codingPlanProvider` 取值对齐 */
@@ -22,56 +23,67 @@ export interface CodingPlanProviderEntry {
     | "opencode_go";
   /** UsageScriptModal 下拉显示用 */
   label: string;
-  /** base_url 匹配规则 */
-  pattern: RegExp;
+  /** base_url 匹配规则（解析后的 host / 路径前缀） */
+  matches: (baseUrl: string) => boolean;
 }
 
 export const CODING_PLAN_PROVIDERS: readonly CodingPlanProviderEntry[] = [
-  { id: "kimi", label: "Kimi For Coding", pattern: /api\.kimi\.com\/coding/i },
+  {
+    id: "kimi",
+    label: "Kimi For Coding",
+    matches: (url) => urlMatches(url, "api.kimi.com", "/coding"),
+  },
   {
     id: "zhipu",
     label: "Zhipu GLM (智谱)",
-    pattern: /bigmodel\.cn|api\.z\.ai/i,
+    matches: (url) =>
+      urlHostIs(url, "bigmodel.cn") || urlHostIs(url, "api.z.ai"),
   },
   {
     // 智谱团队套餐（Team Plan）。base_url 与个人版智谱（open.bigmodel.cn）相同，
     // 无法靠 base_url 自动区分——靠显式 codingPlanProvider === "zhipu_team" 路由。
     // 个人版 zhipu 排在前面，detectCodingPlanProvider 首匹配仍命中个人版，
     // 故团队版永不被 injectCodingPlanUsageScript 自动注入（必须用户手动选）。
-    // pattern 仅占位（下拉展示用），实际不参与自动检测。
+    // matches 仅占位（下拉展示用），实际不参与自动检测。
     id: "zhipu_team",
     label: "Zhipu GLM Team (智谱团队)",
-    pattern: /bigmodel\.cn/i,
+    matches: (url) => urlHostIs(url, "bigmodel.cn"),
   },
   {
     id: "minimax",
     label: "MiniMax",
-    pattern: /api\.minimaxi?\.com|api\.minimax\.io/i,
+    matches: (url) =>
+      urlHostIs(url, "api.minimaxi.com") ||
+      urlHostIs(url, "api.minimax.com") ||
+      urlHostIs(url, "api.minimax.io"),
   },
   {
     id: "zenmux",
     label: "ZenMux",
-    pattern: /zenmux\./i,
+    // 用量从供应商自己的 base_url 读取，任何带 `zenmux` 标签的 host 都算
+    matches: (url) =>
+      (urlHostOf(url) ?? "").split(".").slice(0, -1).includes("zenmux"),
   },
   {
     // 火山方舟 Agent Plan / Coding Plan。base_url 形如
     // ark.cn-beijing.volces.com/api/plan[/v3]（Agent Plan）或
-    // /api/coding[/v3]（Coding Plan）；与后端 detect_provider 的
-    // `volces.com/api/plan` / `volces.com/api/coding` 子串判断同效。
+    // /api/coding[/v3]（Coding Plan）；与后端 detect_provider 同效。
     id: "volcengine",
     label: "火山方舟 (Volcengine)",
-    pattern: /volces\.com\/api\/(plan|coding)/i,
+    matches: (url) =>
+      urlMatches(url, "volces.com", "/api/plan") ||
+      urlMatches(url, "volces.com", "/api/coding"),
   },
   {
     // OpenCode Go（$10/月订阅，三时间窗口美元额度）。用量端点
     // GET /zen/go/v1/usage 是官方第一方但未文档化的路由，只认
     // Authorization: Bearer（与推理侧 /messages 只认 x-api-key 相反）。
     // base 分两档：/zen/go（claude/claude-desktop 直连 /messages）与
-    // /zen/go/v1（codex/opencode/pi 走 Chat），子串同时覆盖；
+    // /zen/go/v1（codex/opencode/pi 走 Chat），路径前缀同时覆盖；
     // Zen 按量版（/zen/v1）没有用量 API，刻意不命中。
     id: "opencode_go",
     label: "OpenCode Go",
-    pattern: /opencode\.ai\/zen\/go/i,
+    matches: (url) => urlMatches(url, "opencode.ai", "/zen/go"),
   },
 ] as const;
 
@@ -81,7 +93,7 @@ export function detectCodingPlanProvider(
 ): CodingPlanProviderEntry["id"] | null {
   if (!baseUrl) return null;
   for (const cp of CODING_PLAN_PROVIDERS) {
-    if (cp.pattern.test(baseUrl)) return cp.id;
+    if (cp.matches(baseUrl)) return cp.id;
   }
   return null;
 }

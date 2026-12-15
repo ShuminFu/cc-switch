@@ -159,3 +159,41 @@ describe("injectCodingPlanUsageScript", () => {
     });
   });
 });
+
+describe("detectCodingPlanProvider (CCS-041: parsed host only)", () => {
+  it("matches vendor hosts", () => {
+    expect(detectCodingPlanProvider("https://api.kimi.com/coding/v1")).toBe(
+      "kimi",
+    );
+    expect(
+      detectCodingPlanProvider("https://open.bigmodel.cn/api/anthropic"),
+    ).toBe("zhipu");
+    expect(detectCodingPlanProvider("https://api.z.ai/api/anthropic")).toBe(
+      "zhipu",
+    );
+    expect(detectCodingPlanProvider("https://api.minimaxi.com/anthropic")).toBe(
+      "minimax",
+    );
+    expect(detectCodingPlanProvider("https://api.zenmux.com/v1")).toBe(
+      "zenmux",
+    );
+    expect(
+      detectCodingPlanProvider("https://ark.cn-beijing.volces.com/api/coding"),
+    ).toBe("volcengine");
+  });
+
+  it("ignores vendors named in the path, query, userinfo or a look-alike host", () => {
+    for (const url of [
+      "https://relay.example.com/api.kimi.com/coding",
+      "https://api.kimi.com.evil.example/coding",
+      "https://relay.example.com/v1?bigmodel.cn",
+      "https://bigmodel.cn.evil.example/api",
+      "https://api.z.ai@evil.example/api",
+      "https://relay.example.com/zenmux.ai/v1",
+      "https://relay.example.com/opencode.ai/zen/go",
+      "https://relay.example.com/volces.com/api/coding",
+    ]) {
+      expect(detectCodingPlanProvider(url)).toBeNull();
+    }
+  });
+});

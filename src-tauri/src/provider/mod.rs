@@ -77,14 +77,18 @@ impl Provider {
 
     pub fn is_github_copilot(&self) -> bool {
         self.provider_type() == Some("github_copilot")
-            || self.claude_base_url_contains("githubcopilot.com")
+            || self
+                .claude_base_url()
+                .is_some_and(crate::url_host::is_copilot_url)
     }
 
     pub fn uses_managed_account_auth(&self) -> bool {
         self.is_github_copilot()
             || self.is_codex_oauth()
             || self.is_xai_oauth()
-            || self.claude_base_url_contains("chatgpt.com/backend-api/codex")
+            || self.claude_base_url().is_some_and(|url| {
+                crate::url_host::url_matches(url, "chatgpt.com", "/backend-api/codex")
+            })
     }
 
     /// Third-party managed OAuth (xai_oauth, github_copilot, …): the real
@@ -112,12 +116,12 @@ impl Provider {
         self.meta.as_ref().and_then(|m| m.provider_type.as_deref())
     }
 
-    fn claude_base_url_contains(&self, needle: &str) -> bool {
+    /// CCS-041: managed-account detection matches this by parsed host, never
+    /// by substring.
+    fn claude_base_url(&self) -> Option<&str> {
         self.settings_config
             .pointer("/env/ANTHROPIC_BASE_URL")
             .and_then(|value| value.as_str())
-            .map(|base_url| base_url.contains(needle))
-            .unwrap_or(false)
     }
 
     pub fn codex_fast_mode_enabled(&self) -> bool {
@@ -829,6 +833,29 @@ mod tests {
             ..Default::default()
         });
         assert!(copilot.is_github_copilot());
+    }
+
+    /// CCS-041: a look-alike base URL is not a Copilot (or ChatGPT) endpoint,
+    /// so it never gets a managed account's token.
+    #[test]
+    fn managed_account_detection_rejects_look_alike_base_urls() {
+        for url in [
+            "https://githubcopilot.com.evil.example",
+            "https://relay.example/v1?githubcopilot.com",
+            "https://relay.example/githubcopilot.com/v1",
+            "https://api.githubcopilot.com@evil.example",
+            "https://relay.example/chatgpt.com/backend-api/codex",
+            "https://chatgpt.com.evil.example/backend-api/codex",
+        ] {
+            let provider = Provider::with_id(
+                "p".to_string(),
+                "P".to_string(),
+                json!({ "env": { "ANTHROPIC_BASE_URL": url } }),
+                None,
+            );
+            assert!(!provider.is_github_copilot(), "{url}");
+            assert!(!provider.uses_managed_account_auth(), "{url}");
+        }
     }
 
     #[test]

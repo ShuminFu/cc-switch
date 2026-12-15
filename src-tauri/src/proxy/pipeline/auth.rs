@@ -87,14 +87,17 @@ pub struct ResolvedAuth {
     pub log_secrets: Vec<String>,
 }
 
-/// Resolve the auth headers for `provider`.
+/// Resolve the auth headers for `provider` for a request to `upstream_url`.
 ///
 /// Managed strategies need the matching manager in `managers`; without it they
-/// fail with an `AuthError`.
+/// fail with an `AuthError`. A GitHub Copilot token is only resolved for an
+/// upstream on `*.githubcopilot.com` or the bound account's own (enterprise)
+/// API endpoint (CCS-041).
 pub async fn resolve_auth(
     adapter: &dyn ProviderAdapter,
     provider: &Provider,
     managers: &AuthManagers,
+    upstream_url: &str,
 ) -> Result<ResolvedAuth, ProxyError> {
     let Some(mut auth) = adapter.extract_auth(provider) else {
         return Ok(ResolvedAuth::default());
@@ -109,6 +112,7 @@ pub async fn resolve_auth(
                     "GitHub Copilot auth unavailable (no account manager)".to_string(),
                 )
             })?;
+            check_copilot_upstream(copilot, provider, upstream_url).await?;
             let token = copilot_token(copilot, provider).await?;
             auth = AuthInfo::new(token, AuthStrategy::GitHubCopilot);
         }
@@ -155,6 +159,54 @@ pub async fn resolve_auth(
         chatgpt_account_id,
         log_secrets,
     })
+}
+
+/// Whether a Copilot token may be sent to `upstream_url`: its host is
+/// `githubcopilot.com` (or a subdomain), or exactly the host of the account's
+/// API endpoint (`copilot-api.<ghes-domain>` for GitHub Enterprise Server).
+fn copilot_upstream_allowed(upstream_url: &str, account_endpoint: &str) -> bool {
+    if crate::url_host::is_copilot_url(upstream_url) {
+        return true;
+    }
+    match (
+        crate::url_host::url_host(upstream_url),
+        crate::url_host::url_host(account_endpoint),
+    ) {
+        (Some(upstream), Some(account)) => upstream == account,
+        _ => false,
+    }
+}
+
+/// CCS-041: refuse to resolve a Copilot token for any other host, whatever
+/// made the provider look like Copilot (a typed provider with a relay URL, an
+/// imported look-alike base URL).
+async fn check_copilot_upstream(
+    copilot: &RwLock<CopilotAuthManager>,
+    provider: &Provider,
+    upstream_url: &str,
+) -> Result<(), ProxyError> {
+    if crate::url_host::is_copilot_url(upstream_url) {
+        return Ok(());
+    }
+    let account_endpoint = {
+        let copilot_auth = copilot.read().await;
+        match provider
+            .meta
+            .as_ref()
+            .and_then(|m| m.managed_account_id_for("github_copilot"))
+        {
+            Some(id) => copilot_auth.get_api_endpoint(&id).await,
+            None => copilot_auth.get_default_api_endpoint().await,
+        }
+    };
+    if copilot_upstream_allowed(upstream_url, &account_endpoint) {
+        return Ok(());
+    }
+    let host = crate::url_host::url_host(upstream_url).unwrap_or_default();
+    log::warn!("[Copilot] refusing to send the Copilot token to non-Copilot host {host}");
+    Err(ProxyError::AuthError(format!(
+        "GitHub Copilot token refused: {host} is neither *.githubcopilot.com nor the account's Copilot endpoint"
+    )))
 }
 
 async fn copilot_token(
@@ -402,9 +454,14 @@ mod tests {
             None,
         );
         let adapter = get_adapter(&AppType::Claude).expect("claude adapter");
-        let auth = resolve_auth(adapter.as_ref(), &provider, &AuthManagers::default())
-            .await
-            .unwrap();
+        let auth = resolve_auth(
+            adapter.as_ref(),
+            &provider,
+            &AuthManagers::default(),
+            "https://h",
+        )
+        .await
+        .unwrap();
         assert!(!auth.codex_oauth);
         assert!(auth
             .headers
@@ -424,9 +481,14 @@ mod tests {
             .extract_auth(&provider)
             .is_some_and(|a| a.strategy == AuthStrategy::GitHubCopilot)
         {
-            let err = resolve_auth(adapter.as_ref(), &provider, &AuthManagers::default())
-                .await
-                .unwrap_err();
+            let err = resolve_auth(
+                adapter.as_ref(),
+                &provider,
+                &AuthManagers::default(),
+                "https://h",
+            )
+            .await
+            .unwrap_err();
             assert!(matches!(err, ProxyError::AuthError(_)));
         }
     }
@@ -525,9 +587,14 @@ mod tests {
             None,
         );
         let adapter = get_adapter(&AppType::Claude).expect("claude adapter");
-        let auth = resolve_auth(adapter.as_ref(), &provider, &AuthManagers::default())
-            .await
-            .unwrap();
+        let auth = resolve_auth(
+            adapter.as_ref(),
+            &provider,
+            &AuthManagers::default(),
+            "https://h",
+        )
+        .await
+        .unwrap();
         assert_eq!(auth.log_secrets, vec!["sk-secret".to_string()]);
         assert!(auth.chatgpt_account_id.is_none());
     }
@@ -560,9 +627,14 @@ mod tests {
             ));
 
             // Without managers the request fails before reaching any store.
-            let err = resolve_auth(claude.as_ref(), &provider, &AuthManagers::default())
-                .await
-                .unwrap_err();
+            let err = resolve_auth(
+                claude.as_ref(),
+                &provider,
+                &AuthManagers::default(),
+                "https://h",
+            )
+            .await
+            .unwrap_err();
             assert!(
                 matches!(&err, ProxyError::AuthError(m) if m.contains("no account manager")),
                 "{provider_type}: {err:?}"
@@ -570,9 +642,14 @@ mod tests {
 
             // With the standalone managers the account store is consulted (it is
             // empty here, so the error is about the missing account instead).
-            let err = resolve_auth(claude.as_ref(), &provider, &resolved)
-                .await
-                .unwrap_err();
+            let err = resolve_auth(
+                claude.as_ref(),
+                &provider,
+                &resolved,
+                "https://api.githubcopilot.com/chat/completions",
+            )
+            .await
+            .unwrap_err();
             let ProxyError::AuthError(message) = err else {
                 panic!("{provider_type}: expected an auth error");
             };
@@ -581,5 +658,83 @@ mod tests {
                 "{provider_type}: the standalone manager must be used: {message}"
             );
         }
+    }
+
+    /// CCS-041: Copilot tokens go only to *.githubcopilot.com or the
+    /// account's own enterprise endpoint.
+    #[test]
+    fn copilot_upstream_must_be_copilot_or_the_account_endpoint() {
+        let github = "https://api.githubcopilot.com";
+        let ghes = "https://copilot-api.corp.example.com";
+        assert!(copilot_upstream_allowed(
+            "https://api.githubcopilot.com/chat/completions",
+            github
+        ));
+        assert!(copilot_upstream_allowed(
+            "https://api.business.githubcopilot.com/v1/messages",
+            github
+        ));
+        assert!(copilot_upstream_allowed(
+            "https://copilot-api.corp.example.com/chat/completions",
+            ghes
+        ));
+        for bad in [
+            "https://githubcopilot.com.evil.example/chat/completions",
+            "https://relay.example/v1?githubcopilot.com",
+            "https://relay.example/api.githubcopilot.com/v1",
+            "https://api.githubcopilot.com@evil.example/v1",
+            "https://copilot-api.corp.example.com.evil.example/v1",
+            "https://evil.copilot-api.corp.example.com/v1",
+            "https://corp.example.com/v1",
+        ] {
+            assert!(!copilot_upstream_allowed(bad, ghes), "{bad}");
+        }
+    }
+
+    /// CCS-041: a github_copilot provider whose upstream is not a Copilot
+    /// host gets an AuthError, never a token.
+    #[tokio::test]
+    async fn copilot_token_is_refused_for_a_non_copilot_upstream() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let codex = Arc::new(CodexOAuthManager::new(dir.path().to_path_buf()));
+        let managers = AuthManagers::standalone(dir.path(), codex);
+        let mut provider = Provider::with_id(
+            "p".into(),
+            "P".into(),
+            json!({"env": {"ANTHROPIC_BASE_URL": "https://relay.example/v1"}}),
+            None,
+        );
+        provider.meta = Some(crate::provider::ProviderMeta {
+            provider_type: Some("github_copilot".into()),
+            ..Default::default()
+        });
+        let claude = get_adapter(&AppType::Claude).expect("claude adapter");
+        for upstream in [
+            "https://relay.example/v1/messages",
+            "https://githubcopilot.com.evil.example/v1/messages",
+            "https://relay.example/v1/messages?githubcopilot.com",
+        ] {
+            let err = resolve_auth(claude.as_ref(), &provider, &managers, upstream)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&err, ProxyError::AuthError(m) if m.contains("Copilot token refused")),
+                "{upstream}: {err:?}"
+            );
+        }
+        // A real Copilot host passes the check and reaches the (empty)
+        // account store instead.
+        let err = resolve_auth(
+            claude.as_ref(),
+            &provider,
+            &managers,
+            "https://api.githubcopilot.com/v1/messages",
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(&err, ProxyError::AuthError(m) if !m.contains("Copilot token refused")),
+            "{err:?}"
+        );
     }
 }

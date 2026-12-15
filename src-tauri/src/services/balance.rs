@@ -85,11 +85,17 @@ impl BalanceProvider {
     }
 }
 
+/// CCS-041: the vendor is detected only when the base URL's host is (or is a
+/// subdomain of) one of its hosts. A substring match would send the user's key
+/// to the vendor's balance endpoint for `https://relay.example/openrouter.ai`.
 fn detect_provider(base_url: &str) -> Option<BalanceProvider> {
-    let url = base_url.to_lowercase();
-    BalanceProvider::ALL
-        .into_iter()
-        .find(|provider| provider.hosts().iter().any(|host| url.contains(host)))
+    let host = crate::url_host::url_host(base_url)?;
+    BalanceProvider::ALL.into_iter().find(|provider| {
+        provider
+            .hosts()
+            .iter()
+            .any(|vendor| crate::url_host::host_is_or_under(&host, vendor))
+    })
 }
 
 fn make_error(msg: String) -> UsageResult {
@@ -481,6 +487,16 @@ mod tests {
             Some(BalanceProvider::SiliconFlowEn)
         );
         assert_eq!(detect_provider("https://relay.example.com"), None);
+        // CCS-041: path, query, userinfo and look-alike suffixes do not count.
+        for url in [
+            "https://relay.example.com/openrouter.ai/api/v1",
+            "https://api.deepseek.com.evil.example",
+            "https://relay.example.com/v1?api.deepseek.com",
+            "https://api.deepseek.com@evil.example/v1",
+            "https://evilopenrouter.ai/api/v1",
+        ] {
+            assert_eq!(detect_provider(url), None, "{url}");
+        }
         for provider in BalanceProvider::ALL {
             assert!(provider.endpoint().starts_with("https://"));
             assert_eq!(

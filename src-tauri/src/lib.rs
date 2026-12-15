@@ -49,6 +49,7 @@ mod store;
 mod test_support;
 
 mod tray;
+mod url_host;
 mod usage_events;
 mod usage_script;
 

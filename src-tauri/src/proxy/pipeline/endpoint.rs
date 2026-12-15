@@ -41,7 +41,7 @@ impl Route {
             && !provider.is_codex_oauth()
             && !provider.is_xai_oauth();
         let is_copilot = meta.and_then(|m| m.provider_type.as_deref()) == Some("github_copilot")
-            || base_url.contains("githubcopilot.com");
+            || crate::url_host::is_copilot_url(base_url);
         let is_codex_like = matches!(app_type, AppType::Codex | AppType::GrokBuild);
         let codex_responses_to_chat = is_codex_like
             && crate::proxy::providers::should_convert_codex_responses_to_chat(provider, endpoint);

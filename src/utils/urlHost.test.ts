@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { urlHostIs } from "./urlHost";
+import { urlHostIs, urlHostOf, urlMatches } from "./urlHost";
 
 describe("urlHostIs", () => {
   it("matches the domain and its subdomains", () => {
@@ -27,5 +27,32 @@ describe("urlHostIs", () => {
     ]) {
       expect(urlHostIs(url, "githubcopilot.com")).toBe(false);
     }
+  });
+});
+
+describe("urlMatches (CCS-041)", () => {
+  it("requires the host and a path prefix on segment boundaries", () => {
+    expect(
+      urlMatches("https://opencode.ai/zen/go", "opencode.ai", "/zen/go"),
+    ).toBe(true);
+    expect(
+      urlMatches("https://opencode.ai/zen/go/v1", "opencode.ai", "/zen/go"),
+    ).toBe(true);
+    for (const url of [
+      "https://opencode.ai/zen/gox",
+      "https://opencode.ai/zen/v1",
+      "https://relay.example/opencode.ai/zen/go",
+      "https://opencode.ai.evil.example/zen/go",
+      "https://opencode.ai@evil.example/zen/go",
+    ]) {
+      expect(urlMatches(url, "opencode.ai", "/zen/go")).toBe(false);
+    }
+  });
+
+  it("returns the parsed host", () => {
+    expect(urlHostOf("https://User@API.Example.com.:8443/v1")).toBe(
+      "api.example.com",
+    );
+    expect(urlHostOf("")).toBeNull();
   });
 });

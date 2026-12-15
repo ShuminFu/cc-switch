@@ -196,8 +196,7 @@ fn is_copilot_provider(provider: &crate::provider::Provider) -> bool {
             .settings_config
             .pointer("/env/ANTHROPIC_BASE_URL")
             .and_then(|value| value.as_str())
-            .map(|url| url.contains("githubcopilot.com"))
-            .unwrap_or(false)
+            .is_some_and(crate::url_host::is_copilot_url)
 }
 
 #[cfg(test)]
@@ -246,6 +245,12 @@ mod tests {
             in_failover_queue: false,
         };
         assert!(is_copilot_provider(&url_provider));
+
+        // CCS-041: a look-alike URL is not Copilot.
+        let mut look_alike = url_provider.clone();
+        look_alike.settings_config =
+            json!({ "env": { "ANTHROPIC_BASE_URL": "https://githubcopilot.com.evil.example" } });
+        assert!(!is_copilot_provider(&look_alike));
     }
 
     #[test]

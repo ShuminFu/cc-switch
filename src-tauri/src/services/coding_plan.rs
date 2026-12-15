@@ -27,25 +27,36 @@ enum CodingPlanProvider {
     OpencodeGo,
 }
 
+/// CCS-041: matched by parsed host (and path prefix where a vendor serves
+/// several products), never by substring, so a relay URL that merely mentions
+/// a vendor is not sent to that vendor's quota endpoint with the user's key.
 fn detect_provider(base_url: &str) -> Option<CodingPlanProvider> {
-    let url = base_url.to_lowercase();
-    if url.contains("api.kimi.com/coding") {
+    use crate::url_host::{host_is_or_under, url_host, url_matches};
+    let host = url_host(base_url)?;
+    if url_matches(base_url, "api.kimi.com", "/coding") {
         Some(CodingPlanProvider::Kimi)
-    } else if url.contains("open.bigmodel.cn") || url.contains("bigmodel.cn") {
+    } else if host_is_or_under(&host, "bigmodel.cn") {
         Some(CodingPlanProvider::ZhipuCn)
-    } else if url.contains("api.z.ai") {
+    } else if host_is_or_under(&host, "api.z.ai") {
         Some(CodingPlanProvider::ZhipuEn)
-    } else if url.contains("api.minimaxi.com") {
+    } else if host_is_or_under(&host, "api.minimaxi.com") {
         Some(CodingPlanProvider::MiniMaxCn)
-    } else if url.contains("api.minimax.io") {
+    } else if host_is_or_under(&host, "api.minimax.io") {
         Some(CodingPlanProvider::MiniMaxEn)
-    } else if url.contains("zenmux") {
+    } else if host
+        .rsplit_once('.')
+        .is_some_and(|(labels, _tld)| labels.split('.').any(|label| label == "zenmux"))
+    {
+        // ZenMux quota is read from the provider's own base_url, so any host
+        // with a `zenmux` label (zenmux.ai, api.zenmux.com) qualifies.
         Some(CodingPlanProvider::ZenMux)
-    } else if url.contains("opencode.ai/zen/go") {
+    } else if url_matches(base_url, "opencode.ai", "/zen/go") {
         // 同时覆盖 /zen/go 与 /zen/go/v1 两档 base；Zen 按量版（/zen/v1）
         // 没有任何用量/余额 API（实测 404），刻意不命中。
         Some(CodingPlanProvider::OpencodeGo)
-    } else if url.contains("volces.com/api/plan") || url.contains("volces.com/api/coding") {
+    } else if url_matches(base_url, "volces.com", "/api/plan")
+        || url_matches(base_url, "volces.com", "/api/coding")
+    {
         // 仅匹配 Agent Plan（/api/plan[/v3]）与 Coding Plan（/api/coding[/v3]）
         // 入口；DouBaoSeed 按量付费走 /api/v3 与 /api/compatible，没有套餐
         // 额度，不在此命中。用量探测本身是双 plan 自动探测（GetAFPUsage →
@@ -319,7 +330,7 @@ fn parse_zhipu_token_tiers(data: &serde_json::Value) -> Vec<QuotaTier> {
 /// (they're already using this host to run coding) determine success — no
 /// cross-host fallback, no auth-error heuristics.
 fn zhipu_quota_base(base_url: &str) -> &'static str {
-    if base_url.to_lowercase().contains("bigmodel.cn") {
+    if crate::url_host::url_host_is(base_url, "bigmodel.cn") {
         "https://open.bigmodel.cn"
     } else {
         "https://api.z.ai"
@@ -1494,6 +1505,39 @@ mod tests {
         assert!(detect_provider("https://opencode.ai/zen/v1").is_none());
     }
 
+    /// CCS-041: a relay URL that only mentions a vendor is not that vendor.
+    #[test]
+    fn detect_provider_matches_parsed_host_only() {
+        assert!(matches!(
+            detect_provider("https://api.kimi.com/coding/v1"),
+            Some(CodingPlanProvider::Kimi)
+        ));
+        assert!(matches!(
+            detect_provider("https://open.bigmodel.cn/api/anthropic"),
+            Some(CodingPlanProvider::ZhipuCn)
+        ));
+        assert!(matches!(
+            detect_provider("https://api.zenmux.com/v1"),
+            Some(CodingPlanProvider::ZenMux)
+        ));
+        assert!(matches!(
+            detect_provider("https://ark.cn-beijing.volces.com/api/coding/v3"),
+            Some(CodingPlanProvider::Volcengine)
+        ));
+        for url in [
+            "https://relay.example.com/api.kimi.com/coding",
+            "https://api.kimi.com.evil.example/coding",
+            "https://relay.example.com/v1?bigmodel.cn",
+            "https://bigmodel.cn.evil.example/api",
+            "https://api.z.ai@evil.example/api",
+            "https://relay.example.com/zenmux.ai/v1",
+            "https://relay.example.com/opencode.ai/zen/go",
+            "https://relay.example.com/volces.com/api/coding",
+        ] {
+            assert!(detect_provider(url).is_none(), "{url}");
+        }
+    }
+
     #[test]
     fn opencode_go_three_windows_map_to_known_tiers() {
         let body = json!({
@@ -2188,7 +2232,8 @@ mod tests {
     }
 
     /// 起一个只服务一次连接的本地 HTTP server。`response=None` 表示读完请求
-    /// 直接断开（模拟响应前连接中断）。返回可命中 ZenMux 分支的 base_url。
+    /// 直接断开（模拟响应前连接中断）。返回的 base_url 直接交给 `query_zenmux`
+    /// （CCS-041：按 host 识别供应商后，loopback 地址不再命中 ZenMux 分支）。
     fn spawn_once_server(response: Option<String>) -> (String, std::thread::JoinHandle<()>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind local listener");
         let port = listener.local_addr().expect("local addr").port();
@@ -2220,16 +2265,7 @@ mod tests {
         let port = listener.local_addr().expect("local addr").port();
         drop(listener);
 
-        let result = get_coding_plan_quota(
-            &format!("http://127.0.0.1:{port}/zenmux"),
-            "k",
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-        .await;
+        let result = super::query_zenmux(&format!("http://127.0.0.1:{port}/zenmux"), "k").await;
         let err = result.expect_err("send 失败必须走 Err 通道（瞬时，前端 reject 后重试）");
         assert!(err.contains("Network error"), "err={err}");
     }
@@ -2239,7 +2275,7 @@ mod tests {
         ensure_no_proxy_for_loopback();
         let (base_url, handle) = spawn_once_server(None);
 
-        let result = get_coding_plan_quota(&base_url, "k", None, None, None, None, None).await;
+        let result = super::query_zenmux(&base_url, "k").await;
         let err = result.expect_err("响应前连接中断必须走 Err 通道（瞬时）");
         assert!(err.contains("Network error"), "err={err}");
         handle.join().expect("server thread");
@@ -2256,7 +2292,7 @@ mod tests {
                 .to_string(),
         ));
 
-        let result = get_coding_plan_quota(&base_url, "k", None, None, None, None, None).await;
+        let result = super::query_zenmux(&base_url, "k").await;
         let err = result.expect_err("读体中断必须走 Err 通道（瞬时，前端 reject 后重试）");
         assert!(err.contains("Failed to read response"), "err={err}");
         handle.join().expect("server thread");
@@ -2267,7 +2303,7 @@ mod tests {
         ensure_no_proxy_for_loopback();
         let (base_url, handle) = spawn_once_server(Some(http_response("401 Unauthorized", "{}")));
 
-        let quota = get_coding_plan_quota(&base_url, "k", None, None, None, None, None)
+        let quota = super::query_zenmux(&base_url, "k")
             .await
             .expect("鉴权失败是确定性失败，必须保持 Ok(success:false) 展示文案");
         assert!(!quota.success);
@@ -2283,7 +2319,7 @@ mod tests {
         let (base_url, handle) =
             spawn_once_server(Some(http_response("429 Too Many Requests", "slow down")));
 
-        let quota = get_coding_plan_quota(&base_url, "k", None, None, None, None, None)
+        let quota = super::query_zenmux(&base_url, "k")
             .await
             .expect("非 2xx 保持 Ok(success:false)，状态码留在文案里交前端分类");
         assert!(!quota.success);
@@ -2300,7 +2336,7 @@ mod tests {
         // 完整读到响应体但不是 JSON → is_decode → 确定性解析失败
         let (base_url, handle) = spawn_once_server(Some(http_response("200 OK", "not-json")));
 
-        let quota = get_coding_plan_quota(&base_url, "k", None, None, None, None, None)
+        let quota = super::query_zenmux(&base_url, "k")
             .await
             .expect("完整但非法的响应体是确定性失败，必须保持 Ok(success:false)");
         assert!(!quota.success);

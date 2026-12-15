@@ -1183,7 +1183,7 @@ impl RequestForwarder {
         copilot_hints: Option<&super::pipeline::body::CopilotHints>,
         flags: HeaderFlags,
     ) -> Result<(http::HeaderMap, Vec<String>), ProxyError> {
-        let auth = resolve_auth(request.adapter, provider, &self.auth_managers).await?;
+        let auth = resolve_auth(request.adapter, provider, &self.auth_managers, url).await?;
         let mut auth_headers = auth.headers;
         // Codex OAuth mirrors the official CLI's session routing headers, but only
         // with a client-provided id (a generated one breaks prefix caching). The
@@ -3407,12 +3407,16 @@ mod tests {
     #[test]
     fn copilot_detection_via_base_url() {
         let base_url = "https://api.githubcopilot.com";
-        let is_copilot = base_url.contains("githubcopilot.com");
+        let is_copilot = crate::url_host::is_copilot_url(base_url);
         assert!(is_copilot, "应该通过 base_url 检测为 Copilot");
 
         let non_copilot_url = "https://api.anthropic.com";
-        let is_not_copilot = non_copilot_url.contains("githubcopilot.com");
+        let is_not_copilot = crate::url_host::is_copilot_url(non_copilot_url);
         assert!(!is_not_copilot, "非 Copilot URL 不应被检测为 Copilot");
+        // CCS-041: a look-alike suffix is not Copilot.
+        assert!(!crate::url_host::is_copilot_url(
+            "https://githubcopilot.com.evil.example"
+        ));
     }
 
     /// 验证企业版 endpoint（不包含 githubcopilot.com）场景下 is_copilot 仍然正确
@@ -3447,7 +3451,7 @@ mod tests {
             .as_ref()
             .and_then(|m| m.provider_type.as_deref())
             == Some("github_copilot")
-            || enterprise_base_url.contains("githubcopilot.com");
+            || crate::url_host::is_copilot_url(enterprise_base_url);
 
         assert!(
             is_copilot,

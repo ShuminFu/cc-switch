@@ -637,8 +637,9 @@ impl ClaudeAdapter {
         }
 
         // 方式2: 检查 base_url（兼容旧数据的 fallback，后续应优先依赖 providerType）
+        // CCS-041: by parsed host, never by substring.
         if let Ok(base_url) = self.extract_base_url(provider) {
-            if base_url.contains("githubcopilot.com") {
+            if crate::url_host::is_copilot_url(&base_url) {
                 return true;
             }
         }
@@ -649,7 +650,7 @@ impl ClaudeAdapter {
     /// 检测是否使用 OpenRouter
     fn is_openrouter(&self, provider: &Provider) -> bool {
         if let Ok(base_url) = self.extract_base_url(provider) {
-            return base_url.contains("openrouter.ai");
+            return crate::url_host::url_host_is(&base_url, "openrouter.ai");
         }
         false
     }
@@ -1806,6 +1807,35 @@ mod tests {
             }
         }));
         assert_eq!(adapter.provider_type(&copilot), ProviderType::GitHubCopilot);
+    }
+
+    /// CCS-041: look-alike base URLs are not Copilot, so the adapter never
+    /// picks the GitHubCopilot auth strategy for them.
+    #[test]
+    fn test_github_copilot_detection_rejects_look_alike_urls() {
+        let adapter = ClaudeAdapter::new();
+        for url in [
+            "https://githubcopilot.com.evil.example",
+            "https://relay.example/v1?githubcopilot.com",
+            "https://relay.example/githubcopilot.com",
+            "https://api.githubcopilot.com@evil.example",
+        ] {
+            let provider = create_provider(json!({ "env": { "ANTHROPIC_BASE_URL": url } }));
+            assert_ne!(
+                adapter.provider_type(&provider),
+                ProviderType::GitHubCopilot,
+                "{url}"
+            );
+            assert_ne!(
+                adapter.extract_auth(&provider).map(|a| a.strategy),
+                Some(AuthStrategy::GitHubCopilot),
+                "{url}"
+            );
+        }
+        let relay = create_provider(json!({
+            "env": { "ANTHROPIC_BASE_URL": "https://relay.example/openrouter.ai/api" }
+        }));
+        assert_ne!(adapter.provider_type(&relay), ProviderType::OpenRouter);
     }
 
     #[test]
