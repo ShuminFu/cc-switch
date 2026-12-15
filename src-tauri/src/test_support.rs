@@ -6,8 +6,9 @@
 //!   settings cache's `*_config_dir` values, `HERMES_HOME`, `LOCALAPPDATA`),
 //!   so a test using it needs neither env-var mutation nor `#[serial]`.
 //!   Code that hops to another thread (a multi-threaded tokio runtime,
-//!   `std::thread::spawn`) does not see the thread-local home; keep such tests
-//!   on the env-based helpers.
+//!   `std::thread::spawn`) does not see the thread-local home: either spawn
+//!   through `config::spawn_with_test_home`, or keep such tests on the
+//!   env-based helpers.
 //! * [`EnvGuard`] sets or removes env vars and restores them on drop, for the
 //!   few tests that exercise env-var precedence themselves (those still need
 //!   `#[serial]`).

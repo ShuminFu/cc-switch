@@ -2,6 +2,7 @@
 //!
 //! 提供使用量数据的聚合查询功能
 
+use crate::database::dao_pricing as pricing;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::proxy::usage::calculator::ModelPricing;
@@ -9,7 +10,7 @@ use crate::services::sql_helpers::{
     fresh_input_sql, INPUT_TOKEN_SEMANTICS_FRESH, INPUT_TOKEN_SEMANTICS_TOTAL,
 };
 use chrono::{Local, NaiveDate, TimeZone, Timelike};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -804,7 +805,7 @@ impl Database {
             FROM
                 (SELECT
                     COUNT(*) as total_requests,
-                    COALESCE(SUM(CAST(l.total_cost_usd AS REAL)), 0) as total_cost,
+                    (COALESCE(SUM(l.total_cost_nanos), 0) / 1e9) as total_cost,
                     COALESCE(SUM({fresh_input_detail}), 0) as total_input_tokens,
                     COALESCE(SUM(l.output_tokens), 0) as total_output_tokens,
                     COALESCE(SUM(l.cache_creation_tokens), 0) as total_cache_creation_tokens,
@@ -813,7 +814,7 @@ impl Database {
                  FROM proxy_request_logs l {detail_join} {where_clause}) d,
                 (SELECT
                     COALESCE(SUM(r.request_count), 0) as total_requests,
-                    COALESCE(SUM(CAST(r.total_cost_usd AS REAL)), 0) as total_cost,
+                    (COALESCE(SUM(r.total_cost_nanos), 0) / 1e9) as total_cost,
                     COALESCE(SUM({fresh_input_rollup}), 0) as total_input_tokens,
                     COALESCE(SUM(r.output_tokens), 0) as total_output_tokens,
                     COALESCE(SUM(r.cache_creation_tokens), 0) as total_cache_creation_tokens,
@@ -950,7 +951,7 @@ impl Database {
             FROM (
                 SELECT {detail_app_type} as app_type,
                     COUNT(*) as req_count,
-                    COALESCE(SUM(CAST(l.total_cost_usd AS REAL)), 0) as cost,
+                    (COALESCE(SUM(l.total_cost_nanos), 0) / 1e9) as cost,
                     COALESCE(SUM({fresh_input_detail}), 0) as input_t,
                     COALESCE(SUM(l.output_tokens), 0) as output_t,
                     COALESCE(SUM(l.cache_creation_tokens), 0) as cache_create_t,
@@ -961,7 +962,7 @@ impl Database {
                 UNION ALL
                 SELECT {rollup_app_type} as app_type,
                     COALESCE(SUM(r.request_count), 0),
-                    COALESCE(SUM(CAST(r.total_cost_usd AS REAL)), 0),
+                    (COALESCE(SUM(r.total_cost_nanos), 0) / 1e9),
                     COALESCE(SUM({fresh_input_rollup}), 0),
                     COALESCE(SUM(r.output_tokens), 0),
                     COALESCE(SUM(r.cache_creation_tokens), 0),
@@ -1094,7 +1095,7 @@ impl Database {
                 "SELECT
                     CAST((l.created_at - ?1) / ?3 AS INTEGER) as bucket_idx,
                     COUNT(*) as request_count,
-                    COALESCE(SUM(CAST(l.total_cost_usd AS REAL)), 0) as total_cost,
+                    (COALESCE(SUM(l.total_cost_nanos), 0) / 1e9) as total_cost,
                     COALESCE(SUM({fresh_input} + l.output_tokens), 0) as total_tokens,
                     COALESCE(SUM({fresh_input}), 0) as total_input_tokens,
                     COALESCE(SUM(l.output_tokens), 0) as total_output_tokens,
@@ -1207,7 +1208,7 @@ impl Database {
             "SELECT
                 date(l.created_at, 'unixepoch', 'localtime') as bucket_date,
                 COUNT(*) as request_count,
-                COALESCE(SUM(CAST(l.total_cost_usd AS REAL)), 0) as total_cost,
+                (COALESCE(SUM(l.total_cost_nanos), 0) / 1e9) as total_cost,
                 COALESCE(SUM({fresh_input} + l.output_tokens), 0) as total_tokens,
                 COALESCE(SUM({fresh_input}), 0) as total_input_tokens,
                 COALESCE(SUM(l.output_tokens), 0) as total_output_tokens,
@@ -1290,7 +1291,7 @@ impl Database {
             "SELECT
                 r.date,
                 COALESCE(SUM(r.request_count), 0),
-                COALESCE(SUM(CAST(r.total_cost_usd AS REAL)), 0),
+                (COALESCE(SUM(r.total_cost_nanos), 0) / 1e9),
                 COALESCE(SUM({fresh_input_rollup} + r.output_tokens), 0),
                 COALESCE(SUM({fresh_input_rollup}), 0),
                 COALESCE(SUM(r.output_tokens), 0),
@@ -1458,7 +1459,7 @@ impl Database {
                     {detail_pname} as provider_name,
                     COUNT(*) as request_count,
                     COALESCE(SUM({fresh_input_detail} + l.output_tokens), 0) as total_tokens,
-                    COALESCE(SUM(CAST(l.total_cost_usd AS REAL)), 0) as total_cost,
+                    (COALESCE(SUM(l.total_cost_nanos), 0) / 1e9) as total_cost,
                     COALESCE(SUM(CASE WHEN l.status_code >= 200 AND l.status_code < 300 THEN 1 ELSE 0 END), 0) as success_count,
                     COALESCE(SUM(l.latency_ms), 0) as latency_sum
                 FROM proxy_request_logs l
@@ -1470,7 +1471,7 @@ impl Database {
                     {rollup_pname} as provider_name,
                     COALESCE(SUM(r.request_count), 0),
                     COALESCE(SUM({fresh_input_rollup} + r.output_tokens), 0),
-                    COALESCE(SUM(CAST(r.total_cost_usd AS REAL)), 0),
+                    (COALESCE(SUM(r.total_cost_nanos), 0) / 1e9),
                     COALESCE(SUM(r.success_count), 0),
                     COALESCE(SUM(r.avg_latency_ms * r.request_count), 0)
                 FROM usage_daily_rollups r
@@ -1612,7 +1613,7 @@ impl Database {
                 SELECT {detail_model} as model,
                     COUNT(*) as request_count,
                     COALESCE(SUM({fresh_input_detail} + l.output_tokens), 0) as total_tokens,
-                    COALESCE(SUM(CAST(l.total_cost_usd AS REAL)), 0) as total_cost
+                    (COALESCE(SUM(l.total_cost_nanos), 0) / 1e9) as total_cost
                 FROM proxy_request_logs l
                 {detail_join}
                 {detail_where}
@@ -1621,7 +1622,7 @@ impl Database {
                 SELECT {rollup_model},
                     COALESCE(SUM(r.request_count), 0),
                     COALESCE(SUM({fresh_input_rollup} + r.output_tokens), 0),
-                    COALESCE(SUM(CAST(r.total_cost_usd AS REAL)), 0)
+                    (COALESCE(SUM(r.total_cost_nanos), 0) / 1e9)
                 FROM usage_daily_rollups r
                 {rollup_join}
                 {rollup_where}
@@ -1930,8 +1931,9 @@ pub struct ProviderLimitStatus {
     pub monthly_exceeded: bool,
 }
 
-/// 成本回填候选行。`CAST(total_cost_usd AS REAL) <= 0` 与部分索引
-/// `idx_request_logs_zero_cost` 的 WHERE 完全一致，使查询只扫描零成本行而非全表（DB-09）。
+/// 成本回填候选行。`total_cost_nanos <= 0` 与部分索引
+/// `idx_request_logs_zero_cost_nanos` 的 WHERE 完全一致，使查询只扫描零成本行而非全表
+/// （DB-09；DB-14 起基于精确的整数成本列）。
 pub(crate) const BACKFILL_ZERO_COST_CANDIDATES_SQL: &str =
     "SELECT request_id, provider_id, NULL AS provider_name, app_type, model, request_model,
                         cost_multiplier,
@@ -1941,31 +1943,31 @@ pub(crate) const BACKFILL_ZERO_COST_CANDIDATES_SQL: &str =
                         first_token_ms, duration_ms, status_code, error_message, created_at,
                         data_source, pricing_model, input_token_semantics
              FROM proxy_request_logs
-             WHERE CAST(total_cost_usd AS REAL) <= 0
+             WHERE total_cost_nanos <= 0
                AND (input_tokens > 0 OR output_tokens > 0
                     OR cache_read_tokens > 0 OR cache_creation_tokens > 0)";
 
 /// 某 provider 今日用量：?1 provider_id, ?2 app_type, ?3/?4 今日 [起, 止) 时间戳, ?5 今日日期。
-const PROVIDER_DAILY_USAGE_SQL: &str = "SELECT COALESCE(SUM(cost), 0) FROM (
-        SELECT CAST(total_cost_usd AS REAL) as cost
+const PROVIDER_DAILY_USAGE_SQL: &str = "SELECT COALESCE(SUM(cost), 0) / 1e9 FROM (
+        SELECT total_cost_nanos as cost
         FROM proxy_request_logs
         WHERE provider_id = ?1 AND app_type = ?2
           AND created_at >= ?3 AND created_at < ?4
         UNION ALL
-        SELECT CAST(total_cost_usd AS REAL)
+        SELECT total_cost_nanos
         FROM usage_daily_rollups
         WHERE provider_id = ?1 AND app_type = ?2
           AND date = ?5
     )";
 
 /// 某 provider 本月用量：?3/?4 本月 [起, 止) 时间戳, ?5/?6 本月 [首日, 下月首日) 日期。
-const PROVIDER_MONTHLY_USAGE_SQL: &str = "SELECT COALESCE(SUM(cost), 0) FROM (
-        SELECT CAST(total_cost_usd AS REAL) as cost
+const PROVIDER_MONTHLY_USAGE_SQL: &str = "SELECT COALESCE(SUM(cost), 0) / 1e9 FROM (
+        SELECT total_cost_nanos as cost
         FROM proxy_request_logs
         WHERE provider_id = ?1 AND app_type = ?2
           AND created_at >= ?3 AND created_at < ?4
         UNION ALL
-        SELECT CAST(total_cost_usd AS REAL)
+        SELECT total_cost_nanos
         FROM usage_daily_rollups
         WHERE provider_id = ?1 AND app_type = ?2
           AND date >= ?5 AND date < ?6
@@ -2294,15 +2296,15 @@ pub(crate) fn find_model_pricing_row(
     }
 
     for candidate in &candidates {
-        if let Some(row) = query_model_pricing_exact(conn, candidate)? {
-            return Ok(Some(row));
+        if let Some(row) = pricing::query_model_pricing_exact(conn, candidate)? {
+            return pricing::pricing_row_in_usd(conn, row);
         }
     }
 
     for candidate in &candidates {
         if should_try_pricing_prefix_match(candidate) {
-            if let Some(row) = query_model_pricing_prefix(conn, candidate)? {
-                return Ok(Some(row));
+            if let Some(row) = pricing::query_model_pricing_prefix(conn, candidate)? {
+                return pricing::pricing_row_in_usd(conn, row);
             }
         }
     }
@@ -2337,55 +2339,6 @@ fn log_pricing_scope_matches(log: &RequestLogDetail, target_candidates: &[String
 pub(crate) fn is_placeholder_pricing_model(model_id: &str) -> bool {
     let normalized = model_id.trim().to_ascii_lowercase();
     normalized.is_empty() || matches!(normalized.as_str(), "unknown" | "null" | "none")
-}
-
-fn query_model_pricing_exact(
-    conn: &Connection,
-    model_id: &str,
-) -> Result<Option<(String, String, String, String)>, AppError> {
-    conn.query_row(
-        "SELECT input_cost_per_million, output_cost_per_million,
-                cache_read_cost_per_million, cache_creation_cost_per_million
-         FROM model_pricing
-         WHERE model_id = ?1",
-        [model_id],
-        |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-            ))
-        },
-    )
-    .optional()
-    .map_err(|e| AppError::Database(format!("查询模型定价失败: {e}")))
-}
-
-fn query_model_pricing_prefix(
-    conn: &Connection,
-    model_id: &str,
-) -> Result<Option<(String, String, String, String)>, AppError> {
-    let pattern = format!("{model_id}-%");
-    conn.query_row(
-        "SELECT input_cost_per_million, output_cost_per_million,
-                cache_read_cost_per_million, cache_creation_cost_per_million
-         FROM model_pricing
-         WHERE model_id LIKE ?1
-         ORDER BY LENGTH(model_id) ASC
-         LIMIT 1",
-        [pattern],
-        |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-            ))
-        },
-    )
-    .optional()
-    .map_err(|e| AppError::Database(format!("查询模型前缀定价失败: {e}")))
 }
 
 fn model_pricing_candidates(model_id: &str) -> Vec<String> {
@@ -2608,6 +2561,68 @@ fn should_try_pricing_prefix_match(model_id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PRODUCT-40: a CNY-quoted row is converted to USD with the FX rate when
+    /// costs are computed (¥1/M at 7.2 is $0.1389/M), and a price edit keeps
+    /// the row's currency.
+    #[test]
+    fn non_usd_pricing_rows_are_converted_with_the_fx_rate() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        db.write(|conn| {
+            conn.execute(
+                "INSERT INTO model_pricing (model_id, display_name, input_cost_per_million,
+                     output_cost_per_million, cache_read_cost_per_million,
+                     cache_creation_cost_per_million, source)
+                 VALUES ('zz-cny-model', 'ZZ CNY', '1', '7.2', '0', '0', 'user')",
+                [],
+            )?;
+            Ok(())
+        })?;
+        db.set_model_pricing_metadata("zz-cny-model", "cny", None)?;
+        {
+            let conn = db.conn.lock().unwrap();
+            let (input, output, ..) =
+                find_model_pricing_row(&conn, "zz-cny-model")?.expect("priced");
+            assert!(input.starts_with("0.13888"), "{input}");
+            assert_eq!(output, "1");
+        }
+        let listed = crate::services::model_pricing::list_model_pricing_rows(&db)?;
+        let row = listed
+            .iter()
+            .find(|p| p.pricing.model_id == "zz-cny-model")
+            .unwrap();
+        assert_eq!(row.currency, "CNY");
+        assert_eq!(
+            row.pricing.input_cost_per_million, "1",
+            "stored price stays CNY"
+        );
+
+        let mut rates = std::collections::BTreeMap::new();
+        rates.insert("CNY".to_string(), "8".to_string());
+        db.set_pricing_fx_rates(&rates)?;
+        assert_eq!(
+            db.get_pricing_fx_rates()?.get("CNY").map(String::as_str),
+            Some("8")
+        );
+        {
+            let conn = db.conn.lock().unwrap();
+            let (_, output, ..) = find_model_pricing_row(&conn, "zz-cny-model")?.unwrap();
+            assert_eq!(output, "0.9");
+        }
+
+        // A currency without a rate is unpriced, never summed as dollars.
+        db.set_model_pricing_metadata("zz-cny-model", "EUR", None)?;
+        {
+            let conn = db.conn.lock().unwrap();
+            assert!(find_model_pricing_row(&conn, "zz-cny-model")?.is_none());
+        }
+        rates.insert("EUR".to_string(), "-1".to_string());
+        assert!(db.set_pricing_fx_rates(&rates).is_err());
+        assert!(db
+            .set_model_pricing_metadata("missing-model", "USD", None)
+            .is_err());
+        Ok(())
+    }
 
     fn local_ts(year: i32, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> i64 {
         match Local.with_ymd_and_hms(year, month, day, hour, minute, second) {

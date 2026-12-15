@@ -38,6 +38,22 @@ pub struct ModelPricingInfo {
     pub cache_creation_cost_per_million: String,
 }
 
+/// A listed pricing row with its catalog metadata (PRODUCT-40, PROV-33).
+///
+/// The metadata lives only in the database (set with
+/// `set_model_pricing_metadata`); the override file and the price editors keep
+/// using [`ModelPricingInfo`], so a price edit never changes a row's currency.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelPricingRow {
+    #[serde(flatten)]
+    pub pricing: ModelPricingInfo,
+    /// ISO code the prices are quoted in; costs are always computed in USD.
+    pub currency: String,
+    /// Declared input modalities (`None` = unknown).
+    pub input_modalities: Option<Vec<String>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelsDevSyncConfig {
@@ -316,6 +332,10 @@ pub fn sync_local_model_pricing(db: &Database) -> Result<usize, AppError> {
         let file = load_or_create_file_unlocked()?;
         apply_file_to_database(db, &file)?
     };
+    if deleted > 0 {
+        // PROV-33: a deleted row no longer declares input modalities.
+        db.refresh_model_catalog();
+    }
 
     // Deleting pricing cannot make a zero-cost usage row calculable. In
     // particular, seeded rows covered by tombstones may be reinserted and
@@ -328,9 +348,10 @@ pub fn sync_local_model_pricing(db: &Database) -> Result<usize, AppError> {
     Ok(upserted + deleted)
 }
 
-/// List every pricing row, ordered by display name. Returns an empty list when
-/// the table is missing (a migration has not run yet).
-pub fn list_model_pricing(db: &Database) -> Result<Vec<ModelPricingInfo>, AppError> {
+/// List every pricing row with its currency and declared input modalities,
+/// ordered by display name. Returns an empty list when the table is missing
+/// (a migration has not run yet).
+pub fn list_model_pricing_rows(db: &Database) -> Result<Vec<ModelPricingRow>, AppError> {
     let conn = lock_conn!(db.conn);
 
     let table_exists: bool = conn
@@ -347,18 +368,25 @@ pub fn list_model_pricing(db: &Database) -> Result<Vec<ModelPricingInfo>, AppErr
 
     let mut stmt = conn.prepare(
         "SELECT model_id, display_name, input_cost_per_million, output_cost_per_million,
-                cache_read_cost_per_million, cache_creation_cost_per_million
+                cache_read_cost_per_million, cache_creation_cost_per_million,
+                currency, input_modalities
          FROM model_pricing
          ORDER BY display_name",
     )?;
     let rows = stmt.query_map([], |row| {
-        Ok(ModelPricingInfo {
-            model_id: row.get(0)?,
-            display_name: row.get(1)?,
-            input_cost_per_million: row.get(2)?,
-            output_cost_per_million: row.get(3)?,
-            cache_read_cost_per_million: row.get(4)?,
-            cache_creation_cost_per_million: row.get(5)?,
+        Ok(ModelPricingRow {
+            pricing: ModelPricingInfo {
+                model_id: row.get(0)?,
+                display_name: row.get(1)?,
+                input_cost_per_million: row.get(2)?,
+                output_cost_per_million: row.get(3)?,
+                cache_read_cost_per_million: row.get(4)?,
+                cache_creation_cost_per_million: row.get(5)?,
+            },
+            currency: row.get(6)?,
+            input_modalities: crate::database::model_catalog::parse_modalities(
+                row.get::<_, Option<String>>(7)?.as_deref(),
+            ),
         })
     })?;
     let mut pricing = Vec::new();
@@ -524,6 +552,9 @@ pub fn delete_model_pricing(db: &Database, model_id: &str) -> Result<(), AppErro
     )?;
     write_file_unlocked(&file)?;
     transaction.commit()?;
+    drop(conn);
+    // PROV-33: the proxy's capability snapshot must forget the deleted row.
+    db.refresh_model_catalog();
     Ok(())
 }
 
@@ -563,18 +594,21 @@ mod tests {
     fn list_model_pricing_reflects_updates_and_deletes() {
         with_test_home(|db, _path| {
             update_model_pricing(db, sample_pricing()).expect("update pricing");
-            let listed = list_model_pricing(db).expect("list pricing");
+            let listed = list_model_pricing_rows(db).expect("list pricing");
             let found = listed
                 .iter()
-                .find(|entry| entry.model_id == "custom-model")
+                .find(|entry| entry.pricing.model_id == "custom-model")
                 .expect("updated pricing is listed");
-            assert_eq!(found, &sample_pricing());
+            assert_eq!(found.pricing, sample_pricing());
+            // A new row starts as USD with unknown modalities (PRODUCT-40, PROV-33).
+            assert_eq!(found.currency, "USD");
+            assert_eq!(found.input_modalities, None);
 
             delete_model_pricing(db, "custom-model").expect("delete pricing");
-            assert!(list_model_pricing(db)
+            assert!(list_model_pricing_rows(db)
                 .expect("list pricing")
                 .iter()
-                .all(|entry| entry.model_id != "custom-model"));
+                .all(|entry| entry.pricing.model_id != "custom-model"));
         });
     }
 

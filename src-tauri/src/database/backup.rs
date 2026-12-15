@@ -646,7 +646,7 @@ impl Database {
             source: e,
         })?;
         let temp_path = temp_file.path().to_path_buf();
-        let temp_conn =
+        let mut temp_conn =
             Connection::open(&temp_path).map_err(|e| AppError::Database(e.to_string()))?;
         // SQLite Backup copies the source database header into the destination.
         // Configure the empty staging database before creating any tables so a
@@ -658,11 +658,16 @@ impl Database {
         // authorizer 只覆盖外部 SQL，执行完立刻摘掉：紧随其后的
         // `create_tables_on_conn` / `apply_schema_migrations_on_conn` 是本程序自己的
         // schema 维护语句，不属于需要设防的输入，没必要让它们也过一遍守卫。
-        temp_conn.authorizer(Some(import_authorizer));
+        // rusqlite 0.41: installing the hook can fail; never run the dump unguarded.
+        temp_conn
+            .authorizer(Some(import_authorizer))
+            .map_err(|e| AppError::Database(format!("安装 SQL 导入守卫失败: {e}")))?;
         let batch_result = temp_conn.execute_batch(sql_content);
-        temp_conn.authorizer(
-            None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>,
-        );
+        temp_conn
+            .authorizer(
+                None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>,
+            )
+            .map_err(|e| AppError::Database(format!("移除 SQL 导入守卫失败: {e}")))?;
         batch_result.map_err(|e| AppError::Database(format!("执行 SQL 导入失败: {e}")))?;
         if !temp_conn.is_autocommit() {
             let _ = temp_conn.execute_batch("ROLLBACK;");
@@ -766,6 +771,9 @@ impl Database {
         Self::create_request_logs_dedup_triggers_if_supported(conn)?;
         // DB-20: the row-version triggers are app-owned too (no-op before v24).
         super::sync_rows::create_row_version_triggers(conn)?;
+        // DB-14: the integer-cost triggers are app-owned as well; recreating them
+        // also recomputes `total_cost_nanos` from the imported decimal text.
+        super::cost_nanos::ensure_cost_nanos_triggers(conn)?;
         Ok(())
     }
 
@@ -867,13 +875,8 @@ impl Database {
 
             let mut snapshot = Connection::open_in_memory().map_err(db_err)?;
             {
-                let backup = Backup::new_with_names(
-                    &conn,
-                    rusqlite::DatabaseName::Attached(SNAP),
-                    &mut snapshot,
-                    rusqlite::DatabaseName::Main,
-                )
-                .map_err(db_err)?;
+                let backup = Backup::new_with_names(&conn, SNAP, &mut snapshot, rusqlite::MAIN_DB)
+                    .map_err(db_err)?;
                 backup.step(-1).map_err(db_err)?;
             }
             snapshot
