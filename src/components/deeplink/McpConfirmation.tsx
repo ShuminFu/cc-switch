@@ -1,7 +1,6 @@
 import { useId, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { DeepLinkImportRequest } from "../../lib/api/deeplink";
-import { decodeBase64Utf8 } from "../../lib/utils/base64";
 import {
   classifyCommand,
   classifyEndpoint,
@@ -77,10 +76,14 @@ export function McpConfirmation({
   const mcpServers = useMemo((): Record<string, McpSpec> | null => {
     if (!request.config) return null;
     try {
-      const decoded =
-        decodeBase64Lenient(request.config) ?? decodeBase64Utf8(request.config);
+      // CCS-044: one decoder, fail closed (no fallback to the raw input).
+      const decoded = decodeBase64Lenient(request.config);
+      if (decoded === null) return null;
       const parsed = JSON.parse(decoded);
-      return parsed.mcpServers || {};
+      const servers = parsed?.mcpServers;
+      return servers && typeof servers === "object" && !Array.isArray(servers)
+        ? servers
+        : null;
     } catch (e) {
       console.error("Failed to parse MCP config:", e);
       return null;

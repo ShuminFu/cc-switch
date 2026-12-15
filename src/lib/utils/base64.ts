@@ -17,50 +17,35 @@ function trimOuterLineBreaks(value: string): string {
   return value.replace(/^[\r\n]+|[\r\n]+$/g, "");
 }
 
-/**
- * Decode Base64 encoded UTF-8 string
- *
- * This function handles various Base64 edge cases that can occur when
- * Base64 strings are passed through URLs:
- * - Spaces (URL parsing may convert '+' to space)
- * - Missing padding ('=' characters)
- * - Standard and URL-safe alphabets (RFC 4648 §4 and §5)
- *
- * @param str - Base64 encoded string
- * @returns Decoded UTF-8 string
- */
-export function decodeBase64Utf8(str: string): string {
-  try {
-    // Keep spaces intact until they are restored to `+`. Using `trim()` here
-    // would discard a URL-decoded `+` at either edge and diverge from the
-    // backend decoder, which trims only CR/LF characters.
-    let cleaned = toStandardBase64Alphabet(trimOuterLineBreaks(str));
+export type Base64DecodeResult = { ok: true; text: string } | { ok: false };
 
-    // Try to decode with standard Base64 first
-    try {
-      const binString = atob(cleaned);
-      const bytes = Uint8Array.from(binString, (m) => m.codePointAt(0)!);
-      return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-    } catch (e1) {
-      // If standard fails, try adding padding
-      const remainder = cleaned.length % 4;
-      if (remainder !== 0) {
-        cleaned += "=".repeat(4 - remainder);
-      }
-      const binString = atob(cleaned);
-      const bytes = Uint8Array.from(binString, (m) => m.codePointAt(0)!);
-      return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-    }
-  } catch (e) {
-    console.error("Base64 decode error:", e, "Input:", str);
-    // Last resort fallback using deprecated but sometimes working method
-    try {
-      return decodeURIComponent(
-        escape(atob(toStandardBase64Alphabet(trimOuterLineBreaks(str)))),
-      );
-    } catch {
-      // If all else fails, return original string
-      return str;
-    }
+/**
+ * The one decoder for deep-link payloads (CCS-044): config, MCP servers,
+ * prompt content and usage scripts all go through it, so the confirmation
+ * dialog shows exactly what the backend (`decode_base64_param`) will store.
+ *
+ * Same normalisation as the backend: CR/LF removed, a `+` that URL decoding
+ * turned into a space restored, URL-safe `-`/`_` mapped to the standard
+ * alphabet, padding optional. Anything that is not valid Base64 or not valid
+ * UTF-8 returns `{ ok: false }`; callers show an error state and never fall
+ * back to the raw input.
+ */
+export function decodeBase64Text(input: string): Base64DecodeResult {
+  const normalized = toStandardBase64Alphabet(
+    trimOuterLineBreaks(input).replace(/[\r\n]/g, ""),
+  ).replace(/=+$/, "");
+  if (!/^[A-Za-z0-9+/]*$/.test(normalized) || normalized.length % 4 === 1) {
+    return { ok: false };
+  }
+  const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
+  try {
+    const binary = atob(padded);
+    const bytes = Uint8Array.from(binary, (c) => c.codePointAt(0) ?? 0);
+    return {
+      ok: true,
+      text: new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+    };
+  } catch {
+    return { ok: false };
   }
 }

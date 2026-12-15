@@ -3082,7 +3082,8 @@
       "contentPreview": "内容プレビュー",
       "enabledWarning": "インポート後すぐにこのプロンプトが有効になり、他は無効になります",
       "lineCount": "{{count}} 行、{{chars}} 文字",
-      "enableNowLabel": "今すぐ有効化：{{app}} の現在のプロンプトファイルをこの内容で置き換えます（現在のファイルはバックアッププロンプトとして保存されます）"
+      "enableNowLabel": "今すぐ有効化：{{app}} の現在のプロンプトファイルをこの内容で置き換えます（現在のファイルはバックアッププロンプトとして保存されます）",
+      "decodeFailed": "プロンプトの内容をデコードできませんでした。"
     },
     "skill": {
       "title": "Claude スキルリポジトリを追加",
@@ -3136,7 +3137,9 @@
     "usageScriptContacts": "有効にすると、このスクリプトは次の宛先に接続します: {{hosts}}",
     "usageScriptNoHosts": "このスクリプトは実行時にリクエスト URL を組み立てます。データの送信先はソースを確認してください。",
     "usageScriptPrivateHosts": "ローカルまたはプライベートネットワークのアドレスにもアクセスします: {{hosts}}",
-    "usageScriptSendsKeyTo": "有効にすると、このスクリプトは API キーを次の宛先に送信する可能性があります: {{hosts}}"
+    "usageScriptSendsKeyTo": "有効にすると、このスクリプトは API キーを次の宛先に送信する可能性があります: {{hosts}}",
+    "configInvalid": "このリンクの設定をデコードまたは解析できませんでした。",
+    "payloadInvalid": "このリンクの一部をデコードできないため、確認もインポートもできません。"
   },
   "iconPicker": {
     "search": "アイコンを検索",

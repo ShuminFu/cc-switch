@@ -1,7 +1,7 @@
 import { useId, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { DeepLinkImportRequest } from "../../lib/api/deeplink";
-import { decodeBase64Utf8 } from "../../lib/utils/base64";
+import { decodeBase64Text } from "../../lib/utils/base64";
 import { Checkbox } from "@/components/ui/checkbox";
 
 /**
@@ -23,10 +23,16 @@ export function PromptConfirmation({
   const { t } = useTranslation();
   const enableId = useId();
 
-  const decodedContent = useMemo(() => {
-    if (!request.content) return "";
-    return decodeBase64Utf8(request.content);
-  }, [request.content]);
+  // CCS-044: shared decoder; undecodable content shows an error, never the
+  // raw base64 (the dialog also disables Import).
+  const decoded = useMemo(
+    () =>
+      request.content
+        ? decodeBase64Text(request.content)
+        : { ok: true as const, text: "" },
+    [request.content],
+  );
+  const decodedContent = decoded.ok ? decoded.text : "";
   const lineCount = decodedContent ? decodedContent.split("\n").length : 0;
 
   return (
@@ -67,12 +73,23 @@ export function PromptConfirmation({
             })}
           </span>
         </label>
-        <pre
-          className="mt-1 max-h-72 overflow-auto bg-muted/50 p-2 rounded text-xs whitespace-pre-wrap break-words border"
-          data-testid="deeplink-prompt-content"
-        >
-          {decodedContent}
-        </pre>
+        {decoded.ok ? (
+          <pre
+            className="mt-1 max-h-72 overflow-auto bg-muted/50 p-2 rounded text-xs whitespace-pre-wrap break-words border"
+            data-testid="deeplink-prompt-content"
+          >
+            {decodedContent}
+          </pre>
+        ) : (
+          <div
+            className="mt-1 text-xs text-red-600"
+            data-testid="deeplink-prompt-decode-error"
+          >
+            {t("deeplink.prompt.decodeFailed", {
+              defaultValue: "The prompt content could not be decoded.",
+            })}
+          </div>
+        )}
       </div>
 
       {onEnableNowChange && (

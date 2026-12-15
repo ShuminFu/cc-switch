@@ -1,13 +1,21 @@
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import type { DeepLinkImportRequest } from "@/lib/api/deeplink";
-import { decodeBase64Utf8 } from "@/lib/utils/base64";
+import { decodeBase64Text } from "@/lib/utils/base64";
 import { isSensitiveConfigKey, maskSensitiveValue } from "@/utils/deeplinkRisk";
 
 export interface ParsedDeepLinkConfig {
-  type: "claude" | "codex" | "gemini" | "grokbuild";
+  /**
+   * `raw`: an app without a dedicated view (OpenCode, OpenClaw, Hermes...);
+   * the whole decoded config is shown, secrets masked. `invalid`: the config
+   * cannot be decoded or parsed; the dialog shows an error and disables
+   * Import (CCS-044).
+   */
+  type: "claude" | "codex" | "gemini" | "grokbuild" | "raw" | "invalid";
   env?: Record<string, string>;
   auth?: Record<string, string>;
   tomlConfig?: string;
+  /** Masked, pretty-printed config for `raw`. */
+  rawConfig?: string;
 }
 
 const maskStructuredSecrets = (
@@ -45,8 +53,10 @@ export function parseDeepLinkConfigPreview(
 ): ParsedDeepLinkConfig | null {
   if (!request.config) return null;
 
+  const result = decodeBase64Text(request.config);
+  if (!result.ok) return { type: "invalid" };
+  const decoded = result.text;
   try {
-    const decoded = decodeBase64Utf8(request.config);
     const format = request.configFormat?.trim().toLowerCase();
 
     if (request.app === "grokbuild" && format === "toml") {
@@ -55,8 +65,14 @@ export function parseDeepLinkConfigPreview(
         tomlConfig: sanitizeTomlForPreview(decoded),
       };
     }
+    if (format === "toml") {
+      return { type: "raw", rawConfig: sanitizeTomlForPreview(decoded) };
+    }
 
     const parsed = JSON.parse(decoded) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { type: "invalid" };
+    }
     if (request.app === "claude") {
       return {
         type: "claude",
@@ -87,9 +103,12 @@ export function parseDeepLinkConfigPreview(
         tomlConfig: sanitizeTomlForPreview(config),
       };
     }
-    return null;
+    return {
+      type: "raw",
+      rawConfig: JSON.stringify(maskStructuredSecrets(parsed), null, 2),
+    };
   } catch (error) {
     console.error("Failed to parse deep link config preview:", error);
-    return null;
+    return { type: "invalid" };
   }
 }

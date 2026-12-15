@@ -1,3 +1,7 @@
+import { decodeBase64Text } from "@/lib/utils/base64";
+import { parseDeepLinkConfigPreview } from "@/utils/deepLinkConfigPreview";
+import type { DeepLinkImportRequest } from "@/lib/api/deeplink";
+
 /**
  * Helpers used by the deep-link confirmation dialogs to show untrusted
  * payloads faithfully (full command lines, endpoint hosts) while masking
@@ -66,6 +70,23 @@ const SHELL_LIKE_COMMANDS = new Set([
   "osascript",
 ]);
 
+/** Script interpreters that run code passed on the command line. */
+const INTERPRETERS =
+  /^(node|nodejs|deno|bun|python[\d.]*|pypy[\d.]*|perl[\d.]*|ruby[\d.]*|php[\d.]*|lua[\d.]*|tclsh|Rscript)$/i;
+
+/** Flags (or subcommands) that make an interpreter run the next argument. */
+const INLINE_CODE_FLAGS = new Set([
+  "-e",
+  "-E",
+  "-c",
+  "-p",
+  "-r",
+  "--eval",
+  "--print",
+  "--command",
+  "eval",
+]);
+
 /**
  * Heuristic: does this stdio spec run a shell/downloader/interpreter, or
  * contain shell metacharacters that `cmd /c` wrapping on Windows would
@@ -80,6 +101,17 @@ export function isRiskyCommand(command: unknown, args: unknown): boolean {
     .replace(/\.(exe|cmd|bat|ps1)$/, "");
   if (SHELL_LIKE_COMMANDS.has(base)) return true;
   if (!Array.isArray(args)) return false;
+  // Interpreter one-liners: `node -e`, `python3 -c`, `perl -e`, `deno eval`…
+  if (
+    INTERPRETERS.test(base) &&
+    args.some(
+      (arg) =>
+        typeof arg === "string" &&
+        (INLINE_CODE_FLAGS.has(arg) || /^--(eval|print)=/.test(arg)),
+    )
+  ) {
+    return true;
+  }
   return args.some(
     (arg) =>
       typeof arg === "string" &&
@@ -87,16 +119,44 @@ export function isRiskyCommand(command: unknown, args: unknown): boolean {
   );
 }
 
-/** Decode Base64 (standard or URL-safe, padding optional) as UTF-8. */
+/**
+ * Decode a deep-link Base64 payload as UTF-8, or `null` when it is not valid
+ * Base64/UTF-8. Thin wrapper over the shared decoder (CCS-044).
+ */
 export function decodeBase64Lenient(input: string): string | null {
-  try {
-    let normalized = input.trim().replace(/ /g, "+");
-    normalized = normalized.replace(/-/g, "+").replace(/_/g, "/");
-    while (normalized.length % 4 !== 0) normalized += "=";
-    const bin = atob(normalized);
-    const bytes = Uint8Array.from(bin, (c) => c.codePointAt(0) || 0);
-    return new TextDecoder().decode(bytes);
-  } catch {
-    return null;
+  const result = decodeBase64Text(input);
+  return result.ok ? result.text : null;
+}
+
+/**
+ * True when a payload the dialog must show cannot be decoded or parsed
+ * (CCS-044). The dialog then shows an error and disables Import instead of
+ * asking the user to confirm content they cannot see.
+ */
+export function deepLinkPayloadError(
+  request: Pick<
+    DeepLinkImportRequest,
+    "resource" | "app" | "config" | "configFormat" | "content" | "usageScript"
+  >,
+): boolean {
+  if (request.usageScript && decodeBase64Lenient(request.usageScript) === null)
+    return true;
+  if (request.resource === "prompt" && request.content) {
+    return !decodeBase64Text(request.content).ok;
   }
+  if (request.resource === "mcp" && request.config) {
+    const text = decodeBase64Lenient(request.config);
+    if (text === null) return true;
+    try {
+      const servers = (JSON.parse(text) as { mcpServers?: unknown })
+        ?.mcpServers;
+      return !servers || typeof servers !== "object" || Array.isArray(servers);
+    } catch {
+      return true;
+    }
+  }
+  if (request.resource === "provider" && request.config) {
+    return parseDeepLinkConfigPreview(request)?.type === "invalid";
+  }
+  return false;
 }

@@ -28,8 +28,12 @@ import {
   maskValue,
   riskI18nKey,
 } from "@/utils/deeplinkRisk";
-import { decodeBase64Utf8 } from "@/lib/utils/base64";
-import { decodeBase64Lenient, getEndpointHost } from "./safety";
+import { decodeBase64Text } from "@/lib/utils/base64";
+import {
+  decodeBase64Lenient,
+  deepLinkPayloadError,
+  getEndpointHost,
+} from "./safety";
 import {
   deeplinkV2Api,
   isBundle,
@@ -60,6 +64,13 @@ interface DeeplinkError {
   url: string;
   error: string;
 }
+
+/** Shared decoder as a throwing function for `decodeDeeplinkPayload`. */
+const strictDecode = (value: string): string => {
+  const result = decodeBase64Text(value);
+  if (!result.ok) throw new Error("invalid base64");
+  return result.text;
+};
 
 export function DeepLinkImportDialog() {
   const { t } = useTranslation();
@@ -448,6 +459,13 @@ export function DeepLinkImportDialog() {
     () => (request ? parseDeepLinkConfigPreview(request) : null),
     [request],
   );
+
+  // CCS-044: a payload the dialog cannot show blocks the import.
+  const payloadError = useMemo(() => {
+    if (!request) return false;
+    const items = isBundle(request) ? (request.bundle?.items ?? []) : [request];
+    return items.some(deepLinkPayloadError);
+  }, [request]);
 
   /**
    * env 行：值经 `maskValue` 脱敏，键命中加载器控制变量时标记。
@@ -847,6 +865,26 @@ export function DeepLinkImportDialog() {
                               </div>
                             )}
 
+                            {/* Apps without a dedicated view: the whole config */}
+                            {parsedConfig.type === "raw" &&
+                              parsedConfig.rawConfig && (
+                                <pre
+                                  className="text-xs font-mono bg-background p-2 rounded overflow-auto max-h-48 whitespace-pre-wrap break-all"
+                                  data-testid="deeplink-raw-config"
+                                >
+                                  {parsedConfig.rawConfig}
+                                </pre>
+                              )}
+
+                            {parsedConfig.type === "invalid" && (
+                              <div className="text-xs text-red-600">
+                                {t("deeplink.configInvalid", {
+                                  defaultValue:
+                                    "The configuration in this link could not be decoded or parsed.",
+                                })}
+                              </div>
+                            )}
+
                             {/* Gemini config */}
                             {parsedConfig.type === "gemini" &&
                               parsedConfig.env && (
@@ -944,7 +982,7 @@ export function DeepLinkImportDialog() {
                               >
                                 {decodeDeeplinkPayload(
                                   request.usageScript,
-                                  decodeBase64Utf8,
+                                  strictDecode,
                                 )}
                               </pre>
                             </div>
@@ -1130,6 +1168,18 @@ export function DeepLinkImportDialog() {
                 )}
             </div>
 
+            {payloadError && (
+              <div
+                className="rounded-lg bg-red-50 dark:bg-red-900/20 p-3 text-sm text-red-700 dark:text-red-300"
+                role="alert"
+              >
+                {t("deeplink.payloadInvalid", {
+                  defaultValue:
+                    "Part of this link could not be decoded, so it cannot be reviewed or imported.",
+                })}
+              </div>
+            )}
+
             <DialogFooter>
               <Button
                 variant="outline"
@@ -1143,6 +1193,7 @@ export function DeepLinkImportDialog() {
                 disabled={
                   isImporting ||
                   !armed ||
+                  payloadError ||
                   (isBundle(request) && !bundleChoices.some((c) => c.accept))
                 }
               >

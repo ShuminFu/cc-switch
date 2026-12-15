@@ -3082,7 +3082,8 @@
       "contentPreview": "Content Preview",
       "enabledWarning": "After import, this prompt will be enabled immediately and other prompts will be disabled",
       "lineCount": "{{count}} lines, {{chars}} characters",
-      "enableNowLabel": "Enable now: replace the live {{app}} prompt file with this content (the current file is saved as a backup prompt)"
+      "enableNowLabel": "Enable now: replace the live {{app}} prompt file with this content (the current file is saved as a backup prompt)",
+      "decodeFailed": "The prompt content could not be decoded."
     },
     "skill": {
       "title": "Add Claude Skill Repository",
@@ -3136,7 +3137,9 @@
     "usageScriptContacts": "If enabled, this script contacts: {{hosts}}",
     "usageScriptNoHosts": "This script builds its request URL at runtime; review the source to see where it sends data.",
     "usageScriptPrivateHosts": "It also targets local or private-network addresses: {{hosts}}",
-    "usageScriptSendsKeyTo": "If enabled, this script can send your API key to: {{hosts}}"
+    "usageScriptSendsKeyTo": "If enabled, this script can send your API key to: {{hosts}}",
+    "configInvalid": "The configuration in this link could not be decoded or parsed.",
+    "payloadInvalid": "Part of this link could not be decoded, so it cannot be reviewed or imported."
   },
   "iconPicker": {
     "search": "Search Icons",

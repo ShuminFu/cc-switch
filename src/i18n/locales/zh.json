@@ -3082,7 +3082,8 @@
       "contentPreview": "内容预览",
       "enabledWarning": "导入后将立即启用此提示词，其他提示词将被禁用",
       "lineCount": "{{count}} 行，{{chars}} 个字符",
-      "enableNowLabel": "立即启用：用此内容替换 {{app}} 当前生效的提示词文件（当前文件会保存为备份提示词）"
+      "enableNowLabel": "立即启用：用此内容替换 {{app}} 当前生效的提示词文件（当前文件会保存为备份提示词）",
+      "decodeFailed": "提示词内容无法解码。"
     },
     "skill": {
       "title": "添加 Claude Skill 仓库",
@@ -3136,7 +3137,9 @@
     "usageScriptContacts": "启用后，此脚本将访问：{{hosts}}",
     "usageScriptNoHosts": "此脚本在运行时构建请求 URL，请查看源码以确认其发送数据的目标。",
     "usageScriptPrivateHosts": "它还会访问本地或私有网络地址：{{hosts}}",
-    "usageScriptSendsKeyTo": "启用后，此脚本可能会将你的 API Key 发送至：{{hosts}}"
+    "usageScriptSendsKeyTo": "启用后，此脚本可能会将你的 API Key 发送至：{{hosts}}",
+    "configInvalid": "此链接中的配置无法解码或解析。",
+    "payloadInvalid": "此链接的部分内容无法解码，因此无法审阅或导入。"
   },
   "iconPicker": {
     "search": "搜索图标",

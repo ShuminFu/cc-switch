@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { decodeBase64Utf8 } from "./base64";
+import { decodeBase64Text } from "./base64";
+
+/** Decoded text, or a thrown error when the decoder reports `{ ok: false }`. */
+const decodeOk = (input: string): string => {
+  const result = decodeBase64Text(input);
+  if (!result.ok) throw new Error(`not decodable: ${input}`);
+  return result.text;
+};
 
 /** 标准 Base64（带 padding）。 */
 const toStandard = (text: string) =>
@@ -23,24 +30,24 @@ function payloadWithNonAlphanumericBase64(): string {
   throw new Error("未能构造出含 +// 的 Base64 样本");
 }
 
-describe("decodeBase64Utf8", () => {
+describe("decodeOk", () => {
   it("decodes standard Base64", () => {
-    expect(decodeBase64Utf8(toStandard("hello world"))).toBe("hello world");
+    expect(decodeOk(toStandard("hello world"))).toBe("hello world");
   });
 
   it("decodes UTF-8 multibyte content", () => {
     const text = "用量查询：成本 ¥1.50 — スクリプト";
-    expect(decodeBase64Utf8(toStandard(text))).toBe(text);
+    expect(decodeOk(toStandard(text))).toBe(text);
   });
 
   it("decodes when padding is missing", () => {
     const text = "abcde";
-    expect(decodeBase64Utf8(toStandard(text).replace(/=+$/, ""))).toBe(text);
+    expect(decodeOk(toStandard(text).replace(/=+$/, ""))).toBe(text);
   });
 
   it("restores '+' that URL parsing turned into a space", () => {
     const text = payloadWithNonAlphanumericBase64();
-    expect(decodeBase64Utf8(toStandard(text).replace(/\+/g, " "))).toBe(text);
+    expect(decodeOk(toStandard(text).replace(/\+/g, " "))).toBe(text);
   });
 
   describe("URL-safe alphabet (RFC 4648 §5)", () => {
@@ -55,7 +62,7 @@ describe("decodeBase64Utf8", () => {
       expect(toUrlSafe(text)).not.toBe(toStandard(text));
       expect(toUrlSafe(text)).toMatch(/[-_]/);
 
-      expect(decodeBase64Utf8(toUrlSafe(text))).toBe(text);
+      expect(decodeOk(toUrlSafe(text))).toBe(text);
     });
 
     it("decodes a URL-safe MCP config to the same object as the backend saves", () => {
@@ -79,10 +86,8 @@ describe("decodeBase64Utf8", () => {
       expect(toUrlSafe(config)).toMatch(/[-_]/);
 
       // 解不开时旧实现返回原始串，`JSON.parse` 抛错 → 确认框渲染 0 个服务器
-      expect(() =>
-        JSON.parse(decodeBase64Utf8(toUrlSafe(config))),
-      ).not.toThrow();
-      expect(JSON.parse(decodeBase64Utf8(toUrlSafe(config)))).toEqual(
+      expect(() => JSON.parse(decodeOk(toUrlSafe(config)))).not.toThrow();
+      expect(JSON.parse(decodeOk(toUrlSafe(config)))).toEqual(
         JSON.parse(config),
       );
     });
@@ -91,12 +96,49 @@ describe("decodeBase64Utf8", () => {
       const text = payloadWithNonAlphanumericBase64();
       const noPad = toUrlSafe(text);
       expect(noPad.endsWith("=")).toBe(false);
-      expect(decodeBase64Utf8(noPad)).toBe(text);
+      expect(decodeOk(noPad)).toBe(text);
     });
   });
 
-  it("returns the input unchanged when it is not Base64 at all", () => {
-    // 回落到原串而不是空串：确认框宁可显示看不懂的东西，也不能让 payload 消失
-    expect(decodeBase64Utf8("!!!not base64!!!")).toBe("!!!not base64!!!");
+  it("reports invalid input as { ok: false } instead of echoing it (CCS-044)", () => {
+    // The old decoder returned the raw input, so the dialog showed base64
+    // gibberish (or nothing) while the backend refused or stored something
+    // else. Callers now show an error state and disable Import.
+    expect(decodeBase64Text("!!!not base64!!!")).toEqual({ ok: false });
+    expect(decodeBase64Text("abcde")).toEqual({ ok: false });
+    // Valid base64, invalid UTF-8.
+    expect(
+      decodeBase64Text(Buffer.from([0xff, 0xfe, 0xfd]).toString("base64")),
+    ).toEqual({
+      ok: false,
+    });
+  });
+});
+
+describe("decodeBase64Text covers every encoding the backend accepts (CCS-044)", () => {
+  // Bytes chosen so the standard alphabet contains both `+` and `/`.
+  const text = "\u00fb\u00ef\u00bf\u00fe json \u4e2d\u6587 \ud83d\ude80?>";
+  const standard = Buffer.from(text, "utf8").toString("base64");
+  it.each([
+    ["standard", standard],
+    ["standard without padding", standard.replace(/=+$/, "")],
+    ["URL-safe", standard.replace(/\+/g, "-").replace(/\//g, "_")],
+    [
+      "URL-safe without padding",
+      standard.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""),
+    ],
+    ["'+' turned into a space", standard.replace(/\+/g, " ")],
+    ["wrapped lines", `${standard.slice(0, 8)}\r\n${standard.slice(8)}\n`],
+  ])("%s", (_label, encoded) => {
+    expect(standard).toMatch(/\+/);
+    expect(standard).toMatch(/\//);
+    expect(decodeBase64Text(encoded)).toEqual({ ok: true, text });
+  });
+
+  it("decodes multibyte UTF-8", () => {
+    const multibyte = "提示词 ✓ プロンプト 🚀";
+    expect(
+      decodeBase64Text(Buffer.from(multibyte, "utf8").toString("base64")),
+    ).toEqual({ ok: true, text: multibyte });
   });
 });
