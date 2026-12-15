@@ -47,7 +47,9 @@ pub struct SkippedEnv {
 }
 
 /// Reason code: the variable comes from the process environment, which
-/// cc-switch cannot edit on Unix.
+/// cc-switch cannot edit on Unix. Only Unix skips anything (on Windows the
+/// registry entries are editable), so the constant is Unix-only.
+#[cfg(not(target_os = "windows"))]
 pub const SKIP_REASON_PROCESS_ENV: &str = "process_environment_unsupported";
 
 /// Split conflicts into those delete can act on and those it cannot.
