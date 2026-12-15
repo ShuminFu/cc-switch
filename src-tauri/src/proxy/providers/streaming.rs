@@ -68,6 +68,26 @@ fn non_empty_str(value: Option<&Value>) -> Option<String> {
         .map(str::to_string)
 }
 
+/// `content` as a string or as an array of content parts (text parts, refusal
+/// parts), read the same way as the non-streaming aggregator
+/// (`handlers::chat_sse_to_response_value`).
+fn content_text(content: Option<&Value>) -> Option<String> {
+    match content? {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(parts) => Some(
+            parts
+                .iter()
+                .filter_map(|part| {
+                    part.get("text")
+                        .and_then(Value::as_str)
+                        .or_else(|| part.get("refusal").and_then(Value::as_str))
+                })
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
 impl DeltaFunction {
     fn from_value(value: &Value) -> Self {
         let arguments = match value.get("arguments") {
@@ -115,10 +135,7 @@ impl Delta {
             }
         }
         Self {
-            content: value
-                .get("content")
-                .and_then(Value::as_str)
-                .map(str::to_string),
+            content: content_text(value.get("content")),
             reasoning: super::codex_chat_common::extract_reasoning_field_text(value),
             refusal: non_empty_str(value.get("refusal")),
             tool_calls,
@@ -126,23 +143,40 @@ impl Delta {
     }
 }
 
+impl StreamChoice {
+    /// Payload choice, as in `handlers::chat_sse_to_response_value` and the Codex
+    /// chat converter: a non-empty `delta` wins. Fake-stream relays wrap a whole
+    /// chat.completion in one frame as `message`, sometimes next to an empty
+    /// `delta: {}`; that snapshot is used while nothing has been streamed yet
+    /// (`accept_message`). A snapshot arriving after streamed content is ignored:
+    /// those events are already out and adopting it would repeat them. A choice
+    /// without any payload still carries its finish_reason.
+    fn from_value(choice: &Value, accept_message: bool) -> Self {
+        let delta = choice.get("delta");
+        let delta_nonempty = delta
+            .and_then(Value::as_object)
+            .is_some_and(|fields| !fields.is_empty());
+        let payload = if delta_nonempty || !accept_message {
+            delta
+        } else {
+            choice.get("message").or(delta)
+        };
+        Self {
+            delta: payload.map(Delta::from_value).unwrap_or_default(),
+            finish_reason: non_empty_str(choice.get("finish_reason")),
+        }
+    }
+}
+
 impl OpenAIStreamChunk {
-    fn from_value(value: &Value) -> Self {
+    fn from_value(value: &Value, accept_message: bool) -> Self {
         let choices = value
             .get("choices")
             .and_then(Value::as_array)
             .map(|choices| {
                 choices
                     .iter()
-                    .map(|choice| StreamChoice {
-                        // A choice without delta (or with message) still carries finish_reason.
-                        delta: choice
-                            .get("delta")
-                            .or_else(|| choice.get("message"))
-                            .map(Delta::from_value)
-                            .unwrap_or_default(),
-                        finish_reason: non_empty_str(choice.get("finish_reason")),
-                    })
+                    .map(|choice| StreamChoice::from_value(choice, accept_message))
                     .collect()
             })
             .unwrap_or_default();
@@ -299,6 +333,9 @@ struct ChatToAnthropicState {
     /// The open thinking/text block: its kind and index.
     non_tool_block: Option<(&'static str, u32)>,
     tool_blocks_by_index: HashMap<usize, ToolBlockState>,
+    /// Text, thinking or tool-call content has been streamed: a later full
+    /// `message` snapshot would repeat it and is ignored.
+    streamed_content: bool,
     /// Non-JSON data frames skipped so far (logged, not silently dropped).
     unparseable_chunks: usize,
 }
@@ -329,7 +366,8 @@ impl ChatToAnthropicState {
             return DataOutcome::Failed(failure);
         }
         log::debug!("[Claude/OpenRouter] <<< SSE chunk received");
-        DataOutcome::Events(self.on_chunk(OpenAIStreamChunk::from_value(&raw_chunk)))
+        let chunk = OpenAIStreamChunk::from_value(&raw_chunk, !self.streamed_content);
+        DataOutcome::Events(self.on_chunk(chunk))
     }
 
     /// End of the message (`[DONE]` or end of stream): close open blocks and emit the
@@ -409,6 +447,7 @@ impl ChatToAnthropicState {
         if let Some(reasoning) = choice.delta.reasoning.as_deref().filter(|r| !r.is_empty()) {
             let index = self.non_tool_block_index("thinking", &mut out);
             out.push(self.writer.thinking_delta(index, reasoning));
+            self.streamed_content = true;
         }
 
         // 处理文本内容
@@ -416,11 +455,13 @@ impl ChatToAnthropicState {
             if let Some(text) = text.as_deref().filter(|c| !c.is_empty()) {
                 let index = self.non_tool_block_index("text", &mut out);
                 out.push(self.writer.text_delta(index, text));
+                self.streamed_content = true;
             }
         }
 
         // 处理工具调用
         if !choice.delta.tool_calls.is_empty() {
+            self.streamed_content = true;
             self.close_non_tool_block(&mut out);
             for tool_call in &choice.delta.tool_calls {
                 self.on_tool_call_delta(tool_call, &mut out);
@@ -791,6 +832,57 @@ mod tests {
             .filter_map(|e| e.pointer("/delta/text").and_then(Value::as_str))
             .collect();
         assert_eq!(text, "abI can't help with that.");
+    }
+
+    fn streamed_text(events: &[Value]) -> String {
+        deltas_of(events, "text_delta")
+            .iter()
+            .filter_map(|e| e.pointer("/delta/text").and_then(Value::as_str))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn full_message_wins_over_empty_delta() {
+        // Fake-stream relay: the whole chat.completion in one frame, next to an
+        // empty `delta: {}` (CCS-203).
+        let input = concat!(
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{},\"message\":{\"role\":\"assistant\",\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let events = collect_anthropic_events(input).await;
+        assert_eq!(streamed_text(&events), "hi");
+        assert_eq!(stop_reason(&events), Some("end_turn"));
+    }
+
+    #[tokio::test]
+    async fn content_part_arrays_are_streamed() {
+        let input = concat!(
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":[{\"type\":\"text\",\"text\":\"Hel\"},{\"type\":\"text\",\"text\":\"lo\"}]}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":[{\"type\":\"refusal\",\"refusal\":\" no\"}]},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let events = collect_anthropic_events(input).await;
+        assert_eq!(streamed_text(&events), "Hello no");
+
+        // A message snapshot with content parts.
+        let input = concat!(
+            "data: {\"id\":\"c2\",\"model\":\"m\",\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"part one, \"},{\"type\":\"text\",\"text\":\"part two\"}]},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let events = collect_anthropic_events(input).await;
+        assert_eq!(streamed_text(&events), "part one, part two");
+    }
+
+    #[tokio::test]
+    async fn message_snapshot_after_streamed_deltas_is_not_repeated() {
+        let input = concat!(
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{},\"message\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let events = collect_anthropic_events(input).await;
+        assert_eq!(streamed_text(&events), "hi");
+        assert_eq!(stop_reason(&events), Some("end_turn"));
     }
 
     #[test]
