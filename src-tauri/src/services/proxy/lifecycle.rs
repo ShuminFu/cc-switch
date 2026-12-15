@@ -164,6 +164,21 @@ impl ProxyService {
         self.stop_locked().await.map(|()| true)
     }
 
+    /// The stop command's server stop (CCS-223 follow-up): refused while an
+    /// app's takeover is on, checked and stopped under the lifecycle lock by
+    /// [`Self::stop_unless_taken_over`], so a takeover enabled while the
+    /// command waited for the lock keeps its server.
+    pub async fn stop_server_unless_taken_over(&self) -> Result<(), String> {
+        if self.stop_unless_taken_over().await? {
+            Ok(())
+        } else {
+            Err(
+                "仍有应用处于代理接管状态，请先在设置中关闭对应应用接管后再停止本地路由。"
+                    .to_string(),
+            )
+        }
+    }
+
     /// [`Self::stop`] for a caller that already holds `self.lifecycle`.
     pub(super) async fn stop_locked(&self) -> Result<(), String> {
         if let Some(server) = self.server.write().await.take() {

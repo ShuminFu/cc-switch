@@ -330,6 +330,44 @@ async fn a_stop_decided_before_a_takeover_keeps_its_server() {
         .expect("disable codex");
 }
 
+/// CCS-223 follow-up: the stop command checks the takeover flags and stops
+/// under the lifecycle lock, so a takeover enabled while the command waited
+/// for the lock (held here as a takeover change holds it) keeps its server, and
+/// the command is refused with its usual message.
+#[tokio::test]
+#[serial]
+async fn the_stop_command_keeps_a_server_a_takeover_enabled_while_it_waited() {
+    let (_home, db, service) = takeover_fixture().await;
+    db.set_listen_port(free_port())
+        .await
+        .expect("set listen port");
+    service.start().await.expect("start");
+    let service = Arc::new(service);
+
+    let change = service.lifecycle.lock().await;
+    let command = tokio::spawn({
+        let service = Arc::clone(&service);
+        async move { service.stop_server_unless_taken_over().await }
+    });
+    // Let the command run up to the lock. A check before the lock would read
+    // the flags now; the fixed command reads them once it holds the lock, so
+    // the outcome does not depend on this pause.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    db.set_takeover_enabled("codex", true)
+        .expect("the change commits its takeover flag");
+    drop(change);
+
+    let refused = command
+        .await
+        .expect("join the command")
+        .expect_err("refused while a takeover is on");
+    assert!(service.is_running().await, "the takeover keeps its server");
+    assert!(refused.contains("仍有应用处于代理接管状态"), "{refused}");
+
+    db.set_takeover_enabled("codex", false).unwrap();
+    service.stop().await.expect("stop");
+}
+
 /// CCS-223 follow-up: a stop that cannot read the takeover flags keeps the
 /// server running, since a takeover may still need it, and reports why.
 #[tokio::test]
