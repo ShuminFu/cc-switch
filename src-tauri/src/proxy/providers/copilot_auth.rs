@@ -478,6 +478,9 @@ pub struct CopilotAuthManager {
     endpoint_fetch_attempts: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     models_fetch_attempts: std::sync::atomic::AtomicUsize,
+    /// Copilot token exchange URL a test points at its mock server.
+    #[cfg(test)]
+    token_url_override: std::sync::Mutex<Option<String>>,
     /// 每个账号的端点拉取锁，避免并发拉取重复打 GitHub API
     endpoint_locks: Arc<RwLock<HashMap<String, Arc<Mutex<()>>>>>,
     /// 存储路径
@@ -509,6 +512,8 @@ impl CopilotAuthManager {
             endpoint_fetch_attempts: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             models_fetch_attempts: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            token_url_override: std::sync::Mutex::new(None),
             endpoint_locks: Arc::new(RwLock::new(HashMap::new())),
             storage_path,
             pending_migration: Arc::new(RwLock::new(None)),
@@ -885,18 +890,34 @@ impl CopilotAuthManager {
     }
 
     /// Drop the cached Copilot token of an account (default account when
-    /// `None`) after the Copilot API rejected it with 401, so the next request
-    /// exchanges a fresh one instead of reusing a revoked/skewed token.
-    pub async fn invalidate_token(&self, account_id: Option<&str>) {
+    /// `None`) after the Copilot API rejected `rejected_token` with 401, so the
+    /// next request exchanges a fresh one instead of reusing a revoked/skewed
+    /// token. A newer token another request already exchanged is kept, so a
+    /// burst of 401s for one token leads to a single exchange.
+    ///
+    /// Returns whether asking again can yield a different token: false for a
+    /// GHES account (its requests carry the GitHub OAuth token itself) or when
+    /// no account resolves.
+    pub async fn invalidate_token(&self, account_id: Option<&str>, rejected_token: &str) -> bool {
         let account_id = match account_id {
             Some(id) => Some(id.to_string()),
             None => self.resolve_default_account_id().await,
         };
-        if let Some(id) = account_id {
-            if self.copilot_tokens.write().await.remove(&id).is_some() {
-                log::info!("[CopilotAuth] 账号 {id} 的 Copilot Token 被上游拒绝(401)，已清除缓存");
-            }
+        let Some(id) = account_id else {
+            return false;
+        };
+        if is_ghes(&self.get_account_domain(&id).await) {
+            return false;
         }
+        let mut tokens = self.copilot_tokens.write().await;
+        if tokens
+            .get(&id)
+            .is_some_and(|cached| cached.token == rejected_token)
+        {
+            tokens.remove(&id);
+            log::info!("[CopilotAuth] 账号 {id} 的 Copilot Token 被上游拒绝(401)，已清除缓存");
+        }
+        true
     }
 
     // ==================== 模型和使用量 ====================
@@ -1442,6 +1463,54 @@ impl CopilotAuthManager {
     }
 
     /// 使用 GitHub token 获取 Copilot Token
+    fn token_url(&self, domain: &str) -> String {
+        #[cfg(test)]
+        if let Some(url) = self
+            .token_url_override
+            .lock()
+            .expect("token url override")
+            .clone()
+        {
+            return url;
+        }
+        copilot_token_url(domain)
+    }
+
+    /// A github.com account holding `cached_token`, whose token exchanges go to
+    /// `token_url` instead of api.github.com.
+    #[cfg(test)]
+    pub(crate) async fn insert_test_account(
+        &self,
+        user_id: u64,
+        cached_token: &str,
+        token_url: &str,
+    ) {
+        let account_id = composite_account_id(DEFAULT_GITHUB_DOMAIN, user_id);
+        self.accounts.write().await.insert(
+            account_id.clone(),
+            GitHubAccountData {
+                github_token: "gho_test".to_string(),
+                user: GitHubUser {
+                    login: "tester".to_string(),
+                    id: user_id,
+                    avatar_url: None,
+                },
+                authenticated_at: chrono::Utc::now().timestamp(),
+                github_domain: DEFAULT_GITHUB_DOMAIN.to_string(),
+            },
+        );
+        *self.default_account_id.write().await = Some(account_id.clone());
+        self.copilot_tokens.write().await.insert(
+            account_id,
+            CopilotToken {
+                token: cached_token.to_string(),
+                expires_at: chrono::Utc::now().timestamp() + 3600,
+                refresh_at: None,
+            },
+        );
+        *self.token_url_override.lock().expect("token url override") = Some(token_url.to_string());
+    }
+
     async fn fetch_copilot_token_with_github_token(
         &self,
         github_token: &str,
@@ -1451,7 +1520,7 @@ impl CopilotAuthManager {
         log::debug!("[CopilotAuth] 获取账号 {account_id} 的 Copilot Token (domain: {domain})");
 
         let response = crate::proxy::http_client::get()
-            .get(copilot_token_url(domain))
+            .get(self.token_url(domain))
             .timeout(COPILOT_HTTP_TIMEOUT)
             .header("Authorization", format!("token {github_token}"))
             .header("User-Agent", COPILOT_USER_AGENT)
@@ -1985,7 +2054,7 @@ mod tests {
             "revoked"
         );
 
-        manager.invalidate_token(Some("ghost")).await;
+        assert!(manager.invalidate_token(Some("ghost"), "revoked").await);
 
         // No cached token any more: the manager must go back to GitHub (here it
         // fails because the account is unknown) instead of reusing "revoked".
@@ -1993,6 +2062,89 @@ mod tests {
             manager.get_valid_token_for_account("ghost").await,
             Err(CopilotAuthError::AccountNotFound(_))
         ));
+    }
+
+    fn fresh_token_reply() -> crate::proxy::test_harness::Reply {
+        let expires_at = chrono::Utc::now().timestamp() + 3600;
+        crate::proxy::test_harness::Reply::json(
+            200,
+            &format!(r#"{{"token":"fresh","expires_at":{expires_at}}}"#),
+        )
+    }
+
+    /// CCS-224: a 401 for a token another request already replaced must not drop
+    /// the replacement.
+    #[tokio::test]
+    async fn invalidate_token_keeps_a_token_another_request_refreshed() {
+        let temp_dir = tempdir().unwrap();
+        let manager = CopilotAuthManager::new(temp_dir.path().to_path_buf());
+        manager
+            .insert_test_account(7, "fresh", "http://127.0.0.1:9/unused")
+            .await;
+
+        assert!(manager.invalidate_token(Some("7"), "stale").await);
+        assert_eq!(
+            manager.get_valid_token_for_account("7").await.unwrap(),
+            "fresh"
+        );
+    }
+
+    /// CCS-224: requests that all got a 401 for the same token share one exchange.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_401s_for_one_token_share_one_exchange() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let github = crate::proxy::test_harness::MockUpstream::always(fresh_token_reply()).await;
+        let temp_dir = tempdir().unwrap();
+        let manager = Arc::new(CopilotAuthManager::new(temp_dir.path().to_path_buf()));
+        manager.insert_test_account(7, "stale", &github.url()).await;
+
+        let tasks: Vec<_> = (0..8)
+            .map(|_| {
+                let manager = manager.clone();
+                tokio::spawn(async move {
+                    assert!(manager.invalidate_token(None, "stale").await);
+                    manager.get_valid_token().await
+                })
+            })
+            .collect();
+        for task in tasks {
+            assert_eq!(task.await.unwrap().unwrap(), "fresh");
+        }
+        // A straggler whose 401 for the old token arrives after the refresh.
+        assert!(manager.invalidate_token(None, "stale").await);
+        assert_eq!(manager.get_valid_token().await.unwrap(), "fresh");
+        assert_eq!(github.hits(), 1, "one exchange for the whole burst");
+    }
+
+    /// GHES requests carry the GitHub OAuth token itself: a 401 cannot be
+    /// fixed by asking for another token.
+    #[tokio::test]
+    async fn invalidate_token_reports_no_fresh_token_for_ghes_accounts() {
+        let temp_dir = tempdir().unwrap();
+        let manager = CopilotAuthManager::new(temp_dir.path().to_path_buf());
+        assert!(
+            !manager.invalidate_token(None, "anything").await,
+            "no account to refresh"
+        );
+        manager.accounts.write().await.insert(
+            "ghe.example.com:7".to_string(),
+            GitHubAccountData {
+                github_token: "gho_ghes".to_string(),
+                user: GitHubUser {
+                    login: "tester".to_string(),
+                    id: 7,
+                    avatar_url: None,
+                },
+                authenticated_at: 0,
+                github_domain: "ghe.example.com".to_string(),
+            },
+        );
+
+        assert!(
+            !manager
+                .invalidate_token(Some("ghe.example.com:7"), "gho_ghes")
+                .await
+        );
     }
 
     #[test]

@@ -133,6 +133,10 @@ enum AttemptOutcome {
     /// A rectifier rewrote the body; send it to the same provider again (not counted
     /// against the breaker).
     RetrySameProvider { body: Value, rectifier: Rectifier },
+    /// The upstream rejected the injected Copilot token with 401 and it was dropped
+    /// from the cache: send the same body to the same provider once more with a
+    /// freshly exchanged token (not counted against the breaker).
+    RetryWithFreshToken,
     /// A provider-side failure: record it on the breaker and try the next provider.
     NextProvider {
         error: ProxyError,
@@ -458,6 +462,9 @@ pub struct RequestForwarder {
     /// `max_attempts = max_retries + 1`，所以 max_retries=0 表示仅尝试一家、
     /// max_retries=3（默认）表示最多 4 家。loop 同时受 providers.len() 自然限制。
     max_attempts: usize,
+    /// Copilot token manager a test installs in place of the app's.
+    #[cfg(test)]
+    copilot_auth_for_test: Option<Arc<super::providers::copilot_auth::CopilotAuthManager>>,
 }
 
 impl RequestForwarder {
@@ -548,6 +555,8 @@ impl RequestForwarder {
                 streaming_first_byte_timeout,
             ),
             max_attempts,
+            #[cfg(test)]
+            copilot_auth_for_test: None,
         }
     }
 
@@ -669,6 +678,9 @@ impl RequestForwarder {
             // 整流器预算每个 provider 独立持有：首家整流后被 5xx/timeout 击落时，
             // 下家仍能走完整的整流流程。
             let mut rectifiers = RectifierPipeline::default();
+            // One fresh-token retry per provider and request: a token that is
+            // rejected again goes on to normal failover instead of looping.
+            let mut copilot_token_retried = false;
             loop {
                 let outcome = self
                     .attempt(
@@ -676,6 +688,7 @@ impl RequestForwarder {
                         provider,
                         &provider_body,
                         &rectifiers,
+                        !copilot_token_retried,
                         attempted_providers,
                     )
                     .await;
@@ -688,6 +701,7 @@ impl RequestForwarder {
                         rectifiers.record_retry(rectifier);
                         provider_body = body;
                     }
+                    AttemptOutcome::RetryWithFreshToken => copilot_token_retried = true,
                     AttemptOutcome::NextProvider {
                         error,
                         status_message,
@@ -761,9 +775,11 @@ impl RequestForwarder {
         provider: &Provider,
         body: &Value,
         rectifiers: &RectifierPipeline,
+        copilot_token_retry_left: bool,
         attempt_number: usize,
     ) -> AttemptOutcome {
         let app_type_str = request.app_type.as_str();
+        let mut copilot_token_refreshable = false;
         let error = match self
             .forward(
                 request.app_type,
@@ -774,6 +790,7 @@ impl RequestForwarder {
                 request.headers,
                 request.extensions,
                 request.adapter,
+                &mut copilot_token_refreshable,
             )
             .await
         {
@@ -791,6 +808,16 @@ impl RequestForwarder {
             }
             Err(error) => error,
         };
+
+        // The cached Copilot token expired early or was revoked: a fresh one
+        // usually works, so try this provider once more before failing over.
+        if copilot_token_refreshable && copilot_token_retry_left {
+            log::info!(
+                "[{app_type_str}] [Copilot] Provider {} rejected the cached token (401); retrying once with a fresh token",
+                provider.name
+            );
+            return AttemptOutcome::RetryWithFreshToken;
+        }
 
         // 整流后的重试仍失败：Provider 错误（本家上游/网络）→ 继续故障转移；
         // 客户端错误（整流后请求仍违法，下一家也修不好）→ 直接返回。
@@ -863,6 +890,9 @@ impl RequestForwarder {
         headers: &axum::http::HeaderMap,
         extensions: &Extensions,
         adapter: &dyn ProviderAdapter,
+        // Set when the upstream rejected the injected Copilot token with 401 and
+        // a fresh one can be exchanged.
+        copilot_token_refreshable: &mut bool,
     ) -> Result<(ProxyResponse, Option<String>, Option<String>), ProxyError> {
         // 使用适配器提取 base_url
         let mut base_url = adapter.extract_base_url(provider)?;
@@ -1281,18 +1311,15 @@ impl RequestForwarder {
         let mut codex_oauth_account_id: Option<String> = None;
         let mut should_send_codex_oauth_session_headers = false;
 
-        // Copilot account whose token was injected (inner None = default account),
+        // Copilot account (None = default account) and token that were injected,
         // so an upstream 401 can invalidate exactly that cached token.
-        let mut copilot_token_account: Option<Option<String>> = None;
+        let mut copilot_token: Option<(Option<String>, String)> = None;
 
         // 获取认证头（提前准备，用于内联替换）
         let mut auth_headers = if let Some(mut auth) = adapter.extract_auth(provider) {
             // GitHub Copilot 特殊处理：从 CopilotAuthManager 获取真实 token
             if auth.strategy == AuthStrategy::GitHubCopilot {
-                if let Some(app_handle) = &self.app_handle {
-                    let copilot_state = app_handle.state::<CopilotAuthState>();
-                    let copilot_auth = &copilot_state.0;
-
+                if let Some(copilot_auth) = self.copilot_token_manager() {
                     // 从 provider.meta 获取关联的 GitHub 账号 ID（多账号支持）
                     let account_id = provider
                         .meta
@@ -1313,8 +1340,8 @@ impl RequestForwarder {
 
                     match token_result {
                         Ok(token) => {
+                            copilot_token = Some((account_id.clone(), token.clone()));
                             auth = AuthInfo::new(token, AuthStrategy::GitHubCopilot);
-                            copilot_token_account = Some(account_id.clone());
                             log::debug!(
                                 "[Copilot] 成功获取 Copilot token (account={})",
                                 account_id.as_deref().unwrap_or("default")
@@ -1918,13 +1945,11 @@ impl RequestForwarder {
         } else {
             let status_code = status.as_u16();
             if status_code == 401 {
-                if let (Some(account), Some(app_handle)) =
-                    (copilot_token_account.as_ref(), &self.app_handle)
+                if let (Some((account, token)), Some(copilot_auth)) =
+                    (copilot_token.as_ref(), self.copilot_token_manager())
                 {
-                    app_handle
-                        .state::<CopilotAuthState>()
-                        .0
-                        .invalidate_token(account.as_deref())
+                    *copilot_token_refreshable = copilot_auth
+                        .invalidate_token(account.as_deref(), token)
                         .await;
                 }
             }
@@ -2159,6 +2184,19 @@ impl RequestForwarder {
 
         let replay = futures::stream::once(async move { Ok(first) }).chain(stream);
         Ok(ProxyResponse::streamed(status, headers, replay))
+    }
+
+    /// The manager that issues Copilot tokens: the app's, or one a test installed.
+    fn copilot_token_manager(
+        &self,
+    ) -> Option<Arc<super::providers::copilot_auth::CopilotAuthManager>> {
+        #[cfg(test)]
+        if let Some(manager) = &self.copilot_auth_for_test {
+            return Some(manager.clone());
+        }
+        self.app_handle
+            .as_ref()
+            .map(|handle| handle.state::<CopilotAuthState>().0.clone())
     }
 
     async fn resolve_claude_api_format(
@@ -3067,6 +3105,7 @@ impl RequestForwarder {
             non_streaming_timeout,
             streaming_first_byte_timeout,
             max_attempts: (max_retries as usize).saturating_add(1),
+            copilot_auth_for_test: None,
         }
     }
 
@@ -3393,6 +3432,7 @@ mod tests {
             non_streaming_timeout,
             streaming_first_byte_timeout,
             max_attempts: 1,
+            copilot_auth_for_test: None,
         }
     }
 
@@ -3819,6 +3859,179 @@ mod tests {
             ProxyError::UpstreamError { status: 400, .. }
         ));
         assert_eq!((first, second), (2, 0));
+    }
+
+    // ===== CCS-224: a Copilot 401 is retried once with a fresh token =====
+
+    const COPILOT_CHAT_OK: &str = r#"{"id":"chatcmpl-1","object":"chat.completion","model":"gpt-4.1","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
+    const COPILOT_401: &str = r#"{"error":{"message":"token expired"}}"#;
+
+    fn copilot_provider(id: &str, base_url: &str) -> Provider {
+        let mut provider = claude_provider_with_base_url(id, base_url);
+        provider.meta = Some(crate::provider::ProviderMeta {
+            provider_type: Some("github_copilot".to_string()),
+            ..Default::default()
+        });
+        provider
+    }
+
+    /// Forward one Claude request to `providers` with a Copilot account whose
+    /// cached token is "stale" and whose token exchange (served by `github`)
+    /// returns "fresh".
+    async fn forward_with_stale_copilot_token(
+        providers: Vec<Provider>,
+        stream: bool,
+        github: &MockUpstream,
+    ) -> Result<ForwardResult, ForwardError> {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let manager = Arc::new(
+            super::super::providers::copilot_auth::CopilotAuthManager::new(
+                temp_dir.path().to_path_buf(),
+            ),
+        );
+        manager.insert_test_account(7, "stale", &github.url()).await;
+        let mut forwarder = test_forwarder(Duration::from_secs(30), Duration::from_secs(30));
+        forwarder.max_attempts = providers.len();
+        forwarder.copilot_auth_for_test = Some(manager);
+        forwarder
+            .forward_with_retry(
+                &AppType::Claude,
+                http::Method::POST,
+                "/v1/messages",
+                json!({
+                    "model": "gpt-4.1",
+                    "max_tokens": 16,
+                    "stream": stream,
+                    "messages": [{"role": "user", "content": "hi"}]
+                }),
+                HeaderMap::new(),
+                Extensions::new(),
+                providers,
+            )
+            .await
+    }
+
+    fn fresh_copilot_token_reply() -> Reply {
+        let expires_at = chrono::Utc::now().timestamp() + 3600;
+        Reply::json(
+            200,
+            &format!(r#"{{"token":"fresh","expires_at":{expires_at}}}"#),
+        )
+    }
+
+    fn authorizations(upstream: &MockUpstream) -> Vec<String> {
+        upstream
+            .requests()
+            .iter()
+            .map(|request| request.header("authorization").unwrap_or("").to_string())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn copilot_401_is_retried_once_with_a_fresh_token() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let github = MockUpstream::always(fresh_copilot_token_reply()).await;
+        let copilot = MockUpstream::start(vec![
+            Reply::json(401, COPILOT_401),
+            Reply::json(200, COPILOT_CHAT_OK),
+        ])
+        .await;
+
+        let result = forward_with_stale_copilot_token(
+            vec![copilot_provider("copilot", &copilot.url())],
+            false,
+            &github,
+        )
+        .await;
+
+        let Ok(result) = result else {
+            panic!("the retry with a fresh token must succeed");
+        };
+        assert_eq!(result.response.status(), 200);
+        assert_eq!(authorizations(&copilot), ["Bearer stale", "Bearer fresh"]);
+        assert_eq!(github.hits(), 1, "exactly one token refresh");
+    }
+
+    #[tokio::test]
+    async fn copilot_401_retry_covers_streaming_requests() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let github = MockUpstream::always(fresh_copilot_token_reply()).await;
+        let copilot = MockUpstream::start(vec![
+            Reply::json(401, COPILOT_401),
+            Reply::sse(&[
+                "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n",
+                "data: [DONE]\n\n",
+            ]),
+        ])
+        .await;
+
+        let result = forward_with_stale_copilot_token(
+            vec![copilot_provider("copilot", &copilot.url())],
+            true,
+            &github,
+        )
+        .await;
+
+        let Ok(result) = result else {
+            panic!("the streaming retry with a fresh token must succeed");
+        };
+        assert_eq!(result.response.status(), 200);
+        assert_eq!(authorizations(&copilot), ["Bearer stale", "Bearer fresh"]);
+        assert_eq!(github.hits(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_second_copilot_401_is_not_retried_and_fails_over() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let github = MockUpstream::always(fresh_copilot_token_reply()).await;
+        let copilot = MockUpstream::always(Reply::json(401, COPILOT_401)).await;
+        let fallback = MockUpstream::always(Reply::json(200, COPILOT_CHAT_OK)).await;
+
+        let result = forward_with_stale_copilot_token(
+            vec![
+                copilot_provider("copilot", &copilot.url()),
+                claude_provider_with_base_url("fallback", &fallback.url()),
+            ],
+            false,
+            &github,
+        )
+        .await;
+
+        let Ok(result) = result else {
+            panic!("the next provider must serve the request");
+        };
+        assert_eq!(result.provider.id, "fallback");
+        assert_eq!(
+            authorizations(&copilot),
+            ["Bearer stale", "Bearer fresh"],
+            "one retry with a fresh token, then failover"
+        );
+        assert_eq!(fallback.hits(), 1);
+        assert_eq!(github.hits(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_lone_copilot_provider_returns_the_second_401() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let github = MockUpstream::always(fresh_copilot_token_reply()).await;
+        let copilot = MockUpstream::always(Reply::json(401, COPILOT_401)).await;
+
+        let result = forward_with_stale_copilot_token(
+            vec![copilot_provider("copilot", &copilot.url())],
+            false,
+            &github,
+        )
+        .await;
+
+        let Err(error) = result else {
+            panic!("a token rejected twice must reach the client");
+        };
+        assert!(matches!(
+            error.error,
+            ProxyError::UpstreamError { status: 401, .. }
+        ));
+        assert_eq!(copilot.hits(), 2, "no loop on the same provider");
+        assert_eq!(github.hits(), 1);
     }
 
     #[test]
