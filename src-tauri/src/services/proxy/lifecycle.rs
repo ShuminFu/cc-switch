@@ -61,10 +61,12 @@ impl ProxyService {
         // 4. 创建并启动服务器
         let app_handle = self.app_handle.read().await.clone();
         let server = ProxyServer::new(config.clone(), self.db.clone(), app_handle);
-        let info = server
-            .start()
-            .await
-            .map_err(|e| format!("启动代理服务器失败: {e}"))?;
+        let info = server.start().await.map_err(|e| {
+            #[cfg(test)]
+            self.failed_starts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            format!("启动代理服务器失败: {e}")
+        })?;
         if let Err(e) = self
             .persist_ephemeral_listen_port_if_needed(&config, info.port)
             .await
@@ -264,31 +266,43 @@ impl ProxyService {
             return Vec::new();
         }
         let started = match self.start().await {
-            Ok(_) => Ok(()),
+            Ok(_) => Ok(true),
             Err(e) => {
                 log::warn!("启动时启动代理服务器失败，{retry_delay:?} 后重试一次: {e}");
                 tokio::time::sleep(retry_delay).await;
-                self.start().await.map(|_| ())
+                self.start_unless_takeovers_turned_off(apps).await
             }
         };
 
         let mut failures = Vec::new();
         match started {
+            Ok(false) => log::info!("{apps:?} 的接管已在启动期间关闭，不再启动代理服务器"),
             Err(e) => {
                 log::error!(
                     "启动时无法启动代理服务器，保留 {apps:?} 的接管状态，下次启动再试: {e}"
                 );
-                failures.extend(apps.iter().map(|app| TakeoverRestoreFailure {
-                    app_type: app.to_string(),
-                    error: e.clone(),
-                    enabled_kept: true,
-                }));
-            }
-            Ok(()) => {
                 for app in apps {
-                    let Err(e) = self.set_takeover_for_app(app, true).await else {
-                        log::info!("✓ 已恢复 {app} 的代理接管状态");
-                        continue;
+                    if self.takeover_flag_set(app).await {
+                        failures.push(TakeoverRestoreFailure {
+                            app_type: app.to_string(),
+                            error: e.clone(),
+                            enabled_kept: true,
+                        });
+                    }
+                }
+            }
+            Ok(true) => {
+                for app in apps {
+                    let e = match self.restore_takeover_for_app(app).await {
+                        Ok(true) => {
+                            log::info!("✓ 已恢复 {app} 的代理接管状态");
+                            continue;
+                        }
+                        Ok(false) => {
+                            log::info!("{app} 的接管已在启动期间关闭，跳过恢复");
+                            continue;
+                        }
+                        Err(e) => e,
                     };
                     log::error!("✗ 恢复 {app} 的代理接管状态失败: {e}");
                     // Only a broken live config clears the flag (every launch
@@ -324,6 +338,26 @@ impl ProxyService {
         failures
     }
 
+    /// The launch retry of [`Self::start`]: skipped (Ok(false)) when none of
+    /// `apps` has its takeover flag set any more, read under the lifecycle lock,
+    /// because the user turned them off or stopped the proxy meanwhile.
+    async fn start_unless_takeovers_turned_off(&self, apps: &[&str]) -> Result<bool, String> {
+        let _lifecycle = self.lifecycle.lock().await;
+        for app in apps {
+            if self.takeover_flag_set(app).await {
+                return self.start_locked().await.map(|_| true);
+            }
+        }
+        Ok(false)
+    }
+
+    async fn takeover_flag_set(&self, app_type: &str) -> bool {
+        self.db
+            .get_proxy_config_for_app(app_type)
+            .await
+            .is_ok_and(|config| config.enabled)
+    }
+
     /// Send an event to the frontend; a no-op until the AppHandle is set.
     pub(super) async fn emit_event(&self, event: &str, payload: Value) {
         #[cfg(test)]
@@ -341,6 +375,12 @@ impl ProxyService {
     #[cfg(test)]
     pub(super) fn emitted_events(&self) -> Vec<(String, Value)> {
         self.emitted_events.lock().expect("event recorder").clone()
+    }
+
+    /// How many server starts have failed (tests act inside the retry window).
+    #[cfg(test)]
+    pub(super) fn failed_starts(&self) -> usize {
+        self.failed_starts.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// 获取服务器状态

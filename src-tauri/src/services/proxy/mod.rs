@@ -160,6 +160,9 @@ pub struct ProxyService {
     /// Events sent through [`ProxyService::emit_event`], kept for assertions.
     #[cfg(test)]
     emitted_events: Arc<std::sync::Mutex<Vec<(String, Value)>>>,
+    /// Server starts that failed, so tests can act inside the launch retry.
+    #[cfg(test)]
+    failed_starts: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// Apps whose live config can be taken over by the proxy.
@@ -218,6 +221,8 @@ impl ProxyService {
             lifecycle: Arc::new(tokio::sync::Mutex::new(())),
             #[cfg(test)]
             emitted_events: Arc::default(),
+            #[cfg(test)]
+            failed_starts: Arc::default(),
         }
     }
 }

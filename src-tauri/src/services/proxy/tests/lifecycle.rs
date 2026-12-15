@@ -194,7 +194,19 @@ async fn startup_restore_keeps_flags_and_reports_when_the_port_is_taken() {
     drop(blocker);
 }
 
+/// Wait until a server start has failed: the launch restore is then inside
+/// its retry delay.
+async fn wait_for_failed_start(service: &ProxyService) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while service.failed_starts() == 0 {
+        assert!(std::time::Instant::now() < deadline, "no start failed");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 /// The retry after the delay succeeds once the old instance lets the port go.
+/// The port is released only after the first start failed, so the retry is
+/// what succeeds (CCS-223 follow-up).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial]
 async fn startup_restore_retries_once_after_the_port_is_released() {
@@ -204,16 +216,24 @@ async fn startup_restore_retries_once_after_the_port_is_released() {
     let blocker = std::net::TcpListener::bind("127.0.0.1:0").expect("hold a port");
     let port = blocker.local_addr().unwrap().port();
     db.set_listen_port(port).await.expect("set listen port");
-    let release = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        drop(blocker);
-    });
 
-    let failures = service
-        .restore_takeover_with_retry_delay(&["claude"], Duration::from_millis(500))
-        .await;
-    release.await.expect("join");
+    let restore = {
+        let service = service.clone();
+        tokio::spawn(async move {
+            service
+                .restore_takeover_with_retry_delay(&["claude"], Duration::from_millis(500))
+                .await
+        })
+    };
+    wait_for_failed_start(&service).await;
+    drop(blocker);
+    let failures = restore.await.expect("join");
 
+    assert_eq!(
+        service.failed_starts(),
+        1,
+        "one failed start, then the retry"
+    );
     assert!(failures.is_empty(), "{failures:?}");
     assert!(service.emitted_events().is_empty());
     assert_eq!(service.get_status().await.unwrap().port, port);
@@ -381,4 +401,74 @@ async fn startup_restore_keeps_the_flag_when_the_live_directory_is_read_only() {
     assert!(takeover_flag(&db, "claude").await, "claude flag kept");
     assert_eq!(read_claude_live_file(), original, "live left alone");
     service.stop().await.expect("stop");
+}
+
+/// CCS-223 follow-up: launch read the takeover flags before it waited to retry
+/// the server. An app turned off in that window stays off; the others are
+/// taken over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial]
+async fn startup_restore_skips_an_app_turned_off_during_the_retry() {
+    let (_home, db, service) = takeover_fixture().await;
+    seed_claude(&db);
+    seed_codex(&db);
+    let codex_original = codex_live_config_text();
+    db.set_takeover_enabled("claude", true).unwrap();
+    db.set_takeover_enabled("codex", true).unwrap();
+    let blocker = std::net::TcpListener::bind("127.0.0.1:0").expect("hold a port");
+    let port = blocker.local_addr().unwrap().port();
+    db.set_listen_port(port).await.expect("set listen port");
+
+    let restore = {
+        let service = service.clone();
+        tokio::spawn(async move {
+            service
+                .restore_takeover_with_retry_delay(&["claude", "codex"], Duration::from_millis(500))
+                .await
+        })
+    };
+    wait_for_failed_start(&service).await;
+    service
+        .set_takeover_for_app("codex", false)
+        .await
+        .expect("turn codex off");
+    drop(blocker);
+    let failures = restore.await.expect("join");
+
+    assert!(failures.is_empty(), "{failures:?}");
+    assert!(takeover_flag(&db, "claude").await, "claude restored");
+    assert!(!takeover_flag(&db, "codex").await, "codex stays off");
+    assert_eq!(codex_live_config_text(), codex_original, "codex left alone");
+    service.stop_with_restore().await.expect("stop");
+}
+
+/// A manual stop in the retry window turns every takeover off: the retry does
+/// not start the server again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial]
+async fn startup_restore_does_not_restart_after_a_manual_stop_during_the_retry() {
+    let (_home, db, service) = takeover_fixture().await;
+    let claude_original = seed_claude(&db);
+    db.set_takeover_enabled("claude", true).unwrap();
+    let blocker = std::net::TcpListener::bind("127.0.0.1:0").expect("hold a port");
+    let port = blocker.local_addr().unwrap().port();
+    db.set_listen_port(port).await.expect("set listen port");
+
+    let restore = {
+        let service = service.clone();
+        tokio::spawn(async move {
+            service
+                .restore_takeover_with_retry_delay(&["claude"], Duration::from_millis(500))
+                .await
+        })
+    };
+    wait_for_failed_start(&service).await;
+    service.stop_with_restore().await.expect("manual stop");
+    drop(blocker);
+    let failures = restore.await.expect("join");
+
+    assert!(failures.is_empty(), "{failures:?}");
+    assert!(!service.is_running().await, "the stop holds");
+    assert!(!takeover_flag(&db, "claude").await);
+    assert_eq!(read_claude_live_file(), claude_original);
 }

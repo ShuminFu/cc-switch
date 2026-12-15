@@ -32,19 +32,7 @@ impl ProxyService {
         let _guard = self.switch_locks.lock_for_app(app_type_str).await;
 
         if enabled {
-            // 1) 代理服务未运行则自动启动
-            let started_here = !self.is_running().await;
-            if started_here {
-                self.start_locked().await?;
-            }
-            let result = self.enable_takeover_locked(&app).await;
-            if result.is_err() && started_here && !self.proxy_used_besides(&app).await {
-                // This call started the server for nothing: stop it again.
-                if let Err(e) = self.stop_locked().await {
-                    log::warn!("{app_type_str} 接管失败后停止代理服务失败: {e}");
-                }
-            }
-            return result;
+            return self.enable_takeover_holding_locks(&app).await;
         }
 
         // 关闭接管：检查 enabled 状态
@@ -96,6 +84,47 @@ impl ProxyService {
         }
 
         Ok(())
+    }
+
+    /// Take `app_type` over again at launch unless its takeover flag was turned
+    /// off since launch read it. The flag is read under the lifecycle lock, so
+    /// an app turned off (or a manual stop) while launch waited to retry the
+    /// server stays off (CCS-223 follow-up). Returns whether it was taken over.
+    pub(super) async fn restore_takeover_for_app(&self, app_type: &str) -> Result<bool, String> {
+        let app = AppType::from_str(app_type).map_err(|e| format!("无效的应用类型: {e}"))?;
+        let app_type_str = app.as_str();
+        let _lifecycle = self.lifecycle.lock().await;
+        let _guard = self.switch_locks.lock_for_app(app_type_str).await;
+        let config = self
+            .db
+            .get_proxy_config_for_app(app_type_str)
+            .await
+            .map_err(|e| format!("获取 {app_type_str} 配置失败: {e}"))?;
+        if !config.enabled {
+            return Ok(false);
+        }
+        self.enable_takeover_holding_locks(&app)
+            .await
+            .map(|()| true)
+    }
+
+    /// Enable `app`'s takeover, starting the server if it is not running and
+    /// stopping it again if the takeover then fails and nothing else uses it.
+    /// The caller holds the lifecycle lock and `app`'s switch lock.
+    async fn enable_takeover_holding_locks(&self, app: &AppType) -> Result<(), String> {
+        // 1) 代理服务未运行则自动启动
+        let started_here = !self.is_running().await;
+        if started_here {
+            self.start_locked().await?;
+        }
+        let result = self.enable_takeover_locked(app).await;
+        if result.is_err() && started_here && !self.proxy_used_besides(app).await {
+            // This call started the server for nothing: stop it again.
+            if let Err(e) = self.stop_locked().await {
+                log::warn!("{} 接管失败后停止代理服务失败: {e}", app.as_str());
+            }
+        }
+        result
     }
 
     /// Steps 2-7 of enabling `app`'s takeover; the caller holds the lifecycle
