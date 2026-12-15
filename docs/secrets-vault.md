@@ -43,8 +43,9 @@ Opt-in, in **Settings → Sync → End-to-end encryption**. One passphrase cover
 - **Cipher:** XChaCha20-Poly1305 with a random 24-byte nonce for each artifact.
 - **Envelope (version 1):** `"CCSENC\0" + 0x01 | nonce (24) | ciphertext + tag`. The AAD is
   the magic followed by the artifact name, so `db.sql` and `skills.zip` cannot be swapped.
-- **Manifest:** `version: 4` (plaintext snapshots stay at `2`; version 3 is the earlier,
-  unauthenticated encrypted format) and an `encryption` object:
+- **Manifest:** every snapshot this build writes, plaintext or encrypted, has `version: 4`.
+  Older manifests stay readable: `2` is the earlier plaintext format, `3` the earlier,
+  unauthenticated encrypted format. An encrypted manifest also carries an `encryption` object:
   `{ scheme: "argon2id-xchacha20poly1305", version: 1, kdf: {memoryKib, iterations, parallelism}, salt, keyCheck }`.
   `keyCheck` is a sealed constant, so a wrong passphrase is reported before any artifact is
   downloaded. Artifact hashes and sizes describe the ciphertext. The remote path stays `v2/db-v6/...`.
@@ -75,7 +76,7 @@ Behaviour:
 | Remote `sequence` lower than the last one synced (replay)          | Refused (`sync.snapshot_rollback`) until the user confirms                                                |
 | Encryption off, plaintext remote                                   | Downloads as before                                                                                       |
 | Encryption off, encrypted remote, automatic upload                 | Refused (`sync.encryption.downgrade_refused`); a confirmed manual upload overwrites it                    |
-| Older CC Switch reads an encrypted remote                          | Stops with "manifest protocol version is incompatible: v3", before downloading anything                   |
+| Older CC Switch reads a remote written by this build (any `v4`)    | Stops with "manifest protocol version is incompatible: v4", before downloading anything                   |
 | Older CC Switch uploads                                            | Replaces the encrypted snapshot with plaintext. **Upgrade every device before you turn encryption on.**   |
 
 `fetch_remote_info` reports `encrypted`, `passphraseMatches` (`null` when the remote is not
