@@ -858,13 +858,23 @@ impl Database {
         let Ok(value) = serde_json::from_str::<Value>(config_json) else {
             return (config_json.to_string(), None);
         };
+        // Review B09: the Codex backup carries config.toml as one string; its
+        // bearer tokens are lifted into JSON fields so the vault sees them.
+        let lifted = if provider_vault::enabled() && app_type == "codex" {
+            lift_codex_toml_tokens(&value)
+        } else {
+            None
+        };
+        let input = lifted.as_ref().unwrap_or(&value);
         let stored = provider_vault::vault_inline_secrets(
             &self.vault_backend(),
             Self::LIVE_BACKUP_VAULT_APP,
             app_type,
-            &value,
+            input,
         );
-        if stored == value {
+        if stored == value || (lifted.is_some() && provider_vault::inline_secret_count(&stored) > 0)
+        {
+            // Nothing vaulted, or the keychain failed: keep the text as is.
             return (config_json.to_string(), Some(value));
         }
         match serde_json::to_string(&stored) {
@@ -979,12 +989,13 @@ impl Database {
                     .contains(provider_vault::PLACEHOLDER_PREFIX)
                 {
                     if let Ok(value) = serde_json::from_str::<Value>(&backup.original_config) {
-                        let resolved = provider_vault::resolve_owned(
+                        let mut resolved = provider_vault::resolve_owned(
                             &self.vault_backend(),
                             Self::LIVE_BACKUP_VAULT_APP,
                             app_type,
                             value,
                         );
+                        lower_codex_toml_tokens(&mut resolved);
                         if let Ok(text) = serde_json::to_string(&resolved) {
                             backup.original_config = text;
                         }
@@ -1161,10 +1172,159 @@ impl Database {
     }
 }
 
+/// JSON field of a stored Codex live backup that holds the bearer tokens
+/// lifted out of its `config` (config.toml) string (review B09), so the vault
+/// can move them to the keychain like any other JSON secret.
+const LIFTED_TOML_SECRETS_KEY: &str = "ccSwitchTomlSecrets";
+
+/// What a lifted token is replaced with inside the TOML. It carries the
+/// placeholder prefix, so if the text ever reached a live file unlowered,
+/// the live-write guard would refuse it.
+fn lifted_toml_marker() -> String {
+    format!("{}lifted", provider_vault::PLACEHOLDER_PREFIX)
+}
+
+/// Move the top-level and per-provider `experimental_bearer_token` values of
+/// a Codex backup's `config` TOML into [`LIFTED_TOML_SECRETS_KEY`]. `None`
+/// when there is nothing to lift or the TOML does not parse.
+fn lift_codex_toml_tokens(value: &Value) -> Option<Value> {
+    const FIELD: &str = "experimental_bearer_token";
+    let text = value.get("config")?.as_str()?;
+    if !text.contains(FIELD) {
+        return None;
+    }
+    let mut doc = text.parse::<toml_edit::DocumentMut>().ok()?;
+    let marker = lifted_toml_marker();
+    let take = |item: Option<&mut toml_edit::Item>| -> Option<String> {
+        let item = item?;
+        let token = item.as_str()?.to_string();
+        if token.trim().is_empty() || token.starts_with(provider_vault::PLACEHOLDER_PREFIX) {
+            return None;
+        }
+        if let Some(v) = item.as_value_mut() {
+            let decor = v.decor().clone();
+            *v = toml_edit::Value::from(marker.as_str());
+            *v.decor_mut() = decor;
+        }
+        Some(token)
+    };
+    let mut lifted = Vec::new();
+    if let Some(token) = take(doc.get_mut(FIELD)) {
+        lifted.push(serde_json::json!({ "provider": Value::Null, FIELD: token }));
+    }
+    if let Some(providers) = doc
+        .get_mut("model_providers")
+        .and_then(|item| item.as_table_like_mut())
+    {
+        for (id, entry) in providers.iter_mut() {
+            let id = id.get().to_string();
+            let token = entry
+                .as_table_like_mut()
+                .and_then(|table| take(table.get_mut(FIELD)));
+            if let Some(token) = token {
+                lifted.push(serde_json::json!({ "provider": id, FIELD: token }));
+            }
+        }
+    }
+    if lifted.is_empty() {
+        return None;
+    }
+    let mut out = value.clone();
+    let map = out.as_object_mut()?;
+    map.insert("config".to_string(), Value::String(doc.to_string()));
+    map.insert(LIFTED_TOML_SECRETS_KEY.to_string(), Value::Array(lifted));
+    Some(out)
+}
+
+/// Inverse of [`lift_codex_toml_tokens`]: put the (resolved, or still
+/// placeholder) tokens back into the TOML and drop the lifted field.
+fn lower_codex_toml_tokens(value: &mut Value) {
+    const FIELD: &str = "experimental_bearer_token";
+    let Some(map) = value.as_object_mut() else {
+        return;
+    };
+    let Some(Value::Array(lifted)) = map.get(LIFTED_TOML_SECRETS_KEY).cloned() else {
+        return;
+    };
+    let Some(Ok(mut doc)) = map
+        .get("config")
+        .and_then(Value::as_str)
+        .map(|t| t.parse::<toml_edit::DocumentMut>())
+    else {
+        return;
+    };
+    let put = |item: Option<&mut toml_edit::Item>, token: &str| {
+        if let Some(v) = item.and_then(|item| item.as_value_mut()) {
+            let decor = v.decor().clone();
+            *v = toml_edit::Value::from(token);
+            *v.decor_mut() = decor;
+        }
+    };
+    for entry in &lifted {
+        let Some(token) = entry.get(FIELD).and_then(Value::as_str) else {
+            continue;
+        };
+        match entry.get("provider").and_then(Value::as_str) {
+            None => put(doc.get_mut(FIELD), token),
+            Some(id) => put(
+                doc.get_mut("model_providers")
+                    .and_then(|item| item.as_table_like_mut())
+                    .and_then(|table| table.get_mut(id))
+                    .and_then(|item| item.as_table_like_mut())
+                    .and_then(|table| table.get_mut(FIELD)),
+                token,
+            ),
+        }
+    }
+    map.insert("config".to_string(), Value::String(doc.to_string()));
+    map.remove(LIFTED_TOML_SECRETS_KEY);
+}
+
 #[cfg(test)]
 mod tests {
     use crate::database::Database;
     use crate::error::AppError;
+
+    /// Review B09: the bearer tokens inside a Codex backup's config.toml are
+    /// vaulted like the JSON ones, and read back byte-exactly.
+    #[test]
+    fn codex_backup_toml_bearer_tokens_are_vaulted() -> Result<(), AppError> {
+        use crate::secrets::provider_vault;
+        provider_vault::set_enabled_for_test(Some(true));
+        let db = Database::memory()?;
+        let toml = "model_provider = \"acme\"\n# keep me\nexperimental_bearer_token = \"sk-top-level-b09\" # trailing\n\n[model_providers.acme]\nbase_url = \"https://acme.example/v1\"\nexperimental_bearer_token = \"sk-provider-b09\"\n\n[model_providers.other]\nbase_url = \"https://other.example\"\n";
+        let original = serde_json::json!({
+            "auth": { "OPENAI_API_KEY": "sk-auth-b09" },
+            "config": toml,
+        })
+        .to_string();
+        db.save_live_backup_sync("codex", &original)?;
+
+        let raw: String = {
+            let conn = crate::database::lock_conn!(db.conn);
+            conn.query_row(
+                "SELECT original_config FROM proxy_live_backup WHERE app_type = 'codex'",
+                [],
+                |row| row.get(0),
+            )?
+        };
+        for secret in ["sk-top-level-b09", "sk-provider-b09", "sk-auth-b09"] {
+            assert!(!raw.contains(secret), "{secret} stored in plaintext: {raw}");
+        }
+        assert_eq!(db.live_backup_secret_refs()?.len(), 3);
+
+        let read = db.get_live_backup_sync("codex")?.expect("backup");
+        assert_eq!(read.original_config, original);
+
+        // Switching the vault off inlines the TOML tokens again.
+        provider_vault::set_enabled_for_test(Some(false));
+        db.restore_live_backups_for_vault()?;
+        let read = db.get_live_backup_sync("codex")?.expect("backup");
+        assert_eq!(read.original_config, original);
+        assert!(db.live_backup_secret_refs()?.is_empty());
+        provider_vault::set_enabled_for_test(None);
+        Ok(())
+    }
 
     /// DB-31: failures count up atomically, success resets, and a deleted
     /// provider is not an error.

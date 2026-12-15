@@ -261,8 +261,11 @@ provider, removes entries, after which older backups show those keys as unresolv
 - The CLI config files that CC Switch writes for Claude Code, Codex, Gemini and others still
   contain the active key by design. The vault keeps keys out of `cc-switch.db`, its backups,
   SQL exports and sync bundles.
-- Only provider `settings_config` is vaulted. Secrets inside TOML strings (Codex `config`
-  text, e.g. `experimental_bearer_token`), the provider `meta` column (key-pool keys and
+- Only provider `settings_config` and the takeover backups (`proxy_live_backup`) are vaulted.
+  In a Codex takeover backup, the top-level and `[model_providers.<id>]`
+  `experimental_bearer_token` values of the `config` TOML are vaulted too (lifted into a
+  `ccSwitchTomlSecrets` field while stored). Other secrets inside TOML strings (a provider's
+  Codex `config` text, e.g. `experimental_bearer_token`), the provider `meta` column (key-pool keys and
   usage-script credentials: `apiKey`, `accessToken`, `secretAccessKey`), MCP server specs
   (`env`, `headers`, `args`, URL query tokens), common-config snippets and `global_proxy_url`
   (`user:pass@`, device-local and never synced) are not vaulted yet, so they stay in plain
