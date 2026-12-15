@@ -811,9 +811,12 @@ const ImportSkillsDialog: React.FC<ImportSkillsDialogProps> = ({
       : null,
   );
   // A different scan result (e.g. a refetch while open) starts a fresh
-  // selection instead of keeping choices made for the previous list.
+  // selection instead of keeping choices made for the previous list. The
+  // scan comes back in random order (a HashMap on the backend), so the key
+  // is built from sorted entries: the same skills in a new order keep it.
   const scanKey = skills
-    .map((skill) => `${skill.directory}:${skill.foundIn.join(",")}`)
+    .map((skill) => `${skill.directory}:${[...skill.foundIn].sort().join(",")}`)
+    .sort()
     .join("|");
 
   return (

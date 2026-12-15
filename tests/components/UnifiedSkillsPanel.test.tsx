@@ -550,6 +550,52 @@ describe("UnifiedSkillsPanel", () => {
         ]);
       });
     });
+
+    it("keeps the selection when a refetch returns the same skills in another order", async () => {
+      const otherSkill = {
+        directory: "other-skill",
+        name: "Other Skill",
+        description: "Found in Claude and Codex",
+        foundIn: ["claude", "codex"],
+        path: "/tmp/other-skill",
+      };
+      unmanagedSkillsData = [SHARED_SKILL, otherSkill];
+      const { user, dialog, rerender } = await openImportDialog();
+
+      await user.click(
+        within(dialog).getByRole("checkbox", { name: "Shared Skill" }),
+      );
+      const otherRow = within(dialog).getByRole("checkbox", {
+        name: "Other Skill",
+      }).parentElement as HTMLElement;
+      await user.click(within(otherRow).getByRole("button", { name: "Codex" }));
+
+      // The backend scan is unordered: a refetch (window focus, staleTime)
+      // brings back new objects in a different order.
+      unmanagedSkillsData = [
+        { ...otherSkill, foundIn: ["codex", "claude"] },
+        { ...SHARED_SKILL },
+      ];
+      rerender(<SkillsShell />);
+
+      const refreshed = screen.getByRole("dialog", { name: "skills.import" });
+      expect(
+        within(refreshed).getByRole("checkbox", { name: "Shared Skill" }),
+      ).not.toBeChecked();
+      await user.click(
+        within(refreshed).getByRole("button", {
+          name: "skills.importSelected",
+        }),
+      );
+      await waitFor(() => {
+        expect(importSkillsMock).toHaveBeenCalledWith([
+          {
+            directory: "other-skill",
+            apps: expect.objectContaining({ claude: true, codex: false }),
+          },
+        ]);
+      });
+    });
   });
 
   describe("confirm dialogs (CCS-278)", () => {
