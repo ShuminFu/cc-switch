@@ -122,14 +122,14 @@ pub fn session_discovery() -> PiSessionDiscovery {
 
 fn resolve_session_root() -> SessionRootResolution {
     let home = crate::config::get_home_dir();
-    if let Some(raw) = std::env::var_os("PI_CODING_AGENT_SESSION_DIR") {
-        if !raw.is_empty() {
-            return classify_configured_session_dir(
-                raw.to_string_lossy().as_ref(),
-                &home,
-                "environment",
-            );
-        }
+    // Routed through `tool_env_dir` so test homes ignore the developer's
+    // real environment (TEST-37/38); empty values are ignored and `~` expands.
+    if let Some(path) = crate::config::tool_env_dir("PI_CODING_AGENT_SESSION_DIR") {
+        return classify_configured_session_dir(
+            path.to_string_lossy().as_ref(),
+            &home,
+            "environment",
+        );
     }
 
     match crate::pi_config::read_pi_native_defaults() {
@@ -808,6 +808,29 @@ fn push_jsonl_file(entry: &fs::DirEntry, output: &mut Vec<PathBuf>, enforce_size
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[serial_test::serial]
+    fn thread_isolated_tests_ignore_the_real_pi_session_dir_env() {
+        let home = crate::test_support::isolated_home();
+        let elsewhere = tempfile::tempdir().expect("tempdir");
+        let _env = crate::test_support::EnvGuard::new(&[(
+            "PI_CODING_AGENT_SESSION_DIR",
+            Some(elsewhere.path().to_str().expect("utf-8 path")),
+        )]);
+
+        match resolve_session_root() {
+            SessionRootResolution::Available { root, .. } => {
+                assert!(root.starts_with(home.path()), "{}", root.display())
+            }
+            SessionRootResolution::Unavailable { reason } => {
+                assert!(!reason.contains(&elsewhere.path().display().to_string()))
+            }
+            SessionRootResolution::RequiresProjectContext { configured_path } => {
+                panic!("unexpected project-scoped root {configured_path}")
+            }
+        }
+    }
 
     fn write_session_header(path: &Path, id: &str) {
         fs::create_dir_all(path.parent().expect("session parent")).expect("create session parent");

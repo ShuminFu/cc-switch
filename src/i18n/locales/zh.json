@@ -1288,7 +1288,28 @@
     "searchTranscripts": "搜索消息内容",
     "searchIndexing": "正在索引会话内容…结果会陆续增加",
     "scanErrors": "部分会话无法读取",
-    "messagesLoadFailed": "加载此会话失败"
+    "messagesLoadFailed": "加载此会话失败",
+    "annotations": {
+      "pinned": "已置顶",
+      "archivedBadge": "已归档",
+      "unpin": "取消置顶会话",
+      "pin": "置顶会话",
+      "unarchive": "取消归档会话",
+      "archive": "归档会话",
+      "showArchived": "显示已归档（{{count}}）",
+      "saveFailed": "无法保存会话标签",
+      "editTags": "编辑标签",
+      "tagsInput": "标签，用逗号分隔",
+      "tagsPlaceholder": "bugfix, client-a"
+    },
+    "trash": {
+      "restored": "会话已恢复",
+      "open": "最近删除",
+      "title": "最近删除的会话",
+      "description": "已删除的会话会保留 30 天。恢复后会回到原来的位置。",
+      "empty": "没有最近删除的会话",
+      "restore": "恢复"
+    }
   },
   "console": {
     "providerSwitchReceived": "收到供应商切换事件:",

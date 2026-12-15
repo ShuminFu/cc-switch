@@ -86,7 +86,21 @@ pub(crate) async fn read_decoded_body(
     tag: &str,
     body_timeout: Duration,
 ) -> Result<(HeaderMap, http::StatusCode, Bytes), ProxyError> {
-    let mut headers = response.headers().clone();
+    let (mut headers, status, raw_bytes) = read_raw_body(response, tag, body_timeout).await?;
+    let (body_bytes, decoded) = decode_body_bytes(&headers, &raw_bytes, tag)?;
+    if decoded {
+        strip_entity_headers_for_rebuilt_body(&mut headers);
+    }
+    Ok((headers, status, body_bytes))
+}
+
+/// Read the whole body as the upstream sent it (no decompression).
+async fn read_raw_body(
+    response: ProxyResponse,
+    tag: &str,
+    body_timeout: Duration,
+) -> Result<(HeaderMap, http::StatusCode, Bytes), ProxyError> {
+    let headers = response.headers().clone();
     let status = response.status();
     let bytes_future = response.bytes_with_limit(MAX_RESPONSE_BODY_BYTES);
     let raw_bytes = if body_timeout.is_zero() {
@@ -109,34 +123,36 @@ pub(crate) async fn read_decoded_body(
         format_headers(&headers)
     );
 
-    let mut body_bytes = raw_bytes.clone();
-    let mut decoded = false;
+    Ok((headers, status, raw_bytes))
+}
 
-    if let Some(encoding) = get_content_encoding(&headers) {
-        log::debug!("[{tag}] 解压非流式响应: content-encoding={encoding}");
-        match decompress_body_with_limit(&encoding, &raw_bytes, MAX_RESPONSE_BODY_BYTES) {
-            Ok(Some(decompressed)) => {
-                // 解码器在预算耗尽处即截停，此处必然 ≤ MAX_RESPONSE_BODY_BYTES
-                body_bytes = Bytes::from(decompressed);
-                decoded = true;
-            }
-            // 不支持的编码：原样透传且保留 content-encoding 头，
-            // 让下游诊断/客户端知道这仍是压缩字节
-            Ok(None) => {}
-            Err(DecompressError::TooLarge { .. }) => {
-                return Err(ProxyError::ResponseBodyTooLarge(MAX_RESPONSE_BODY_BYTES));
-            }
-            Err(DecompressError::Io(e)) => {
-                log::warn!("[{tag}] 解压失败 ({encoding}): {e}，使用原始数据");
-            }
+/// Decompress `raw` per its `content-encoding`, bounded by
+/// [`MAX_RESPONSE_BODY_BYTES`]. Returns the plaintext (or the raw bytes when
+/// there is no / an unsupported / a broken encoding) and whether it was
+/// decoded; a body that inflates past the cap is an error.
+pub(crate) fn decode_body_bytes(
+    headers: &HeaderMap,
+    raw: &Bytes,
+    tag: &str,
+) -> Result<(Bytes, bool), ProxyError> {
+    let Some(encoding) = get_content_encoding(headers) else {
+        return Ok((raw.clone(), false));
+    };
+    log::debug!("[{tag}] 解压非流式响应: content-encoding={encoding}");
+    match decompress_body_with_limit(&encoding, raw, MAX_RESPONSE_BODY_BYTES) {
+        // 解码器在预算耗尽处即截停，此处必然 ≤ MAX_RESPONSE_BODY_BYTES
+        Ok(Some(decompressed)) => Ok((Bytes::from(decompressed), true)),
+        // 不支持的编码：原样透传且保留 content-encoding 头，
+        // 让下游诊断/客户端知道这仍是压缩字节
+        Ok(None) => Ok((raw.clone(), false)),
+        Err(DecompressError::TooLarge { .. }) => {
+            Err(ProxyError::ResponseBodyTooLarge(MAX_RESPONSE_BODY_BYTES))
+        }
+        Err(DecompressError::Io(e)) => {
+            log::warn!("[{tag}] 解压失败 ({encoding}): {e}，使用原始数据");
+            Ok((raw.clone(), false))
         }
     }
-
-    if decoded {
-        strip_entity_headers_for_rebuilt_body(&mut headers);
-    }
-
-    Ok((headers, status, body_bytes))
 }
 
 // ============================================================================
@@ -228,9 +244,20 @@ pub async fn handle_non_streaming(
         } else {
             Duration::ZERO
         };
+    // PERF-37: the client gets the upstream bytes as sent (keeping their
+    // content-encoding, which the client itself asked for). Plaintext is only
+    // produced when usage parsing or trace logging needs it, and dropped after.
     let (mut response_headers, status, body_bytes) =
-        read_decoded_body(response, ctx.tag, body_timeout).await?;
+        read_raw_body(response, ctx.tag, body_timeout).await?;
     strip_hop_by_hop_response_headers(&mut response_headers);
+    // Response content is never logged (upstream 22d2872c3 redaction), so the
+    // plaintext is only needed for usage parsing.
+    let logging = usage_logging_enabled(state);
+    let plaintext = if logging {
+        Some(decode_body_bytes(&response_headers, &body_bytes, ctx.tag)?.0)
+    } else {
+        None
+    };
 
     log::debug!(
         "[{}] 上游响应体已接收: bytes={} (content omitted)",
@@ -239,9 +266,10 @@ pub async fn handle_non_streaming(
     );
 
     // 解析并记录使用量。关闭 usage logging 时直接跳过，避免非流式响应整包 JSON parse。
-    if usage_logging_enabled(state) {
+    if let Some(plaintext) = plaintext.as_ref().filter(|_| logging) {
+        let body_bytes = plaintext;
         let target = UsageLogTarget::from_ctx(state, ctx, UsageSource::Passthrough);
-        let record = match serde_json::from_slice::<Value>(&body_bytes) {
+        let record = match serde_json::from_slice::<Value>(body_bytes) {
             Ok(json_value) => {
                 target.usage_from_response(parser_config.response_parser, &json_value)
             }
@@ -258,9 +286,10 @@ pub async fn handle_non_streaming(
         if let Some((usage, model)) = record {
             target.spawn(usage, model, None, false, status.as_u16());
         }
-    } else {
+    } else if !logging {
         log::debug!("[{}] usage logging 已关闭，跳过非流式 usage 解析", ctx.tag);
     }
+    drop(plaintext);
 
     // 构建响应
     let mut builder = axum::response::Response::builder().status(status);

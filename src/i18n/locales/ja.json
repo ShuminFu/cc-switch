@@ -1288,7 +1288,28 @@
     "searchTranscripts": "メッセージ内容を検索",
     "searchIndexing": "会話内容をインデックス中…結果は順次増えます",
     "scanErrors": "一部のセッションを読み込めませんでした",
-    "messagesLoadFailed": "このセッションの読み込みに失敗しました"
+    "messagesLoadFailed": "このセッションの読み込みに失敗しました",
+    "annotations": {
+      "pinned": "ピン留め済み",
+      "archivedBadge": "アーカイブ済み",
+      "unpin": "セッションのピン留めを解除",
+      "pin": "セッションをピン留め",
+      "unarchive": "セッションのアーカイブを解除",
+      "archive": "セッションをアーカイブ",
+      "showArchived": "アーカイブ済みを表示（{{count}}）",
+      "saveFailed": "セッションラベルを保存できませんでした",
+      "editTags": "タグを編集",
+      "tagsInput": "タグ（カンマ区切り）",
+      "tagsPlaceholder": "bugfix, client-a"
+    },
+    "trash": {
+      "restored": "セッションを復元しました",
+      "open": "最近削除した項目",
+      "title": "最近削除したセッション",
+      "description": "削除したセッションは 30 日間保持されます。復元すると元の場所に戻ります。",
+      "empty": "最近削除したセッションはありません",
+      "restore": "復元"
+    }
   },
   "console": {
     "providerSwitchReceived": "プロバイダー切り替えイベントを受信:",

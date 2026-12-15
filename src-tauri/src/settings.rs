@@ -1151,6 +1151,9 @@ pub fn get_hermes_override_dir() -> Option<PathBuf> {
 }
 
 pub fn get_pi_override_dir() -> Option<PathBuf> {
+    if crate::config::thread_isolated() {
+        return None;
+    }
     let settings = settings_store().read().ok()?;
     settings
         .pi_config_dir

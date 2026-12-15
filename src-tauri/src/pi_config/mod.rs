@@ -43,24 +43,21 @@ pub(crate) fn get_pi_agent_dir() -> Result<PathBuf, AppError> {
 
     resolve_pi_agent_dir(
         crate::settings::get_pi_override_dir(),
-        std::env::var_os("PI_CODING_AGENT_DIR"),
+        crate::config::tool_env_dir("PI_CODING_AGENT_DIR"),
         get_home_dir().join(".pi").join("agent"),
     )
 }
 
 fn resolve_pi_agent_dir(
     settings_override: Option<PathBuf>,
-    env_override: Option<std::ffi::OsString>,
+    env_override: Option<PathBuf>,
     default_path: PathBuf,
 ) -> Result<PathBuf, AppError> {
     let (path, source) = match settings_override {
         Some(path) => (path, "Pi settings override"),
         None => match env_override {
-            Some(value) if !value.is_empty() => (
-                crate::settings::resolve_override_path(value.to_string_lossy().as_ref()),
-                "PI_CODING_AGENT_DIR",
-            ),
-            _ => (default_path, "Pi default"),
+            Some(path) => (path, "PI_CODING_AGENT_DIR"),
+            None => (default_path, "Pi default"),
         },
     };
     if !path.is_absolute() {
@@ -560,6 +557,22 @@ mod tests {
     }
 
     #[test]
+    #[serial]
+    fn thread_isolated_tests_ignore_the_real_pi_agent_dir_env() {
+        let home = crate::test_support::isolated_home();
+        let elsewhere = tempfile::tempdir().expect("tempdir");
+        let _env = crate::test_support::EnvGuard::new(&[(
+            "PI_CODING_AGENT_DIR",
+            Some(elsewhere.path().to_str().expect("utf-8 path")),
+        )]);
+
+        assert_eq!(
+            get_pi_agent_dir().expect("resolve Pi directory"),
+            home.path().join(".pi").join("agent")
+        );
+    }
+
+    #[test]
     fn settings_directory_precedes_the_environment() {
         let temp = tempfile::tempdir().expect("tempdir");
         let settings_dir = temp.path().join("settings-agent");
@@ -568,7 +581,7 @@ mod tests {
         assert_eq!(
             resolve_pi_agent_dir(
                 Some(settings_dir.clone()),
-                Some(env_dir.into_os_string()),
+                Some(env_dir),
                 temp.path().join("default-agent"),
             )
             .expect("resolve Pi directory"),

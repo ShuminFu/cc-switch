@@ -1288,7 +1288,28 @@
     "searchTranscripts": "搜尋訊息內容",
     "searchIndexing": "正在索引對話內容…結果會陸續增加",
     "scanErrors": "部分工作階段無法讀取",
-    "messagesLoadFailed": "載入此工作階段失敗"
+    "messagesLoadFailed": "載入此工作階段失敗",
+    "annotations": {
+      "pinned": "已釘選",
+      "archivedBadge": "已封存",
+      "unpin": "取消釘選工作階段",
+      "pin": "釘選工作階段",
+      "unarchive": "取消封存工作階段",
+      "archive": "封存工作階段",
+      "showArchived": "顯示已封存（{{count}}）",
+      "saveFailed": "無法儲存工作階段標籤",
+      "editTags": "編輯標籤",
+      "tagsInput": "標籤，以逗號分隔",
+      "tagsPlaceholder": "bugfix, client-a"
+    },
+    "trash": {
+      "restored": "工作階段已還原",
+      "open": "最近刪除",
+      "title": "最近刪除的工作階段",
+      "description": "已刪除的工作階段會保留 30 天。還原後會回到原本的位置。",
+      "empty": "沒有最近刪除的工作階段",
+      "restore": "還原"
+    }
   },
   "console": {
     "providerSwitchReceived": "收到供應商切換事件：",
