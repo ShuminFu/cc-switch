@@ -2006,40 +2006,46 @@ impl Database {
         cache: &mut HashMap<String, PricingInfo>,
         log: &RequestLogDetail,
     ) -> Result<Option<PricingInfo>, AppError> {
-        // 写入时的计价基准已落库（v11+）：回填只按它重算，找不到就保持 0 成本
-        // 等补价。不能换用 model/request_model 猜——路由接管 + request 计价模式下
-        // 三者可能各不相同（model=上游回显、request_model=客户端别名、
-        // pricing_model=实际出站模型），换基准会按错误价格永久固化。
-        // 占位符（"" = 未计价错误行 / "unknown"）视同缺失，走历史行逻辑。
-        if let Some(pricing_model) = log
-            .pricing_model
-            .as_deref()
-            .filter(|pm| !is_placeholder_pricing_model(pm))
-        {
-            return Self::get_model_pricing_cached(conn, cache, pricing_model);
+        for model in stored_usage_pricing_models(
+            &log.model,
+            log.request_model.as_deref(),
+            log.pricing_model.as_deref(),
+        ) {
+            if let Some(pricing) = Self::get_model_pricing_cached(conn, cache, model)? {
+                return Ok(Some(pricing));
+            }
         }
+        Ok(None)
+    }
+}
 
-        if let Some(pricing) = Self::get_model_pricing_cached(conn, cache, &log.model)? {
-            return Ok(Some(pricing));
+/// Model IDs whose price applies to a stored usage row, in lookup order: the
+/// first one with a price wins. Shared by the cost backfill and the CCS-221
+/// re-pricing of Grok Build rows.
+pub(crate) fn stored_usage_pricing_models<'a>(
+    model: &'a str,
+    request_model: Option<&'a str>,
+    pricing_model: Option<&'a str>,
+) -> Vec<&'a str> {
+    // 写入时的计价基准已落库（v11+）：回填只按它重算，找不到就保持 0 成本
+    // 等补价。不能换用 model/request_model 猜——路由接管 + request 计价模式下
+    // 三者可能各不相同（model=上游回显、request_model=客户端别名、
+    // pricing_model=实际出站模型），换基准会按错误价格永久固化。
+    // 占位符（"" = 未计价错误行 / "unknown"）视同缺失，走历史行逻辑。
+    if let Some(pricing_model) = pricing_model.filter(|pm| !is_placeholder_pricing_model(pm)) {
+        return vec![pricing_model];
+    }
+
+    // 仅当 model 列是占位符（解析失败留下的 ""/"unknown" 等）时才回退到
+    // request_model 定价。model 是真实模型名但缺定价时必须保持 0 成本等待
+    // 补价：路由接管下 request_model 是客户端别名（如 claude-sonnet-4-6），
+    // 按别名回填会把真实上游模型的 tokens 按错误价格永久固化（行一旦有成本
+    // 就不再进入回填范围）。
+    match request_model {
+        Some(request_model) if is_placeholder_pricing_model(model) && request_model != model => {
+            vec![model, request_model]
         }
-
-        // 仅当 model 列是占位符（解析失败留下的 ""/"unknown" 等）时才回退到
-        // request_model 定价。model 是真实模型名但缺定价时必须保持 0 成本等待
-        // 补价：路由接管下 request_model 是客户端别名（如 claude-sonnet-4-6），
-        // 按别名回填会把真实上游模型的 tokens 按错误价格永久固化（行一旦有成本
-        // 就不再进入回填范围）。
-        if !is_placeholder_pricing_model(&log.model) {
-            return Ok(None);
-        }
-
-        let Some(request_model) = log.request_model.as_deref() else {
-            return Ok(None);
-        };
-        if request_model == log.model {
-            return Ok(None);
-        }
-
-        Self::get_model_pricing_cached(conn, cache, request_model)
+        _ => vec![model],
     }
 }
 

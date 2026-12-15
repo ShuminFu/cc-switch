@@ -20,6 +20,7 @@ mod v14;
 mod v15;
 mod v16;
 mod v17;
+mod v18;
 
 use crate::database::Database;
 use crate::error::AppError;
@@ -120,6 +121,11 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         from_version: 16,
         description: "迁移数据库从 v16 到 v17（会话用量同步按字节偏移记录游标）",
         run: Database::migrate_v16_to_v17,
+    },
+    Migration {
+        from_version: 17,
+        description: "迁移数据库从 v17 到 v18（重算回填多计的 Grok Build 缓存输入成本）",
+        run: Database::migrate_v17_to_v18,
     },
 ];
 

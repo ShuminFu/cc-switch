@@ -223,6 +223,135 @@ impl Database {
 mod tests {
     use super::*;
 
+    /// CCS-221: Grok Build usage that the cost backfill billed with the old
+    /// rule (all of input_tokens at the input price) is re-priced; usage priced
+    /// live, other apps, rows priced at another price and rollups that match
+    /// neither rule are left alone, and a second run changes nothing.
+    #[test]
+    fn migrate_v17_to_v18_reprices_grokbuild_usage_overbilled_by_backfill() -> Result<(), AppError>
+    {
+        use rusqlite::params;
+
+        let conn = Connection::open_in_memory()?;
+        Database::create_tables_on_conn(&conn)?;
+        // Per million tokens: input 3, output 15, cache read 0.75, cache write 3.75.
+        conn.execute(
+            "INSERT INTO model_pricing (model_id, display_name, input_cost_per_million,
+                 output_cost_per_million, cache_read_cost_per_million,
+                 cache_creation_cost_per_million)
+             VALUES ('ccs221-grok', 'Grok', '3', '15', '0.75', '3.75')",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO providers (id, app_type, name, settings_config, meta)
+             VALUES ('p2', 'grokbuild', 'P2', '{}', '{\"costMultiplier\":\"1.5\"}')",
+            [],
+        )?;
+        // 1000 input tokens including 600 cache reads and 100 cache writes,
+        // 200 output tokens, multiplier 2.
+        let insert_log = |id: &str, app: &str, costs: [&str; 5]| {
+            conn.execute(
+                "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model,
+                     input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                     input_token_semantics, input_cost_usd, output_cost_usd,
+                     cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
+                     latency_ms, status_code, cost_multiplier, created_at)
+                 VALUES (?1, 'p1', ?2, 'ccs221-grok', 1000, 200, 600, 100, 1,
+                         ?3, ?4, ?5, ?6, ?7, 10, 200, '2', 1)",
+                params![id, app, costs[0], costs[1], costs[2], costs[3], costs[4]],
+            )
+        };
+        let old_rule = ["0.003000", "0.003000", "0.000450", "0.000375", "0.013650"];
+        let corrected = ["0.000900", "0.003000", "0.000450", "0.000375", "0.009450"];
+        insert_log("backfilled", "grokbuild", old_rule)?;
+        insert_log("live", "grokbuild", corrected)?;
+        insert_log("codex", "codex", old_rule)?;
+        // Old rule, but at an input price of 4: not provably this backfill's result.
+        insert_log(
+            "other-price",
+            "grokbuild",
+            ["0.004000", "0.003000", "0.000450", "0.000375", "0.015650"],
+        )?;
+        // Two requests: 600 fresh input, 1200 cache reads, 200 cache writes, 400
+        // output. Old rule: 0.01365 per unit of multiplier; corrected: 0.00945.
+        let insert_rollup = |date: &str, provider: &str, total: &str| {
+            conn.execute(
+                "INSERT INTO usage_daily_rollups (date, app_type, provider_id, model,
+                     request_count, success_count, input_tokens, output_tokens,
+                     cache_read_tokens, cache_creation_tokens, input_token_semantics,
+                     total_cost_usd)
+                 VALUES (?1, 'grokbuild', ?2, 'ccs221-grok', 2, 2, 600, 400, 1200, 200, 2, ?3)",
+                params![date, provider, total],
+            )
+        };
+        insert_rollup("2026-01-01", "p1", "0.01365")?;
+        insert_rollup("2026-01-02", "p1", "0.00945")?;
+        insert_rollup("2026-01-03", "p1", "0.0123")?;
+        // p2's multiplier 1.5 comes from its provider settings.
+        insert_rollup("2026-01-01", "p2", "0.020475")?;
+
+        let logs = |conn: &Connection| -> Result<Vec<(String, [String; 5])>, AppError> {
+            let mut stmt = conn.prepare(
+                "SELECT request_id, input_cost_usd, output_cost_usd, cache_read_cost_usd,
+                        cache_creation_cost_usd, total_cost_usd
+                 FROM proxy_request_logs ORDER BY request_id",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?],
+                ))
+            })?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        };
+        let rollups = |conn: &Connection| -> Result<Vec<(String, String, String)>, AppError> {
+            let mut stmt = conn.prepare(
+                "SELECT date, provider_id, total_cost_usd FROM usage_daily_rollups
+                 ORDER BY date, provider_id",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        };
+        let costs = |values: [&str; 5]| values.map(str::to_string);
+        let rollup = |date: &str, provider: &str, total: &str| {
+            (date.to_string(), provider.to_string(), total.to_string())
+        };
+
+        Database::set_user_version(&conn, 17)?;
+        Database::apply_schema_migrations_on_conn(&conn)?;
+
+        assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+        assert_eq!(
+            logs(&conn)?,
+            vec![
+                ("backfilled".to_string(), costs(corrected)),
+                ("codex".to_string(), costs(old_rule)),
+                ("live".to_string(), costs(corrected)),
+                (
+                    "other-price".to_string(),
+                    costs(["0.004000", "0.003000", "0.000450", "0.000375", "0.015650"])
+                ),
+            ]
+        );
+        assert_eq!(
+            rollups(&conn)?,
+            vec![
+                rollup("2026-01-01", "p1", "0.009450"),
+                rollup("2026-01-01", "p2", "0.014175"),
+                rollup("2026-01-02", "p1", "0.00945"),
+                rollup("2026-01-03", "p1", "0.0123"),
+            ]
+        );
+
+        // Running the migration again (e.g. on a restored copy) changes nothing.
+        let (logs_before, rollups_before) = (logs(&conn)?, rollups(&conn)?);
+        Database::set_user_version(&conn, 17)?;
+        Database::apply_schema_migrations_on_conn(&conn)?;
+        assert_eq!(logs(&conn)?, logs_before);
+        assert_eq!(rollups(&conn)?, rollups_before);
+        Ok(())
+    }
+
     #[test]
     fn migrate_v16_to_v17_adds_session_sync_byte_cursor_columns() -> Result<(), AppError> {
         let conn = Connection::open_in_memory()?;
