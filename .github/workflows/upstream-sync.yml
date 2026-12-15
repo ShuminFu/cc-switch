@@ -13,6 +13,12 @@ name: Upstream drift
 #   UPSTREAM_MIRROR     "true" to fast-forward an `upstream-mirror` branch to
 #                       upstream's main (never main itself: main may carry
 #                       fork-only commits)
+#
+# Repository secret (needed only with UPSTREAM_MIRROR=true):
+#   UPSTREAM_MIRROR_TOKEN  fine-grained PAT (or GitHub App token) for this
+#                       repository with Contents: write and Workflows: write.
+#                       GITHUB_TOKEN cannot push upstream commits that touch
+#                       .github/workflows/. See docs/security/key-management.md.
 
 on:
   schedule:
@@ -120,18 +126,33 @@ jobs:
     name: Fast-forward upstream-mirror
     runs-on: ubuntu-latest
     if: vars.UPSTREAM_MIRROR == 'true'
+    # The push uses UPSTREAM_MIRROR_TOKEN, not GITHUB_TOKEN: GitHub refuses
+    # GITHUB_TOKEN pushes that add or change .github/workflows/ files, and
+    # upstream changes its workflows regularly.
     permissions:
-      contents: write
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Push upstream main to upstream-mirror (fast-forward only)
         shell: bash
+        env:
+          MIRROR_TOKEN: ${{ secrets.UPSTREAM_MIRROR_TOKEN }}
         run: |
           set -euo pipefail
+          if [ -z "$MIRROR_TOKEN" ]; then
+            echo "::error title=UPSTREAM_MIRROR_TOKEN missing::UPSTREAM_MIRROR=true needs a fine-grained token with Contents and Workflows write on this repository (docs/security/key-management.md)."
+            exit 1
+          fi
           git remote add upstream "$UPSTREAM_URL"
           git fetch --no-tags upstream main
-          git push origin "refs/remotes/upstream/main:refs/heads/upstream-mirror"
+          # The token goes through an http.extraheader for this one command,
+          # never into .git/config or the log.
+          basic=$(printf 'x-access-token:%s' "$MIRROR_TOKEN" | base64 -w0)
+          echo "::add-mask::$basic"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $basic" \
+            push origin "refs/remotes/upstream/main:refs/heads/upstream-mirror"

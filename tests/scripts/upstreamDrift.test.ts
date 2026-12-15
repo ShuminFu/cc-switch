@@ -180,6 +180,16 @@ describe(".github/workflows/upstream-sync.yml", () => {
     expect(wf).toContain("--remove-label upstream-schema-change");
   });
 
+  it("pushes the mirror with a workflow-capable token, not GITHUB_TOKEN (review B03)", () => {
+    const mirror = wf.slice(wf.indexOf("  mirror:"));
+    expect(mirror).toContain("secrets.UPSTREAM_MIRROR_TOKEN");
+    expect(mirror).toContain("persist-credentials: false");
+    expect(mirror).not.toContain("contents: write");
+    expect(read("docs/security/key-management.md")).toContain(
+      "UPSTREAM_MIRROR_TOKEN",
+    );
+  });
+
   it("never pushes to main; the mirror is a separate branch", () => {
     expect(wf).not.toMatch(/push origin[^\n]*refs\/heads\/main\b/);
     expect(wf).toContain("refs/heads/upstream-mirror");
