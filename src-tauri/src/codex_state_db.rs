@@ -102,9 +102,12 @@ fn scan_state_dbs(dir: &Path) -> (PathBuf, Vec<PathBuf>) {
         .flatten()
         .filter_map(|entry| {
             let version = state_db_version(entry.file_name().to_str()?)?;
-            // Does not follow symlinks, like `file_type()`.
-            let meta = entry.metadata().ok()?;
-            (meta.is_file() && meta.len() > 0).then(|| (version, entry.path()))
+            // Read from the file, not the directory listing: on Windows the
+            // listing's size can be stale (0) while Codex holds the file open.
+            // Like the listing, it does not follow symlinks.
+            let path = entry.path();
+            let meta = std::fs::symlink_metadata(&path).ok()?;
+            (meta.is_file() && meta.len() > 0).then_some((version, path))
         })
         .collect();
     // Newest first.
@@ -280,6 +283,21 @@ mod tests {
         assert_eq!(
             codex_state_db_paths(temp.path(), "").first(),
             Some(&temp.path().join(CODEX_STATE_DB_FILENAME))
+        );
+        assert!(codex_state_dbs_with_unknown_schema(temp.path(), "").is_empty());
+    }
+
+    /// A symlink named like a state DB is not followed (CCS-258 follow-up).
+    #[cfg(unix)]
+    #[test]
+    fn state_db_symlinks_are_not_followed() {
+        let temp = tempdir().expect("tempdir");
+        let state_6 = state_db(temp.path(), "state_6.sqlite", KNOWN);
+        std::os::unix::fs::symlink(&state_6, temp.path().join("state_9.sqlite")).unwrap();
+
+        assert_eq!(
+            codex_state_db_paths(temp.path(), "").first(),
+            Some(&state_6)
         );
         assert!(codex_state_dbs_with_unknown_schema(temp.path(), "").is_empty());
     }
