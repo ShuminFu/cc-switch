@@ -2390,6 +2390,7 @@ mod tests {
                         opencode: false,
                         openclaw: false,
                         hermes: false,
+                        pi: false,
                     };
                 }
                 other => panic!("unknown visibility {other}"),

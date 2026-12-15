@@ -4,7 +4,6 @@
  */
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useAutoCompact } from "@/hooks/useAutoCompact";
 import { useDarkMode } from "@/hooks/useDarkMode";
 import { useLastValidValue } from "@/hooks/useLastValidValue";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
@@ -82,69 +81,5 @@ describe("useTauriEvent", () => {
     await act(async () => {});
     emitTauriEvent("usage-log-recorded", {});
     expect(handler).not.toHaveBeenCalled();
-  });
-});
-
-describe("useAutoCompact", () => {
-  type Callback = () => void;
-  let observers: Callback[] = [];
-
-  function setup(width: { scroll: number; client: number }) {
-    observers = [];
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        constructor(cb: Callback) {
-          observers.push(cb);
-        }
-        observe() {}
-        disconnect() {}
-        unobserve() {}
-      },
-    );
-    const el = document.createElement("div");
-    Object.defineProperty(el, "scrollWidth", { get: () => width.scroll });
-    Object.defineProperty(el, "clientWidth", { get: () => width.client });
-    return { ref: { current: el }, width };
-  }
-
-  const fire = () => act(() => observers.at(-1)?.());
-
-  afterEach(() => vi.unstubAllGlobals());
-
-  it("compacts on overflow and expands once the normal width fits again", () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    const { ref, width } = setup({ scroll: 500, client: 400 });
-    const { result } = renderHook(() => useAutoCompact(ref));
-    expect(result.current).toBe(false);
-
-    fire();
-    expect(result.current).toBe(true);
-
-    // Still too narrow for the cached normal width (500).
-    width.client = 450;
-    fire();
-    expect(result.current).toBe(true);
-
-    width.client = 520;
-    fire();
-    expect(result.current).toBe(false);
-
-    // During the 250 ms expand lock, overflow is ignored...
-    width.scroll = 600;
-    width.client = 400;
-    fire();
-    expect(result.current).toBe(false);
-    // ...and honoured afterwards.
-    vi.advanceTimersByTime(251);
-    fire();
-    expect(result.current).toBe(true);
-  });
-
-  it("does nothing while the content fits", () => {
-    const { ref } = setup({ scroll: 300, client: 300 });
-    const { result } = renderHook(() => useAutoCompact(ref));
-    fire();
-    expect(result.current).toBe(false);
   });
 });

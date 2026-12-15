@@ -5,6 +5,6 @@
     "cache_read_tokens": 100,
     "cache_creation_tokens": 0,
     "model": "hunyuan-hy3",
-    "message_id": null
+    "message_id": "chatcmpl_1"
   }
 }

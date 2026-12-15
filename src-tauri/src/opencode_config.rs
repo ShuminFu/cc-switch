@@ -502,7 +502,7 @@ mod tests {
 
 // TEST-20: opencode.json(c) CRUD on a thread-isolated home (no #[serial]).
 #[cfg(test)]
-mod tests {
+mod crud_tests {
     use super::*;
     use crate::test_support::isolated_home;
 
@@ -619,8 +619,8 @@ mod tests {
     #[test]
     fn add_plugin_canonicalises_and_is_idempotent() {
         let _home = isolated_home();
-        add_plugin("oh-my-opencode@1.2.3").unwrap();
-        add_plugin("oh-my-openagent@1.2.3").unwrap();
+        add_plugin(&get_opencode_config_path(), "oh-my-opencode@1.2.3").unwrap();
+        add_plugin(&get_opencode_config_path(), "oh-my-openagent@1.2.3").unwrap();
         let config = read_opencode_config().unwrap();
         assert_eq!(config["plugin"], json!(["oh-my-openagent@1.2.3"]));
     }
@@ -629,12 +629,12 @@ mod tests {
     fn standard_and_slim_omo_plugins_are_mutually_exclusive() {
         let _home = isolated_home();
         write_raw("{\"plugin\": [\"other\", \"oh-my-opencode-slim@1\"]}");
-        add_plugin("oh-my-openagent").unwrap();
+        add_plugin(&get_opencode_config_path(), "oh-my-openagent").unwrap();
         assert_eq!(
             read_opencode_config().unwrap()["plugin"],
             json!(["other", "oh-my-openagent"])
         );
-        add_plugin("oh-my-opencode-slim@2").unwrap();
+        add_plugin(&get_opencode_config_path(), "oh-my-opencode-slim@2").unwrap();
         assert_eq!(
             read_opencode_config().unwrap()["plugin"],
             json!(["other", "oh-my-opencode-slim@2"])
@@ -645,13 +645,13 @@ mod tests {
     fn remove_plugins_by_prefix_drops_the_empty_array() {
         let _home = isolated_home();
         write_raw("{\"plugin\": [\"oh-my-openagent@3\", \"oh-my-openagentx\"]}");
-        remove_plugins_by_prefixes(&["oh-my-openagent"]).unwrap();
+        remove_plugins_by_prefixes(&get_opencode_config_path(), &["oh-my-openagent"]).unwrap();
         // `oh-my-openagentx` is a different plugin, not a version of the prefix.
         assert_eq!(
             read_opencode_config().unwrap()["plugin"],
             json!(["oh-my-openagentx"])
         );
-        remove_plugins_by_prefixes(&["oh-my-openagentx"]).unwrap();
+        remove_plugins_by_prefixes(&get_opencode_config_path(), &["oh-my-openagentx"]).unwrap();
         assert!(read_opencode_config().unwrap().get("plugin").is_none());
     }
 

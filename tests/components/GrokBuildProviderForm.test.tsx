@@ -249,8 +249,12 @@ context_window = 500000
     const modelInput =
       container.querySelector<HTMLInputElement>("#codexDefaultModel");
     expect(modelInput?.placeholder).toBe("e.g. grok-4.5");
-    expect(screen.getByText(/The model Grok Build requests by default/)).toBeInTheDocument();
-    expect(screen.queryByText(/The model Codex requests by default/)).toBeNull();
+    expect(
+      screen.getByText(/The model Grok Build requests by default/),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/The model Codex requests by default/),
+    ).toBeNull();
     // Grok 没有模型映射目录，不应出现"映射第一行"条款
     expect(screen.queryByText(/first mapping row/)).toBeNull();
 
@@ -298,7 +302,9 @@ context_window = 500000
       />,
     );
 
-    expect(screen.getByText(/^The default 8192 ceiling can truncate/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/^The default 8192 ceiling can truncate/),
+    ).toBeInTheDocument();
     expect(
       screen.queryByText(/Codex does not forward model_max_output_tokens/),
     ).toBeNull();

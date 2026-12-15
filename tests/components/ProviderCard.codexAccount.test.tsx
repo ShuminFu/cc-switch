@@ -259,7 +259,9 @@ describe("ProviderCard Codex Official account identity", () => {
 
     expect(screen.getByText(login)).toBeInTheDocument();
     expect(
-      screen.queryByText("The account changes with the current Codex CLI login"),
+      screen.queryByText(
+        "The account changes with the current Codex CLI login",
+      ),
     ).not.toBeInTheDocument();
     expect(screen.getByText("codex-oauth-quota")).toBeInTheDocument();
   });
@@ -275,7 +277,9 @@ describe("ProviderCard Codex Official account identity", () => {
 
     expect(screen.getByText("Primary work provider")).toBeInTheDocument();
     expect(
-      screen.queryByText("The account changes with the current Codex CLI login"),
+      screen.queryByText(
+        "The account changes with the current Codex CLI login",
+      ),
     ).not.toBeInTheDocument();
   });
 
@@ -289,7 +293,7 @@ describe("ProviderCard Codex Official account identity", () => {
     };
     renderCard(provider, { isCurrent: true });
 
-expect(
+    expect(
       screen.getByText("The account changes with the current Codex CLI login"),
     ).toBeInTheDocument();
     expect(
@@ -314,7 +318,9 @@ expect(
     });
 
     expect(
-      screen.queryByText("The account changes with the current Codex CLI login"),
+      screen.queryByText(
+        "The account changes with the current Codex CLI login",
+      ),
     ).not.toBeInTheDocument();
   });
 });

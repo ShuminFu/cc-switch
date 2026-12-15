@@ -24,6 +24,21 @@ const ALLOWED: &[(&str, &str)] = &[
         "proxy/pipeline/auth.rs",
         "crate::commands::{CodexOAuthState",
     ),
+    // Upstream v3.20.x (Codex multi-account OAuth, xAI OAuth quota) calls into
+    // commands/ from services; move these helpers into services later.
+    (
+        "services/provider/mod.rs",
+        "crate::commands::logout_codex_oauth_with_switch_lock",
+    ),
+    (
+        "services/provider/mod.rs",
+        "crate::commands::remove_codex_oauth_account_with_switch_lock",
+    ),
+    ("services/usage_query.rs", "crate::commands::XaiOAuthState"),
+    (
+        "services/usage_query.rs",
+        "crate::commands::query_xai_oauth_quota_for",
+    ),
 ];
 
 fn src_root() -> PathBuf {
