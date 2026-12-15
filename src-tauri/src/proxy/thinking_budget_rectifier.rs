@@ -3,17 +3,12 @@
 //! 用于自动修复 Anthropic API 中因 thinking budget 约束导致的请求错误。
 //! 当上游 API 返回 budget_tokens 相关错误时，系统会自动调整 budget 参数并重试。
 
+use super::thinking_optimizer::max_output_tokens;
 use super::types::RectifierConfig;
 use serde_json::Value;
 
 /// 最大 thinking budget tokens
 const MAX_THINKING_BUDGET: u64 = 32000;
-
-/// 最大 max_tokens 值
-const MAX_TOKENS_VALUE: u64 = 64000;
-
-/// max_tokens 必须大于 budget_tokens
-const MIN_MAX_TOKENS_FOR_BUDGET: u64 = MAX_THINKING_BUDGET + 1;
 
 /// Budget 整流结果
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -76,8 +71,9 @@ pub fn should_rectify_thinking_budget(
 ///
 /// 整流动作：
 /// - `thinking.type = "enabled"`
-/// - `thinking.budget_tokens = 32000`
-/// - 如果 `max_tokens < 32001`，设为 `64000`
+/// - `thinking.budget_tokens = 32000`（不超过模型输出上限 - 1）
+/// - 如果 `max_tokens` 不大于 budget，设为模型输出上限（Opus 4/4.1 为 32000，
+///   其余 64000），避免超出上限的重试再被拒（CCS-213）
 pub fn rectify_thinking_budget(body: &mut Value) -> BudgetRectifyResult {
     let before = snapshot_budget(body);
 
@@ -95,6 +91,9 @@ pub fn rectify_thinking_budget(body: &mut Value) -> BudgetRectifyResult {
         body["thinking"] = Value::Object(serde_json::Map::new());
     }
 
+    let max_output = max_output_tokens(body.get("model").and_then(Value::as_str).unwrap_or(""));
+    let budget = MAX_THINKING_BUDGET.min(max_output - 1);
+
     let Some(thinking) = body.get_mut("thinking").and_then(|t| t.as_object_mut()) else {
         return BudgetRectifyResult {
             applied: false,
@@ -104,13 +103,14 @@ pub fn rectify_thinking_budget(body: &mut Value) -> BudgetRectifyResult {
     };
 
     thinking.insert("type".to_string(), Value::String("enabled".to_string()));
-    thinking.insert(
-        "budget_tokens".to_string(),
-        Value::Number(MAX_THINKING_BUDGET.into()),
-    );
+    thinking.insert("budget_tokens".to_string(), Value::Number(budget.into()));
 
-    if before.max_tokens.is_none() || before.max_tokens < Some(MIN_MAX_TOKENS_FOR_BUDGET) {
-        body["max_tokens"] = Value::Number(MAX_TOKENS_VALUE.into());
+    // max_tokens 必须大于 budget_tokens
+    if before
+        .max_tokens
+        .is_none_or(|max_tokens| max_tokens <= budget)
+    {
+        body["max_tokens"] = Value::Number(max_output.into());
     }
 
     let after = snapshot_budget(body);
@@ -141,6 +141,7 @@ fn snapshot_budget(body: &Value) -> BudgetRectifySnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proxy::thinking_optimizer::DEFAULT_MAX_OUTPUT_TOKENS;
     use serde_json::json;
 
     fn enabled_config() -> RectifierConfig {
@@ -253,10 +254,10 @@ mod tests {
             Some(MAX_THINKING_BUDGET)
         );
         assert_eq!(result.before.max_tokens, Some(1024));
-        assert_eq!(result.after.max_tokens, Some(MAX_TOKENS_VALUE));
+        assert_eq!(result.after.max_tokens, Some(DEFAULT_MAX_OUTPUT_TOKENS));
         assert_eq!(body["thinking"]["type"], "enabled");
         assert_eq!(body["thinking"]["budget_tokens"], MAX_THINKING_BUDGET);
-        assert_eq!(body["max_tokens"], MAX_TOKENS_VALUE);
+        assert_eq!(body["max_tokens"], DEFAULT_MAX_OUTPUT_TOKENS);
     }
 
     #[test]
@@ -308,10 +309,10 @@ mod tests {
             result.after.thinking_budget_tokens,
             Some(MAX_THINKING_BUDGET)
         );
-        assert_eq!(result.after.max_tokens, Some(MAX_TOKENS_VALUE));
+        assert_eq!(result.after.max_tokens, Some(DEFAULT_MAX_OUTPUT_TOKENS));
         assert_eq!(body["thinking"]["type"], "enabled");
         assert_eq!(body["thinking"]["budget_tokens"], MAX_THINKING_BUDGET);
-        assert_eq!(body["max_tokens"], MAX_TOKENS_VALUE);
+        assert_eq!(body["max_tokens"], DEFAULT_MAX_OUTPUT_TOKENS);
     }
 
     #[test]
@@ -325,8 +326,8 @@ mod tests {
 
         assert!(result.applied);
         assert_eq!(result.before.max_tokens, None);
-        assert_eq!(result.after.max_tokens, Some(MAX_TOKENS_VALUE));
-        assert_eq!(body["max_tokens"], MAX_TOKENS_VALUE);
+        assert_eq!(result.after.max_tokens, Some(DEFAULT_MAX_OUTPUT_TOKENS));
+        assert_eq!(body["max_tokens"], DEFAULT_MAX_OUTPUT_TOKENS);
     }
 
     #[test]
@@ -344,7 +345,7 @@ mod tests {
         assert_eq!(result.after.thinking_type.as_deref(), Some("enabled"));
         assert_eq!(body["thinking"]["type"], "enabled");
         assert_eq!(body["thinking"]["budget_tokens"], MAX_THINKING_BUDGET);
-        assert_eq!(body["max_tokens"], MAX_TOKENS_VALUE);
+        assert_eq!(body["max_tokens"], DEFAULT_MAX_OUTPUT_TOKENS);
     }
 
     #[test]
@@ -361,5 +362,27 @@ mod tests {
         assert_eq!(result.before, result.after);
         assert_eq!(body["thinking"]["budget_tokens"], 32000);
         assert_eq!(body["max_tokens"], 64001);
+    }
+
+    /// CCS-213: Opus 4.1 caps output at 32k, so the retry must not ask for
+    /// more; the budget stays below the new max_tokens.
+    #[test]
+    fn test_rectify_budget_respects_the_opus_4_1_output_limit() {
+        for max_tokens in [Some(1024), None] {
+            let mut body = json!({
+                "model": "anthropic.claude-opus-4-1-20250805-v1:0",
+                "thinking": { "type": "enabled", "budget_tokens": 512 },
+                "messages": [{ "role": "user", "content": "hello" }]
+            });
+            if let Some(max_tokens) = max_tokens {
+                body["max_tokens"] = json!(max_tokens);
+            }
+
+            let result = rectify_thinking_budget(&mut body);
+
+            assert!(result.applied);
+            assert_eq!(body["max_tokens"], 32000);
+            assert_eq!(body["thinking"]["budget_tokens"], 31999);
+        }
     }
 }

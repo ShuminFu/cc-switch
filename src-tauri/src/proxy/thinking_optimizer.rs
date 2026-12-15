@@ -3,12 +3,24 @@
 use super::types::OptimizerConfig;
 use serde_json::{json, Value};
 
+/// Smallest `thinking.budget_tokens` the API accepts; it must also stay below
+/// `max_tokens`.
+const MIN_THINKING_BUDGET: u64 = 1024;
+
+/// The output ceiling assumed for models without a known lower one.
+pub(crate) const DEFAULT_MAX_OUTPUT_TOKENS: u64 = 64_000;
+
+/// Claude Opus 4 and 4.1 cap a response at 32k output tokens.
+const OPUS_4_MAX_OUTPUT_TOKENS: u64 = 32_000;
+
 /// 根据模型类型自动优化 thinking 配置
 ///
 /// 三路径分发：
 /// - skip: haiku 模型直接跳过
 /// - adaptive: current adaptive-thinking Claude models use adaptive thinking
 /// - legacy: 其他模型注入 enabled thinking + budget_tokens
+///
+/// An explicit `thinking: {"type": "disabled"}` is kept (CCS-213).
 pub fn optimize(body: &mut Value, config: &OptimizerConfig) {
     if !config.thinking_optimizer {
         return;
@@ -24,10 +36,26 @@ pub fn optimize(body: &mut Value, config: &OptimizerConfig) {
         return;
     }
 
+    let thinking_type = body
+        .get("thinking")
+        .and_then(|t| t.get("type"))
+        .and_then(|t| t.as_str())
+        .map(|s| s.to_string());
+
     if uses_adaptive_thinking(&model) {
         log::info!("[OPT] thinking: adaptive({model})");
-        body["thinking"] = json!({"type": "adaptive"});
-        body["output_config"] = json!({"effort": "max"});
+        if thinking_type.as_deref() != Some("disabled") {
+            body["thinking"] = json!({"type": "adaptive"});
+            // Merge into the client's output_config (a format, its own effort).
+            match body.get_mut("output_config").and_then(Value::as_object_mut) {
+                Some(output_config) => {
+                    output_config
+                        .entry("effort")
+                        .or_insert_with(|| json!("max"));
+                }
+                None => body["output_config"] = json!({"effort": "max"}),
+            }
+        }
         append_beta(body, "context-1m-2025-08-07");
         return;
     }
@@ -40,23 +68,21 @@ pub fn optimize(body: &mut Value, config: &OptimizerConfig) {
         .and_then(|v| v.as_u64())
         .unwrap_or(16384);
 
-    let budget_target = max_tokens.saturating_sub(1);
-
-    let thinking_type = body
-        .get("thinking")
-        .and_then(|t| t.get("type"))
-        .and_then(|t| t.as_str())
-        .map(|s| s.to_string());
-
     match thinking_type.as_deref() {
-        None | Some("disabled") => {
+        Some("disabled") => {}
+        // budget_tokens must be at least 1024 and below max_tokens: no room.
+        None | Some("enabled") if max_tokens <= MIN_THINKING_BUDGET => {
+            log::info!("[OPT] thinking: skip(max_tokens={max_tokens})");
+        }
+        None => {
             body["thinking"] = json!({
                 "type": "enabled",
-                "budget_tokens": budget_target
+                "budget_tokens": thinking_budget(max_tokens, &model)
             });
             append_beta(body, "interleaved-thinking-2025-05-14");
         }
         Some("enabled") => {
+            let budget_target = thinking_budget(max_tokens, &model);
             let current_budget = body
                 .get("thinking")
                 .and_then(|t| t.get("budget_tokens"))
@@ -70,6 +96,33 @@ pub fn optimize(body: &mut Value, config: &OptimizerConfig) {
         _ => {
             append_beta(body, "interleaved-thinking-2025-05-14");
         }
+    }
+}
+
+/// The largest budget that fits: below `max_tokens` (> 1024) and below the
+/// model's output ceiling.
+fn thinking_budget(max_tokens: u64, model: &str) -> u64 {
+    max_tokens
+        .saturating_sub(1)
+        .clamp(MIN_THINKING_BUDGET, max_output_tokens(model) - 1)
+}
+
+/// The largest `max_tokens` a Claude model accepts, by model family.
+pub(crate) fn max_output_tokens(model: &str) -> u64 {
+    let normalized = normalize_model_name(model);
+    let is_opus_4_or_4_1 = normalized.contains("opus-4-1")
+        || normalized.find("opus-4").is_some_and(|pos| {
+            let rest = &normalized[pos + "opus-4".len()..];
+            rest.is_empty()
+                || rest.starts_with("-0")
+                || rest.starts_with("-20")
+                || rest.starts_with("-v")
+                || rest.starts_with(['@', ':'])
+        });
+    if is_opus_4_or_4_1 {
+        OPUS_4_MAX_OUTPUT_TOKENS
+    } else {
+        DEFAULT_MAX_OUTPUT_TOKENS
     }
 }
 
@@ -294,19 +347,120 @@ mod tests {
         assert_eq!(count, 1);
     }
 
+    /// CCS-213: an explicit opt-out is not re-enabled, on either path.
     #[test]
-    fn test_legacy_disabled_thinking_injected() {
+    fn test_disabled_thinking_is_kept() {
+        for model in [
+            "anthropic.claude-sonnet-4-5-20250514-v1:0",
+            "anthropic.claude-opus-4-6-20250514-v1:0",
+        ] {
+            let mut body = json!({
+                "model": model,
+                "max_tokens": 8192,
+                "thinking": {"type": "disabled"},
+                "messages": [{"role": "user", "content": "hello"}]
+            });
+
+            optimize(&mut body, &enabled_config());
+
+            assert_eq!(body["thinking"], json!({"type": "disabled"}), "{model}");
+            assert!(body.get("output_config").is_none(), "{model}");
+        }
+    }
+
+    /// CCS-213: max_tokens at or below 1024 leaves no room for the minimum
+    /// budget, so thinking is not enabled and no budget below 1024 appears.
+    #[test]
+    fn test_small_max_tokens_never_gets_a_budget_below_1024() {
+        for thinking in [
+            None,
+            Some(json!({"type": "enabled", "budget_tokens": 1024})),
+        ] {
+            let mut body = json!({
+                "model": "claude-opus-4-1",
+                "max_tokens": 512,
+                "messages": [{"role": "user", "content": "hello"}]
+            });
+            if let Some(thinking) = thinking.clone() {
+                body["thinking"] = thinking;
+            }
+
+            optimize(&mut body, &enabled_config());
+
+            assert_eq!(body.get("thinking").cloned(), thinking);
+        }
+    }
+
+    /// CCS-213: the budget stays below the model's output ceiling.
+    #[test]
+    fn test_legacy_budget_is_capped_by_the_model_output_limit() {
         let mut body = json!({
-            "model": "anthropic.claude-sonnet-4-5-20250514-v1:0",
-            "max_tokens": 8192,
-            "thinking": {"type": "disabled"},
+            "model": "anthropic.claude-opus-4-1-20250805-v1:0",
+            "max_tokens": 64000,
             "messages": [{"role": "user", "content": "hello"}]
         });
 
         optimize(&mut body, &enabled_config());
 
-        assert_eq!(body["thinking"]["type"], "enabled");
-        assert_eq!(body["thinking"]["budget_tokens"], 8191);
+        assert_eq!(body["thinking"]["budget_tokens"], 31999);
+    }
+
+    #[test]
+    fn test_max_output_tokens_by_family() {
+        for model in [
+            "claude-opus-4-1",
+            "claude-opus-4-1-20250805",
+            "anthropic.claude-opus-4-1-20250805-v1:0",
+            "claude-opus-4-0",
+            "claude-opus-4-20250514",
+            "us.anthropic.claude-opus-4-20250514-v1:0",
+            "claude-opus-4@20250514",
+            "anthropic/claude-opus-4.1",
+        ] {
+            assert_eq!(max_output_tokens(model), 32_000, "{model}");
+        }
+        for model in [
+            "claude-opus-4-5-20251101",
+            "claude-opus-4-6",
+            "claude-sonnet-4-20250514",
+            "anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "claude-3-7-sonnet-20250219",
+        ] {
+            assert_eq!(
+                max_output_tokens(model),
+                DEFAULT_MAX_OUTPUT_TOKENS,
+                "{model}"
+            );
+        }
+    }
+
+    /// CCS-213: the adaptive path merges into the client's output_config.
+    #[test]
+    fn test_adaptive_keeps_the_client_output_config() {
+        let format = json!({"type": "json_schema", "schema": {"type": "object"}});
+        let mut body = json!({
+            "model": "anthropic.claude-opus-4-6-20250514-v1:0",
+            "max_tokens": 16384,
+            "output_config": {"format": format.clone()},
+            "messages": [{"role": "user", "content": "hello"}]
+        });
+
+        optimize(&mut body, &enabled_config());
+
+        assert_eq!(body["thinking"]["type"], "adaptive");
+        assert_eq!(body["output_config"]["format"], format);
+        assert_eq!(body["output_config"]["effort"], "max");
+
+        let mut body = json!({
+            "model": "anthropic.claude-opus-4-6-20250514-v1:0",
+            "max_tokens": 16384,
+            "output_config": {"effort": "low"},
+            "messages": [{"role": "user", "content": "hello"}]
+        });
+
+        optimize(&mut body, &enabled_config());
+
+        assert_eq!(body["output_config"], json!({"effort": "low"}));
     }
 
     #[test]
