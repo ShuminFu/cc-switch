@@ -214,13 +214,14 @@ fn row_to_json(row: &rusqlite::Row, columns: &[String]) -> Value {
     Value::Object(map)
 }
 
-/// Load messages from the Hermes SQLite database.
-pub fn load_messages_sqlite(source: &str) -> Result<Vec<SessionMessage>, String> {
-    let (db_path, session_id) = parse_sqlite_source(source)
-        .ok_or_else(|| format!("Invalid SQLite source reference: {source}"))?;
-
+/// Load one session's messages from the Hermes database at `db_path`, the
+/// path [`resolve_sqlite_source`] checked (CCS-235).
+pub fn load_messages_sqlite(
+    db_path: &Path,
+    session_id: &str,
+) -> Result<Vec<SessionMessage>, String> {
     let conn = Connection::open_with_flags(
-        &db_path,
+        db_path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|e| format!("Failed to open Hermes database: {e}"))?;
@@ -234,7 +235,7 @@ pub fn load_messages_sqlite(source: &str) -> Result<Vec<SessionMessage>, String>
         .map_err(|e| format!("Failed to prepare messages query: {e}"))?;
 
     let rows = stmt
-        .query_map([session_id.as_str()], |row| {
+        .query_map([session_id], |row| {
             let role: String = row.get(0)?;
             let content: String = row.get(1)?;
             let ts: Option<i64> = row.get(2).ok();

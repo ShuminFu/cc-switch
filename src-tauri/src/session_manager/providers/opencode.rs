@@ -227,12 +227,14 @@ pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
 
 /// Load messages from the OpenCode SQLite database for a given source reference.
 /// Joins the `message` and `part` tables in memory to reconstruct full messages.
-pub fn load_messages_sqlite(source: &str) -> Result<Vec<SessionMessage>, String> {
-    let (db_path, session_id) = parse_sqlite_source(source)
-        .ok_or_else(|| format!("Invalid SQLite source reference: {source}"))?;
-
+/// Load one session's messages from the OpenCode database at `db_path`, the
+/// path [`resolve_sqlite_source`] checked (CCS-235).
+pub fn load_messages_sqlite(
+    db_path: &Path,
+    session_id: &str,
+) -> Result<Vec<SessionMessage>, String> {
     let conn = Connection::open_with_flags(
-        &db_path,
+        db_path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|e| format!("Failed to open OpenCode database: {e}"))?;
@@ -244,7 +246,7 @@ pub fn load_messages_sqlite(source: &str) -> Result<Vec<SessionMessage>, String>
         .map_err(|e| format!("Failed to prepare message query: {e}"))?;
 
     let msg_rows = msg_stmt
-        .query_map([session_id.as_str()], |row| {
+        .query_map([session_id], |row| {
             let id: String = row.get(0)?;
             let ts: i64 = row.get(1)?;
             let data: String = row.get(2)?;
@@ -259,7 +261,7 @@ pub fn load_messages_sqlite(source: &str) -> Result<Vec<SessionMessage>, String>
         .map_err(|e| format!("Failed to prepare part query: {e}"))?;
 
     let part_rows = part_stmt
-        .query_map([session_id.as_str()], |row| {
+        .query_map([session_id], |row| {
             let message_id: String = row.get(0)?;
             let data: String = row.get(1)?;
             Ok((message_id, data))
@@ -887,8 +889,7 @@ mod tests {
         .expect("insert part 3");
         drop(conn);
 
-        let source = format!("sqlite:{}:ses_1", db_path.display());
-        let messages = load_messages_sqlite(&source).expect("load sqlite messages");
+        let messages = load_messages_sqlite(&db_path, "ses_1").expect("load sqlite messages");
 
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].role, "user");

@@ -108,12 +108,12 @@ fn load_all_messages(provider_id: &str, source_path: &str) -> Result<Vec<Session
     // SQLite sessions use a "sqlite:" prefixed source_path. Like delete, load
     // only reads the provider's own database (CCS-235).
     if provider_id == "opencode" && source_path.starts_with("sqlite:") {
-        opencode::resolve_sqlite_source(source_path)?;
-        return opencode::load_messages_sqlite(source_path);
+        let (db_path, session_id) = opencode::resolve_sqlite_source(source_path)?;
+        return opencode::load_messages_sqlite(&db_path, &session_id);
     }
     if provider_id == "hermes" && source_path.starts_with("sqlite:") {
-        hermes::resolve_sqlite_source(source_path)?;
-        return hermes::load_messages_sqlite(source_path);
+        let (db_path, session_id) = hermes::resolve_sqlite_source(source_path)?;
+        return hermes::load_messages_sqlite(&db_path, &session_id);
     }
 
     // Any other source must lie under the provider's session roots; it is
@@ -380,7 +380,7 @@ mod tests {
     }
 
     type FileLoader = fn(&Path) -> Result<Vec<SessionMessage>, String>;
-    type SqliteLoader = fn(&str) -> Result<Vec<SessionMessage>, String>;
+    type SqliteLoader = fn(&Path, &str) -> Result<Vec<SessionMessage>, String>;
 
     /// Run a loader on its own thread so that one that never returns fails the
     /// test instead of hanging it (CCS-234).
@@ -424,20 +424,13 @@ mod tests {
 
         // OpenCode's file source is a message directory by design; its SQLite
         // reference, like Hermes', must not take a directory either.
-        let sqlite_loaders: [(&str, SqliteLoader, String); 2] = [
-            (
-                "opencode",
-                opencode::load_messages_sqlite,
-                format!("sqlite:{}:ses_1", dir.display()),
-            ),
-            (
-                "hermes",
-                hermes::load_messages_sqlite,
-                format!("sqlite:{}#ses_1", dir.display()),
-            ),
+        let sqlite_loaders: [(&str, SqliteLoader); 2] = [
+            ("opencode", opencode::load_messages_sqlite),
+            ("hermes", hermes::load_messages_sqlite),
         ];
-        for (provider, load, source) in sqlite_loaders {
-            let result = load_promptly(move || load(&source));
+        for (provider, load) in sqlite_loaders {
+            let db = dir.clone();
+            let result = load_promptly(move || load(&db, "ses_1"));
             assert!(result.is_err(), "{provider} loaded a directory: {result:?}");
         }
     }
