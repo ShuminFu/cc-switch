@@ -10,6 +10,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::panic::AssertUnwindSafe;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::time::timeout;
@@ -560,6 +561,15 @@ pub struct SkillMutationGuard {
 /// Test failpoint: [`SkillService::update_downloaded`] panics for this skill id.
 #[cfg(test)]
 static PANIC_WHILE_UPDATING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// The message of a caught panic.
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("unknown panic")
+}
 
 /// 在阻塞线程上运行同步文件操作（目录复制、ZIP 解压、哈希），
 /// 避免在 async 方法里直接阻塞 tokio 工作线程。
@@ -1406,8 +1416,8 @@ impl SkillService {
                 }
             };
 
-            // If the blocking task itself fails (a panic), this group's skills
-            // fail and the other groups still go ahead.
+            // If the blocking task itself fails (cancelled at shutdown), this
+            // group's skills fail and the other groups still go ahead.
             let group: Vec<(String, String)> = skills
                 .iter()
                 .map(|skill| (skill.id.clone(), skill.name.clone()))
@@ -1418,13 +1428,24 @@ impl SkillService {
                 Ok(skills
                     .into_iter()
                     .map(|skill| {
-                        let outcome = Self::update_downloaded(
-                            &db,
-                            &skill,
-                            &temp_dir,
-                            &repo,
-                            used_branch.clone(),
-                        );
+                        // Each skill is saved as it is applied, so a panic on
+                        // one fails that skill only: the ones before it stay
+                        // reported as updated.
+                        let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                            Self::update_downloaded(
+                                &db,
+                                &skill,
+                                &temp_dir,
+                                &repo,
+                                used_branch.clone(),
+                            )
+                        }))
+                        .unwrap_or_else(|panic| {
+                            Err(anyhow!(
+                                "skill update panicked: {}",
+                                panic_message(panic.as_ref())
+                            ))
+                        });
                         (skill, outcome)
                     })
                     .collect::<Vec<_>>())
@@ -5477,6 +5498,45 @@ mod batch_update_tests {
             *PANIC_WHILE_UPDATING
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
+    /// CCS-257 follow-up: a panic while one skill is applied fails that skill
+    /// only. A skill of the same repository applied before it stays updated.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_panic_while_applying_one_skill_fails_only_that_skill() {
+        let _env = crate::test_support::loopback::ensure_no_proxy_for_loopback();
+        let (_home, db) = setup();
+        let ssot = SkillService::get_ssot_dir().unwrap();
+        for dir in ["one", "two"] {
+            write_skill_md(&ssot.join(dir), "old");
+            db.save_skill(&skill_row(dir)).unwrap();
+        }
+        let (base, _requests) = spawn_archive_server(repo_archive(&["one", "two"], "new"));
+        let _failpoint = PanicWhileUpdating::on("owner/repo:two");
+
+        let ids = ["owner/repo:one".to_string(), "owner/repo:two".to_string()];
+        let result = SkillService::new()
+            .update_skills_from(&base, &db, &ids)
+            .await
+            .unwrap();
+
+        let updated: Vec<&str> = result.updated.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(updated, ["owner/repo:one"]);
+        assert_eq!(result.failed.len(), 1, "{:?}", result.failed);
+        assert_eq!(result.failed[0].skill_id, "owner/repo:two");
+        assert!(
+            result.failed[0].error.contains("panicked"),
+            "{}",
+            result.failed[0].error
+        );
+        for (dir, body) in [("one", "new"), ("two", "old")] {
+            assert_eq!(
+                fs::read_to_string(ssot.join(dir).join("extra.txt")).unwrap(),
+                body,
+                "{dir}"
+            );
         }
     }
 
