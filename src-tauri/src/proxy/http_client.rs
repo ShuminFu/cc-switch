@@ -274,16 +274,31 @@ fn same_origin_redirect_policy() -> reqwest::redirect::Policy {
         if attempt.previous().len() >= 10 {
             return attempt.error("too many redirects");
         }
-        let same_origin = attempt
+        let allowed = attempt
             .previous()
             .last()
-            .is_some_and(|prev| is_same_origin(prev, attempt.url()));
-        if same_origin {
+            .is_some_and(|prev| redirect_allowed(prev, attempt.url()));
+        if allowed {
             attempt.follow()
         } else {
             attempt.stop()
         }
     })
+}
+
+/// Same origin, or GitHub's own unauthenticated download hand-off
+/// (`github.com/.../archive/...` -> `codeload.github.com`, release assets ->
+/// `*.githubusercontent.com`) over https. cc-switch sends no credentials to
+/// github.com, and skill/catalog downloads depend on these redirects.
+fn redirect_allowed(prev: &reqwest::Url, next: &reqwest::Url) -> bool {
+    if is_same_origin(prev, next) {
+        return true;
+    }
+    let from_github = matches!(prev.host_str(), Some("github.com" | "api.github.com"));
+    let to_github_cdn = next.host_str().is_some_and(|host| {
+        host == "codeload.github.com" || host.ends_with(".githubusercontent.com")
+    });
+    prev.scheme() == "https" && next.scheme() == "https" && from_github && to_github_cdn
 }
 
 fn is_same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
@@ -497,6 +512,29 @@ mod tests {
             &base,
             &reqwest::Url::parse("https://api.example.com:8443/v1").unwrap()
         ));
+    }
+
+    #[test]
+    fn github_download_redirects_to_its_cdn_are_followed() {
+        let url = |s: &str| reqwest::Url::parse(s).unwrap();
+        let archive = url("https://github.com/o/r/archive/refs/heads/main.zip");
+        assert!(redirect_allowed(
+            &archive,
+            &url("https://codeload.github.com/o/r/zip/refs/heads/main")
+        ));
+        assert!(redirect_allowed(
+            &url("https://github.com/o/r/releases/download/v1/a.zip"),
+            &url("https://objects.githubusercontent.com/x")
+        ));
+        assert!(!redirect_allowed(
+            &archive,
+            &url("http://codeload.github.com/o/r/zip/refs/heads/main")
+        ));
+        assert!(!redirect_allowed(
+            &url("https://api.vendor.example/v1"),
+            &url("https://codeload.github.com/x")
+        ));
+        assert!(!redirect_allowed(&archive, &url("https://evil.example/x")));
     }
     use std::sync::{Mutex, OnceLock};
 
