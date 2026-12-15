@@ -95,8 +95,16 @@ export function formatSkillError(
   // 获取错误消息的 i18n key
   const errorKey = getErrorI18nKey(code);
 
+  // i18next only picks a plural form (key_one/key_other) for a numeric count,
+  // and the backend sends every context value as a string.
+  const params: Record<string, unknown> = { ...context };
+  const count = Number(context.count);
+  if (String(context.count ?? "").trim() !== "" && Number.isFinite(count)) {
+    params.count = count;
+  }
+
   // 构建描述（错误消息 + 建议）
-  let description = t(errorKey, context);
+  let description = t(errorKey, params);
 
   // 如果有建议，追加到描述中
   if (suggestion) {

@@ -386,7 +386,9 @@ const UnifiedSkillsPanel = React.forwardRef<
     <div className="px-6 flex flex-col flex-1 min-h-0 overflow-hidden">
       <div className="flex items-center justify-between">
         <AppCountBar
-          totalLabel={t("skills.installed", { count: skills?.length || 0 })}
+          totalLabel={t("skills.installedCount", {
+            count: skills?.length || 0,
+          })}
           counts={enabledCounts}
           appIds={SKILLS_APP_IDS}
         />

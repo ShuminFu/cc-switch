@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import type { TFunction } from "i18next";
+import i18next, { type TFunction } from "i18next";
 import { formatSkillError } from "@/lib/errors/skillErrorParser";
 import en from "@/i18n/locales/en.json";
 import zh from "@/i18n/locales/zh.json";
@@ -38,8 +38,26 @@ describe("formatSkillError archive safety codes", () => {
         const errors = (
           locale as { skills: { error: Record<string, unknown> } }
         ).skills.error;
-        expect(typeof errors[key]).toBe("string");
+        // Count messages are plural keys (CCS-250): key_other in every locale.
+        expect(typeof (errors[key] ?? errors[`${key}_other`])).toBe("string");
       }
     },
   );
+
+  it("picks the plural form for the backend's string count (CCS-250)", async () => {
+    const i18n = i18next.createInstance();
+    await i18n.init({
+      lng: "en",
+      resources: { en: { translation: en } },
+      interpolation: { escapeValue: false },
+    });
+    const raw = JSON.stringify({
+      code: "ARCHIVE_TOO_MANY_ENTRIES",
+      context: { count: "20001", limit: "20000" },
+    });
+
+    expect(formatSkillError(raw, i18n.t).description).toBe(
+      "Archive has too many entries (20001, limit 20000)",
+    );
+  });
 });

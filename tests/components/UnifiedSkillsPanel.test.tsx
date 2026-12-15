@@ -11,6 +11,7 @@ import userEvent from "@testing-library/user-event";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import i18n from "i18next";
 import { http, HttpResponse } from "msw";
+import { I18nextProvider } from "react-i18next";
 import {
   afterAll,
   afterEach,
@@ -27,6 +28,10 @@ import UnifiedSkillsPanel, {
   type UnifiedSkillsPanelHandle,
 } from "@/components/skills/UnifiedSkillsPanel";
 import { VIEW_STORAGE_KEY, useAppNavigation } from "@/hooks/useAppNavigation";
+import en from "@/i18n/locales/en.json";
+import ja from "@/i18n/locales/ja.json";
+import zh from "@/i18n/locales/zh.json";
+import zhTW from "@/i18n/locales/zh-TW.json";
 import type {
   InstalledSkill,
   SkillBackupEntry,
@@ -687,6 +692,47 @@ describe("UnifiedSkillsPanel", () => {
       );
       expect(confirmDialog(DELETE_BACKUP_TITLE)).toBeInTheDocument();
       expect(confirm).toBeEnabled();
+    });
+  });
+
+  describe("installed total badge (CCS-250)", () => {
+    const skill = (id: string): InstalledSkill => ({
+      id: `local:${id}`,
+      name: id,
+      directory: id,
+      apps: {
+        claude: true,
+        codex: false,
+        gemini: false,
+        opencode: false,
+        openclaw: false,
+        hermes: false,
+      },
+      installedAt: 1,
+      updatedAt: 1,
+    });
+
+    it.each([
+      ["en", en, "2 installed"],
+      ["zh", zh, "已安装 2 个"],
+      ["zh-TW", zhTW, "已安裝 2 個"],
+      ["ja", ja, "2 件インストール済み"],
+    ] as const)("shows the total in %s", async (lng, bundle, expected) => {
+      installedSkillsData = [skill("alpha"), skill("beta")];
+      const localized = i18n.createInstance();
+      await localized.init({
+        lng,
+        resources: { [lng]: { translation: bundle } },
+        interpolation: { escapeValue: false },
+      });
+
+      render(
+        <I18nextProvider i18n={localized}>
+          <UnifiedSkillsPanel onOpenDiscovery={() => {}} currentApp="claude" />
+        </I18nextProvider>,
+      );
+
+      expect(screen.getByText(expected)).toBeInTheDocument();
     });
   });
 });

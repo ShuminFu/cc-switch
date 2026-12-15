@@ -8,7 +8,11 @@ import { KNOWN_APP_TYPES } from "@/types/usage";
  * Locale integrity guard.
  *
  * - Every locale must have exactly the same key set as en.json (no missing,
- *   no orphan keys).
+ *   no orphan keys), counting i18next plural forms (key_one, key_other...)
+ *   as their base key.
+ * - Plural keys carry exactly the forms Intl.PluralRules gives the language
+ *   (en: _one and _other; zh, zh-TW, ja: _other), and every en string with
+ *   {{count}} is such a pair.
  * - {{placeholders}} must match for each key across locales.
  * - Every literal t("a.b") / i18n.t("a.b") key used in src must exist in
  *   en.json, so new keys cannot ship without translations (missing keys fall
@@ -23,6 +27,7 @@ const SRC_DIR = path.join(ROOT, "src");
 const LOCALES_DIR = path.join(SRC_DIR, "i18n", "locales");
 const LOCALES = ["en", "zh", "zh-TW", "ja"] as const;
 const PLURAL_SUFFIXES = ["zero", "one", "two", "few", "many", "other"];
+const PLURAL_KEY_RE = new RegExp(`^(.+)_(${PLURAL_SUFFIXES.join("|")})$`);
 
 type FlatLocale = Record<string, unknown>;
 
@@ -67,6 +72,69 @@ function placeholderMismatches(base: FlatLocale, other: FlatLocale): string[] {
     if (a !== b) out.push(`${key}: [${a}] vs [${b}]`);
   }
   return out;
+}
+
+/** "a.b_one" -> ["a.b", "one"]; null for a key that is not a plural form. */
+function splitPluralKey(key: string): [string, string] | null {
+  const m = PLURAL_KEY_RE.exec(key);
+  return m ? [m[1], m[2]] : null;
+}
+
+/** The locale with every plural form folded into its base key. */
+function withPluralsFolded(locale: FlatLocale): FlatLocale {
+  const out: FlatLocale = {};
+  for (const [key, value] of Object.entries(locale)) {
+    out[splitPluralKey(key)?.[0] ?? key] = value;
+  }
+  return out;
+}
+
+/**
+ * Plural keys need every form i18next can pick for the language, no form it
+ * never picks (except the optional _zero), and no bare key next to them.
+ */
+function pluralFormProblems(
+  en: FlatLocale,
+  locale: FlatLocale,
+  lng: string,
+): string[] {
+  const forms: string[] = new Intl.PluralRules(lng).resolvedOptions()
+    .pluralCategories;
+  const bases = new Set(
+    [...Object.keys(en), ...Object.keys(locale)].flatMap((key) => {
+      const plural = splitPluralKey(key);
+      return plural ? [plural[0]] : [];
+    }),
+  );
+  const problems: string[] = [];
+  for (const base of [...bases].sort()) {
+    for (const form of forms) {
+      if (!(`${base}_${form}` in locale)) {
+        problems.push(`${base}_${form} is missing`);
+      }
+    }
+    if (base in locale) {
+      problems.push(`${base} is also set without a plural suffix`);
+    }
+  }
+  for (const key of Object.keys(locale)) {
+    const plural = splitPluralKey(key);
+    if (plural && plural[1] !== "zero" && !forms.includes(plural[1])) {
+      problems.push(`${key}: ${lng} has no "${plural[1]}" plural form`);
+    }
+  }
+  return problems;
+}
+
+/** en strings with {{count}} that are not part of a _one/_other pair. */
+function countStringsWithoutPluralPair(en: FlatLocale): string[] {
+  return Object.keys(en)
+    .filter((key) => placeholders(en[key]).includes("count"))
+    .filter((key) => {
+      const base = splitPluralKey(key)?.[0];
+      return !base || !(`${base}_one` in en && `${base}_other` in en);
+    })
+    .sort();
 }
 
 interface KeyUsage {
@@ -146,7 +214,10 @@ describe("i18n locale integrity", () => {
   it.each(LOCALES.filter((l) => l !== "en"))(
     "%s has the same key set as en",
     (locale) => {
-      const { missing, orphan } = diffKeys(en, locales[locale]);
+      const { missing, orphan } = diffKeys(
+        withPluralsFolded(en),
+        withPluralsFolded(locales[locale]),
+      );
       expect({ missing, orphan }).toEqual({ missing: [], orphan: [] });
     },
   );
@@ -157,6 +228,17 @@ describe("i18n locale integrity", () => {
       expect(placeholderMismatches(en, locales[locale])).toEqual([]);
     },
   );
+
+  it.each(LOCALES)(
+    "%s has exactly the plural forms its language uses",
+    (locale) => {
+      expect(pluralFormProblems(en, locales[locale], locale)).toEqual([]);
+    },
+  );
+
+  it("every en string with {{count}} is a _one/_other plural pair", () => {
+    expect(countStringsWithoutPluralPair(en)).toEqual([]);
+  });
 
   it.each(LOCALES)("%s values are all strings", (locale) => {
     const bad = Object.entries(locales[locale])
@@ -208,6 +290,56 @@ describe("i18n integrity checker (self-test)", () => {
       missing: ["a.c"],
       orphan: ["a.d"],
     });
+  });
+
+  it("compares key sets with plural forms folded into their base key", () => {
+    const base = flatten({ a: { n_one: "{{count}} day", n_other: "x" } });
+    const other = flatten({ a: { n_other: "{{count}} 天" } });
+    expect(diffKeys(base, other)).toEqual({ missing: ["a.n_one"], orphan: [] });
+    expect(diffKeys(withPluralsFolded(base), withPluralsFolded(other))).toEqual(
+      { missing: [], orphan: [] },
+    );
+  });
+
+  it("detects missing, foreign and shadowed plural forms", () => {
+    const enFlat = flatten({
+      a_one: "{{count}} a",
+      a_other: "{{count}} as",
+      b_one: "{{count}} b",
+      b_other: "{{count}} bs",
+    });
+    expect(pluralFormProblems(enFlat, enFlat, "en")).toEqual([]);
+    expect(
+      pluralFormProblems(enFlat, flatten({ a_other: "x", b_other: "y" }), "zh"),
+    ).toEqual([]);
+    expect(
+      pluralFormProblems(enFlat, flatten({ a_other: "x", b_other: "y" }), "en"),
+    ).toEqual(["a_one is missing", "b_one is missing"]);
+    expect(
+      pluralFormProblems(
+        enFlat,
+        flatten({ a_other: "x", a_zero: "none", b: "y", b_one: "z" }),
+        "ja",
+      ),
+    ).toEqual([
+      "b_other is missing",
+      "b is also set without a plural suffix",
+      'b_one: ja has no "one" plural form',
+    ]);
+  });
+
+  it("detects {{count}} strings without a _one/_other pair", () => {
+    const enFlat = flatten({
+      paired_one: "{{count}} day ago",
+      paired_other: "{{count}} days ago",
+      bare: "{{count}} days ago",
+      half_other: "{{count}} items",
+      noCount: "{{total}} items",
+    });
+    expect(countStringsWithoutPluralPair(enFlat)).toEqual([
+      "bare",
+      "half_other",
+    ]);
   });
 
   it("detects placeholder mismatches", () => {
