@@ -1,5 +1,11 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, call } from "./invoke";
+import { commands } from "@/lib/bindings";
 import type { AppId } from "./types";
+import type {
+  PiPromptFileKind,
+  PiPromptFileSnapshot,
+  PiPromptTemplate,
+} from "@/lib/bindings";
 
 export interface Prompt {
   id: string;
@@ -11,19 +17,12 @@ export interface Prompt {
   updatedAt?: number;
 }
 
-export type PiPromptFileKind = "system_override" | "system_append";
-
-export interface PiPromptFileSnapshot {
-  exists: boolean;
-  revision: string;
-  content: string;
-}
-
-export interface PiPromptTemplate {
-  slug: string;
-  content: string;
-  revision: string;
-}
+// Pi prompt file shapes come from the Rust structs (src/lib/bindings.ts).
+export type {
+  PiPromptFileKind,
+  PiPromptFileSnapshot,
+  PiPromptTemplate,
+} from "@/lib/bindings";
 
 export const promptsApi = {
   async getPrompts(app: AppId): Promise<Record<string, Prompt>> {
@@ -35,23 +34,23 @@ export const promptsApi = {
   },
 
   async deletePrompt(app: AppId, id: string): Promise<void> {
-    return await invoke("delete_prompt", { app, id });
+    return await call(commands.deletePrompt(app, id));
   },
 
   async enablePrompt(app: AppId, id: string): Promise<void> {
-    return await invoke("enable_prompt", { app, id });
+    return await call(commands.enablePrompt(app, id));
   },
 
   async importFromFile(app: AppId): Promise<string> {
-    return await invoke("import_prompt_from_file", { app });
+    return await call(commands.importPromptFromFile(app));
   },
 
   async getCurrentFileContent(app: AppId): Promise<string | null> {
-    return await invoke("get_current_prompt_file_content", { app });
+    return await call(commands.getCurrentPromptFileContent(app));
   },
 
   async getPiPromptFile(kind: PiPromptFileKind): Promise<PiPromptFileSnapshot> {
-    return await invoke("get_pi_prompt_file", { kind });
+    return await call(commands.getPiPromptFile(kind));
   },
 
   async replacePiPromptFile(
@@ -59,22 +58,20 @@ export const promptsApi = {
     expectedRevision: string,
     content: string,
   ): Promise<PiPromptFileSnapshot> {
-    return await invoke("replace_pi_prompt_file", {
-      kind,
-      expectedRevision,
-      content,
-    });
+    return await call(
+      commands.replacePiPromptFile(kind, expectedRevision, content),
+    );
   },
 
   async deletePiPromptFile(
     kind: PiPromptFileKind,
     expectedRevision: string,
   ): Promise<boolean> {
-    return await invoke("delete_pi_prompt_file", { kind, expectedRevision });
+    return await call(commands.deletePiPromptFile(kind, expectedRevision));
   },
 
   async listPiPromptTemplates(): Promise<PiPromptTemplate[]> {
-    return await invoke("list_pi_prompt_templates");
+    return await call(commands.listPiPromptTemplates());
   },
 
   async upsertPiPromptTemplate(
@@ -83,21 +80,20 @@ export const promptsApi = {
     content: string,
     originalSlug?: string,
   ): Promise<PiPromptTemplate> {
-    return await invoke("upsert_pi_prompt_template", {
-      slug,
-      originalSlug: originalSlug ?? null,
-      expectedRevision,
-      content,
-    });
+    return await call(
+      commands.upsertPiPromptTemplate(
+        slug,
+        originalSlug ?? null,
+        expectedRevision,
+        content,
+      ),
+    );
   },
 
   async deletePiPromptTemplate(
     slug: string,
     expectedRevision: string,
   ): Promise<boolean> {
-    return await invoke("delete_pi_prompt_template", {
-      slug,
-      expectedRevision,
-    });
+    return await call(commands.deletePiPromptTemplate(slug, expectedRevision));
   },
 };

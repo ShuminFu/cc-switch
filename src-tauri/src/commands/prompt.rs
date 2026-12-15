@@ -33,6 +33,7 @@ pub async fn upsert_prompt(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_prompt(
     app: String,
     id: String,
@@ -43,6 +44,7 @@ pub async fn delete_prompt(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn enable_prompt(
     app: String,
     id: String,
@@ -53,6 +55,7 @@ pub async fn enable_prompt(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn import_prompt_from_file(
     app: String,
     state: State<'_, AppState>,
@@ -62,17 +65,20 @@ pub async fn import_prompt_from_file(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn get_current_prompt_file_content(app: String) -> Result<Option<String>, String> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
     PromptService::get_current_file_content(app_type).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn get_pi_prompt_file(kind: PiPromptFileKind) -> Result<PiPromptFileSnapshot, String> {
     PiPromptFileService::read(kind).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn replace_pi_prompt_file(
     kind: PiPromptFileKind,
     #[allow(non_snake_case)] expectedRevision: String,
@@ -83,6 +89,7 @@ pub async fn replace_pi_prompt_file(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_pi_prompt_file(
     kind: PiPromptFileKind,
     #[allow(non_snake_case)] expectedRevision: String,
@@ -91,11 +98,13 @@ pub async fn delete_pi_prompt_file(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn list_pi_prompt_templates() -> Result<Vec<PiPromptTemplate>, String> {
     PiPromptTemplateService::list().map_err(|error| error.to_string())
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn upsert_pi_prompt_template(
     slug: String,
     #[allow(non_snake_case)] originalSlug: Option<String>,
@@ -107,6 +116,7 @@ pub async fn upsert_pi_prompt_template(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_pi_prompt_template(
     slug: String,
     #[allow(non_snake_case)] expectedRevision: String,

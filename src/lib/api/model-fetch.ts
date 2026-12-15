@@ -1,4 +1,5 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, call } from "./invoke";
+import { commands } from "@/lib/bindings";
 import type { TFunction } from "i18next";
 import { toast } from "sonner";
 
@@ -51,7 +52,7 @@ export interface OpenCodeModelRef {
 
 /** 获取 OpenCode 当前运行时可用模型（包含 OAuth 与 Zen 免费模型）。 */
 export async function getOpenCodeModels(): Promise<OpenCodeModelRef[]> {
-  return invoke("get_opencode_models");
+  return call(commands.getOpencodeModels());
 }
 
 /**
@@ -71,9 +72,7 @@ export async function fetchCodexOauthModels(
 export async function fetchXaiOauthModels(
   accountId?: string | null,
 ): Promise<FetchedModel[]> {
-  return invoke("get_xai_oauth_models", {
-    accountId: accountId || null,
-  });
+  return call(commands.getXaiOauthModels(accountId || null));
 }
 
 /**

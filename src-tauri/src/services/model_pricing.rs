@@ -27,7 +27,7 @@ fn default_file_version() -> u32 {
     MODEL_PRICING_FILE_VERSION
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelPricingInfo {
     pub model_id: String,
@@ -38,7 +38,7 @@ pub struct ModelPricingInfo {
     pub cache_creation_cost_per_million: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelsDevSyncConfig {
     #[serde(default)]
@@ -92,7 +92,7 @@ impl Default for ModelPricingFile {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelsDevSyncState {
     pub config: ModelsDevSyncConfig,

@@ -161,6 +161,7 @@ pub async fn get_model_pricing(handle: AppHandle) -> Result<Vec<ModelPricingInfo
 
 /// 更新模型定价（校验与规范化由 services::model_pricing 负责）
 #[tauri::command]
+#[specta::specta]
 pub async fn update_model_pricing(
     handle: AppHandle,
     model_id: String,
@@ -189,6 +190,7 @@ pub async fn update_model_pricing(
 
 /// 批量更新模型定价（models.dev 自动同步仅触发一次历史成本回填）
 #[tauri::command]
+#[specta::specta]
 pub async fn update_model_pricing_batch(
     handle: AppHandle,
     entries: Vec<ModelPricingInfo>,
@@ -200,6 +202,7 @@ pub async fn update_model_pricing_batch(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn get_models_dev_sync_config(handle: AppHandle) -> Result<ModelsDevSyncState, AppError> {
     run_blocking_with_state(handle, |state| {
         crate::services::model_pricing::get_models_dev_sync_state(&state.db)
@@ -208,6 +211,7 @@ pub async fn get_models_dev_sync_config(handle: AppHandle) -> Result<ModelsDevSy
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn save_models_dev_sync_config(
     handle: AppHandle,
     config: ModelsDevSyncConfig,
@@ -219,6 +223,7 @@ pub async fn save_models_dev_sync_config(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn record_models_dev_sync_result(
     handle: AppHandle,
     synced_at: Option<i64>,
@@ -245,6 +250,7 @@ pub async fn check_provider_limits(
 
 /// 删除模型定价
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_model_pricing(handle: AppHandle, model_id: String) -> Result<(), AppError> {
     run_blocking_with_state(handle, move |state| {
         crate::services::model_pricing::delete_model_pricing(&state.db, &model_id)?;
@@ -282,6 +288,7 @@ fn finish_codex_rebuild(
 /// 备份数据库后，仅重建 Codex session 用量。锁覆盖 backup → reset → import
 /// 整个序列，避免后台同步在清理和重导之间插入数据。
 #[tauri::command]
+#[specta::specta]
 pub async fn rebuild_codex_usage(
     state: State<'_, AppState>,
 ) -> Result<crate::services::session_usage::SessionSyncResult, AppError> {

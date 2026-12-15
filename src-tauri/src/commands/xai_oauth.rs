@@ -67,6 +67,7 @@ pub(crate) async fn query_xai_oauth_quota_for(
 
 /// 查询 xAI OAuth (SuperGrok 反代) 订阅额度
 #[tauri::command(rename_all = "camelCase")]
+#[specta::specta]
 pub async fn get_xai_oauth_quota(
     account_id: Option<String>,
     state: State<'_, XaiOAuthState>,
@@ -88,6 +89,7 @@ struct ModelEntry {
 }
 
 #[tauri::command(rename_all = "camelCase")]
+#[specta::specta]
 pub async fn get_xai_oauth_models(
     account_id: Option<String>,
     state: State<'_, XaiOAuthState>,
