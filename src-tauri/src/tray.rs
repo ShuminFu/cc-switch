@@ -163,6 +163,13 @@ fn emoji_for_utilization(pct: f64) -> &'static str {
     }
 }
 
+/// Escape user-controlled text (provider, project and plan names) for a tray
+/// menu label. muda treats a single `&` as a mnemonic marker: macOS drops it,
+/// Windows and Linux underline the next letter; `&&` shows one `&` (CCS-269).
+fn menu_label(text: &str) -> String {
+    text.replace('&', "&&")
+}
+
 fn format_subscription_summary(
     quota: &crate::services::subscription::SubscriptionQuota,
 ) -> Option<String> {
@@ -262,7 +269,7 @@ fn format_script_summary(result: &crate::provider::UsageResult) -> Option<String
     if plan.is_empty() {
         Some(format!("{} {}%", emoji, rounded))
     } else {
-        Some(format!("{} {} {}%", emoji, plan, rounded))
+        Some(format!("{} {} {}%", emoji, menu_label(plan), rounded))
     }
 }
 
@@ -702,7 +709,12 @@ pub fn create_tray_menu(
                 Some(p) => {
                     let suffix = format_usage_suffix(app_state, &section.app_type, p, &current_id)
                         .unwrap_or_default();
-                    format!("{} · {}{}", section.header_label, p.name, suffix)
+                    format!(
+                        "{} · {}{}",
+                        section.header_label,
+                        menu_label(&p.name),
+                        suffix
+                    )
                 }
                 None => section.header_label.to_string(),
             };
@@ -724,9 +736,9 @@ pub fn create_tray_menu(
                         is_app_taken_over,
                     );
                 let label = if is_official_blocked {
-                    format!("{} \u{26D4}", &provider.name) // ⛔ emoji
+                    format!("{} \u{26D4}", menu_label(&provider.name)) // ⛔ emoji
                 } else {
-                    provider.name.clone()
+                    menu_label(&provider.name)
                 };
                 let item = CheckMenuItem::with_id(
                     app,
@@ -798,7 +810,7 @@ pub fn create_tray_menu(
                 let item = CheckMenuItem::with_id(
                     app,
                     format!("profile_{}_{}", scope.as_str(), profile.id),
-                    &profile.name,
+                    menu_label(&profile.name),
                     true,
                     current_profile_id == profile.id,
                     None::<&str>,
@@ -901,7 +913,12 @@ fn update_tray_usage_labels(app: &tauri::AppHandle) {
         };
         let suffix = format_usage_suffix(&app_state, &section.app_type, provider, &current_id)
             .unwrap_or_default();
-        let new_label = format!("{} · {}{}", section.header_label, provider.name, suffix);
+        let new_label = format!(
+            "{} · {}{}",
+            section.header_label,
+            menu_label(&provider.name),
+            suffix
+        );
         if let Err(e) = submenu.set_text(&new_label) {
             log::debug!("[Tray] 更新{}子菜单标题失败: {e}", section.log_name);
         }
@@ -1137,7 +1154,9 @@ pub(crate) async fn refresh_all_usage_in_tray(app: &tauri::AppHandle) {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_script_summary, format_subscription_summary, TRAY_ID, TRAY_SECTIONS};
+    use super::{
+        format_script_summary, format_subscription_summary, menu_label, TRAY_ID, TRAY_SECTIONS,
+    };
 
     /// CCS-262: the label update runs `set_text` off the main thread, which
     /// waits for the main thread, while a menu rebuild on the main thread
@@ -1679,6 +1698,22 @@ mod tests {
         assert!(
             !s.contains("h40%"),
             "must not relabel non-token-plan data as h: {s}"
+        );
+    }
+
+    /// CCS-269: a single `&` is a mnemonic marker in muda menus, so names
+    /// placed in tray labels show it doubled.
+    #[test]
+    fn menu_label_keeps_ampersands_visible() {
+        assert_eq!(menu_label("R&D"), "R&&D");
+        assert_eq!(menu_label("AT&T && Co"), "AT&&T &&&& Co");
+        assert_eq!(menu_label("Plain"), "Plain");
+
+        let r = usage_result(true, vec![usage_data(Some("Pro & Team"), 40.0)]);
+        let s = format_script_summary(&r).expect("should format");
+        assert!(
+            s.contains("Pro && Team 40%"),
+            "expected an escaped plan in {s}"
         );
     }
 
