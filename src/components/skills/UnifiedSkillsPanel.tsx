@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Sparkles,
@@ -108,6 +108,9 @@ const UnifiedSkillsPanel = React.forwardRef<
   const [togglingSkillIds, setTogglingSkillIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  // Read by the guard: unlike the state, it is current for a second click in
+  // the same tick, before the disabled toggles render.
+  const togglingSkillIdsRef = useRef(new Set<string>());
 
   const updatesMap = useMemo(() => {
     const map: Record<string, SkillUpdateInfo> = {};
@@ -140,13 +143,15 @@ const UnifiedSkillsPanel = React.forwardRef<
   }, [skills]);
 
   const handleToggleApp = async (id: string, app: AppId, enabled: boolean) => {
-    if (togglingSkillIds.has(id)) return;
+    if (togglingSkillIdsRef.current.has(id)) return;
+    togglingSkillIdsRef.current.add(id);
     setTogglingSkillIds((prev) => new Set(prev).add(id));
     try {
       await toggleAppMutation.mutateAsync({ id, app, enabled });
     } catch (error) {
       toast.error(t("common.error"), { description: String(error) });
     } finally {
+      togglingSkillIdsRef.current.delete(id);
       setTogglingSkillIds((prev) => {
         const next = new Set(prev);
         next.delete(id);

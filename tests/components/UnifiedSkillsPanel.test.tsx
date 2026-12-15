@@ -354,6 +354,54 @@ describe("UnifiedSkillsPanel", () => {
     expect(claude).toBeEnabled();
   });
 
+  it("starts one toggle for two clicks in the same tick", async () => {
+    installedSkillsData = [
+      {
+        id: "owner/repo:demo",
+        name: "Demo",
+        directory: "demo",
+        repoOwner: "owner",
+        repoName: "repo",
+        apps: {
+          claude: true,
+          codex: false,
+          gemini: false,
+          grokbuild: false,
+          opencode: false,
+          openclaw: false,
+          hermes: false,
+        },
+        installedAt: 1,
+        updatedAt: 0,
+      },
+    ];
+    let finishToggle: () => void = () => {};
+    toggleSkillAppMock.mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finishToggle = () => resolve(true);
+        }),
+    );
+
+    render(
+      <UnifiedSkillsPanel onOpenDiscovery={() => {}} currentApp="claude" />,
+    );
+    const codex = screen.getByRole("button", { name: "Codex" });
+    const gemini = screen.getByRole("button", { name: "Gemini" });
+
+    // Both clicks land before React re-renders the disabled toggles.
+    act(() => {
+      codex.click();
+      gemini.click();
+    });
+    expect(toggleSkillAppMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      finishToggle();
+    });
+    await waitFor(() => expect(gemini).toBeEnabled());
+  });
+
   describe("import dialog (CCS-273)", () => {
     const ALL_VISIBLE: VisibleApps = {
       claude: true,
