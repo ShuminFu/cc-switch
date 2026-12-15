@@ -102,6 +102,7 @@ pub(crate) fn invoke_handler(
         crate::commands::remove_custom_endpoint,
         // app_config_dir override via Store
         crate::commands::get_app_config_dir_override,
+        crate::commands::get_app_config_dir_info,
         crate::commands::set_app_config_dir_override,
         // provider sort order management
         crate::commands::update_providers_sort_order,

@@ -211,6 +211,18 @@ export const handlers = [
     success(getAppConfigDirOverride()),
   ),
 
+  // The mock session runs on the default folder (CCS-293).
+  http.post(`${TAURI_ENDPOINT}/get_app_config_dir_info`, () => {
+    const configured = getAppConfigDirOverride();
+    const effective = "/home/mock/.cc-switch";
+    return success({
+      configured,
+      effective,
+      exists: true,
+      requiresRestart: (configured ?? effective) !== effective,
+    });
+  }),
+
   http.post(
     `${TAURI_ENDPOINT}/apply_claude_plugin_config`,
     async ({ request }) => {

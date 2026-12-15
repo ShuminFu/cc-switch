@@ -195,6 +195,10 @@ describe("SettingsPage integration", () => {
     const appInput = await screen.findByPlaceholderText(
       "settings.browsePlaceholderApp",
     );
+    await screen.findByText("settings.appConfigDirInUse");
+    expect(
+      screen.queryByText("settings.appConfigDirRestartHint"),
+    ).not.toBeInTheDocument();
     fireEvent.change(appInput, { target: { value: "/custom/app" } });
     fireEvent.click(screen.getByText("common.save"));
 
@@ -208,6 +212,8 @@ describe("SettingsPage integration", () => {
     );
 
     expect(getAppConfigDirOverride()).toBe("/custom/app");
+    // CCS-293: the tab keeps saying a restart is pending after "later".
+    await screen.findByText("settings.appConfigDirRestartHint");
   });
 
   it("allows browsing and resetting directories", async () => {

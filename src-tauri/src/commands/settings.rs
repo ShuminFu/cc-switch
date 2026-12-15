@@ -385,6 +385,46 @@ pub async fn get_app_config_dir_override(app: AppHandle) -> Result<Option<String
         .map(|p| p.to_string_lossy().to_string()))
 }
 
+/// The configured app config dir next to the one this session uses (CCS-293).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppConfigDirInfo {
+    /// The override saved in the Store (even if the folder is missing), if any.
+    pub configured: Option<String>,
+    /// The folder this session uses, fixed at startup.
+    pub effective: String,
+    /// Whether the configured folder exists (true when none is configured).
+    pub exists: bool,
+    /// Whether a restart would switch to a different folder than `effective`.
+    pub requires_restart: bool,
+}
+
+/// 获取 app_config_dir 的配置值与本次会话实际使用的目录
+#[tauri::command]
+pub async fn get_app_config_dir_info(app: AppHandle) -> Result<AppConfigDirInfo, String> {
+    let configured = crate::app_store::read_configured_override(&app);
+    Ok(app_config_dir_info(
+        &configured,
+        &crate::config::get_app_config_dir(),
+    ))
+}
+
+fn app_config_dir_info(
+    configured: &crate::app_store::ConfiguredOverride,
+    effective: &std::path::Path,
+) -> AppConfigDirInfo {
+    // A launch uses the configured folder if it exists by then, else the default.
+    let next_launch = crate::config::app_config_dir_for(configured.effective());
+    AppConfigDirInfo {
+        configured: configured
+            .configured_path()
+            .map(|p| p.to_string_lossy().to_string()),
+        effective: effective.to_string_lossy().to_string(),
+        exists: !matches!(configured, crate::app_store::ConfiguredOverride::Missing(_)),
+        requires_restart: next_launch != effective,
+    }
+}
+
 /// 设置 app_config_dir 覆盖配置 (到 Store)，重启后生效
 #[tauri::command]
 pub async fn set_app_config_dir_override(
@@ -916,6 +956,62 @@ mod tests {
         assert_eq!(std::fs::read(&settings_path).unwrap(), b"{broken");
         std::fs::remove_file(&settings_path).unwrap();
         crate::settings::reload_settings().unwrap();
+    }
+
+    /// CCS-293: the info names the folder in use and whether a restart
+    /// would move to the configured one.
+    #[test]
+    #[serial_test::serial]
+    fn app_config_dir_info_reports_the_effective_dir_and_pending_restarts() {
+        use super::{app_config_dir_info, AppConfigDirInfo};
+        use crate::app_store::ConfiguredOverride;
+
+        let home = crate::test_support::TestHome::new();
+        let default_dir = home.path().join(".cc-switch");
+        let custom = home.path().join("synced");
+        std::fs::create_dir_all(&custom).unwrap();
+        let unmounted = home.path().join("unmounted");
+        let text = |p: &std::path::Path| p.to_string_lossy().to_string();
+        let info = |configured: Option<&std::path::Path>,
+                    effective: &std::path::Path,
+                    exists: bool,
+                    requires_restart: bool| AppConfigDirInfo {
+            configured: configured.map(text),
+            effective: text(effective),
+            exists,
+            requires_restart,
+        };
+
+        // Nothing configured, the default in use.
+        assert_eq!(
+            app_config_dir_info(&ConfiguredOverride::None, &default_dir),
+            info(None, &default_dir, true, false)
+        );
+        // The override in use.
+        let present = ConfiguredOverride::Present(custom.clone());
+        assert_eq!(
+            app_config_dir_info(&present, &custom),
+            info(Some(&custom), &custom, true, false)
+        );
+        // An override saved while the default is in use, and the reverse.
+        assert_eq!(
+            app_config_dir_info(&present, &default_dir),
+            info(Some(&custom), &default_dir, true, true)
+        );
+        assert_eq!(
+            app_config_dir_info(&ConfiguredOverride::None, &custom),
+            info(None, &custom, true, true)
+        );
+        // A missing folder: the default stays in use; a restart alone changes nothing.
+        let missing = ConfiguredOverride::Missing(unmounted.clone());
+        assert_eq!(
+            app_config_dir_info(&missing, &default_dir),
+            info(Some(&unmounted), &default_dir, false, false)
+        );
+        assert_eq!(
+            app_config_dir_info(&missing, &custom),
+            info(Some(&unmounted), &custom, false, true)
+        );
     }
 }
 

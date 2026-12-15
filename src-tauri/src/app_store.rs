@@ -43,7 +43,7 @@ impl ConfiguredOverride {
     }
 
     /// 启动时据此生效的覆盖目录：仅当目录存在时生效
-    fn effective(&self) -> Option<PathBuf> {
+    pub(crate) fn effective(&self) -> Option<PathBuf> {
         match self {
             Self::Present(path) => Some(path.clone()),
             Self::None | Self::Missing(_) | Self::Unreadable(_) => None,

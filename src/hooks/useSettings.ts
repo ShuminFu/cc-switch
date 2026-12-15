@@ -382,6 +382,9 @@ export function useSettings(): UseSettingsResult {
         await saveMutation.mutateAsync(settingsPayload);
 
         await settingsApi.setAppConfigDirOverride(sanitizedAppDir ?? null);
+        void queryClient.invalidateQueries({
+          queryKey: settingsKeys.appConfigDirInfo,
+        });
 
         // Claude Code 初次安装确认：开=写入 hasCompletedOnboarding=true；关=删除该字段
         const prevSkipClaudeOnboarding = data?.skipClaudeOnboarding ?? false;

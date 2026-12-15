@@ -94,6 +94,7 @@ export const settingsKeys = {
   rectifier: ["settings", "rectifier"] as const,
   optimizer: ["settings", "optimizer"] as const,
   logConfig: ["settings", "logConfig"] as const,
+  appConfigDirInfo: ["settings", "appConfigDirInfo"] as const,
 };
 
 export const profileKeys = {

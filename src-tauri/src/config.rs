@@ -214,7 +214,13 @@ pub fn get_app_config_dir() -> PathBuf {
 }
 
 fn resolve_app_config_dir() -> PathBuf {
-    if let Some(custom) = crate::app_store::get_app_config_dir_override() {
+    app_config_dir_for(crate::app_store::get_app_config_dir_override())
+}
+
+/// The app config dir of a session whose effective override is `override_dir`:
+/// that dir, else the default one.
+pub(crate) fn app_config_dir_for(override_dir: Option<PathBuf>) -> PathBuf {
+    if let Some(custom) = override_dir {
         return custom;
     }
 

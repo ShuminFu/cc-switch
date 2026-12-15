@@ -19,6 +19,7 @@ import type {
   SessionMeta,
   SessionMessage,
 } from "@/types";
+import type { AppConfigDirInfo } from "@/lib/api/settings";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import {
   providerKeys,
@@ -126,6 +127,15 @@ export const useLogConfigQuery = () =>
     queryKey: settingsKeys.logConfig,
     queryFn: () => settingsApi.getLogConfig(),
   });
+
+/** The CC Switch data folder in use and the configured one (CCS-293). */
+export const useAppConfigDirInfoQuery =
+  (): UseQueryResult<AppConfigDirInfo> => {
+    return useQuery({
+      queryKey: settingsKeys.appConfigDirInfo,
+      queryFn: async () => settingsApi.getAppConfigDirInfo(),
+    });
+  };
 
 export interface UseUsageQueryOptions {
   enabled?: boolean;

@@ -21,6 +21,18 @@ export interface LiveCleanupReport {
   backups: string[];
 }
 
+/** The configured CC Switch data folder next to the one this session uses (CCS-293). */
+export interface AppConfigDirInfo {
+  /** The saved override (even if the folder is missing), or null */
+  configured: string | null;
+  /** The folder this session uses, fixed at startup */
+  effective: string;
+  /** Whether the configured folder exists (true when none is configured) */
+  exists: boolean;
+  /** Whether a restart would switch to a different folder than `effective` */
+  requiresRestart: boolean;
+}
+
 export interface ConfigTransferResult {
   success: boolean;
   message: string;
@@ -158,6 +170,10 @@ export const settingsApi = {
 
   async getAppConfigDirOverride(): Promise<string | null> {
     return await invoke("get_app_config_dir_override");
+  },
+
+  async getAppConfigDirInfo(): Promise<AppConfigDirInfo> {
+    return await invoke("get_app_config_dir_info");
   },
 
   async setAppConfigDirOverride(path: string | null): Promise<boolean> {

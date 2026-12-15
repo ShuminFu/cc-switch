@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { useTranslation } from "react-i18next";
 import type { AppId } from "@/lib/api";
 import type { ResolvedDirectories } from "@/hooks/useSettings";
+import { useAppConfigDirInfoQuery } from "@/lib/query/queries";
 
 type DirectoryAppId = Exclude<AppId, "claude-desktop">;
 
@@ -44,6 +45,7 @@ export function DirectorySettings({
   onResetDirectory,
 }: DirectorySettingsProps) {
   const { t } = useTranslation();
+  const { data: appConfigDirInfo } = useAppConfigDirInfoQuery();
 
   return (
     <div className="space-y-6">
@@ -82,6 +84,28 @@ export function DirectorySettings({
             <Undo2 className="h-4 w-4" />
           </Button>
         </div>
+
+        {appConfigDirInfo && (
+          <div className="space-y-1 text-xs">
+            <p className="text-muted-foreground break-all">
+              {t("settings.appConfigDirInUse", {
+                path: appConfigDirInfo.effective,
+              })}
+            </p>
+            {appConfigDirInfo.configured && !appConfigDirInfo.exists && (
+              <p className="text-yellow-600 dark:text-yellow-400 break-all">
+                {t("settings.appConfigDirMissingHint", {
+                  path: appConfigDirInfo.configured,
+                })}
+              </p>
+            )}
+            {appConfigDirInfo.requiresRestart && (
+              <p className="text-yellow-600 dark:text-yellow-400">
+                {t("settings.appConfigDirRestartHint")}
+              </p>
+            )}
+          </div>
+        )}
       </section>
 
       {/* Claude/Codex 配置目录 - 独立区块 */}
