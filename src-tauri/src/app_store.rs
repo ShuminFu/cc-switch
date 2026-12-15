@@ -29,13 +29,15 @@ pub enum ConfiguredOverride {
     Present(PathBuf),
     /// 已配置，但目录当前不存在（未挂载的外部/网络盘等）
     Missing(PathBuf),
+    /// Store 无法读取或其中的值无效（附原因），本次会话使用默认目录
+    Unreadable(String),
 }
 
 impl ConfiguredOverride {
     /// 配置的路径（无论是否存在）
     pub fn configured_path(&self) -> Option<&PathBuf> {
         match self {
-            Self::None => None,
+            Self::None | Self::Unreadable(_) => None,
             Self::Present(path) | Self::Missing(path) => Some(path),
         }
     }
@@ -44,12 +46,12 @@ impl ConfiguredOverride {
     fn effective(&self) -> Option<PathBuf> {
         match self {
             Self::Present(path) => Some(path.clone()),
-            Self::None | Self::Missing(_) => None,
+            Self::None | Self::Missing(_) | Self::Unreadable(_) => None,
         }
     }
 }
 
-/// 解析 Store 中的原始值（不触碰任何缓存）
+/// 解析 Store 中的原始值（不触碰任何缓存，不写日志）
 fn parse_configured_override(value: Option<Value>) -> ConfiguredOverride {
     match value {
         Some(Value::String(path_str)) => {
@@ -64,24 +66,29 @@ fn parse_configured_override(value: Option<Value>) -> ConfiguredOverride {
                 ConfiguredOverride::Missing(path)
             }
         }
-        Some(_) => {
-            log::warn!("Store 中的 {STORE_KEY_APP_CONFIG_DIR} 类型不正确，应为字符串");
-            ConfiguredOverride::None
-        }
+        Some(_) => ConfiguredOverride::Unreadable(format!(
+            "Store 中的 {STORE_KEY_APP_CONFIG_DIR} 类型不正确，应为字符串"
+        )),
         None => ConfiguredOverride::None,
     }
 }
 
 /// 从 Store 读取配置的覆盖目录。只读：不改变本次会话生效的目录。
 pub fn read_configured_override(app: &tauri::AppHandle) -> ConfiguredOverride {
-    let store = match app.store_builder("app_paths.json").build() {
-        Ok(store) => store,
-        Err(e) => {
-            log::warn!("无法创建 Store: {e}");
-            return ConfiguredOverride::None;
-        }
-    };
-    parse_configured_override(store.get(STORE_KEY_APP_CONFIG_DIR))
+    let configured = resolve_configured_override(app);
+    if let ConfiguredOverride::Unreadable(reason) = &configured {
+        log::warn!("{reason}");
+    }
+    configured
+}
+
+/// 同 [`read_configured_override`]，但不写日志：bootstrap 解析时日志系统尚未就绪，
+/// 问题随结果返回，由调用方在日志就绪后记录。
+fn resolve_configured_override(app: &tauri::AppHandle) -> ConfiguredOverride {
+    match app.store_builder("app_paths.json").build() {
+        Ok(store) => parse_configured_override(store.get(STORE_KEY_APP_CONFIG_DIR)),
+        Err(e) => ConfiguredOverride::Unreadable(format!("无法创建 Store: {e}")),
+    }
 }
 
 /// bootstrap 专用：从 Store 解析覆盖目录并冻结为本次会话的生效值。
@@ -89,7 +96,7 @@ pub fn read_configured_override(app: &tauri::AppHandle) -> ConfiguredOverride {
 /// 返回解析结果，供调用方在日志系统就绪后记录，并在目录缺失时通过 init status 告知前端。
 /// 重复调用不会改变已冻结的值。
 pub(crate) fn init_app_config_dir_override(app: &tauri::AppHandle) -> ConfiguredOverride {
-    let configured = read_configured_override(app);
+    let configured = resolve_configured_override(app);
     freeze_override_in(&APP_CONFIG_DIR_OVERRIDE, &configured);
     configured
 }
@@ -157,10 +164,14 @@ mod tests {
             parse_configured_override(Some(Value::String("  ".into()))),
             ConfiguredOverride::None
         );
-        assert_eq!(
-            parse_configured_override(Some(Value::Bool(true))),
-            ConfiguredOverride::None
-        );
+        // 类型不对的值不生效，但原因随结果返回，由 bootstrap 在日志就绪后记录
+        let wrong_type = parse_configured_override(Some(Value::Bool(true)));
+        let ConfiguredOverride::Unreadable(reason) = &wrong_type else {
+            panic!("{wrong_type:?}");
+        };
+        assert!(reason.contains(STORE_KEY_APP_CONFIG_DIR), "{reason}");
+        assert_eq!(wrong_type.configured_path(), None);
+        assert_eq!(wrong_type.effective(), None);
         assert_eq!(parse_configured_override(None), ConfiguredOverride::None);
     }
 

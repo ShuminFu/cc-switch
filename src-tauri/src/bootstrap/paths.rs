@@ -42,6 +42,12 @@ pub(crate) fn log_resolution(dirs: &AppConfigDirs) {
         ConfiguredOverride::Present(_) => {
             log::info!("使用配置的数据目录: {}", effective.display());
         }
+        ConfiguredOverride::Unreadable(reason) => {
+            log::warn!(
+                "无法读取配置的数据目录（{reason}），本次会话使用默认目录: {}",
+                effective.display()
+            );
+        }
         ConfiguredOverride::None => {
             log::info!("使用默认数据目录: {}", effective.display());
         }

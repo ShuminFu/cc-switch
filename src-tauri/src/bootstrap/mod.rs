@@ -18,8 +18,10 @@ use crate::store::AppState;
 
 /// The Tauri `setup` hook. Order matters:
 /// - the config dir is frozen before anything reads it (logs, DB, backups);
+/// - logging starts right after, at Info, so every later step's messages
+///   (the config dir resolution, the updater) reach cc-switch.log;
 /// - stale launch files are cleaned and the DB opened only once logging works;
-/// - a too-new database stops here and leaves the recovery screen up;
+/// - a too-new database stops here, at Info, and leaves the recovery screen up;
 /// - startup imports run before the deep-link handler, tray and workers;
 /// - `AppState` is managed before anything that reads it from the app;
 /// - the cold-start deep link is queued last, after the URL handler exists.
@@ -27,21 +29,23 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let dirs = paths::freeze(app.handle());
+    // 日志目录取决于上面冻结的配置目录；之后各步骤的日志都能写入 cc-switch.log
+    logging::init(app)?;
     #[cfg(target_os = "windows")]
     window::set_windows_app_user_model_id(app.handle());
 
-    register_updater(app);
-    logging::init(app)?;
     // 注入 AppHandle 给 usage_events，让无 AppHandle 持有的写日志路径也能向前端推送
     // `usage-log-recorded`。放在日志系统初始化之后，确保 init 的日志能正常输出。
     crate::usage_events::init(app.handle().clone());
     paths::log_resolution(&dirs);
+    register_updater(app);
 
     // 清理超过 24 小时的残留 provider 终端启动文件（含 API 密钥）
     std::thread::spawn(crate::commands::cleanup_stale_provider_launch_files);
 
     let Some(db) = database::init(app) else {
         // 数据库版本过新：只显示恢复界面，不做任何写入
+        logging::keep_startup_level("数据库版本过新，恢复界面不读取数据库中的日志配置");
         return Ok(());
     };
     let app_state = AppState::new(db);
