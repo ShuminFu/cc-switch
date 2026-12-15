@@ -387,6 +387,41 @@ impl ProxyService {
             .map_err(|e| format!("写入 Gemini env 失败: {e}"))
     }
 
+    /// Whether `app_type`'s live config is missing or does not parse: a problem
+    /// every launch would hit again, so a failed startup restore clears the
+    /// app's takeover flag for it (CCS-223 follow-up). A live config that reads
+    /// fine, or a file that is there but cannot be read (a sharing violation, a
+    /// permission error), means the takeover failed for another reason, such as
+    /// an IO error writing the file: the flag is kept for the next launch.
+    pub(super) fn live_config_is_broken(&self, app_type: &AppType) -> bool {
+        let (read, paths) = match app_type {
+            AppType::Claude => (
+                self.read_claude_live().map(drop),
+                vec![get_claude_settings_path()],
+            ),
+            AppType::Codex => (
+                self.read_codex_live().map(drop),
+                vec![
+                    crate::codex_config::get_codex_auth_path(),
+                    crate::codex_config::get_codex_config_path(),
+                ],
+            ),
+            AppType::Gemini => (
+                self.read_gemini_live().map(drop),
+                vec![crate::gemini_config::get_gemini_env_path()],
+            ),
+            AppType::GrokBuild => (
+                self.read_grok_live().map(drop),
+                vec![crate::grok_config::get_grok_config_path()],
+            ),
+            _ => return false,
+        };
+        read.is_err()
+            && !paths.iter().any(|path| {
+                std::fs::read(path).is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound)
+            })
+    }
+
     pub(super) fn read_grok_live(&self) -> Result<Value, String> {
         crate::grok_config::read_grok_live_settings()
             .map_err(|e| format!("读取 Grok Build 配置失败: {e}"))

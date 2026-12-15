@@ -300,3 +300,85 @@ async fn a_stop_decided_before_a_takeover_keeps_its_server() {
         .await
         .expect("disable codex");
 }
+
+/// CCS-223 follow-up: a live file that is there but cannot be read is an IO
+/// error, not a broken config, so launch keeps the takeover flag for the next
+/// launch. (A directory stands in for the unreadable file: the tests run as
+/// root, which reads files whatever their permission bits.)
+#[tokio::test]
+#[serial]
+async fn startup_restore_keeps_the_flag_after_an_io_error_reading_the_live_file() {
+    let (_home, db, service) = takeover_fixture().await;
+    seed_claude(&db);
+    db.set_takeover_enabled("claude", true).unwrap();
+    let live = crate::config::get_claude_settings_path();
+    std::fs::remove_file(&live).expect("remove claude live");
+    std::fs::create_dir(&live).expect("put a directory in its place");
+
+    let failures = service
+        .restore_takeover_with_retry_delay(&["claude"], Duration::from_millis(20))
+        .await;
+
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(failures[0].enabled_kept, "{failures:?}");
+    assert!(takeover_flag(&db, "claude").await, "claude flag kept");
+    let events = service.emitted_events();
+    assert_eq!(events[0].1["failures"][0]["enabledKept"], json!(true));
+    std::fs::remove_dir(&live).expect("remove the directory");
+    service.stop().await.expect("stop");
+}
+
+/// A live file that does not parse is a broken config: its flag is cleared,
+/// as for a missing file.
+#[tokio::test]
+#[serial]
+async fn startup_restore_clears_the_flag_of_an_unparsable_live_file() {
+    let (_home, db, service) = takeover_fixture().await;
+    seed_claude(&db);
+    db.set_takeover_enabled("claude", true).unwrap();
+    std::fs::write(crate::config::get_claude_settings_path(), "{ not json")
+        .expect("break claude live");
+
+    let failures = service
+        .restore_takeover_with_retry_delay(&["claude"], Duration::from_millis(20))
+        .await;
+
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(!failures[0].enabled_kept, "{failures:?}");
+    assert!(!takeover_flag(&db, "claude").await, "claude flag cleared");
+}
+
+/// The reviewer's case: a live directory the app cannot write to. Writing the
+/// takeover fails while the live file still reads fine, so the flag is kept.
+/// Root writes regardless of permission bits, so this only runs unprivileged.
+#[cfg(unix)]
+#[tokio::test]
+#[serial]
+async fn startup_restore_keeps_the_flag_when_the_live_directory_is_read_only() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_home, db, service) = takeover_fixture().await;
+    let original = seed_claude(&db);
+    db.set_takeover_enabled("claude", true).unwrap();
+    let live = crate::config::get_claude_settings_path();
+    let dir = live.parent().expect("claude dir").to_path_buf();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let probe = dir.join("write-probe");
+    if std::fs::write(&probe, "").is_ok() {
+        let _ = std::fs::remove_file(&probe);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        eprintln!("skipped: permission bits do not stop this (root) user from writing");
+        return;
+    }
+
+    let failures = service
+        .restore_takeover_with_retry_delay(&["claude"], Duration::from_millis(20))
+        .await;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(failures[0].enabled_kept, "{failures:?}");
+    assert!(takeover_flag(&db, "claude").await, "claude flag kept");
+    assert_eq!(read_claude_live_file(), original, "live left alone");
+    service.stop().await.expect("stop");
+}

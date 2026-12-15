@@ -244,9 +244,11 @@ impl ProxyService {
     /// The server is started first. If that fails (the instance being replaced
     /// still holds the port, or another IO error) it is tried once more after a
     /// short delay; if it fails again every flag is kept, so the next launch
-    /// tries again. An app whose own takeover then fails has a configuration
-    /// problem (a missing or unreadable live file, say): its flag is cleared as
-    /// before. Failures are returned and reported with one
+    /// tries again. When an app's own takeover then fails, its flag is cleared
+    /// only if its live config is missing or does not parse, which every launch
+    /// would hit again; after an IO error (a sharing violation, a permission
+    /// error on the live file) or any other failure the flag is kept for the
+    /// next launch. Failures are returned and reported with one
     /// [`EVENT_TAKEOVER_RESTORE_FAILED`] event.
     pub async fn restore_takeover_on_startup(&self, apps: &[&str]) -> Vec<TakeoverRestoreFailure> {
         self.restore_takeover_with_retry_delay(apps, STARTUP_START_RETRY_DELAY)
@@ -289,16 +291,24 @@ impl ProxyService {
                         continue;
                     };
                     log::error!("✗ 恢复 {app} 的代理接管状态失败: {e}");
-                    // The app's own config is the problem: clear its flag so
-                    // every launch does not fail on it again.
-                    let cleared = self.set_takeover_for_app(app, false).await;
-                    if let Err(clear_err) = &cleared {
-                        log::error!("清除 {app} 代理状态失败: {clear_err}");
-                    }
+                    // Only a broken live config clears the flag (every launch
+                    // would fail on it again); an IO error keeps it.
+                    let broken = AppType::from_str(app)
+                        .is_ok_and(|app_type| self.live_config_is_broken(&app_type));
+                    let enabled_kept = if broken {
+                        let cleared = self.set_takeover_for_app(app, false).await;
+                        if let Err(clear_err) = &cleared {
+                            log::error!("清除 {app} 代理状态失败: {clear_err}");
+                        }
+                        cleared.is_err()
+                    } else {
+                        log::warn!("{app} 的 Live 配置完好，保留接管状态，下次启动再试");
+                        true
+                    };
                     failures.push(TakeoverRestoreFailure {
                         app_type: app.to_string(),
                         error: e,
-                        enabled_kept: cleared.is_err(),
+                        enabled_kept,
                     });
                 }
             }
