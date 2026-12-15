@@ -158,13 +158,146 @@ pub fn expand_tilde(raw: &str) -> PathBuf {
 /// `CLAUDE_CONFIG_DIR`, …). Empty values are ignored and a leading `~` is
 /// expanded. Ignored while a test home isolates the process or thread, so a
 /// developer's own environment can never redirect test writes.
+///
+/// A variable missing from the process environment is looked up in the
+/// user's login-shell environment (P5-15 / CCS-081): an app launched from the
+/// macOS Dock only inherits launchd's environment, so a `CODEX_HOME`
+/// exported in `~/.zshrc` would otherwise be ignored.
 pub fn tool_env_dir(var: &str) -> Option<PathBuf> {
-    if test_home_override().is_some() || thread_isolated() {
+    let isolated = test_home_override().is_some() || thread_isolated();
+    let process = if isolated {
+        None
+    } else {
+        std::env::var_os(var)
+            .map(|raw| raw.to_string_lossy().into_owned())
+            .filter(|value| !value.trim().is_empty())
+    };
+    let value = process.or_else(|| login_shell_env_var(var, isolated))?;
+    expand_tool_env_value(value.trim())
+}
+
+fn login_shell_env_var(var: &str, isolated: bool) -> Option<String> {
+    #[cfg(test)]
+    if let Some(value) = LOGIN_ENV_SEAM.with(|seam| {
+        seam.borrow()
+            .as_ref()
+            .map(|env: &std::collections::HashMap<String, String>| env.get(var).cloned())
+    }) {
+        return value;
+    }
+    if isolated {
         return None;
     }
-    let raw = std::env::var_os(var)?;
-    let value = raw.to_string_lossy();
-    expand_tool_env_value(value.trim())
+    login_shell_env().get(var).cloned()
+}
+
+// Test seam: a fake login-shell environment for this thread, consulted
+// (instead of a real shell) when the process environment lacks a variable.
+#[cfg(test)]
+thread_local! {
+    static LOGIN_ENV_SEAM: std::cell::RefCell<Option<std::collections::HashMap<String, String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_login_env_seam(env: Option<std::collections::HashMap<String, String>>) {
+    LOGIN_ENV_SEAM.with(|seam| *seam.borrow_mut() = env);
+}
+
+/// The user's login-shell environment, captured once per process.
+fn login_shell_env() -> &'static std::collections::HashMap<String, String> {
+    static ENV: std::sync::OnceLock<std::collections::HashMap<String, String>> =
+        std::sync::OnceLock::new();
+    ENV.get_or_init(capture_login_shell_env)
+}
+
+/// Only a macOS app started outside a terminal (Dock, Finder, Spotlight) lacks
+/// the shell's exports; elsewhere the process environment is already the
+/// user's, so no shell is spawned.
+#[cfg(target_os = "macos")]
+fn capture_login_shell_env() -> std::collections::HashMap<String, String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    if std::env::var_os("TERM").is_some() {
+        return Default::default();
+    }
+    let shell = std::env::var("SHELL")
+        .ok()
+        .filter(|s| s.starts_with('/'))
+        .unwrap_or_else(|| "/bin/zsh".to_string());
+    let mut child = match Command::new(&shell)
+        .args(["-l", "-i", "-c", "/usr/bin/env -0"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(e) => {
+            log::debug!("Login shell environment not captured: {e}");
+            return Default::default();
+        }
+    };
+    let Some(mut stdout) = child.stdout.take() else {
+        return Default::default();
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                log::warn!("Login shell did not print its environment in time; ignoring it");
+                return Default::default();
+            }
+        }
+    }
+    match rx.recv_timeout(Duration::from_secs(1)) {
+        Ok(raw) => parse_env_nul(&raw),
+        Err(_) => Default::default(),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn capture_login_shell_env() -> std::collections::HashMap<String, String> {
+    Default::default()
+}
+
+/// Parse `env -0` output. Text an interactive rc file printed before it is
+/// glued to the first record; only what follows its last newline is kept.
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+pub(crate) fn parse_env_nul(raw: &[u8]) -> std::collections::HashMap<String, String> {
+    let text = String::from_utf8_lossy(raw);
+    let mut env = std::collections::HashMap::new();
+    for (index, record) in text.split('\0').enumerate() {
+        let record = if index == 0 {
+            record.rsplit('\n').next().unwrap_or(record)
+        } else {
+            record
+        };
+        let Some((key, value)) = record.split_once('=') else {
+            continue;
+        };
+        let valid_key = key
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if valid_key {
+            env.insert(key.to_string(), value.to_string());
+        }
+    }
+    env
 }
 
 fn expand_tool_env_value(value: &str) -> Option<PathBuf> {
@@ -1282,6 +1415,42 @@ mod tests {
         assert_eq!(
             resolve_tool_dir(None, None, default),
             (PathBuf::from("/home/u/.codex"), ConfigDirSource::Default)
+        );
+    }
+
+    /// P5-15 / CCS-081: an env var exported only in the login shell is
+    /// parsed from `env -0` output, rc-file noise before it ignored.
+    #[test]
+    fn parse_env_nul_skips_rc_noise_and_keeps_multiline_values() {
+        let raw = b"Welcome back!\nCODEX_HOME=/Users/me/.codex-work\0PS1=a\nb\0BAD KEY=x\0_X=1\0";
+        let env = parse_env_nul(raw);
+        assert_eq!(
+            env.get("CODEX_HOME").map(String::as_str),
+            Some("/Users/me/.codex-work")
+        );
+        assert_eq!(env.get("PS1").map(String::as_str), Some("a\nb"));
+        assert_eq!(env.get("_X").map(String::as_str), Some("1"));
+        assert!(!env.contains_key("BAD KEY"));
+    }
+
+    /// P5-15 / CCS-081: with CODEX_HOME set only in the login shell (an app
+    /// launched from the Dock), the Settings panel's source is CODEX_HOME.
+    #[test]
+    fn login_shell_codex_home_is_reported_as_env_source() {
+        let home = crate::test_support::isolated_home();
+        set_login_env_seam(Some(
+            [("CODEX_HOME".to_string(), "~/codex-from-shell".to_string())]
+                .into_iter()
+                .collect(),
+        ));
+        let resolved = resolve_app_config_dir(&crate::app_config::AppType::Codex);
+        set_login_env_seam(None);
+        assert_eq!(
+            resolved,
+            (
+                home.path().join("codex-from-shell"),
+                ConfigDirSource::Env("CODEX_HOME")
+            )
         );
     }
 

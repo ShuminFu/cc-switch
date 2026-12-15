@@ -50,13 +50,18 @@ fn canonicalize_plugin_name(plugin_name: &str) -> String {
 
 /// OpenCode config directory and where it came from (CFG-12).
 ///
-/// cc-switch override → `$XDG_CONFIG_HOME/opencode` (OpenCode resolves its
-/// global config with xdg-basedir on every platform) → `~/.config/opencode`.
+/// cc-switch override → `$OPENCODE_CONFIG_DIR` (P5-15) →
+/// `$XDG_CONFIG_HOME/opencode` (OpenCode resolves its global config with
+/// xdg-basedir on every platform) → `~/.config/opencode`.
 pub fn resolve_opencode_dir() -> (PathBuf, crate::config::ConfigDirSource) {
     crate::config::resolve_tool_dir(
         get_opencode_override_dir(),
-        crate::config::tool_env_dir("XDG_CONFIG_HOME")
-            .map(|dir| ("XDG_CONFIG_HOME", dir.join("opencode"))),
+        crate::config::tool_env_dir("OPENCODE_CONFIG_DIR")
+            .map(|dir| ("OPENCODE_CONFIG_DIR", dir))
+            .or_else(|| {
+                crate::config::tool_env_dir("XDG_CONFIG_HOME")
+                    .map(|dir| ("XDG_CONFIG_HOME", dir.join("opencode")))
+            }),
         || {
             crate::config::get_home_dir()
                 .join(".config")
@@ -69,8 +74,34 @@ pub fn get_opencode_dir() -> PathBuf {
     resolve_opencode_dir().0
 }
 
+/// The OpenCode config file CC Switch edits.
+///
+/// Without a cc-switch directory override, an absolute `$OPENCODE_CONFIG`
+/// (OpenCode's custom config file, P5-15) wins. Otherwise the directory's
+/// `opencode.json`, or `opencode.jsonc` when only that one exists (B7b-11).
 pub fn get_opencode_config_path() -> PathBuf {
-    get_opencode_dir().join("opencode.json")
+    let (dir, source) = resolve_opencode_dir();
+    if source != crate::config::ConfigDirSource::Override {
+        if let Some(file) =
+            crate::config::tool_env_dir("OPENCODE_CONFIG").filter(|path| path.is_absolute())
+        {
+            return file;
+        }
+    }
+    opencode_config_file_in(&dir)
+}
+
+fn opencode_config_file_in(dir: &Path) -> PathBuf {
+    let json = dir.join("opencode.json");
+    if json.exists() {
+        return json;
+    }
+    let jsonc = dir.join("opencode.jsonc");
+    if jsonc.exists() {
+        jsonc
+    } else {
+        json
+    }
 }
 
 /// 获取 OpenCode SQLite 数据库路径
@@ -628,6 +659,110 @@ mod crud_tests {
         assert_eq!(config["theme"], "dark");
         assert_eq!(config["provider"]["a"]["npm"], "x");
         assert_eq!(config["provider"]["b"]["npm"], "y");
+    }
+
+    /// CCS-081 criterion 6: comments and a custom key order survive
+    /// set_provider, remove_provider and set_mcp_server.
+    #[test]
+    fn comments_and_key_order_survive_provider_and_mcp_edits() {
+        let _home = isolated_home();
+        write_raw(
+            "{\n  // top comment\n  \"theme\": \"dark\",\n  // provider note\n  \"provider\": {\n    \"a\": { \"npm\": \"x\" }\n  },\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"autoupdate\": false\n}\n",
+        );
+        set_provider("b", json!({"npm": "y"})).unwrap();
+        remove_provider("a").unwrap();
+        set_mcp_server("fs", json!({"type": "local", "command": ["fs"]})).unwrap();
+        let text = read_raw();
+        for comment in ["// top comment", "// provider note"] {
+            assert!(text.contains(comment), "{comment} kept: {text}");
+        }
+        let pos = |needle: &str| {
+            text.find(needle)
+                .unwrap_or_else(|| panic!("{needle}: {text}"))
+        };
+        assert!(pos("\"theme\"") < pos("\"provider\""));
+        assert!(pos("\"provider\"") < pos("\"$schema\""));
+        assert!(pos("\"$schema\"") < pos("\"autoupdate\""));
+        let config = read_opencode_config().unwrap();
+        assert_eq!(config["provider"], json!({"b": {"npm": "y"}}));
+        assert_eq!(config["mcp"]["fs"]["type"], "local");
+    }
+
+    /// B7b-11: a global `opencode.jsonc` (no opencode.json) is the file edited.
+    #[test]
+    fn opencode_jsonc_is_used_when_it_is_the_only_global_config() {
+        let home = isolated_home();
+        let dir = home.path().join(".config").join("opencode");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("opencode.jsonc"),
+            "{\n  // c\n  \"theme\": \"x\",\n}\n",
+        )
+        .unwrap();
+        assert_eq!(get_opencode_config_path(), dir.join("opencode.jsonc"));
+        set_provider("p", json!({"npm": "n"})).unwrap();
+        let text = std::fs::read_to_string(dir.join("opencode.jsonc")).unwrap();
+        assert!(text.contains("// c") && text.contains("\"p\""), "{text}");
+        assert!(!dir.join("opencode.json").exists());
+    }
+
+    /// P5-15: OPENCODE_CONFIG (an absolute file) and OPENCODE_CONFIG_DIR are
+    /// honoured, also when only the login shell exports them.
+    #[test]
+    fn opencode_config_env_vars_are_honoured() {
+        let home = isolated_home();
+        let custom_dir = home.path().join("oc-dir");
+        let custom_file = home.path().join("custom").join("oc.json");
+        crate::config::set_login_env_seam(Some(
+            [(
+                "OPENCODE_CONFIG_DIR".to_string(),
+                custom_dir.to_string_lossy().into_owned(),
+            )]
+            .into_iter()
+            .collect(),
+        ));
+        let dir = resolve_opencode_dir();
+        let path_with_dir = get_opencode_config_path();
+        crate::config::set_login_env_seam(Some(
+            [
+                (
+                    "OPENCODE_CONFIG_DIR".to_string(),
+                    custom_dir.to_string_lossy().into_owned(),
+                ),
+                (
+                    "OPENCODE_CONFIG".to_string(),
+                    custom_file.to_string_lossy().into_owned(),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        ));
+        let path_with_file = get_opencode_config_path();
+        crate::config::set_login_env_seam(Some(
+            [("OPENCODE_CONFIG".to_string(), "relative.json".to_string())]
+                .into_iter()
+                .collect(),
+        ));
+        let path_with_relative = get_opencode_config_path();
+        crate::config::set_login_env_seam(None);
+
+        assert_eq!(
+            dir,
+            (
+                custom_dir.clone(),
+                crate::config::ConfigDirSource::Env("OPENCODE_CONFIG_DIR")
+            )
+        );
+        assert_eq!(path_with_dir, custom_dir.join("opencode.json"));
+        assert_eq!(path_with_file, custom_file);
+        assert_eq!(
+            path_with_relative,
+            home.path()
+                .join(".config")
+                .join("opencode")
+                .join("opencode.json"),
+            "a relative OPENCODE_CONFIG is ignored"
+        );
     }
 
     #[test]

@@ -901,12 +901,12 @@ impl OmoService {
     ) -> Result<(), AppError> {
         let _operation_guard = omo_operation_lock().lock()?;
         let plugin_config_path = crate::opencode_config::get_opencode_config_path();
-        let legacy_dir = plugin_config_path.parent().ok_or_else(|| {
-            AppError::Config("OpenCode config path has no parent directory".to_string())
-        })?;
+        // The .jsonc files live in the OpenCode config dir even when
+        // OPENCODE_CONFIG points opencode.json elsewhere (same as the reader).
+        let legacy_dir = get_opencode_dir();
         let home_dir = get_home_dir();
         let merged = Self::build_config(v, profile_data);
-        let location = Self::config_location(v, &home_dir, legacy_dir)?;
+        let location = Self::config_location(v, &home_dir, &legacy_dir)?;
         let config_path = location.path().to_path_buf();
 
         if let Some(parent) = config_path.parent() {
@@ -965,12 +965,7 @@ impl OmoService {
     pub fn delete_config_file(v: &OmoVariant) -> Result<(), AppError> {
         let _operation_guard = omo_operation_lock().lock()?;
         let plugin_config_path = crate::opencode_config::get_opencode_config_path();
-        let base_dir = plugin_config_path
-            .parent()
-            .ok_or_else(|| {
-                AppError::Config("OpenCode config path has no parent directory".to_string())
-            })?
-            .to_path_buf();
+        let base_dir = get_opencode_dir();
         let unified_path = Self::find_unified_config_path(v, &get_home_dir())?;
         let mut legacy_paths = Vec::new();
         for path in Self::config_candidates(v, &base_dir) {
