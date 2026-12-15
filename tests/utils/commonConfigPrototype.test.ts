@@ -15,7 +15,8 @@ describe("common config snippet prototype safety", () => {
       true,
     );
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
-    expect(result.error).toBeTruthy();
+    // Upstream semantics: unsafe keys are skipped, the rest still applies.
+    expect(result.error).toBeUndefined();
   });
 
   it("ignores constructor/prototype keys nested in a snippet", () => {

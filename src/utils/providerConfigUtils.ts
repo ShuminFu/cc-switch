@@ -139,6 +139,7 @@ export interface UpdateCommonConfigResult {
 export const validateJsonConfig = (
   value: string,
   fieldName?: string,
+  options: { rejectUnsafeKeys?: boolean } = {},
 ): string => {
   if (!value.trim()) {
     return "";
@@ -154,7 +155,7 @@ export const validateJsonConfig = (
         defaultValue: "{{field}} must be a JSON object",
       });
     }
-    if (containsUnsafeKeys(parsed)) {
+    if (options.rejectUnsafeKeys !== false && containsUnsafeKeys(parsed)) {
       return i18n.t("providerForm.validation.fieldUnsafeKey", {
         field,
         defaultValue:
@@ -195,12 +196,15 @@ export const updateCommonConfigSnippet = (
     };
   }
 
-  // 使用统一的验证函数
+  // 使用统一的验证函数。A snippet that reaches this point (e.g. from sync)
+  // may still carry `__proto__`-style keys: the walkers skip them and apply
+  // the rest (upstream behaviour), so they are not a validation error here.
   const snippetError = validateJsonConfig(
     snippetString,
     i18n.t("providerForm.validation.fieldCommonConfigSnippet", {
       defaultValue: "Common config snippet",
     }),
+    { rejectUnsafeKeys: false },
   );
   if (snippetError) {
     return {
