@@ -932,6 +932,15 @@ fn build_tool_action_line(
         // directory first so its npm/CLI finds the node next to it, and the search
         // paths after the app's PATH so a bare `npm` resolves for GUI launches.
         let path = tool_child_path(anchor_dir.as_deref(), &build_tool_search_paths(tool));
+        // Without an anchor, `npm` would be the first one on that PATH, which
+        // can be a distro npm that cannot write its global prefix.
+        let command = match anchor_dir {
+            None if npm_install_command_for(tool).is_some() => match preferred_npm(tool) {
+                Some(npm) => with_npm(&npm, &command),
+                None => command,
+            },
+            _ => command,
+        };
         Ok(format!(
             "export PATH={}\n{command}",
             shell_single_quote(&path.to_string_lossy())
@@ -2178,6 +2187,13 @@ fn first_abs_path_line(raw: &str) -> Option<&str> {
 /// canonicalize 后作为"命令行默认 / 升级目标"的锚点（与升级会作用的那处对齐）。
 #[cfg(not(target_os = "windows"))]
 fn resolve_path_default(tool: &str) -> Option<std::path::PathBuf> {
+    std::fs::canonicalize(login_shell_command_path(tool)?).ok()
+}
+
+/// `command` 在用户登录 shell（与 `try_get_version` 相同）里命中的绝对路径，
+/// 不做 canonicalize（nvm 的 `bin/npm` 是指向包内脚本的符号链接，其所在目录才有 node）。
+#[cfg(not(target_os = "windows"))]
+fn login_shell_command_path(command: &str) -> Option<std::path::PathBuf> {
     use std::process::Command;
     let shell = std::env::var("SHELL")
         .ok()
@@ -2188,7 +2204,7 @@ fn resolve_path_default(tool: &str) -> Option<std::path::PathBuf> {
     let out = output_with_timeout(
         Command::new(shell)
             .arg(flag)
-            .arg(format!("command -v {tool}")),
+            .arg(format!("command -v {command}")),
         VERSION_PROBE_TIMEOUT,
     )
     .ok()?;
@@ -2198,8 +2214,42 @@ fn resolve_path_default(tool: &str) -> Option<std::path::PathBuf> {
     let raw = decode_command_output(&out.stdout);
     // 不能死取第一行：交互式 .zshrc 可能先打印欢迎语（如 "🚀 Welcome back"），
     // command -v 的真实路径在其后；取第一个 `/` 开头的行才稳。
-    let first = first_abs_path_line(&raw)?;
-    std::fs::canonicalize(first).ok()
+    first_abs_path_line(&raw).map(std::path::PathBuf::from)
+}
+
+/// The npm an un-anchored install or update runs (CCS-268 follow-up). A GUI
+/// launch's PATH can lead to a distro npm whose global prefix needs root, while
+/// the user's terminal runs nvm's, fnm's or a user-prefix npm: take the npm the
+/// login shell resolves, as the version probe does, else the first npm in a
+/// search directory under the home directory. `None` leaves `npm` to PATH.
+#[cfg(not(target_os = "windows"))]
+fn preferred_npm(tool: &str) -> Option<std::path::PathBuf> {
+    if let Some(npm) = login_shell_command_path("npm").filter(|npm| is_executable_file(npm)) {
+        return Some(npm);
+    }
+    let home = crate::config::get_home_dir();
+    if home.as_os_str().is_empty() {
+        return None;
+    }
+    build_tool_search_paths(tool)
+        .into_iter()
+        .filter(|dir| dir.starts_with(&home))
+        .map(|dir| dir.join("npm"))
+        .find(|npm| is_executable_file(npm))
+}
+
+/// `command` with every `npm` in it running `npm` by absolute path, with its
+/// own directory first on PATH so its `#!/usr/bin/env node` gets the node next
+/// to it. Other commands resolve as before; the function is removed afterwards
+/// so the next tool's line gets the plain `npm` again.
+#[cfg(not(target_os = "windows"))]
+fn with_npm(npm: &Path, command: &str) -> String {
+    let dir = npm.parent().unwrap_or(npm);
+    format!(
+        "npm() {{ PATH={}:\"$PATH\" {} \"$@\"; }}\n{command}\nunset -f npm",
+        shell_single_quote(&dir.to_string_lossy()),
+        shell_single_quote(&npm.to_string_lossy()),
+    )
 }
 
 #[cfg(target_os = "windows")]
@@ -4463,36 +4513,79 @@ mod tests {
         assert_eq!(lines.next(), Some(npm_line.as_str()));
     }
 
-    /// CCS-268: with a GUI-like PATH that has no npm, a bare `npm i -g` install
-    /// finds the npm in a tool search directory.
     #[cfg(unix)]
-    #[test]
-    #[serial_test::serial]
-    fn install_finds_npm_in_the_search_paths_when_the_app_path_has_none() {
-        if ["/usr/bin/npm", "/bin/npm"]
-            .iter()
-            .any(|npm| Path::new(npm).exists())
-        {
-            eprintln!("skipped: a system npm in /usr/bin or /bin would run instead of the fake");
-            return;
-        }
-        let mut home = crate::test_support::TestHome::new();
-        home.env().set("PATH", "/usr/bin:/bin");
-        let bin = home.path().join(".npm-global").join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let log = home.path().join("npm.log");
+    fn fake_logging_npm(dir: &Path, name: &str, log: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
         write_executable(
-            &bin.join("npm"),
-            &format!("#!/bin/sh\necho \"$*\" > '{}'\n", log.display()),
+            &dir.join("npm"),
+            &format!("#!/bin/sh\necho \"{name} $*\" > '{}'\n", log.display()),
         );
+    }
+
+    /// Run an un-anchored codex install as a GUI launch does: the app's PATH
+    /// starts with a directory outside the home directory that holds a
+    /// distro-like npm, and the login shell answers `command -v npm` by
+    /// running `npm_lookup`. Returns what the npm that ran logged.
+    #[cfg(unix)]
+    fn npm_run_by_unanchored_codex_install(
+        home: &mut crate::test_support::TestHome,
+        npm_lookup: &str,
+    ) -> String {
+        let outside = tempfile::tempdir().unwrap();
+        let app_bin = outside.path().join("bin");
+        let log = home.path().join("npm.log");
+        fake_logging_npm(&app_bin, "system", &log);
+        // Other commands behave as in `sh`, so tests running alongside are unaffected.
+        let login_shell = outside.path().join("sh");
+        write_executable(
+            &login_shell,
+            &format!(
+                "#!/bin/sh\nif [ \"$2\" = \"command -v npm\" ]; then\n{npm_lookup}\nfi\nexec /bin/sh \"$@\"\n"
+            ),
+        );
+        let path =
+            std::env::join_paths([app_bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")])
+                .unwrap();
+        home.env().set("PATH", path).set("SHELL", &login_shell);
 
         let script =
             build_tool_lifecycle_command(&["codex"], ToolLifecycleAction::Install, None).unwrap();
         run_tool_lifecycle_serialized(|| Ok(script), "tool_install", TOOL_LIFECYCLE_TIMEOUT)
-            .expect("the install finds npm");
+            .expect("the install runs");
+        std::fs::read_to_string(&log).expect("an npm ran")
+    }
 
-        let logged = std::fs::read_to_string(&log).expect("the search-path npm ran");
-        assert_eq!(logged.trim(), "i -g @openai/codex@latest");
+    /// CCS-268: a bare `npm i -g` install finds the npm in a tool search
+    /// directory. Follow-up: one under the home directory wins over a distro
+    /// npm on the app's PATH, whose global prefix would need root, when the
+    /// login shell resolves no npm.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn unanchored_install_prefers_a_user_npm_to_a_system_one_on_the_app_path() {
+        let mut home = crate::test_support::TestHome::new();
+        fake_logging_npm(
+            &home.path().join(".npm-global").join("bin"),
+            "user",
+            &home.path().join("npm.log"),
+        );
+        let logged = npm_run_by_unanchored_codex_install(&mut home, "exit 1");
+        assert_eq!(logged.trim(), "user i -g @openai/codex@latest");
+    }
+
+    /// CCS-268 follow-up: an un-anchored install runs the npm the user's login
+    /// shell resolves (here nvm's, as the version probe sees it), not the
+    /// distro npm first on the app's PATH.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn unanchored_install_runs_the_npm_of_the_login_shell() {
+        let mut home = crate::test_support::TestHome::new();
+        let nvm_bin = home.path().join(".nvm/versions/node/v20.0.0/bin");
+        fake_logging_npm(&nvm_bin, "nvm", &home.path().join("npm.log"));
+        let lookup = format!("echo '{}'; exit 0", nvm_bin.join("npm").display());
+        let logged = npm_run_by_unanchored_codex_install(&mut home, &lookup);
+        assert_eq!(logged.trim(), "nvm i -g @openai/codex@latest");
     }
 
     /// CCS-271: a terminal that exits right away (gnome-terminal hands the
