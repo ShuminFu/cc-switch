@@ -70,55 +70,29 @@ impl SpeedtestService {
         let tasks = valid_targets.into_iter().map(|(idx, trimmed, parsed_url)| {
             let client = client.clone();
             async move {
-                // The warm-up and the measured request share one timeout
-                // budget, so an endpoint that never answers reports after one
-                // timeout, not two (CCS-239).
-                let deadline = Instant::now() + request_timeout;
-
-                // 先进行一次热身请求，忽略结果，仅用于复用连接/绕过首包惩罚。
-                let _ = client
+                // 先进行一次热身请求，仅用于复用连接/绕过首包惩罚。
+                // A failed warm-up is the result: an endpoint that never
+                // answers reports after one timeout, not two (CCS-239).
+                if let Err(err) = client
                     .get(parsed_url.clone())
                     .timeout(request_timeout)
                     .send()
-                    .await;
-
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    let timed_out = EndpointLatency {
-                        url: trimmed,
-                        latency: None,
-                        status: None,
-                        error: Some("请求超时".to_string()),
-                    };
-                    return (idx, timed_out);
+                    .await
+                {
+                    return (idx, Self::failed(trimmed, err));
                 }
 
                 // 第二次请求开始计时，并将其作为结果返回。
+                // It gets a full timeout, so a slow warm-up cannot cut it short.
                 let start = Instant::now();
-                let latency = match client.get(parsed_url).timeout(remaining).send().await {
+                let latency = match client.get(parsed_url).timeout(request_timeout).send().await {
                     Ok(resp) => EndpointLatency {
                         url: trimmed,
                         latency: Some(start.elapsed().as_millis()),
                         status: Some(resp.status().as_u16()),
                         error: None,
                     },
-                    Err(err) => {
-                        let status = err.status().map(|s| s.as_u16());
-                        let error_message = if err.is_timeout() {
-                            "请求超时".to_string()
-                        } else if err.is_connect() {
-                            "连接失败".to_string()
-                        } else {
-                            err.to_string()
-                        };
-
-                        EndpointLatency {
-                            url: trimmed,
-                            latency: None,
-                            status,
-                            error: Some(error_message),
-                        }
-                    }
+                    Err(err) => Self::failed(trimmed, err),
                 };
 
                 (idx, latency)
@@ -130,6 +104,22 @@ impl SpeedtestService {
         }
 
         Ok(results.into_iter().flatten().collect::<Vec<_>>())
+    }
+
+    fn failed(url: String, err: reqwest::Error) -> EndpointLatency {
+        let error_message = if err.is_timeout() {
+            "请求超时".to_string()
+        } else if err.is_connect() {
+            "连接失败".to_string()
+        } else {
+            err.to_string()
+        };
+        EndpointLatency {
+            url,
+            latency: None,
+            status: err.status().map(|s| s.as_u16()),
+            error: Some(error_message),
+        }
     }
 
     fn build_client(timeout_secs: u64) -> Result<(Client, std::time::Duration), AppError> {
@@ -222,5 +212,57 @@ mod tests {
             elapsed < std::time::Duration::from_secs(6),
             "took {elapsed:?}"
         );
+    }
+
+    /// CCS-239 follow-up: a slow warm-up must not eat the measured request's
+    /// timeout. Each answer takes 1.3s; with a 2s timeout the measurement
+    /// used to get only the 0.7s left over and time out.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_slow_warm_up_leaves_the_measured_request_a_full_timeout() {
+        use std::io::{Read, Write};
+        let _no_proxy = crate::test_support::loopback::ensure_no_proxy_for_loopback();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}/", listener.local_addr().expect("addr"));
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().take(2).flatten() {
+                let mut request = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => request.extend_from_slice(&buf[..n]),
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1300));
+                let _ = stream.write_all(
+                    b"HTTP/1.1 204 No Content\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                );
+            }
+        });
+
+        let result = SpeedtestService::test_endpoints(vec![url], Some(2))
+            .await
+            .expect("speed test runs");
+
+        assert_eq!(result[0].error, None, "{:?}", result[0]);
+        assert_eq!(result[0].status, Some(204));
+        assert!(
+            result[0].latency.is_some_and(|ms| ms >= 1000),
+            "{:?}",
+            result[0]
+        );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_refused_warm_up_is_reported_as_a_connection_failure() {
+        let _no_proxy = crate::test_support::loopback::ensure_no_proxy_for_loopback();
+        let url = crate::test_support::loopback::refused_base_url();
+        let result = SpeedtestService::test_endpoints(vec![url], Some(2))
+            .await
+            .expect("speed test runs");
+        assert_eq!(result[0].error.as_deref(), Some("连接失败"));
+        assert!(result[0].latency.is_none());
     }
 }
