@@ -239,6 +239,40 @@ describe("useProviderActions", () => {
     expect(switchProviderMutateAsync).toHaveBeenLastCalledWith("old-one");
   });
 
+  it("Undo re-syncs the Claude plugin config for the previous provider (review S32)", async () => {
+    switchProviderMutateAsync.mockResolvedValue(undefined);
+    settingsApiGetMock.mockResolvedValue({
+      enableClaudePluginIntegration: true,
+    });
+    settingsApiApplyMock.mockResolvedValue(true);
+    const { wrapper, queryClient } = createWrapper();
+    const official = createProvider({ id: "official", category: "official" });
+    const thirdParty = createProvider({ id: "third", category: "custom" });
+    queryClient.setQueryData(queryKeys.providers.byApp("claude"), {
+      providers: { official, third: thirdParty },
+      currentProviderId: "official",
+    });
+
+    const { result } = renderHook(() => useProviderActions("claude"), {
+      wrapper,
+    });
+    await act(async () => {
+      await result.current.switchProvider(thirdParty);
+    });
+    expect(settingsApiApplyMock).toHaveBeenLastCalledWith({ official: false });
+
+    const options = toastSuccessMock.mock.calls[0]?.[1] as {
+      action?: { label: string; onClick: () => void };
+    };
+    await act(async () => {
+      options.action?.onClick();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(switchProviderMutateAsync).toHaveBeenLastCalledWith("official");
+    expect(settingsApiApplyMock).toHaveBeenLastCalledWith({ official: true });
+    expect(settingsApiApplyMock).toHaveBeenCalledTimes(2);
+  });
+
   it("warns but still switches providers that require proxy when proxy is not running", async () => {
     switchProviderMutateAsync.mockResolvedValueOnce(undefined);
     const { wrapper } = createWrapper();

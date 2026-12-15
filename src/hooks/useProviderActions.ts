@@ -312,11 +312,16 @@ export function useProviderActions(
 
       // Remember who was current so the success toast can offer Undo
       // (FE-ARCH-17). Additive apps add to the live config instead.
-      const previousId = appHas(activeApp, "additiveLiveConfig")
+      const cachedProviders = appHas(activeApp, "additiveLiveConfig")
         ? undefined
-        : queryClient.getQueryData<{ currentProviderId?: string }>(
-            queryKeys.providers.byApp(activeApp),
-          )?.currentProviderId;
+        : queryClient.getQueryData<{
+            providers?: Record<string, Provider>;
+            currentProviderId?: string;
+          }>(queryKeys.providers.byApp(activeApp));
+      const previousId = cachedProviders?.currentProviderId;
+      const previousProvider = previousId
+        ? cachedProviders?.providers?.[previousId]
+        : undefined;
       const undoAction =
         previousId && previousId !== provider.id
           ? {
@@ -324,14 +329,19 @@ export function useProviderActions(
               onClick: () => {
                 void switchProviderMutation
                   .mutateAsync(previousId)
-                  .then(() =>
+                  .then(async () => {
+                    // Undo is a switch: run the same post-switch side
+                    // effects (Claude plugin config) as a normal switch.
+                    if (previousProvider) {
+                      await syncClaudePlugin(previousProvider);
+                    }
                     toast.success(
                       t("notifications.switchUndone", {
                         defaultValue: "Switched back",
                       }),
                       { closeButton: true },
-                    ),
-                  )
+                    );
+                  })
                   .catch(() => {
                     // The mutation's onError already reported it.
                   });
