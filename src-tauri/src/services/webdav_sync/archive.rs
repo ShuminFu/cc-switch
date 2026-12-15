@@ -194,8 +194,8 @@ pub(crate) fn extract_skills_zip(raw: &[u8]) -> Result<ExtractedSkills, AppError
 /// database import). The caller holds the skill mutation lock.
 ///
 /// - Each directory of `snapshot_skills` that `extracted` has replaces the
-///   local one; one it lacks keeps the local one. A replaced directory that
-///   no local row owns (with Unified storage, another tool's or the user's
+///   local one; one it lacks keeps the local one. A replaced entry that no
+///   local row owns (with Unified storage, another tool's or the user's
 ///   skill of the same name) is first copied to skill-backups, as an install
 ///   does, unless it already holds the incoming content.
 /// - Each directory of `local_skills` that `snapshot_skills` lacks is removed.
@@ -203,10 +203,11 @@ pub(crate) fn extract_skills_zip(raw: &[u8]) -> Result<ExtractedSkills, AppError
 ///   be another tool's skill. An archived directory that no snapshot row names
 ///   (older clients packed the whole root) is not restored.
 ///
-/// Every incoming directory is staged, and every unmanaged directory backed
-/// up, before the first swap. If a swap or `import` fails, every swap is
-/// undone; the replaced and removed directories are deleted only once
-/// `import` has succeeded.
+/// Names are compared as the filesystem compares them ([`same_entry`]).
+/// Every incoming directory is staged, and every unmanaged entry backed up,
+/// before the first swap. If a swap or `import` fails, every swap is undone
+/// and the backups are deleted again; the replaced and removed directories
+/// are deleted, and old backups pruned, only once `import` has succeeded.
 pub(crate) fn restore_managed_skills<T>(
     extracted: &ExtractedSkills,
     snapshot_skills: &BTreeSet<String>,
@@ -228,21 +229,29 @@ pub(crate) fn restore_managed_skills<T>(
             staged.push((name, dir));
         }
     }
+    let mut swaps = SkillSwaps {
+        root: root.clone(),
+        done: Vec::new(),
+        backups: Vec::new(),
+    };
     for (name, _) in &staged {
-        back_up_unmanaged(&root, &extracted.dir.join(name), name, local_skills)?;
+        match back_up_unmanaged(&root, &extracted.dir.join(name), name, local_skills) {
+            Ok(backup) => swaps.backups.extend(backup),
+            Err(err) => {
+                // Nothing is swapped yet: this deletes the backups made so far.
+                let _ = swaps.roll_back();
+                return Err(err);
+            }
+        }
     }
-    // Compared without case: on macOS and Windows `Foo` and `foo` are one
-    // directory, which the snapshot's `Foo` has just replaced.
+    // Checked once the snapshot's directories are in: where the filesystem
+    // ignores case (macOS, Windows), the snapshot's `Foo` has then replaced
+    // the local `foo`, which is the same directory and must stay.
     let mut removed = local_skills.iter().filter(|local| {
         !snapshot_skills
             .iter()
-            .any(|name| name.eq_ignore_ascii_case(local))
+            .any(|name| same_entry(&root, name, local))
     });
-
-    let mut swaps = SkillSwaps {
-        root,
-        done: Vec::new(),
-    };
     let swapped = staged
         .into_iter()
         .try_for_each(|(name, dir)| swaps.replace(name, dir))
@@ -280,28 +289,49 @@ pub(crate) fn restore_managed_skills<T>(
     }
 }
 
-/// Copy `<root>/<name>` to skill-backups when it exists, no row of
-/// `local_skills` names it and it differs from `incoming`, the copy that is
-/// about to replace it.
+/// Copy `<root>/<name>` to skill-backups before `incoming`, the snapshot's
+/// copy, replaces it, and return the backup. Nothing is copied when the entry
+/// is missing or managed (a row of `local_skills` names it), when it holds
+/// the incoming content already, or when it is a link that leads to no
+/// directory: replacing a link deletes only the link. A plain file is copied
+/// as it is (CCS-207 follow-up).
 fn back_up_unmanaged(
     root: &Path,
     incoming: &Path,
     name: &str,
     local_skills: &BTreeSet<String>,
-) -> Result<(), AppError> {
+) -> Result<Option<PathBuf>, AppError> {
     let dest = root.join(name);
-    if local_skills.contains(name) || !exists_or_link(&dest) {
-        return Ok(());
+    if local_skills
+        .iter()
+        .any(|local| same_entry(root, local, name))
+    {
+        return Ok(None);
     }
-    if let (Ok(existing), Ok(new)) = (
-        SkillService::compute_dir_hash(&dest),
-        SkillService::compute_dir_hash(incoming),
-    ) {
-        if existing == new {
-            return Ok(());
+    let Ok(meta) = fs::symlink_metadata(&dest) else {
+        return Ok(None);
+    };
+    let backup = if dest.is_dir() {
+        if let (Ok(existing), Ok(new)) = (
+            SkillService::compute_dir_hash(&dest),
+            SkillService::compute_dir_hash(incoming),
+        ) {
+            if existing == new {
+                return Ok(None);
+            }
         }
-    }
-    let backup = SkillService::back_up_displaced_dir(&dest, name).map_err(|e| {
+        SkillService::back_up_displaced_dir_unpruned(&dest, name)
+    } else if meta.file_type().is_symlink() {
+        log::warn!(
+            "[Sync] {} links to {}, which is no directory; replacing the link",
+            dest.display(),
+            fs::read_link(&dest).map_or_else(|e| e.to_string(), |to| to.display().to_string())
+        );
+        return Ok(None);
+    } else {
+        SkillService::back_up_displaced_file(&dest, name)
+    };
+    let backup = backup.map_err(|e| {
         localized(
             "webdav.sync.skills_backup_failed",
             format!("备份未受 CC Switch 管理的 Skill 目录 {name} 失败: {e:#}"),
@@ -313,13 +343,45 @@ fn back_up_unmanaged(
         dest.display(),
         backup.display()
     );
-    Ok(())
+    Ok(Some(backup))
 }
 
-/// The directory swaps of one restore.
+/// Whether `a` and `b` name the same entry of `root`: the same name, or names
+/// that differ in case only, where the filesystem ignores case (by default on
+/// macOS and Windows) and both lead to one entry.
+fn same_entry(root: &Path, a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    if a.to_lowercase() != b.to_lowercase() {
+        return false;
+    }
+    let (a, b) = (root.join(a), root.join(b));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        matches!(
+            (fs::symlink_metadata(&a), fs::symlink_metadata(&b)),
+            (Ok(a), Ok(b)) if a.dev() == b.dev() && a.ino() == b.ino()
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        // std has no file IDs here; the final paths agree when both names
+        // lead to one entry.
+        matches!(
+            (fs::canonicalize(&a), fs::canonicalize(&b)),
+            (Ok(a), Ok(b)) if a == b
+        )
+    }
+}
+
+/// The directory swaps of one restore, and the backups taken before them.
 struct SkillSwaps {
     root: PathBuf,
     done: Vec<Swapped>,
+    /// Copies of the unmanaged entries the swaps replace ([`back_up_unmanaged`]).
+    backups: Vec<PathBuf>,
 }
 
 /// A swapped directory: `name` under the root now holds the snapshot's copy
@@ -387,7 +449,10 @@ impl SkillSwaps {
         Ok(())
     }
 
-    /// Undo every swap, newest first.
+    /// Undo every swap, newest first. Once everything is back, the backups
+    /// are deleted: they copy what is back in place, and kept they would count
+    /// against the retention of other backups. If anything could not be put
+    /// back, they stay.
     fn roll_back(self) -> Result<(), String> {
         let mut failures = Vec::new();
         for swapped in self.done.into_iter().rev() {
@@ -409,11 +474,15 @@ impl SkillSwaps {
                 failures.push(format!("{}: {e}", dest.display()));
             }
         }
-        if failures.is_empty() {
-            Ok(())
-        } else {
-            Err(failures.join("; "))
+        if !failures.is_empty() {
+            return Err(failures.join("; "));
         }
+        for backup in &self.backups {
+            if let Err(e) = remove_any(backup) {
+                log::warn!("[Sync] Failed to remove backup {}: {e}", backup.display());
+            }
+        }
+        Ok(())
     }
 
     /// Delete the set-aside local copies once the import has succeeded. Each
@@ -448,6 +517,9 @@ impl SkillSwaps {
                     discard.display()
                 );
             }
+        }
+        if !self.backups.is_empty() {
+            SkillService::prune_displaced_backups();
         }
     }
 }
@@ -765,7 +837,7 @@ fn copy_entry_with_total_limit<R: Read, W: Write>(
 mod tests {
     use super::*;
     use crate::app_config::{AppType, InstalledSkill, McpServer, SkillApps};
-    use crate::services::skill::SkillStorageLocation;
+    use crate::services::skill::{SkillStorageLocation, SKILL_BACKUP_RETAIN_COUNT};
     use crate::services::sync_protocol::{apply_snapshot, pack_local_snapshot, test_hooks};
     use crate::test_support::TestHome;
     use std::io::Cursor;
@@ -954,6 +1026,7 @@ mod tests {
         let swaps = SkillSwaps {
             root: root.clone(),
             done: Vec::new(),
+            backups: Vec::new(),
         };
         for name in ["my-skill", "技能"] {
             write_skill(&root.join(name), name);
@@ -1055,6 +1128,126 @@ mod tests {
         .unwrap();
         assert_eq!(meta["kind"], "uninstall");
         assert_eq!(hidden_entries(&root), Vec::<String>::new());
+    }
+
+    /// CCS-207 follow-up: the backups a restore takes before its swaps are
+    /// deleted again when it rolls back, and prune older backups only once it
+    /// has committed: a failed restore leaves the backup list as it was.
+    #[test]
+    #[serial_test::serial]
+    fn a_rolled_back_restore_leaves_the_skill_backups_as_they_were() {
+        let (_home, root) = unified_home();
+        write_skill(&root.join("genuine"), "an uninstalled skill");
+        for _ in 0..SKILL_BACKUP_RETAIN_COUNT {
+            SkillService::back_up_displaced_dir(&root.join("genuine"), "genuine").unwrap();
+        }
+        let backup_ids = || -> BTreeSet<String> {
+            SkillService::list_backups()
+                .unwrap()
+                .into_iter()
+                .map(|backup| backup.backup_id)
+                .collect()
+        };
+        let before = backup_ids();
+        assert_eq!(before.len(), SKILL_BACKUP_RETAIN_COUNT);
+        write_skill(&root.join("foo"), "another tool's foo");
+        let zip = zip_of(&[("foo/SKILL.md", "remote foo")]);
+
+        let extracted = extract_skills_zip(&zip).unwrap();
+        restore_managed_skills(&extracted, &dir_set(&["foo"]), &dir_set(&[]), || {
+            Err::<(), _>(AppError::Database("import failed".into()))
+        })
+        .expect_err("the import failed");
+
+        assert_eq!(
+            read_skill(&root.join("foo")).as_deref(),
+            Some("another tool's foo")
+        );
+        assert_eq!(backup_ids(), before);
+
+        // Committed, the restore keeps its backup and prunes the oldest one.
+        let extracted = extract_skills_zip(&zip).unwrap();
+        restore_managed_skills(&extracted, &dir_set(&["foo"]), &dir_set(&[]), || Ok(())).unwrap();
+        assert_eq!(read_skill(&root.join("foo")).as_deref(), Some("remote foo"));
+        let after = backup_ids();
+        assert_eq!(after.len(), SKILL_BACKUP_RETAIN_COUNT);
+        assert_eq!(after.difference(&before).count(), 1, "{after:?}");
+        assert_eq!(hidden_entries(&root), Vec::<String>::new());
+    }
+
+    /// CCS-207 follow-up: a snapshot skill named like a managed one but for
+    /// case is compared as the filesystem compares names. Where it ignores
+    /// case (macOS, Windows), it is the managed directory: replaced in place,
+    /// neither backed up nor removed. Where it does not (Linux), the managed
+    /// directory is another skill, one the snapshot dropped.
+    #[test]
+    #[serial_test::serial]
+    fn a_name_differing_only_in_case_is_compared_as_the_filesystem_does() {
+        let (_home, root) = unified_home();
+        let db = Database::memory().unwrap();
+        db.save_skill(&skill_row("foo")).unwrap();
+        write_skill(&root.join("foo"), "local foo");
+        let (sql, zip) = snapshot(&["Foo"], &[("Foo/SKILL.md", "remote Foo")]);
+
+        apply_snapshot(&db, &sql, &zip).unwrap();
+
+        let entries: Vec<String> = fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(entries, ["Foo"]);
+        assert_eq!(read_skill(&root.join("Foo")).as_deref(), Some("remote Foo"));
+        assert_eq!(skill_dirs(&db), ["Foo"]);
+        let backups = SkillService::list_backups().unwrap();
+        assert!(
+            backups.is_empty(),
+            "nothing unmanaged was replaced: {backups:?}"
+        );
+    }
+
+    /// CCS-207 follow-up: a plain file or a dangling link with a snapshot
+    /// skill's name does not stop a download. The file is copied next to the
+    /// skill backups first; for a link only the link goes.
+    #[test]
+    #[serial_test::serial]
+    fn a_file_or_dangling_link_named_like_a_snapshot_skill_is_replaced() {
+        let (_home, root) = unified_home();
+        let db = Database::memory().unwrap();
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("notes"), "the user's notes").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("gone"), root.join("linked")).unwrap();
+        let (sql, zip) = snapshot(
+            &["linked", "notes"],
+            &[
+                ("linked/SKILL.md", "remote linked"),
+                ("notes/SKILL.md", "remote notes"),
+            ],
+        );
+
+        apply_snapshot(&db, &sql, &zip).unwrap();
+
+        assert_eq!(
+            read_skill(&root.join("notes")).as_deref(),
+            Some("remote notes")
+        );
+        assert_eq!(
+            read_skill(&root.join("linked")).as_deref(),
+            Some("remote linked")
+        );
+        assert_eq!(skill_dirs(&db), ["linked", "notes"]);
+        assert_eq!(hidden_entries(&root), Vec::<String>::new());
+        let backup_dir = crate::config::get_app_config_dir().join("skill-backups");
+        let copies: Vec<String> = fs::read_dir(&backup_dir)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.path().is_file())
+            .map(|entry| fs::read_to_string(entry.path()).unwrap())
+            .collect();
+        assert_eq!(copies, ["the user's notes"]);
+        // Not a skill: the restore list does not offer the copy.
+        assert!(SkillService::list_backups().unwrap().is_empty());
     }
 
     /// CCS-207: a restore cut short at any step leaves each skill directory

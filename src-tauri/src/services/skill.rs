@@ -357,7 +357,7 @@ struct SkillBackupMetadata {
 
 /// Backups kept per [`SkillBackupKind`], so updates cannot push out the
 /// backups of uninstalled skills.
-const SKILL_BACKUP_RETAIN_COUNT: usize = 20;
+pub(crate) const SKILL_BACKUP_RETAIN_COUNT: usize = 20;
 
 /// Result of [`SkillService::update_skills`] (CCS-257).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -3183,9 +3183,21 @@ impl SkillService {
     }
 
     /// Copy `dest`, a directory of the skills root that no managed skill owns,
-    /// into a skill-backups entry before something replaces it. Installs and
-    /// cloud restores (CCS-207) both use it.
+    /// into a skill-backups entry before an install replaces it.
     pub(crate) fn back_up_displaced_dir(dest: &Path, install_name: &str) -> Result<PathBuf> {
+        let backup = Self::back_up_displaced_dir_unpruned(dest, install_name)?;
+        Self::prune_skill_backups(SkillBackupKind::Uninstall);
+        Ok(backup)
+    }
+
+    /// [`Self::back_up_displaced_dir`] for a cloud restore (CCS-207), which
+    /// deletes the backup again if it rolls back: old backups are pruned only
+    /// once it has committed ([`Self::prune_displaced_backups`]), so one it
+    /// discards never pushes out another.
+    pub(crate) fn back_up_displaced_dir_unpruned(
+        dest: &Path,
+        install_name: &str,
+    ) -> Result<PathBuf> {
         let skill_md = dest.join("SKILL.md");
         let (name, description) = Self::read_skill_name_desc(&skill_md, install_name);
         let displaced = InstalledSkill {
@@ -3204,7 +3216,7 @@ impl SkillService {
         };
         // It was the only copy, so it is listed for restore like an
         // uninstalled skill (CCS-257 kinds).
-        Self::create_skill_backup(dest, &displaced, SkillBackupKind::Uninstall).with_context(|| {
+        Self::write_skill_backup(dest, &displaced, SkillBackupKind::Uninstall).with_context(|| {
             format!(
                 "failed to back up existing skill directory {} before replacing it",
                 dest.display()
@@ -3212,22 +3224,68 @@ impl SkillService {
         })
     }
 
-    /// Copy `source_path` into a new skill-backups entry described by `skill`.
-    fn create_skill_backup(
-        source_path: &Path,
-        skill: &InstalledSkill,
-        kind: SkillBackupKind,
-    ) -> Result<PathBuf> {
-        let source_path = source_path.to_path_buf();
-        let backup_root = Self::get_backup_dir()?;
+    /// Copy `dest`, a plain file where a cloud restore is about to put a skill
+    /// directory, next to the skill backups (CCS-207 follow-up). Not being a
+    /// skill, the copy is neither listed for restore nor pruned.
+    pub(crate) fn back_up_displaced_file(dest: &Path, install_name: &str) -> Result<PathBuf> {
+        let backup_path = Self::new_backup_path(&Self::get_backup_dir()?, install_name);
+        fs::copy(dest, &backup_path).with_context(|| {
+            format!(
+                "failed to copy {} to {}",
+                dest.display(),
+                backup_path.display()
+            )
+        })?;
+        Ok(backup_path)
+    }
+
+    /// Prune the backups [`Self::back_up_displaced_dir_unpruned`] adds to.
+    pub(crate) fn prune_displaced_backups() {
+        Self::prune_skill_backups(SkillBackupKind::Uninstall);
+    }
+
+    /// Keep the newest backups of `kind`; a failure is only logged.
+    fn prune_skill_backups(kind: SkillBackupKind) {
+        let pruned =
+            Self::get_backup_dir().and_then(|dir| Self::cleanup_old_skill_backups(&dir, kind));
+        if let Err(err) = pruned {
+            log::warn!("清理旧 Skill 备份失败: {err:#}");
+        }
+    }
+
+    /// A free `<timestamp>_<slug>[_n]` path under `backup_root`.
+    fn new_backup_path(backup_root: &Path, directory: &str) -> PathBuf {
         let timestamp = Utc::now().format("%Y%m%d_%H%M%S");
-        let slug = Self::sanitize_backup_segment(&skill.directory);
+        let slug = Self::sanitize_backup_segment(directory);
         let mut backup_path = backup_root.join(format!("{timestamp}_{slug}"));
         let mut counter = 1;
         while backup_path.exists() {
             backup_path = backup_root.join(format!("{timestamp}_{slug}_{counter}"));
             counter += 1;
         }
+        backup_path
+    }
+
+    /// Copy `source_path` into a new skill-backups entry described by `skill`,
+    /// then prune old backups of `kind`.
+    fn create_skill_backup(
+        source_path: &Path,
+        skill: &InstalledSkill,
+        kind: SkillBackupKind,
+    ) -> Result<PathBuf> {
+        let backup_path = Self::write_skill_backup(source_path, skill, kind)?;
+        Self::prune_skill_backups(kind);
+        Ok(backup_path)
+    }
+
+    /// Copy `source_path` into a new skill-backups entry described by `skill`.
+    fn write_skill_backup(
+        source_path: &Path,
+        skill: &InstalledSkill,
+        kind: SkillBackupKind,
+    ) -> Result<PathBuf> {
+        let source_path = source_path.to_path_buf();
+        let backup_path = Self::new_backup_path(&Self::get_backup_dir()?, &skill.directory);
 
         let write_backup = || -> Result<()> {
             let skill_backup_dir = backup_path.join("skill");
@@ -3250,10 +3308,6 @@ impl SkillService {
         if let Err(err) = write_backup() {
             let _ = fs::remove_dir_all(&backup_path);
             return Err(err);
-        }
-
-        if let Err(err) = Self::cleanup_old_skill_backups(&backup_root, kind) {
-            log::warn!("清理旧 Skill 备份失败: {err:#}");
         }
 
         log::info!("Skill {} 已备份到 {}", skill.name, backup_path.display());
