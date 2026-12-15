@@ -1,12 +1,15 @@
-import { createRef } from "react";
+import { createRef, type ReactElement, type ReactNode } from "react";
 import {
   act,
   fireEvent,
-  render,
+  render as renderWithoutQueryClient,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
+import { http, HttpResponse } from "msw";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { toast } from "sonner";
 
@@ -22,6 +25,10 @@ import type {
   SkillsShDiscoverableSkill,
   SkillsShSearchResult,
 } from "@/lib/api/skills";
+import { skillKeys } from "@/lib/query/keys";
+import { server } from "../msw/server";
+import { TAURI_ENDPOINT } from "../msw/unhandledInvokes";
+import { createTestQueryClient } from "../utils/testQueryClient";
 
 const installMutateAsyncMock = vi.fn();
 const addRepoMutateAsyncMock = vi.fn();
@@ -29,36 +36,74 @@ let discoverableSkillsMock: DiscoverableSkill[] = [];
 let skillReposMock: SkillRepo[] = [];
 const refetchDiscoverableMock = vi.fn();
 
-// Stable cache so repeated renders see referentially-equal data.
-// SkillsPage has `useEffect([skillsShResult, ...])` that calls setState — a
-// fresh object every render would loop forever.
-const searchCache = new Map<
-  string,
-  {
-    data: SkillsShSearchResult | undefined;
-    isLoading: boolean;
-    isFetching: boolean;
-    isPlaceholderData?: boolean;
-  }
->();
+// The real useSearchSkillsSh runs against a mocked `search_skills_sh`
+// command. A reply is the result, a promise the test settles, or a function of
+// the requested page.
+type SearchReply =
+  | SkillsShSearchResult
+  | Promise<SkillsShSearchResult>
+  | ((offset: number, limit: number) => SkillsShSearchResult | string);
+const searchReplies = new Map<string, SearchReply>();
+let searchRequests: Array<{ query: string; offset: number }> = [];
 
 const setSearchResult = (
   query: string,
   offset: number,
-  result: SkillsShSearchResult | undefined,
-  state: Partial<{
-    isLoading: boolean;
-    isFetching: boolean;
-    isPlaceholderData: boolean;
-  }> = {},
+  result: SearchReply,
 ) => {
-  searchCache.set(`${query}:${offset}`, {
-    data: result,
-    isLoading: false,
-    isFetching: false,
-    ...state,
+  searchReplies.set(`${query}:${offset}`, result);
+};
+
+/** Serves every page of `query` from `catalog`, like the skills.sh API. */
+const serveCatalog = (
+  query: string,
+  catalog: () => SkillsShDiscoverableSkill[] | string,
+) => {
+  searchReplies.set(query, (offset, limit) => {
+    const skills = catalog();
+    if (typeof skills === "string") return skills;
+    return {
+      skills: skills.slice(offset, offset + limit),
+      totalCount: skills.length,
+      query,
+    };
   });
 };
+
+let queryClient: QueryClient;
+
+beforeEach(() => {
+  queryClient = createTestQueryClient();
+  searchReplies.clear();
+  searchRequests = [];
+  server.use(
+    http.post(`${TAURI_ENDPOINT}/search_skills_sh`, async ({ request }) => {
+      const { query, limit, offset } = (await request.json()) as {
+        query: string;
+        limit: number;
+        offset: number;
+      };
+      searchRequests.push({ query, offset });
+      const reply =
+        searchReplies.get(`${query}:${offset}`) ?? searchReplies.get(query);
+      const result =
+        typeof reply === "function" ? reply(offset, limit) : await reply;
+      if (result === undefined || typeof result === "string") {
+        return HttpResponse.text(result ?? `no reply for ${query}`, {
+          status: 500,
+        });
+      }
+      return HttpResponse.json(result);
+    }),
+  );
+});
+
+const QueryWrapper = ({ children }: { children: ReactNode }) => (
+  <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+);
+
+const render = (ui: ReactElement) =>
+  renderWithoutQueryClient(ui, { wrapper: QueryWrapper });
 
 vi.mock("sonner", () => ({
   toast: {
@@ -69,7 +114,10 @@ vi.mock("sonner", () => ({
   },
 }));
 
-vi.mock("@/hooks/useSkills", () => ({
+vi.mock("@/hooks/useSkills", async (importOriginal) => ({
+  useSearchSkillsSh: (
+    await importOriginal<typeof import("@/hooks/useSkills")>()
+  ).useSearchSkillsSh,
   useDiscoverableSkills: () => ({
     data: discoverableSkillsMock,
     isLoading: false,
@@ -93,11 +141,6 @@ vi.mock("@/hooks/useSkills", () => ({
   useRemoveSkillRepo: () => ({
     mutateAsync: vi.fn(),
   }),
-  useSearchSkillsSh: (query: string, _limit: number, offset: number) => {
-    const cached = searchCache.get(`${query}:${offset}`);
-    if (cached) return cached;
-    return { data: undefined, isLoading: false, isFetching: false };
-  },
 }));
 
 const makeSkillsShSkill = (
@@ -143,7 +186,6 @@ describe("SkillsPage - skills.sh install (regression)", () => {
     discoverableSkillsMock = [];
     skillReposMock = [];
     refetchDiscoverableMock.mockReset();
-    searchCache.clear();
   });
 
   it("installs the second skill when two results share the same directory", async () => {
@@ -260,7 +302,8 @@ describe("SkillsPage - skills.sh install (regression)", () => {
       totalCount: 1,
       query: "figma",
     });
-    setSearchResult("react", 0, undefined, { isFetching: true });
+    // Never answered: the search stays in flight.
+    setSearchResult("react", 0, new Promise<SkillsShSearchResult>(() => {}));
 
     render(<SkillsPage initialApp="claude" />);
     const user = userEvent.setup();
@@ -352,7 +395,6 @@ describe("SkillsPage - skills.sh search ignores IME Enter (CCS-277)", () => {
   beforeEach(() => {
     discoverableSkillsMock = [];
     skillReposMock = [];
-    searchCache.clear();
   });
 
   it("searches on a plain Enter but not on the Enter that commits an IME candidate", async () => {
@@ -378,11 +420,144 @@ describe("SkillsPage - skills.sh search ignores IME Enter (CCS-277)", () => {
   });
 });
 
+describe("SkillsPage - skills.sh pages and failures (CCS-287)", () => {
+  beforeEach(() => {
+    discoverableSkillsMock = [];
+    skillReposMock = [];
+  });
+
+  // A full first page (20) and 5 more results.
+  const makeCatalog = () =>
+    Array.from({ length: 25 }, (_, i) =>
+      makeSkillsShSkill({
+        key: `skill-${i}:owner:repo`,
+        name: `Skill ${i}`,
+        directory: `skill-${i}`,
+        installs: 1000 - i,
+      }),
+    );
+
+  const searchFor = async (query: string) => {
+    const user = userEvent.setup();
+    render(<SkillsPage initialApp="claude" />);
+    await user.click(screen.getByRole("button", { name: /skills\.sh/i }));
+    await user.type(
+      screen.getByPlaceholderText("skills.skillssh.searchPlaceholder"),
+      query,
+    );
+    await user.click(screen.getByRole("button", { name: "skills.search" }));
+    return user;
+  };
+
+  const shownSkills = () =>
+    screen.queryAllByText(/^Skill \d+$/).map((card) => card.textContent);
+
+  const loadMoreButton = () =>
+    screen.queryByRole("button", { name: "skills.skillssh.loadMore" });
+
+  it("loads more pages without repeating results", async () => {
+    const catalog = makeCatalog();
+    serveCatalog("agent", () => catalog);
+    const user = await searchFor("agent");
+    await waitFor(() => expect(shownSkills()).toHaveLength(20));
+
+    await user.click(loadMoreButton()!);
+
+    await waitFor(() => expect(shownSkills()).toHaveLength(25));
+    expect(shownSkills()).toEqual(catalog.map((skill) => skill.name));
+    expect(loadMoreButton()).not.toBeInTheDocument();
+  });
+
+  it("keeps each loaded result once when a refetch returns changed data", async () => {
+    let catalog = makeCatalog();
+    serveCatalog("agent", () => catalog);
+    const user = await searchFor("agent");
+    await waitFor(() => expect(shownSkills()).toHaveLength(20));
+    await user.click(loadMoreButton()!);
+    await waitFor(() => expect(shownSkills()).toHaveLength(25));
+
+    // New install counts move Skill 20 up to the first page and Skill 19
+    // down to the second.
+    catalog = [
+      ...catalog.slice(0, 19),
+      { ...catalog[20], installs: 5000 },
+      { ...catalog[19], installs: 1 },
+      ...catalog.slice(21),
+    ];
+    // What a `profile-applied` event does.
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: skillKeys.all });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    expect(shownSkills()).toEqual(catalog.map((skill) => skill.name));
+    expect(screen.getByText((5000).toLocaleString())).toBeInTheDocument();
+  });
+
+  it.each(["the Retry button", "searching again"])(
+    "shows a failed search as an error and retries with %s",
+    async (retryWith) => {
+      let failure: string | null = "skills.sh is unreachable";
+      serveCatalog("agent", () => failure ?? makeCatalog().slice(0, 3));
+      const user = await searchFor("agent");
+
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("skills.skillssh.error");
+      expect(alert).toHaveTextContent("skills.sh is unreachable");
+      expect(
+        screen.queryByText("skills.skillssh.noResults"),
+      ).not.toBeInTheDocument();
+
+      failure = null;
+      await user.click(
+        retryWith === "the Retry button"
+          ? within(alert).getByRole("button", { name: "common.retry" })
+          : screen.getByRole("button", { name: "skills.search" }),
+      );
+
+      await waitFor(() =>
+        expect(shownSkills()).toEqual(["Skill 0", "Skill 1", "Skill 2"]),
+      );
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    },
+  );
+
+  it("keeps the loaded results and retries the page when loading more fails", async () => {
+    const catalog = makeCatalog();
+    serveCatalog("agent", () => catalog);
+    let failure: string | null = "rate limited";
+    setSearchResult("agent", 20, () =>
+      failure
+        ? failure
+        : { skills: catalog.slice(20), totalCount: 25, query: "agent" },
+    );
+    const user = await searchFor("agent");
+    await waitFor(() => expect(shownSkills()).toHaveLength(20));
+
+    await user.click(loadMoreButton()!);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("rate limited");
+    expect(shownSkills()).toHaveLength(20);
+    expect(loadMoreButton()).not.toBeInTheDocument();
+
+    failure = null;
+    await user.click(
+      within(alert).getByRole("button", { name: "common.retry" }),
+    );
+
+    await waitFor(() => expect(shownSkills()).toHaveLength(25));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(searchRequests.map((request) => request.offset)).toEqual([
+      0, 20, 20,
+    ]);
+  });
+});
+
 describe("SkillsPage - adding a repository (CCS-280)", () => {
   beforeEach(() => {
     discoverableSkillsMock = [];
     skillReposMock = [];
-    searchCache.clear();
     addRepoMutateAsyncMock.mockReset().mockResolvedValue(true);
     refetchDiscoverableMock.mockReset().mockResolvedValue({
       isError: false,

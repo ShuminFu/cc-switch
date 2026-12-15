@@ -106,10 +106,6 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
     const [searchSource, setSearchSource] = useState<SkillsPageSource>("repos");
     const [skillsShInput, setSkillsShInput] = useState("");
     const [skillsShQuery, setSkillsShQuery] = useState("");
-    const [skillsShOffset, setSkillsShOffset] = useState(0);
-    const [accumulatedResults, setAccumulatedResults] = useState<
-      SkillsShDiscoverableSkill[]
-    >([]);
 
     // currentApp 用于安装时的默认应用
     const currentApp = initialApp;
@@ -126,30 +122,44 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
 
     // skills.sh 搜索
     const {
-      data: skillsShResult,
-      isLoading: loadingSkillsSh,
+      data: skillsShData,
       isFetching: fetchingSkillsSh,
-      isPlaceholderData: placeholderSkillsSh,
-    } = useSearchSkillsSh(skillsShQuery, SKILLSSH_PAGE_SIZE, skillsShOffset);
+      isFetchingNextPage: fetchingMoreSkillsSh,
+      isError: skillsShFailed,
+      isFetchNextPageError: loadMoreSkillsShFailed,
+      error: skillsShError,
+      hasNextPage: hasMoreSkillsSh,
+      fetchNextPage: fetchMoreSkillsSh,
+      refetch: refetchSkillsSh,
+    } = useSearchSkillsSh(skillsShQuery, SKILLSSH_PAGE_SIZE);
 
-    // 当搜索结果返回时累积
-    useEffect(() => {
-      if (skillsShResult && !placeholderSkillsSh) {
-        if (skillsShOffset === 0) {
-          setAccumulatedResults(skillsShResult.skills);
-        } else {
-          setAccumulatedResults((prev) => [...prev, ...skillsShResult.skills]);
+    // Loaded pages in order. A skill that moved to another page between
+    // fetches (install counts change all the time) is listed once.
+    const skillsShResults = useMemo(() => {
+      const seen = new Set<string>();
+      const results: SkillsShDiscoverableSkill[] = [];
+      for (const page of skillsShData?.pages ?? []) {
+        for (const skill of page.skills) {
+          if (seen.has(skill.key)) continue;
+          seen.add(skill.key);
+          results.push(skill);
         }
       }
-    }, [skillsShResult, skillsShOffset, placeholderSkillsSh]);
+      return results;
+    }, [skillsShData]);
+
+    const retrySkillsSh = () =>
+      void (loadMoreSkillsShFailed ? fetchMoreSkillsSh() : refetchSkillsSh());
 
     // 手动提交搜索
     const handleSkillsShSearch = () => {
       const trimmed = skillsShInput.trim();
       if (trimmed.length < 2) return;
-      if (trimmed === skillsShQuery && skillsShOffset === 0) return;
-      setSkillsShOffset(0);
-      setAccumulatedResults([]);
+      if (trimmed === skillsShQuery) {
+        // Searching the same text again retries a failed search.
+        if (skillsShFailed) retrySkillsSh();
+        return;
+      }
       setSkillsShQuery(trimmed);
     };
 
@@ -239,7 +249,7 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
       let skill: DiscoverableSkill | undefined;
 
       if (searchSource === "skillssh") {
-        const found = accumulatedResults.find((s) => s.key === key);
+        const found = skillsShResults.find((s) => s.key === key);
         if (found) {
           skill = toDiscoverableSkill(found);
         }
@@ -365,11 +375,14 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
       });
     }, [skills, searchQuery, filterRepo, filterStatus]);
 
-    // 是否有更多 skills.sh 结果
-    const hasMoreSkillsSh =
-      skillsShResult && accumulatedResults.length < skillsShResult.totalCount;
-    const searchingSkillsSh =
-      (loadingSkillsSh || fetchingSkillsSh) && accumulatedResults.length === 0;
+    const searchingSkillsSh = fetchingSkillsSh && skillsShResults.length === 0;
+    const skillsShErrorView = skillsShFailed && (
+      <SkillsShSearchError
+        message={extractErrorMessage(skillsShError)}
+        retrying={fetchingSkillsSh}
+        onRetry={retrySkillsSh}
+      />
+    );
 
     // 无仓库配置时默认切换到 skills.sh；仓库发现结果为空时仍保留仓库视图，方便手动刷新重试。
     const effectiveSource =
@@ -602,7 +615,11 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
                       {t("skills.skillssh.searchPlaceholder")}
                     </p>
                   </div>
-                ) : accumulatedResults.length === 0 ? (
+                ) : skillsShResults.length === 0 && skillsShErrorView ? (
+                  <div className="flex flex-col items-center justify-center h-48">
+                    {skillsShErrorView}
+                  </div>
+                ) : skillsShResults.length === 0 ? (
                   <div className="flex flex-col items-center justify-center h-48 text-center">
                     <p className="text-lg font-medium text-foreground">
                       {t("skills.skillssh.noResults", {
@@ -613,7 +630,7 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
                 ) : (
                   <>
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                      {accumulatedResults.map((skill) => {
+                      {skillsShResults.map((skill) => {
                         const installed = isSkillsShInstalled(skill);
                         return (
                           <SkillCard
@@ -632,18 +649,15 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
 
                     {/* 加载更多 + 底部信息 */}
                     <div className="mt-6 flex flex-col items-center gap-2">
-                      {hasMoreSkillsSh && (
+                      {skillsShErrorView}
+                      {hasMoreSkillsSh && !loadMoreSkillsShFailed && (
                         <Button
                           variant="outline"
                           size="sm"
                           disabled={fetchingSkillsSh}
-                          onClick={() =>
-                            setSkillsShOffset(
-                              (prev) => prev + SKILLSSH_PAGE_SIZE,
-                            )
-                          }
+                          onClick={() => void fetchMoreSkillsSh()}
                         >
-                          {fetchingSkillsSh ? (
+                          {fetchingMoreSkillsSh ? (
                             <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
                           ) : null}
                           {t("skills.skillssh.loadMore")}
@@ -676,3 +690,34 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
 );
 
 SkillsPage.displayName = "SkillsPage";
+
+/** A failed skills.sh search or page load, with its message and Retry. */
+function SkillsShSearchError({
+  message,
+  retrying,
+  onRetry,
+}: {
+  message: string;
+  retrying: boolean;
+  onRetry: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div role="alert" className="flex flex-col items-center gap-2 text-center">
+      <p className="text-sm font-medium text-destructive">
+        {t("skills.skillssh.error")}
+      </p>
+      {message && (
+        <p className="max-w-md break-all text-xs text-muted-foreground">
+          {message}
+        </p>
+      )}
+      <Button variant="outline" size="sm" disabled={retrying} onClick={onRetry}>
+        {retrying ? (
+          <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
+        ) : null}
+        {t("common.retry")}
+      </Button>
+    </div>
+  );
+}

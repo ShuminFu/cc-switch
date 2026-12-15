@@ -1,4 +1,5 @@
 import {
+  useInfiniteQuery,
   useMutation,
   useQuery,
   useQueryClient,
@@ -352,20 +353,26 @@ export function useUpdateSkill() {
 // ========== skills.sh 搜索 ==========
 
 /**
- * 搜索 skills.sh 公共目录
- * 使用 300ms staleTime 和 keepPreviousData 实现平滑搜索体验
+ * 搜索 skills.sh 公共目录，按 offset 分页（每页 `limit` 条）。
+ * A refetch reloads every loaded page in order, so loaded results are neither
+ * appended twice nor cut back to the first page. Focus refetches are off:
+ * they would re-run every page for install counts that change constantly.
  */
-export function useSearchSkillsSh(
-  query: string,
-  limit: number,
-  offset: number,
-) {
-  return useQuery({
-    queryKey: skillKeys.skillsSh(query, limit, offset),
-    queryFn: () => skillsApi.searchSkillsSh(query, limit, offset),
+export function useSearchSkillsSh(query: string, limit: number) {
+  return useInfiniteQuery({
+    queryKey: skillKeys.skillsSh(query, limit),
+    queryFn: ({ pageParam }) =>
+      skillsApi.searchSkillsSh(query, limit, pageParam),
+    initialPageParam: 0,
+    getNextPageParam: (lastPage, _allPages, lastPageParam) => {
+      const nextOffset = lastPageParam + lastPage.skills.length;
+      return lastPage.skills.length > 0 && nextOffset < lastPage.totalCount
+        ? nextOffset
+        : undefined;
+    },
     enabled: query.length >= 2,
     staleTime: 5 * 60 * 1000,
-    placeholderData: keepPreviousData,
+    refetchOnWindowFocus: false,
   });
 }
 

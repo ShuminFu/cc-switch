@@ -119,8 +119,8 @@ export const skillKeys = {
   unmanaged: ["skills", "unmanaged"] as const,
   repos: ["skills", "repos"] as const,
   updates: ["skills", "updates"] as const,
-  skillsSh: (query: string, limit: number, offset: number) =>
-    ["skills", "skillssh", query, limit, offset] as const,
+  skillsSh: (query: string, limit: number) =>
+    ["skills", "skillssh", query, limit] as const,
 };
 
 export const sessionKeys = {
