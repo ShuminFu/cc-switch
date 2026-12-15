@@ -36,6 +36,17 @@ export const SessionMessageItem = memo(function SessionMessageItem({
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
 
+  if (message.omitted !== undefined) {
+    return (
+      <p
+        role="note"
+        className="rounded-lg border border-dashed border-border/60 px-3 py-2 text-center text-xs italic text-muted-foreground"
+      >
+        {t("sessionManager.messagesOmitted", { count: message.omitted })}
+      </p>
+    );
+  }
+
   const isLong = message.content.length > COLLAPSE_THRESHOLD;
   const hasSearchMatch =
     isLong &&

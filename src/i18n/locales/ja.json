@@ -1012,7 +1012,8 @@
     "conversationHistory": "会話履歴",
     "expandContent": "全文を表示",
     "collapseContent": "折りたたむ",
-    "contentTruncated": "サイズが大きすぎるため、残りは表示されていません。"
+    "contentTruncated": "サイズが大きすぎるため、残りは表示されていません。",
+    "messagesOmitted": "このセッションは大きすぎるため、途中の {{count}} 件のメッセージは表示されていません。"
   },
   "console": {
     "providerSwitchReceived": "プロバイダー切り替えイベントを受信:",

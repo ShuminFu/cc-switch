@@ -37,6 +37,10 @@ pub struct SessionMessage {
     /// The content was cut to keep the payload bounded (CCS-234).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
+    /// Set on the row that stands in for the messages left out of a session
+    /// too large to send in full: how many were left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub omitted: Option<usize>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

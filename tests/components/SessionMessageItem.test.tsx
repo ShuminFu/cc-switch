@@ -21,6 +21,22 @@ describe("SessionMessageItem", () => {
     ).toBeInTheDocument();
   });
 
+  it("shows how many messages a too-large session left out", () => {
+    renderMessage({
+      role: "system",
+      content: "",
+      truncated: true,
+      omitted: 12,
+    });
+
+    const note = screen.getByRole("note");
+    expect(note).toHaveTextContent("sessionManager.messagesOmitted");
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("sessionManager.contentTruncated"),
+    ).not.toBeInTheDocument();
+  });
+
   it("adds no note to a complete message", () => {
     renderMessage({ role: "tool", content: "all of it" });
 

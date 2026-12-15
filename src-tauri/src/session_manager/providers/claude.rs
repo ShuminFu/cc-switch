@@ -78,6 +78,7 @@ pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
             content,
             ts,
             truncated: false,
+            omitted: None,
         });
     }
 

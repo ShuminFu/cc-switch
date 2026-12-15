@@ -218,6 +218,7 @@ pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
             content,
             ts: if ts > 0 { Some(ts) } else { None },
             truncated: false,
+            omitted: None,
         })
         .collect();
 
@@ -308,6 +309,7 @@ pub fn load_messages_sqlite(source: &str) -> Result<Vec<SessionMessage>, String>
             content,
             ts: Some(ts),
             truncated: false,
+            omitted: None,
         });
     }
 

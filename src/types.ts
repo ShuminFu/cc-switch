@@ -505,6 +505,8 @@ export interface SessionMessage {
   ts?: number;
   /** The backend cut this message (or the rest of the session) to bound the payload. */
   truncated?: boolean;
+  /** Set on the row standing in for messages left out of a too-large session: how many. */
+  omitted?: number;
 }
 
 // MCP 服务器连接参数（宽松：允许扩展字段）

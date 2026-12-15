@@ -12,8 +12,12 @@ pub const TITLE_MAX_CHARS: usize = 80;
 
 /// Longest message body sent to the UI; the rest is cut (CCS-234).
 pub const MESSAGE_MAX_BYTES: usize = 64 * 1024;
-/// Most message text sent for one session; later messages are left out.
+/// Most message text sent for one session; messages in the middle of a
+/// longer session are left out.
 pub const SESSION_MAX_BYTES: usize = 16 * 1024 * 1024;
+/// Part of [`SESSION_MAX_BYTES`] given to the start of a session that is too
+/// large; the rest goes to its latest messages.
+pub const SESSION_HEAD_BYTES: usize = SESSION_MAX_BYTES / 4;
 
 /// Initial size of the tail window read from the end of a file.
 const TAIL_WINDOW_BYTES: u64 = 16_384;
@@ -163,36 +167,67 @@ pub fn read_jsonl_lines(path: &Path) -> io::Result<JsonlLines> {
     })
 }
 
-/// Bound what one session sends to the UI (CCS-234). A body longer than
-/// [`MESSAGE_MAX_BYTES`] is cut and marked `truncated`; once the bodies reach
-/// [`SESSION_MAX_BYTES`], the remaining messages are replaced by a single
-/// `truncated` system message.
-pub fn cap_session_messages(messages: Vec<SessionMessage>) -> Vec<SessionMessage> {
-    let mut total = 0usize;
-    let mut capped = Vec::with_capacity(messages.len());
-    for mut message in messages {
-        if message.content.len() > MESSAGE_MAX_BYTES {
-            let mut end = MESSAGE_MAX_BYTES;
-            while !message.content.is_char_boundary(end) {
-                end -= 1;
-            }
-            message.content.truncate(end);
-            message.content.push('…');
-            message.truncated = true;
+/// Cut a body longer than [`MESSAGE_MAX_BYTES`] at a char boundary.
+fn cut_long_body(mut message: SessionMessage) -> SessionMessage {
+    if message.content.len() > MESSAGE_MAX_BYTES {
+        let mut end = MESSAGE_MAX_BYTES;
+        while !message.content.is_char_boundary(end) {
+            end -= 1;
         }
-        if total + message.content.len() > SESSION_MAX_BYTES {
-            capped.push(SessionMessage {
-                role: "system".to_string(),
-                content: "…".to_string(),
-                ts: None,
-                truncated: true,
-            });
+        message.content.truncate(end);
+        message.content.push('…');
+        message.truncated = true;
+    }
+    message
+}
+
+/// Bound what one session sends to the UI (CCS-234). A body longer than
+/// [`MESSAGE_MAX_BYTES`] is cut and marked `truncated`. When the bodies add up
+/// to more than [`SESSION_MAX_BYTES`], the session's first messages (up to
+/// [`SESSION_HEAD_BYTES`]) and its latest ones are kept, and the messages in
+/// between are replaced by one system row whose `omitted` says how many.
+pub fn cap_session_messages(messages: Vec<SessionMessage>) -> Vec<SessionMessage> {
+    let mut messages: Vec<SessionMessage> = messages.into_iter().map(cut_long_body).collect();
+    let total: usize = messages.iter().map(|m| m.content.len()).sum();
+    if total <= SESSION_MAX_BYTES {
+        return messages;
+    }
+
+    let mut head_len = 0;
+    let mut head_bytes = 0;
+    for message in &messages {
+        if head_bytes + message.content.len() > SESSION_HEAD_BYTES {
             break;
         }
-        total += message.content.len();
-        capped.push(message);
+        head_bytes += message.content.len();
+        head_len += 1;
     }
-    capped
+    let tail_budget = SESSION_MAX_BYTES - head_bytes;
+    let mut tail_start = messages.len();
+    let mut tail_bytes = 0;
+    while tail_start > head_len {
+        let len = messages[tail_start - 1].content.len();
+        if tail_bytes + len > tail_budget {
+            break;
+        }
+        tail_bytes += len;
+        tail_start -= 1;
+    }
+
+    // The kept bytes fit the budget and the total does not, so at least one
+    // message is left out.
+    let omitted = tail_start - head_len;
+    let tail = messages.split_off(tail_start);
+    messages.truncate(head_len);
+    messages.push(SessionMessage {
+        role: "system".to_string(),
+        content: String::new(),
+        ts: None,
+        truncated: true,
+        omitted: Some(omitted),
+    });
+    messages.extend(tail);
+    messages
 }
 
 pub fn parse_timestamp_to_ms(value: &Value) -> Option<i64> {
@@ -434,6 +469,7 @@ mod tests {
             content,
             ts: Some(1),
             truncated: false,
+            omitted: None,
         }
     }
 
@@ -458,23 +494,57 @@ mod tests {
     }
 
     #[test]
-    fn cap_session_messages_stops_at_the_session_budget_with_a_marker() {
+    fn cap_session_messages_keeps_the_start_and_the_latest_messages() {
         let per_message = MESSAGE_MAX_BYTES;
         let count = SESSION_MAX_BYTES / per_message + 10;
+        // Each body is exactly `per_message` bytes and names its index.
         let messages = (0..count)
-            .map(|_| message("assistant", "x".repeat(per_message)))
+            .map(|i| {
+                let index = i.to_string();
+                let padding = " ".repeat(per_message - index.len());
+                message("assistant", format!("{index}{padding}"))
+            })
             .collect::<Vec<_>>();
 
         let capped = cap_session_messages(messages);
 
+        let head = SESSION_HEAD_BYTES / per_message;
         let kept = SESSION_MAX_BYTES / per_message;
         assert_eq!(capped.len(), kept + 1);
-        assert!(capped[..kept].iter().all(|m| !m.truncated));
-        let marker = capped.last().unwrap();
+        let index = |m: &SessionMessage| m.content.trim().parse::<usize>().unwrap();
+        assert_eq!(
+            capped[..head].iter().map(index).collect::<Vec<_>>(),
+            (0..head).collect::<Vec<_>>()
+        );
+        let marker = &capped[head];
         assert_eq!(marker.role, "system");
-        assert!(marker.truncated);
+        assert_eq!(marker.omitted, Some(count - kept));
+        assert_eq!(
+            capped[head + 1..].iter().map(index).collect::<Vec<_>>(),
+            (count - (kept - head)..count).collect::<Vec<_>>(),
+            "the latest messages are kept"
+        );
+        assert_eq!(capped.iter().filter(|m| m.omitted.is_some()).count(), 1);
         let total: usize = capped.iter().map(|m| m.content.len()).sum();
-        assert!(total <= SESSION_MAX_BYTES + marker.content.len());
+        assert!(total <= SESSION_MAX_BYTES);
+
+        let json = serde_json::to_value(marker).unwrap();
+        assert_eq!(json["omitted"], count - kept);
+        assert!(serde_json::to_value(&capped[0])
+            .unwrap()
+            .get("omitted")
+            .is_none());
+    }
+
+    #[test]
+    fn cap_session_messages_leaves_a_session_within_budget_alone() {
+        let messages = vec![
+            message("user", "hi".to_string()),
+            message("assistant", "hello".to_string()),
+        ];
+        let capped = cap_session_messages(messages);
+        assert_eq!(capped.len(), 2);
+        assert!(capped.iter().all(|m| m.omitted.is_none() && !m.truncated));
     }
 
     #[test]

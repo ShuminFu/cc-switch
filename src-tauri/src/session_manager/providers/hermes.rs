@@ -254,6 +254,7 @@ pub fn load_messages_sqlite(source: &str) -> Result<Vec<SessionMessage>, String>
             content,
             ts: ts_ms,
             truncated: false,
+            omitted: None,
         });
     }
 
@@ -523,6 +524,7 @@ pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
             content,
             ts,
             truncated: false,
+            omitted: None,
         });
     }
 
