@@ -277,11 +277,9 @@ fn handle_deeplink_url(
             Ok(action) => {
                 features::deeplink_nav::stash(app, action);
                 if focus_main_window {
-                    features::deeplink_nav::focus_main_window(app);
-                    #[cfg(target_os = "linux")]
-                    if let Some(window) = app.get_webview_window("main") {
-                        linux_fix::nudge_main_window(window);
-                    }
+                    // CMD-45: restores the taskbar button (Windows) and Dock
+                    // icon (macOS) too, and nudges the window on Linux.
+                    let _ = main_window::show_main_window(app);
                 }
             }
             Err(e) => emit_or_buffer_deeplink(

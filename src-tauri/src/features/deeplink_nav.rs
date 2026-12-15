@@ -19,7 +19,7 @@ use std::str::FromStr;
 use std::sync::Mutex;
 
 use serde::Serialize;
-use tauri::{Emitter, Manager};
+use tauri::Emitter;
 use url::Url;
 
 use crate::app_config::AppType;
@@ -160,15 +160,6 @@ pub fn stash<R: tauri::Runtime>(app: &tauri::AppHandle<R>, action: DeepLinkActio
     *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some(action);
     if let Err(e) = app.emit(DEEPLINK_ACTION_EVENT, ()) {
         log::warn!("Failed to emit {DEEPLINK_ACTION_EVENT}: {e}");
-    }
-}
-
-/// Bring the main window forward after an action link.
-pub fn focus_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
     }
 }
 
