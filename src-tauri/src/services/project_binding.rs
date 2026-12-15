@@ -1048,6 +1048,7 @@ mod tests {
         let repo = tmp.path().join("repo");
         fs::create_dir_all(&repo).unwrap();
         git(&repo, &["init", "-q"]);
+        isolate_from_global_excludes(&repo);
         assert_eq!(
             ensure_git_ignored(&repo, ".gemini/.env").unwrap(),
             GitIgnore::Excluded
@@ -1070,6 +1071,17 @@ mod tests {
         );
     }
 
+    /// Point the repository's `core.excludesFile` at a file that does not
+    /// exist, so a developer's global excludes (often listing `.env`) cannot
+    /// change what these tests observe (review B08).
+    fn isolate_from_global_excludes(repo: &Path) {
+        let none = repo.join(".git").join("cc-switch-test-no-global-excludes");
+        git(
+            repo,
+            &["config", "core.excludesFile", &none.to_string_lossy()],
+        );
+    }
+
     /// CCS-050: switching the bound project twice leaves only the target
     /// file in the repository and nothing git would publish.
     #[test]
@@ -1081,6 +1093,7 @@ mod tests {
         let repo = tmp.path().join("repo");
         fs::create_dir_all(&repo).unwrap();
         git(&repo, &["init", "-q"]);
+        isolate_from_global_excludes(&repo);
         for (id, key) in [("a", "sk-key-a"), ("b", "sk-key-b"), ("c", "sk-key-c")] {
             let provider = crate::provider::Provider::with_id(
                 id.into(),
