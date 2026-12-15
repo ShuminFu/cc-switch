@@ -366,16 +366,9 @@ pub fn handle_profile_tray_event(app: &tauri::AppHandle, event_id: &str) -> bool
             return true;
         };
         if let Some(app_state) = app.try_state::<AppState>() {
-            if let Err(e) = app_state.db.set_current_profile_id(scope.as_str(), None) {
-                log::error!("清除当前项目失败: {e}");
-            }
-        }
-        // 通知主窗口刷新（profileId=null 表示该分组已清除当前项目）
-        if let Err(e) = app.emit(
-            "profile-applied",
-            serde_json::json!({ "profileId": null, "scope": scope.as_str() }),
-        ) {
-            log::error!("发射 profile-applied 事件失败: {e}");
+            clear_profile_from_tray(app_state.inner(), scope, &mut |event, payload| {
+                emit_tray_event(app, event, payload)
+            });
         }
         refresh_tray_menu(app);
         return true;
@@ -398,8 +391,10 @@ pub fn handle_profile_tray_event(app: &tauri::AppHandle, event_id: &str) -> bool
         let Some(app_state) = app_handle.try_state::<AppState>() else {
             return;
         };
-        match crate::services::profile::ProfileService::apply(app_state.inner(), &profile_id, scope)
-        {
+        let result =
+            crate::services::profile::ProfileService::apply(app_state.inner(), &profile_id, scope);
+        let report = profile_apply_report(&profile_id, scope, &result);
+        match result {
             Ok((warnings, should_stop_proxy)) => {
                 for warning in &warnings {
                     log::warn!("[Profile] 应用项目 {profile_id} 警告: {warning}");
@@ -435,8 +430,60 @@ pub fn handle_profile_tray_event(app: &tauri::AppHandle, event_id: &str) -> bool
                 refresh_tray_menu(&app_handle);
             }
         }
+        if let Some((event, payload)) = report {
+            emit_tray_event(&app_handle, event, payload);
+        }
     });
     true
+}
+
+/// Clear a scope's current project ("no project" in the tray). Like the other
+/// tray clicks, it reports `profile-applied` only when the clear succeeded and
+/// `tray-action-failed` with the scope when it did not (CCS-270).
+fn clear_profile_from_tray(
+    app_state: &AppState,
+    scope: crate::services::profile::ProfileScope,
+    emit: &mut dyn FnMut(&'static str, serde_json::Value),
+) {
+    match app_state.db.set_current_profile_id(scope.as_str(), None) {
+        // 通知主窗口刷新（profileId=null 表示该分组已清除当前项目）
+        Ok(()) => emit(
+            "profile-applied",
+            serde_json::json!({ "profileId": null, "scope": scope.as_str() }),
+        ),
+        Err(e) => {
+            log::error!("清除当前项目失败: {e}");
+            emit(
+                EVENT_TRAY_ACTION_FAILED,
+                serde_json::json!({ "scope": scope.as_str(), "message": e.to_string() }),
+            );
+        }
+    }
+}
+
+/// What a tray project apply reports besides the usual apply events
+/// (CCS-270): `tray-action-failed` with the scope when it failed, or the
+/// warnings of an apply that only partly succeeded.
+fn profile_apply_report(
+    profile_id: &str,
+    scope: crate::services::profile::ProfileScope,
+    result: &Result<(Vec<String>, bool), AppError>,
+) -> Option<(&'static str, serde_json::Value)> {
+    match result {
+        Err(e) => Some((
+            EVENT_TRAY_ACTION_FAILED,
+            serde_json::json!({ "scope": scope.as_str(), "message": e.to_string() }),
+        )),
+        Ok((warnings, _)) if !warnings.is_empty() => Some((
+            EVENT_TRAY_PROFILE_WARNINGS,
+            serde_json::json!({
+                "profileId": profile_id,
+                "scope": scope.as_str(),
+                "warnings": warnings,
+            }),
+        )),
+        Ok(_) => None,
+    }
 }
 
 /// 处理供应商托盘事件
@@ -470,8 +517,19 @@ pub fn handle_provider_tray_event(app: &tauri::AppHandle, event_id: &str) -> boo
     false
 }
 
-/// Event emitted when a tray switch/Auto click fails (CCS-164).
+/// Event emitted when a tray switch/Auto click or project click fails
+/// (CCS-164, CCS-270).
 pub const EVENT_TRAY_ACTION_FAILED: &str = "tray-action-failed";
+
+/// Event emitted when a project applied from the tray returned warnings
+/// (CCS-270).
+pub const EVENT_TRAY_PROFILE_WARNINGS: &str = "tray-profile-warnings";
+
+fn emit_tray_event(app: &tauri::AppHandle, event: &str, payload: serde_json::Value) {
+    if let Err(e) = app.emit(event, payload) {
+        log::error!("发射 {event} 事件失败: {e}");
+    }
+}
 
 /// Runs after every tray switch/Auto click, whatever the outcome: resync the
 /// menu (a failed click must not leave the clicked item checked) and report a
@@ -489,9 +547,7 @@ fn finish_tray_action(
             "appType": app_type.as_str(),
             "message": e.to_string(),
         });
-        if let Err(emit_err) = app.emit(EVENT_TRAY_ACTION_FAILED, payload) {
-            log::error!("发射 {EVENT_TRAY_ACTION_FAILED} 事件失败: {emit_err}");
-        }
+        emit_tray_event(app, EVENT_TRAY_ACTION_FAILED, payload);
     }
 }
 
@@ -1259,6 +1315,124 @@ mod tests {
 
             assert!(result.is_err());
             assert_eq!(state.db.get_proxy_flags_sync("claude"), (true, true));
+        }
+
+        /// CCS-270: "no project" in the tray reports profile-applied only when
+        /// the clear succeeded, and the tray failure otherwise.
+        #[test]
+        #[serial_test::serial]
+        fn clearing_the_tray_project_reports_profile_applied_only_on_success() {
+            use crate::services::profile::ProfileScope;
+            let _home = crate::test_support::TestHome::new();
+            let state = state();
+            state
+                .db
+                .set_current_profile_id("claude", Some("p1"))
+                .unwrap();
+            state
+                .db
+                .set_current_profile_id("codex", Some("p1"))
+                .unwrap();
+
+            let mut events = Vec::new();
+            super::super::clear_profile_from_tray(&state, ProfileScope::Claude, &mut |e, p| {
+                events.push((e, p))
+            });
+            assert_eq!(
+                events,
+                vec![(
+                    "profile-applied",
+                    serde_json::json!({ "profileId": null, "scope": "claude" })
+                )]
+            );
+            assert_eq!(state.db.get_current_profile_id("claude").unwrap(), None);
+
+            state
+                .db
+                .conn
+                .lock()
+                .unwrap()
+                .execute_batch(
+                    "CREATE TRIGGER keep_settings BEFORE DELETE ON settings
+                     BEGIN SELECT RAISE(ABORT, 'settings are read-only'); END;",
+                )
+                .unwrap();
+            let mut events = Vec::new();
+            super::super::clear_profile_from_tray(&state, ProfileScope::Codex, &mut |e, p| {
+                events.push((e, p))
+            });
+            assert_eq!(events.len(), 1, "{events:?}");
+            assert_eq!(events[0].0, super::super::EVENT_TRAY_ACTION_FAILED);
+            assert_eq!(events[0].1["scope"], "codex");
+            assert!(
+                events[0].1["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("settings are read-only"),
+                "{events:?}"
+            );
+            assert_eq!(
+                state.db.get_current_profile_id("codex").unwrap().as_deref(),
+                Some("p1")
+            );
+        }
+
+        /// CCS-270: a failed tray project apply reports tray-action-failed with
+        /// the scope; one that returns warnings reports them for a toast.
+        #[test]
+        #[serial_test::serial]
+        fn tray_project_apply_reports_failures_and_warnings() {
+            use super::super::{
+                profile_apply_report, EVENT_TRAY_ACTION_FAILED, EVENT_TRAY_PROFILE_WARNINGS,
+            };
+            use crate::services::profile::{ProfilePayload, ProfileScope, ProfileService};
+            let _home = crate::test_support::TestHome::new();
+            let state = state();
+
+            let result = ProfileService::apply(&state, "missing", ProfileScope::Claude);
+            let (event, payload) = profile_apply_report("missing", ProfileScope::Claude, &result)
+                .expect("a failed apply is reported");
+            assert_eq!(event, EVENT_TRAY_ACTION_FAILED);
+            assert_eq!(payload["scope"], "claude");
+            assert!(
+                payload["message"].as_str().unwrap().contains("missing"),
+                "{payload}"
+            );
+
+            let mut snapshot = ProfilePayload::default();
+            snapshot.providers.codex = Some("gone".to_string());
+            state
+                .db
+                .save_profile(&crate::database::Profile {
+                    id: "p1".to_string(),
+                    name: "Project".to_string(),
+                    payload: serde_json::to_string(&snapshot).unwrap(),
+                    sort_order: None,
+                    created_at: None,
+                    updated_at: None,
+                })
+                .unwrap();
+            let result = ProfileService::apply(&state, "p1", ProfileScope::Codex);
+            let warnings = result.as_ref().expect("the apply succeeds").0.clone();
+            assert!(
+                warnings.iter().any(|w| w.contains("'gone'")),
+                "{warnings:?}"
+            );
+            assert_eq!(
+                profile_apply_report("p1", ProfileScope::Codex, &result),
+                Some((
+                    EVENT_TRAY_PROFILE_WARNINGS,
+                    serde_json::json!({
+                        "profileId": "p1",
+                        "scope": "codex",
+                        "warnings": warnings,
+                    })
+                ))
+            );
+            assert_eq!(
+                profile_apply_report("p1", ProfileScope::Codex, &Ok((Vec::new(), false))),
+                None
+            );
         }
 
         /// CCS-164: the tray disables exactly the providers switch() refuses.

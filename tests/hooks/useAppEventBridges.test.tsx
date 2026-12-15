@@ -13,8 +13,12 @@ vi.mock("@/hooks/useTauriEvent", () => ({
   },
 }));
 
+const { t } = vi.hoisted(() => ({
+  t: vi.fn((key: string, _params?: Record<string, unknown>) => key),
+}));
+
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t }),
 }));
 
 function Harness() {
@@ -22,8 +26,7 @@ function Harness() {
   return null;
 }
 
-function renderBridges() {
-  const client = new QueryClient();
+function renderBridges(client = new QueryClient()) {
   return render(
     <QueryClientProvider client={client}>
       <Toaster />
@@ -79,6 +82,67 @@ describe("useAppEventBridges tray failures", () => {
     expect(
       await screen.findByText("notifications.trayActionFailed"),
     ).toBeInTheDocument();
+  });
+});
+
+describe("useAppEventBridges tray project results (CCS-270)", () => {
+  beforeEach(() => {
+    handlers.clear();
+    t.mockClear();
+  });
+
+  it("lists the warnings of a project applied from the tray", async () => {
+    renderBridges();
+    const handler = handlers.get("tray-profile-warnings");
+    expect(handler).toBeDefined();
+
+    await act(async () => {
+      await handler!({
+        profileId: "p1",
+        scope: "codex",
+        warnings: ["[codex] provider 'gone' no longer exists, skipped", "b"],
+      });
+    });
+
+    expect(
+      await screen.findByText("profiles.applyWarnings"),
+    ).toBeInTheDocument();
+    expect(t).toHaveBeenCalledWith("profiles.applyWarnings", {
+      warningCount: 2,
+      details: "[codex] provider 'gone' no longer exists, skipped\nb",
+    });
+  });
+
+  it("stays quiet for a tray project apply without warnings", async () => {
+    renderBridges();
+    await act(async () => {
+      await handlers.get("tray-profile-warnings")!({ warnings: [] });
+    });
+    expect(t).not.toHaveBeenCalledWith(
+      "profiles.applyWarnings",
+      expect.anything(),
+    );
+  });
+
+  it("shows the tray failure toast and refreshes projects when a project click fails", async () => {
+    const client = new QueryClient();
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    renderBridges(client);
+
+    await act(async () => {
+      await handlers.get("tray-action-failed")!({
+        scope: "claude",
+        message: "Profile not found: p1",
+      });
+    });
+
+    expect(
+      await screen.findByText("notifications.trayActionFailed"),
+    ).toBeInTheDocument();
+    expect(t).toHaveBeenCalledWith("notifications.trayActionFailed", {
+      error: "Profile not found: p1",
+    });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["profiles"] });
   });
 });
 

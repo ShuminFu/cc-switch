@@ -109,9 +109,10 @@ export function useAppEventBridges(
     handleSyncStatus("settings.s3Sync.autoSyncFailedToast", "s3-sync-conflict"),
   );
 
-  // A tray switch/Auto click failed: the backend already resynced the tray
-  // menu; tell the user, since the click itself gives no feedback.
-  useTauriEvent<{ appType: string; message: string }>(
+  // A tray switch/Auto click or project click (`scope`) failed: the backend
+  // already resynced the tray menu; tell the user, since the click itself
+  // gives no feedback.
+  useTauriEvent<{ appType?: string; scope?: string; message: string }>(
     "tray-action-failed",
     async (payload) => {
       await invalidateSettings(queryClient);
@@ -120,11 +121,31 @@ export function useAppEventBridges(
       await queryClient.invalidateQueries({
         queryKey: proxyKeys.takeoverStatus,
       });
+      if (payload?.scope) {
+        await queryClient.invalidateQueries({ queryKey: profileKeys.all });
+      }
       toast.error(
         t("notifications.trayActionFailed", {
           error: payload?.message || t("common.unknown"),
         }),
         { duration: 8000 },
+      );
+    },
+  );
+
+  // A project applied from the tray only partly applied (skipped providers,
+  // failed toggles): list the warnings, as an apply from the window does.
+  useTauriEvent<{ warnings?: string[] } | null | undefined>(
+    "tray-profile-warnings",
+    (payload) => {
+      const warnings = payload?.warnings ?? [];
+      if (warnings.length === 0) return;
+      toast.warning(
+        t("profiles.applyWarnings", {
+          warningCount: warnings.length,
+          details: warnings.join("\n"),
+        }),
+        { closeButton: true, duration: 10000 },
       );
     },
   );
