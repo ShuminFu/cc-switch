@@ -80,7 +80,6 @@ struct CachedSnapshot {
 
 struct CachedCallerAuth {
     generation: u64,
-    built_at: Instant,
     settings: Arc<CallerAuthSettings>,
 }
 
@@ -111,13 +110,14 @@ impl ConfigSnapshotCache {
     /// The caller token and allow-unauthenticated flag for the access guard,
     /// reloaded from SQLite only when the settings changed (CCS-208): the
     /// settings-table update hook, a token rotation, a flag change and a
-    /// whole-database restore all bump the generation.
+    /// whole-database restore all bump the generation. Every path that replaces
+    /// them does, so unlike the app snapshots this entry does not also expire
+    /// with age.
     pub(crate) fn caller_auth(&self) -> Result<Arc<CallerAuthSettings>, AppError> {
         {
             let cached = self.caller_auth.read().unwrap_or_else(|e| e.into_inner());
             if let Some(cached) = cached.as_ref() {
-                if cached.generation == generation() && cached.built_at.elapsed() < MAX_SNAPSHOT_AGE
-                {
+                if cached.generation == generation() {
                     return Ok(cached.settings.clone());
                 }
             }
@@ -127,7 +127,6 @@ impl ConfigSnapshotCache {
         let settings = Arc::new(run_db_blocking(|| CallerAuthSettings::load(&self.db))?);
         *self.caller_auth.write().unwrap_or_else(|e| e.into_inner()) = Some(CachedCallerAuth {
             generation: built_generation,
-            built_at: Instant::now(),
             settings: settings.clone(),
         });
         Ok(settings)
