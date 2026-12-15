@@ -2573,7 +2573,8 @@
     "finalCodexConfig": "config.toml saved with the provider (before any common config is merged in)",
     "finalGeminiEnv": "Environment saved with the provider (before any common config is merged in)",
     "previewLoading": "Building the configuration preview…",
-    "previewError": "Could not build the configuration this link writes"
+    "previewError": "Could not build the configuration this link writes",
+    "localReferenceError": "The link's {{field}} contains \"{{marker}}…\", which would make the app read a local environment variable or file. The import was refused."
   },
   "iconPicker": {
     "search": "Search Icons",

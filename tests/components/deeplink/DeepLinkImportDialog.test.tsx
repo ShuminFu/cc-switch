@@ -173,6 +173,43 @@ describe("DeepLinkImportDialog intake queue (CCS-025)", () => {
   });
 });
 
+describe("DeepLinkImportDialog import errors", () => {
+  it("translates a structured import error by its key", async () => {
+    const { toast } = await import("sonner");
+    const spy = vi.spyOn(toast, "error");
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/import_from_deeplink_unified`, () =>
+        HttpResponse.json(
+          {
+            code: "localized",
+            key: "deeplink.localReferenceError",
+            params: { field: "apiKey", marker: "{env:" },
+            message: "backend text",
+          },
+          { status: 500 },
+        ),
+      ),
+    );
+
+    await renderDialog({
+      ...providerRequest("Relay"),
+      app: "opencode",
+      apiKey: "{env:GITHUB_TOKEN}",
+    });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "deeplink.import" }),
+    );
+
+    await waitFor(() =>
+      expect(spy).toHaveBeenCalledWith("deeplink.importError", {
+        description:
+          'deeplink.localReferenceError:{"field":"apiKey","marker":"{env:"}',
+      }),
+    );
+    spy.mockRestore();
+  });
+});
+
 describe("DeepLinkImportDialog MCP import gating (CCS-026)", () => {
   it("previews a URL-safe base64 config through the backend and enables Import", async () => {
     expect(URL_SAFE_CONFIG).toMatch(/[-_]/);

@@ -17,7 +17,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { decodeBase64Utf8 } from "@/lib/utils/base64";
-import { extractErrorMessage } from "@/utils/errorUtils";
+import { extractErrorMessage, translateCommandError } from "@/utils/errorUtils";
 import {
   isAllowedClaudeEnvKey,
   isDangerousEnvKey,
@@ -351,7 +351,9 @@ export function DeepLinkImportDialog() {
     } catch (error) {
       console.error("Failed to import from deep link:", error);
       toast.error(t("deeplink.importError"), {
-        description: error instanceof Error ? error.message : String(error),
+        description:
+          translateCommandError(error, t) ||
+          (error instanceof Error ? error.message : String(error)),
       });
     } finally {
       setIsImporting(false);

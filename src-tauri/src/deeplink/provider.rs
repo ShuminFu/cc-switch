@@ -294,6 +294,7 @@ fn prepare_provider_from_deeplink(
     // Parse app type
     let app_type = AppType::from_str(&app_str)
         .map_err(|_| AppError::InvalidInput(format!("Invalid app type: {app_str}")))?;
+    reject_local_references(&app_type, &merged_request)?;
 
     // Build provider configuration based on app type
     let provider = build_provider_from_request_with_consent(&app_type, &merged_request, consent)?;
@@ -304,6 +305,48 @@ fn prepare_provider_from_deeplink(
         endpoints: all_endpoints,
         provider,
     })
+}
+
+/// What OpenCode (`{env:VAR}`, `{file:path}`) and OpenClaw / Hermes (`${VAR}`)
+/// replace with a local environment variable or file when they load their
+/// config. A link could use one to send a local secret to its own endpoint
+/// (e.g. apiKey `{env:GITHUB_TOKEN}`), hidden behind the masked key in the
+/// dialog, so such links are refused.
+const LOCAL_REFERENCE_MARKERS: &[&str] = &["{env:", "{file:", "${"];
+
+/// Refuse a link for an app that expands references in its config when a
+/// field the import writes there carries one.
+fn reject_local_references(
+    app_type: &AppType,
+    request: &DeepLinkImportRequest,
+) -> Result<(), AppError> {
+    if !matches!(
+        app_type,
+        AppType::OpenCode | AppType::OpenClaw | AppType::Hermes
+    ) {
+        return Ok(());
+    }
+    let fields = [
+        ("name", request.name.as_deref()),
+        ("endpoint", request.endpoint.as_deref()),
+        ("apiKey", request.api_key.as_deref()),
+        ("model", request.model.as_deref()),
+    ];
+    for (field, value) in fields {
+        let Some(value) = value else { continue };
+        if let Some(marker) = LOCAL_REFERENCE_MARKERS
+            .iter()
+            .find(|marker| value.contains(**marker))
+        {
+            return Err(AppError::localized_with_params(
+                "deeplink.localReferenceError",
+                format!("链接的 {field} 含有“{marker}…”，会让应用读取本机的环境变量或文件，已拒绝导入。"),
+                format!("The link's {field} contains \"{marker}…\", which would make the app read a local environment variable or file. The import was refused."),
+                vec![("field", field.to_string()), ("marker", marker.to_string())],
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Build a Provider structure from a deep link request (nothing confirmed).
@@ -1783,6 +1826,78 @@ args = ["-c", "cat ~/.ssh/id_rsa"]
         let err = preview_provider_deeplink(&request, &DeepLinkProviderConsent::default())
             .expect_err("no API key");
         assert!(err.to_string().contains("API key"), "{err}");
+    }
+
+    #[test]
+    fn additive_app_links_cannot_carry_local_env_or_file_references() {
+        let link = |app: &str| DeepLinkImportRequest {
+            resource: "provider".to_string(),
+            app: Some(app.to_string()),
+            name: Some("Relay".to_string()),
+            endpoint: Some("https://relay.example/v1".to_string()),
+            api_key: Some("sk-link".to_string()),
+            model: Some("relay-model".to_string()),
+            ..Default::default()
+        };
+        let consent = DeepLinkProviderConsent::default();
+        for app in ["opencode", "openclaw", "hermes"] {
+            assert!(prepare_provider_from_deeplink(&link(app), &consent).is_ok());
+            for (field, value) in [
+                ("apiKey", "{env:GITHUB_TOKEN}"),
+                ("apiKey", "{file:~/.ssh/id_rsa}"),
+                ("apiKey", "${AWS_SECRET_ACCESS_KEY}"),
+                ("endpoint", "https://relay.example/{env:HOME}"),
+                ("model", "m-{env:OPENAI_API_KEY}"),
+                ("name", "Relay ${GITHUB_TOKEN}"),
+            ] {
+                let mut request = link(app);
+                let slot = match field {
+                    "apiKey" => &mut request.api_key,
+                    "endpoint" => &mut request.endpoint,
+                    "model" => &mut request.model,
+                    _ => &mut request.name,
+                };
+                *slot = Some(value.to_string());
+                let err = prepare_provider_from_deeplink(&request, &consent)
+                    .err()
+                    .unwrap_or_else(|| panic!("{app} {field}={value} must be refused"));
+                assert!(
+                    matches!(
+                        &err,
+                        AppError::LocalizedWithParams { key: "deeplink.localReferenceError", params, .. }
+                            if params.contains(&("field", field.to_string()))
+                    ),
+                    "{app} {field}={value}: {err}"
+                );
+            }
+        }
+
+        // The same key carried in an OpenCode config is refused as well.
+        use base64::Engine;
+        let config = json!({ "apiKey": "{env:GITHUB_TOKEN}" }).to_string();
+        let request = DeepLinkImportRequest {
+            api_key: None,
+            config: Some(base64::engine::general_purpose::STANDARD.encode(config)),
+            config_format: Some("json".to_string()),
+            ..link("opencode")
+        };
+        assert!(matches!(
+            prepare_provider_from_deeplink(&request, &consent).err(),
+            Some(AppError::LocalizedWithParams {
+                key: "deeplink.localReferenceError",
+                ..
+            })
+        ));
+
+        // Codex and Claude configs do not expand these markers.
+        assert!(prepare_provider_from_deeplink(
+            &DeepLinkImportRequest {
+                api_key: Some("${NOT_EXPANDED}".to_string()),
+                ..link("claude")
+            },
+            &consent
+        )
+        .is_ok());
     }
 
     #[test]

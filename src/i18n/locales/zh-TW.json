@@ -2573,7 +2573,8 @@
     "finalCodexConfig": "隨供應商儲存的 config.toml（合併通用設定前）",
     "finalGeminiEnv": "隨供應商儲存的環境變數（合併通用設定前）",
     "previewLoading": "正在產生設定預覽…",
-    "previewError": "無法產生此連結將寫入的設定"
+    "previewError": "無法產生此連結將寫入的設定",
+    "localReferenceError": "連結的 {{field}} 含有「{{marker}}…」，會讓應用程式讀取本機的環境變數或檔案，已拒絕匯入。"
   },
   "iconPicker": {
     "search": "搜尋圖示",

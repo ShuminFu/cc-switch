@@ -2573,7 +2573,8 @@
     "finalCodexConfig": "プロバイダーとともに保存される config.toml（共通設定のマージ前）",
     "finalGeminiEnv": "プロバイダーとともに保存される環境変数（共通設定のマージ前）",
     "previewLoading": "設定のプレビューを生成しています…",
-    "previewError": "このリンクが書き込む設定を生成できませんでした"
+    "previewError": "このリンクが書き込む設定を生成できませんでした",
+    "localReferenceError": "リンクの {{field}} に「{{marker}}…」が含まれています。アプリにこのコンピューターの環境変数やファイルを読み取らせるため、インポートを拒否しました。"
   },
   "iconPicker": {
     "search": "アイコンを検索",
