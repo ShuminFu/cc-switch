@@ -194,15 +194,19 @@ pub(crate) fn extract_skills_zip(raw: &[u8]) -> Result<ExtractedSkills, AppError
 /// database import). The caller holds the skill mutation lock.
 ///
 /// - Each directory of `snapshot_skills` that `extracted` has replaces the
-///   local one; one it lacks keeps the local one.
+///   local one; one it lacks keeps the local one. A replaced directory that
+///   no local row owns (with Unified storage, another tool's or the user's
+///   skill of the same name) is first copied to skill-backups, as an install
+///   does, unless it already holds the incoming content.
 /// - Each directory of `local_skills` that `snapshot_skills` lacks is removed.
 /// - Every other entry of the root stays as it is: with Unified storage it can
 ///   be another tool's skill. An archived directory that no snapshot row names
 ///   (older clients packed the whole root) is not restored.
 ///
-/// Every incoming directory is staged inside the root before the first swap.
-/// If a swap or `import` fails, every swap is undone; the replaced and removed
-/// directories are deleted only once `import` has succeeded.
+/// Every incoming directory is staged, and every unmanaged directory backed
+/// up, before the first swap. If a swap or `import` fails, every swap is
+/// undone; the replaced and removed directories are deleted only once
+/// `import` has succeeded.
 pub(crate) fn restore_managed_skills<T>(
     extracted: &ExtractedSkills,
     snapshot_skills: &BTreeSet<String>,
@@ -223,6 +227,9 @@ pub(crate) fn restore_managed_skills<T>(
             })?;
             staged.push((name, dir));
         }
+    }
+    for (name, _) in &staged {
+        back_up_unmanaged(&root, &extracted.dir.join(name), name, local_skills)?;
     }
     // Compared without case: on macOS and Windows `Foo` and `foo` are one
     // directory, which the snapshot's `Foo` has just replaced.
@@ -271,6 +278,42 @@ pub(crate) fn restore_managed_skills<T>(
             ),
         }),
     }
+}
+
+/// Copy `<root>/<name>` to skill-backups when it exists, no row of
+/// `local_skills` names it and it differs from `incoming`, the copy that is
+/// about to replace it.
+fn back_up_unmanaged(
+    root: &Path,
+    incoming: &Path,
+    name: &str,
+    local_skills: &BTreeSet<String>,
+) -> Result<(), AppError> {
+    let dest = root.join(name);
+    if local_skills.contains(name) || !exists_or_link(&dest) {
+        return Ok(());
+    }
+    if let (Ok(existing), Ok(new)) = (
+        SkillService::compute_dir_hash(&dest),
+        SkillService::compute_dir_hash(incoming),
+    ) {
+        if existing == new {
+            return Ok(());
+        }
+    }
+    let backup = SkillService::back_up_displaced_dir(&dest, name).map_err(|e| {
+        localized(
+            "webdav.sync.skills_backup_failed",
+            format!("备份未受 CC Switch 管理的 Skill 目录 {name} 失败: {e:#}"),
+            format!("Failed to back up the skill directory {name}, which CC Switch does not manage: {e:#}"),
+        )
+    })?;
+    log::info!(
+        "[Sync] {} is not a skill CC Switch manages; backed it up to {} before replacing it",
+        dest.display(),
+        backup.display()
+    );
+    Ok(())
 }
 
 /// The directory swaps of one restore.
@@ -373,13 +416,36 @@ impl SkillSwaps {
         }
     }
 
-    /// Delete the set-aside local copies once the import has succeeded.
+    /// Delete the set-aside local copies once the import has succeeded. Each
+    /// is first renamed to a staging name, which the startup sweep deletes
+    /// instead of putting it back, so that a crash or a failed delete here
+    /// cannot bring back a skill the imported database dropped. A crash
+    /// between the import and these renames still can (the copy is then an
+    /// unmanaged directory again); that window is a few renames long.
     fn finish(self) {
-        for previous in self.done.into_iter().filter_map(|swapped| swapped.previous) {
-            if let Err(e) = remove_any(&previous) {
+        let root = self.root;
+        let discards: Vec<PathBuf> = self
+            .done
+            .into_iter()
+            .filter_map(|swapped| {
+                let previous = swapped.previous?;
+                let discard = ssot::staging_path(&root, &swapped.name);
+                match fs::rename(&previous, &discard) {
+                    Ok(()) => Some(discard),
+                    Err(e) => {
+                        log::warn!("[Sync] Failed to rename {}: {e}", previous.display());
+                        Some(previous)
+                    }
+                }
+            })
+            .collect();
+        #[cfg(test)]
+        crash::point();
+        for discard in discards {
+            if let Err(e) = remove_any(&discard) {
                 log::warn!(
                     "[Sync] Failed to remove replaced skill dir {}: {e}",
-                    previous.display()
+                    discard.display()
                 );
             }
         }
@@ -456,7 +522,17 @@ pub(crate) fn recover_interrupted_restore(db: &Database) {
     };
     for name in &managed {
         let (from, dest) = (backup.join(name), root.join(name));
-        if !exists_or_link(&from) || exists_or_link(&dest) {
+        if !exists_or_link(&from) {
+            continue;
+        }
+        if exists_or_link(&dest) {
+            // The root's copy may be a partial one, so neither is replaced.
+            log::warn!(
+                "[Sync] {} is left in {}: {} exists (it may be a partial copy of it)",
+                name,
+                backup.display(),
+                dest.display()
+            );
             continue;
         }
         match fs::rename(&from, &dest) {
@@ -474,16 +550,48 @@ pub(crate) fn recover_interrupted_restore(db: &Database) {
     }
     if fs::remove_dir(&backup).is_ok() {
         log::info!("[Sync] Removed the empty {}", backup.display());
+    } else {
+        log::warn!(
+            "[Sync] {} is not empty, so it is kept and checked again at the next start; \
+             remove it once nothing in it is needed",
+            backup.display()
+        );
     }
 }
 
 #[cfg(test)]
 mod crash {
     //! Test-only: stop a restore at a step by panicking, as a crash would
-    //! (nothing is rolled back or cleaned up, apart from staged copies).
+    //! (nothing is rolled back or cleaned up). Unwinding still runs
+    //! destructors, which delete the staged copies, so the skills root is first
+    //! saved as the crash left it; [`restore_image`] puts that back.
+    use std::fs;
+    use std::path::{Path, PathBuf};
     use std::sync::{Mutex, PoisonError};
 
     static STEPS_LEFT: Mutex<Option<usize>> = Mutex::new(None);
+
+    fn image_path(root: &Path) -> PathBuf {
+        root.with_extension("crash-image")
+    }
+
+    fn copy_tree(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap().flatten() {
+            let (src, dst) = (entry.path(), to.join(entry.file_name()));
+            if entry.file_type().unwrap().is_dir() {
+                copy_tree(&src, &dst);
+            } else {
+                fs::copy(&src, &dst).unwrap();
+            }
+        }
+    }
+
+    /// Put back the skills root as the last crash left it.
+    pub(super) fn restore_image(root: &Path) {
+        fs::remove_dir_all(root).unwrap();
+        fs::rename(image_path(root), root).unwrap();
+    }
 
     /// Crash at the step after the next `steps` steps.
     pub(super) fn after_steps(steps: usize) {
@@ -505,6 +613,10 @@ mod crash {
             Some(0) => {
                 *left = None;
                 drop(left);
+                let root = super::ssot_root().unwrap();
+                let image = image_path(&root);
+                let _ = fs::remove_dir_all(&image);
+                copy_tree(&root, &image);
                 panic!("simulated crash");
             }
             Some(n) => *left = Some(n - 1),
@@ -857,9 +969,54 @@ mod tests {
         assert_eq!(hidden_entries(&root), Vec::<String>::new());
     }
 
+    /// CCS-207 follow-up: a skill the snapshot names but this device does not
+    /// manage (another tool's or the user's directory of the same name in the
+    /// Unified root) is backed up before the snapshot's copy replaces it.
+    #[test]
+    #[serial_test::serial]
+    fn a_download_backs_up_an_unmanaged_directory_it_replaces() {
+        let (_home, root) = unified_home();
+        let db = Database::memory().unwrap();
+        write_skill(&root.join("foo"), "another tool's foo");
+        write_skill(&root.join("same"), "same content");
+        let (sql, zip) = snapshot(
+            &["foo", "same"],
+            &[
+                ("foo/SKILL.md", "remote foo"),
+                ("same/SKILL.md", "same content"),
+            ],
+        );
+
+        apply_snapshot(&db, &sql, &zip).unwrap();
+
+        assert_eq!(read_skill(&root.join("foo")).as_deref(), Some("remote foo"));
+        assert_eq!(
+            read_skill(&root.join("same")).as_deref(),
+            Some("same content")
+        );
+        assert_eq!(skill_dirs(&db), ["foo", "same"]);
+        // `same` held the incoming content already: nothing to back up.
+        let backups = SkillService::list_backups().unwrap();
+        assert_eq!(backups.len(), 1, "{backups:?}");
+        assert_eq!(backups[0].skill.directory, "foo");
+        assert_eq!(
+            read_skill(&Path::new(&backups[0].backup_path).join("skill")).as_deref(),
+            Some("another tool's foo")
+        );
+        // A kind the restore list shows (CCS-257), not an update backup.
+        let meta: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(Path::new(&backups[0].backup_path).join("meta.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(meta["kind"], "uninstall");
+        assert_eq!(hidden_entries(&root), Vec::<String>::new());
+    }
+
     /// CCS-207: a restore cut short at any step leaves each skill directory
     /// its old or its new version, and the startup sweep puts back every copy
-    /// that was set aside.
+    /// that was set aside before the import and deletes every copy after it
+    /// (follow-up: a skill the imported database dropped must not come back).
+    /// The root is checked as the crash left it, staged copies included.
     #[test]
     #[serial_test::serial]
     fn a_restore_cut_short_at_any_step_leaves_old_or_new_skills_for_startup_to_recover() {
@@ -871,6 +1028,7 @@ mod tests {
             ],
         );
         let mut put_back_a_stranded_copy = false;
+        let mut swept_a_staged_copy = false;
         for step in 0.. {
             assert!(step < 10, "the restore never finished");
             let (_home, root) = unified_home();
@@ -896,38 +1054,49 @@ mod tests {
                 assert_eq!(skill_dirs(&db), ["added", "kept"]);
                 assert_eq!(hidden_entries(&root), Vec::<String>::new());
                 // Steps: swapping `added` in, setting `kept` aside and swapping
-                // it in, setting `dropped` aside, and the import.
-                assert_eq!(step, 5);
+                // it in, setting `dropped` aside, the import, and deleting the
+                // set-aside copies.
+                assert_eq!(step, 6);
                 assert!(put_back_a_stranded_copy);
+                assert!(swept_a_staged_copy);
                 break;
             }
 
-            // The next start.
+            // The next start, with the root as the crash left it.
+            crash::restore_image(&root);
             put_back_a_stranded_copy |= ["kept", "dropped"]
                 .iter()
                 .any(|dir| !root.join(dir).exists());
+            // Cut short after the import with the set-aside copies renamed for
+            // deletion: the sweep must delete them, not put them back.
+            swept_a_staged_copy |=
+                skill_dirs(&db) == ["added", "kept"] && !hidden_entries(&root).is_empty();
             SkillService::sweep_interrupted_swaps();
-            let kept = read_skill(&root.join("kept"));
-            assert!(
-                matches!(kept.as_deref(), Some("old kept" | "new kept")),
-                "step {step}: {kept:?}"
-            );
-            let added = read_skill(&root.join("added"));
-            assert!(
-                matches!(added.as_deref(), None | Some("new added")),
-                "step {step}: {added:?}"
-            );
-            assert_eq!(
-                read_skill(&root.join("dropped")).as_deref(),
-                Some("old dropped"),
-                "step {step}"
-            );
             assert_eq!(
                 read_skill(&root.join("foo")).as_deref(),
                 Some("another tool's foo")
             );
             assert_eq!(hidden_entries(&root), Vec::<String>::new(), "step {step}");
-            assert_eq!(skill_dirs(&db), ["dropped", "kept"], "step {step}");
+            let kept = read_skill(&root.join("kept"));
+            let added = read_skill(&root.join("added"));
+            let dropped = read_skill(&root.join("dropped"));
+            if skill_dirs(&db) == ["added", "kept"] {
+                // Cut short after the import.
+                assert_eq!(kept.as_deref(), Some("new kept"), "step {step}");
+                assert_eq!(added.as_deref(), Some("new added"), "step {step}");
+                assert_eq!(dropped, None, "step {step}: a dropped skill came back");
+            } else {
+                assert_eq!(skill_dirs(&db), ["dropped", "kept"], "step {step}");
+                assert!(
+                    matches!(kept.as_deref(), Some("old kept" | "new kept")),
+                    "step {step}: {kept:?}"
+                );
+                assert!(
+                    matches!(added.as_deref(), None | Some("new added")),
+                    "step {step}: {added:?}"
+                );
+                assert_eq!(dropped.as_deref(), Some("old dropped"), "step {step}");
+            }
         }
     }
 

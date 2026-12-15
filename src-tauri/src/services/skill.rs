@@ -335,8 +335,9 @@ pub struct SkillBackupEntry {
 #[serde(rename_all = "lowercase")]
 enum SkillBackupKind {
     /// The only copy of a skill that was removed: an uninstall, or an
-    /// unmanaged directory an install replaced. Listed for restore. Backups
-    /// written before kinds existed are read as this kind.
+    /// unmanaged directory an install or a cloud download (CCS-207) replaced.
+    /// Listed for restore. Backups written before kinds existed are read as
+    /// this kind.
     #[default]
     Uninstall,
     /// The previous version of a skill an update replaced. The skill is still
@@ -3139,6 +3140,18 @@ impl SkillService {
 
         let staged = ssot::stage(source, root, install_name)?;
 
+        let backup_path = Self::back_up_displaced_dir(dest, install_name)?;
+        log::info!(
+            "Skill {install_name}: SSOT 中未受管理的同名目录内容不同，已备份到 {} 后替换",
+            backup_path.display()
+        );
+        ssot::commit(staged, dest, then)
+    }
+
+    /// Copy `dest`, a directory of the skills root that no managed skill owns,
+    /// into a skill-backups entry before something replaces it. Installs and
+    /// cloud restores (CCS-207) both use it.
+    pub(crate) fn back_up_displaced_dir(dest: &Path, install_name: &str) -> Result<PathBuf> {
         let skill_md = dest.join("SKILL.md");
         let (name, description) = Self::read_skill_name_desc(&skill_md, install_name);
         let displaced = InstalledSkill {
@@ -3155,18 +3168,14 @@ impl SkillService {
             content_hash: Self::compute_dir_hash(dest).ok(),
             updated_at: 0,
         };
-        let backup_path = Self::create_skill_backup(dest, &displaced, SkillBackupKind::Uninstall)
-            .with_context(|| {
+        // It was the only copy, so it is listed for restore like an
+        // uninstalled skill (CCS-257 kinds).
+        Self::create_skill_backup(dest, &displaced, SkillBackupKind::Uninstall).with_context(|| {
             format!(
                 "failed to back up existing skill directory {} before replacing it",
                 dest.display()
             )
-        })?;
-        log::info!(
-            "Skill {install_name}: SSOT 中未受管理的同名目录内容不同，已备份到 {} 后替换",
-            backup_path.display()
-        );
-        ssot::commit(staged, dest, then)
+        })
     }
 
     /// Copy `source_path` into a new skill-backups entry described by `skill`.
