@@ -156,9 +156,10 @@ fn part_extends(previous: &Value, current: &Value) -> bool {
 /// (the Gemini API default: each chunk carries only new parts).
 ///
 /// Every previous part must be extended in place. Text alone is ambiguous (an
-/// incremental "**Note**" after "**" also starts with the previous text), so a
-/// stream is only treated as cumulative once a chunk re-sends a previous
-/// functionCall — incremental streams never repeat a complete call.
+/// incremental "**Note**" after "**" also starts with the previous text), so this
+/// structural check only proves a stream cumulative once a chunk re-sends a
+/// previous functionCall — incremental streams never repeat a complete call.
+/// Text-only streams are told apart by [`TextSnapshots`].
 fn chunk_is_cumulative(previous: &[Value], current: &[Value], cumulative_mode: bool) -> bool {
     if previous.is_empty() || current.len() < previous.len() {
         return false;
@@ -192,6 +193,107 @@ fn resends_function_call(previous: &[Value], current: &[Value]) -> bool {
         );
         same_id || grew
     })
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum TextStreamMode {
+    #[default]
+    Unknown,
+    Cumulative,
+    Incremental,
+}
+
+/// Turns the visible text of each Gemini chunk into the text to emit, for both
+/// incremental streams (the Gemini API: each chunk carries new text) and
+/// cumulative ones (relays that re-send all text so far) (CCS-206).
+///
+/// The first text chunk means the same either way. After it, a chunk whose text
+/// starts with the previous chunk's text is ambiguous ("**" then "**Note**" is
+/// incremental, "Hel" then "Hello" cumulative): it is held back instead of being
+/// emitted. Two such chunks in a row, with the text growing, prove the stream
+/// cumulative, and only the new suffix is emitted. A chunk that does not start
+/// with the previous text proves it incremental: held chunks are emitted
+/// verbatim, then the chunk. Held chunks left at the end are emitted verbatim.
+#[derive(Debug, Default)]
+struct TextSnapshots {
+    mode: TextStreamMode,
+    /// Text the client has received.
+    emitted: String,
+    /// Visible text of the previous text chunk.
+    previous: String,
+    /// Ambiguous chunks not emitted yet, in order.
+    held: Vec<String>,
+    /// Consecutive chunks that started with the previous chunk's text.
+    extensions: usize,
+    /// One of those chunks was longer than the chunk before it.
+    grew: bool,
+}
+
+impl TextSnapshots {
+    /// Text to emit for a chunk's visible text. `known_cumulative`: the chunk
+    /// structure already proved the stream cumulative (a re-sent functionCall).
+    fn push(&mut self, text: &str, known_cumulative: bool) -> String {
+        if text.is_empty() {
+            return String::new();
+        }
+        if known_cumulative {
+            self.mode = TextStreamMode::Cumulative;
+        }
+        let delta = match self.mode {
+            TextStreamMode::Cumulative => self.snapshot_delta(text),
+            TextStreamMode::Incremental => self.append(text.to_string()),
+            TextStreamMode::Unknown if self.previous.is_empty() => self.append(text.to_string()),
+            TextStreamMode::Unknown if text.starts_with(self.previous.as_str()) => {
+                self.extensions += 1;
+                self.grew |= text.len() > self.previous.len();
+                if self.extensions >= 2 && self.grew {
+                    self.mode = TextStreamMode::Cumulative;
+                    self.snapshot_delta(text)
+                } else {
+                    self.held.push(text.to_string());
+                    String::new()
+                }
+            }
+            TextStreamMode::Unknown => {
+                self.mode = TextStreamMode::Incremental;
+                let mut pending: String = self.held.drain(..).collect();
+                pending.push_str(text);
+                self.append(pending)
+            }
+        };
+        self.previous = text.to_string();
+        delta
+    }
+
+    /// End of the stream: chunks still held were never proven to be snapshots.
+    fn finish(&mut self) -> String {
+        let pending: String = self.held.drain(..).collect();
+        self.append(pending)
+    }
+
+    fn is_cumulative(&self) -> bool {
+        self.mode == TextStreamMode::Cumulative
+    }
+
+    /// The part of a full-text snapshot the client has not received. Held chunks
+    /// are older snapshots of the same text. A snapshot that does not continue the
+    /// emitted text (a relay glitch) is appended as-is.
+    fn snapshot_delta(&mut self, text: &str) -> String {
+        self.held.clear();
+        match text.strip_prefix(self.emitted.as_str()) {
+            Some(suffix) => {
+                let delta = suffix.to_string();
+                self.emitted = text.to_string();
+                delta
+            }
+            None => self.append(text.to_string()),
+        }
+    }
+
+    fn append(&mut self, text: String) -> String {
+        self.emitted.push_str(&text);
+        text
+    }
 }
 
 fn merge_tool_call_snapshots(
@@ -346,7 +448,7 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
         let mut writer = AnthropicSseWriter::new();
         let mut message_id: Option<String> = None;
         let mut current_model: Option<String> = None;
-        let mut accumulated_text = String::new();
+        let mut text_snapshots = TextSnapshots::default();
         let mut text_block_index: Option<u32> = None;
         let mut tool_call_snapshots: Vec<GeminiToolCallMeta> = Vec::new();
         let mut text_thought_signature: Option<String> = None;
@@ -449,28 +551,17 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                                 if !rectified_parts.is_empty() {
                                     previous_parts = rectified_parts;
                                 }
-                                if !visible_text.is_empty() {
-                                    let is_cumulative =
-                                        cumulative && visible_text.starts_with(&accumulated_text);
-                                    let delta = if is_cumulative {
-                                        visible_text[accumulated_text.len()..].to_string()
-                                    } else {
-                                        visible_text.clone()
-                                    };
-
-                                    if !delta.is_empty() {
-                                        let index = *text_block_index
-                                            .get_or_insert_with(|| writer.allocate_index());
-                                        if !writer.is_open(index) {
-                                            yield Ok(writer.start_text(index));
-                                        }
-                                        yield Ok(writer.text_delta(index, &delta));
-                                        if is_cumulative {
-                                            accumulated_text = visible_text;
-                                        } else {
-                                            accumulated_text.push_str(&delta);
-                                        }
+                                let delta = text_snapshots.push(&visible_text, cumulative);
+                                // A text-only stream proven cumulative also re-sends
+                                // its later parts (function calls included).
+                                cumulative_mode |= text_snapshots.is_cumulative();
+                                if !delta.is_empty() {
+                                    let index = *text_block_index
+                                        .get_or_insert_with(|| writer.allocate_index());
+                                    if !writer.is_open(index) {
+                                        yield Ok(writer.start_text(index));
                                     }
+                                    yield Ok(writer.text_delta(index, &delta));
                                 }
                             }
                         }
@@ -483,6 +574,16 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                 }
             }
         }
+
+        let held_text = text_snapshots.finish();
+        if !held_text.is_empty() {
+            let index = *text_block_index.get_or_insert_with(|| writer.allocate_index());
+            if !writer.is_open(index) {
+                yield Ok(writer.start_text(index));
+            }
+            yield Ok(writer.text_delta(index, &held_text));
+        }
+        let accumulated_text = text_snapshots.emitted;
 
         let stop_reason = match stream_outcome(
             latest_finish_reason.as_deref(),
@@ -1213,6 +1314,90 @@ mod tests {
             .latest_assistant_content("provider-txt", "session-txt")
             .unwrap();
         assert_eq!(shadow["parts"][0]["text"], "****Note**");
+    }
+
+    /// The `text_delta` texts of a converted stream, in order.
+    fn text_deltas(output: &str) -> Vec<String> {
+        output
+            .split("\n\n")
+            .filter_map(|frame| {
+                let data = frame.lines().find_map(|line| line.strip_prefix("data: "))?;
+                let event: Value = serde_json::from_str(data).ok()?;
+                (event.pointer("/delta/type") == Some(&json!("text_delta"))).then(|| {
+                    event["delta"]["text"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string()
+                })
+            })
+            .collect()
+    }
+
+    fn text_chunk(text: &str, finish: bool) -> String {
+        let finish = if finish {
+            "\"finishReason\":\"STOP\","
+        } else {
+            ""
+        };
+        format!(
+            "data: {{\"responseId\":\"rtext\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{{{finish}\"content\":{{\"parts\":[{{\"text\":{}}}]}}}}]}}\n\n",
+            json!(text)
+        )
+    }
+
+    fn text_stream_deltas(texts: &[&str]) -> Vec<String> {
+        let chunks: Vec<String> = texts
+            .iter()
+            .enumerate()
+            .map(|(i, text)| text_chunk(text, i + 1 == texts.len()))
+            .collect();
+        let output = collect_stream_output(chunks.iter().map(String::as_str).collect());
+        assert!(output.contains("event: message_stop"), "{output}");
+        text_deltas(&output)
+    }
+
+    /// CCS-206: a text-only cumulative stream (no function calls) emits its
+    /// text once instead of re-emitting every earlier snapshot.
+    #[test]
+    fn text_only_cumulative_stream_emits_text_once() {
+        let store = Arc::new(GeminiShadowStore::with_limits(8, 4));
+        let chunks = [
+            text_chunk("Hel", false),
+            text_chunk("Hello", false),
+            text_chunk("Hello world", true),
+        ];
+        let output = collect_stream_output_with_shadow(
+            chunks.iter().map(String::as_str).collect(),
+            store.clone(),
+            "provider-cum",
+            "session-cum",
+        );
+        assert_eq!(text_deltas(&output).concat(), "Hello world", "{output}");
+        let shadow = store
+            .latest_assistant_content("provider-cum", "session-cum")
+            .unwrap();
+        assert_eq!(shadow["parts"][0]["text"], "Hello world");
+
+        // A final chunk that repeats the full snapshot adds nothing.
+        let deltas = text_stream_deltas(&["Hel", "Hello", "Hello world", "Hello world"]);
+        assert_eq!(deltas.concat(), "Hello world", "{deltas:?}");
+    }
+
+    /// CCS-206: chunks held back as possible snapshots are emitted verbatim once
+    /// a later chunk shows the stream is incremental, or at the end.
+    #[test]
+    fn held_text_chunks_are_emitted_verbatim_for_incremental_streams() {
+        assert_eq!(
+            text_stream_deltas(&["**", "**Note**", " follows."]),
+            vec!["**", "**Note** follows."]
+        );
+        // Repeated identical chunks never grew: not proven cumulative.
+        assert_eq!(text_stream_deltas(&["-", "-", "-"]).concat(), "---");
+        // Once incremental, a later chunk that repeats the text is kept.
+        assert_eq!(
+            text_stream_deltas(&["Hi", " there", " there", " there friend"]).concat(),
+            "Hi there there there friend"
+        );
     }
 
     /// Once a chunk re-sends a previous functionCall the stream is known to be
