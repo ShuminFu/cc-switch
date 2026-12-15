@@ -88,13 +88,13 @@ dominated by the macOS universal build and notarization.
 - [ ] **Promote** a stable tag from your own account (the release page's "Set as the latest
       release", or `gh release edit vX.Y.Z --prerelease=false --latest`). Do not use a workflow's
       `GITHUB_TOKEN` for this: events it causes do not start other workflows. The `released`
-      event runs `sync-r2.yml`, which mirrors the assets and `latest.json` to `dl.ccswitch.io`
-      (the updater's first endpoint) and **fails unless every updater endpoint serves vX.Y.Z**
+      event runs `sync-r2.yml`, which mirrors the assets to R2 (when the R2 secrets are set) and
+      **fails unless every updater endpoint this repository serves returns vX.Y.Z**
       (`scripts/ci/check-updater-endpoints.mjs`). If it fails, re-run it from Actions → Sync
-      release to R2 → Run workflow with the tag.
-- [ ] `curl -sL https://dl.ccswitch.io/latest.json | jq .version` and
-      `curl -sL https://github.com/farion1231/cc-switch/releases/latest/download/latest.json | jq .version`
-      both show the new version (the sync workflow already checks this).
+      release to R2 → Run workflow with the tag. Fork builds read only the fork's
+      `releases/latest/download/latest.json` (CCS-013; `dl.ccswitch.io` is upstream's).
+- [ ] `curl -sL https://github.com/ShuminFu/cc-switch/releases/latest/download/latest.json | jq .version`
+      shows the new version (the sync workflow already checks this).
 - [ ] An installed older build offers the update (Settings → About → Check for updates).
 - [ ] Package channels. None of them is automated yet (CI-22); each needs its maintainer's
       account:
