@@ -9,6 +9,11 @@
 //! token-injection branches (those managed-auth providers are therefore not covered here;
 //! a `ManagedAuthResolver`-style seam would be needed to test them).
 //!
+//! The harness is parametrized by app (`Overrides::app`): Claude, Codex and Gemini
+//! providers are seeded under their own app, so the Codex `/v1/responses` route (native
+//! passthrough and the Chat / Anthropic bridges) and the Gemini `/v1beta` route run
+//! through the same listener as the Claude bridges (CCS-059).
+//!
 //! Upstream request bodies are compared against golden files under
 //! `tests/fixtures/proxy/e2e/`; run with `UPDATE_GOLDEN=1` to rewrite them after an
 //! intentional change.
@@ -55,6 +60,20 @@ enum Reply {
     GzipJson(Value),
     /// JSON body with the given status and extra response headers.
     JsonWithHeaders(u16, Vec<(&'static str, &'static str)>, Value),
+    /// Never send the response headers.
+    Stall,
+    /// `text/event-stream` that sends the given bytes and then a keep-alive comment
+    /// every 100 ms forever; counts in `MockState::dropped` when the proxy drops it.
+    SseForever(String),
+}
+
+/// Counts a dropped upstream response body (the proxy cancelled the request).
+struct DropCounter(Arc<MockState>);
+
+impl Drop for DropCounter {
+    fn drop(&mut self) {
+        self.0.dropped.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -69,6 +88,7 @@ struct Recorded {
 struct MockState {
     reply: Mutex<Reply>,
     hits: AtomicUsize,
+    dropped: AtomicUsize,
     requests: Mutex<Vec<Recorded>>,
 }
 
@@ -82,6 +102,7 @@ impl MockUpstream {
         let state = Arc::new(MockState {
             reply: Mutex::new(reply),
             hits: AtomicUsize::new(0),
+            dropped: AtomicUsize::new(0),
             requests: Mutex::new(Vec::new()),
         });
         let app = Router::new()
@@ -103,6 +124,10 @@ impl MockUpstream {
 
     fn hits(&self) -> usize {
         self.state.hits.load(Ordering::SeqCst)
+    }
+
+    fn dropped(&self) -> usize {
+        self.state.dropped.load(Ordering::SeqCst)
     }
 
     fn set_reply(&self, reply: Reply) {
@@ -213,6 +238,22 @@ async fn mock_handler(
             }
             response
         }
+        Reply::Stall => futures::future::pending().await,
+        Reply::SseForever(text) => {
+            let guard = DropCounter(state.clone());
+            let ticks = futures::stream::unfold(guard, |guard| async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                Some((Ok::<_, std::io::Error>(Bytes::from(": tick\n\n")), guard))
+            });
+            let stream =
+                futures::stream::once(async move { Ok::<_, std::io::Error>(Bytes::from(text)) })
+                    .chain(ticks);
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", "text/event-stream")
+                .body(Body::from_stream(stream))
+                .unwrap()
+        }
         Reply::Sequence(_) => unreachable!("nested sequences are not supported"),
     }
 }
@@ -230,6 +271,8 @@ fn gzip(data: &[u8]) -> Vec<u8> {
 
 struct Harness {
     service: ProxyService,
+    db: Arc<Database>,
+    app: &'static str,
     port: u16,
     client: reqwest::Client,
 }
@@ -261,6 +304,42 @@ impl Harness {
             .send()
             .await
             .expect("send raw request through proxy")
+    }
+
+    /// POST with only a bearer client credential (Codex / Gemini clients do not send
+    /// the Anthropic headers).
+    async fn post_bearer(&self, path: &str, body: &Value) -> reqwest::Response {
+        self.client
+            .post(self.url(path))
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer client-placeholder-key")
+            .json(body)
+            .send()
+            .await
+            .expect("send request through proxy")
+    }
+
+    /// `(is_healthy, consecutive_failures)` of the persisted health row of
+    /// `provider_id` for this harness' app. Health is written after the response is
+    /// committed, so poll briefly until `want` holds.
+    async fn wait_for_health(
+        &self,
+        provider_id: &str,
+        want: impl Fn(bool, u32) -> bool,
+    ) -> (bool, u32) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let health = self
+                .db
+                .get_provider_health(provider_id, self.app)
+                .await
+                .expect("provider health");
+            let state = (health.is_healthy, health.consecutive_failures);
+            if want(state.0, state.1) || std::time::Instant::now() >= deadline {
+                return state;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
     }
 
     async fn stop(self) {
@@ -295,13 +374,60 @@ async fn start_proxy(providers: &[Provider], circuit_failure_threshold: u32) -> 
     start_proxy_with(providers, circuit_failure_threshold, Overrides::default()).await
 }
 
+/// Codex provider: API key in `auth`, a custom `model_provider` whose `base_url` is
+/// `<upstream>/v1`. `api_format` selects the bridge (`openai_chat`, `anthropic`);
+/// `None` is native Responses passthrough.
+fn codex_provider(id: &str, base_url: &str, api_format: Option<&str>) -> Provider {
+    let wire_api = match api_format {
+        Some("openai_chat") => "chat",
+        Some("anthropic") => "anthropic",
+        _ => "responses",
+    };
+    let mut provider = Provider::with_id(
+        id.to_string(),
+        format!("Mock {id}"),
+        json!({
+            "auth": {"OPENAI_API_KEY": format!("sk-test-{id}")},
+            "config": format!(
+                "model_provider = \"mock\"\nmodel = \"gpt-5\"\n\n[model_providers.mock]\nname = \"mock\"\nbase_url = \"{base_url}/v1\"\nwire_api = \"{wire_api}\"\n"
+            ),
+        }),
+        None,
+    );
+    if let Some(format) = api_format {
+        provider.meta = Some(ProviderMeta {
+            api_format: Some(format.to_string()),
+            ..Default::default()
+        });
+    }
+    provider
+}
+
+/// Gemini provider with an API key and a custom base URL.
+fn gemini_provider(id: &str, base_url: &str) -> Provider {
+    Provider::with_id(
+        id.to_string(),
+        format!("Mock {id}"),
+        json!({
+            "env": {
+                "GEMINI_API_KEY": format!("gm-test-{id}"),
+                "GOOGLE_GEMINI_BASE_URL": base_url,
+            }
+        }),
+        None,
+    )
+}
+
 /// Per-app proxy config overrides for [`start_proxy_with`].
 #[derive(Default)]
 struct Overrides {
+    /// App the providers are seeded under (default `claude`).
+    app: Option<&'static str>,
     /// Enable failover (and queue every provider) even with a single provider.
     failover: bool,
     streaming_first_byte_timeout: Option<u32>,
     streaming_idle_timeout: Option<u32>,
+    non_streaming_timeout: Option<u32>,
     /// Routing config for the Claude app (PROXY-19), stored in the settings table.
     routing: Option<Value>,
 }
@@ -313,15 +439,16 @@ async fn start_proxy_with(
     overrides: Overrides,
 ) -> Harness {
     support::ensure_test_home();
+    let app = overrides.app.unwrap_or("claude");
     let db = Arc::new(Database::memory().expect("memory db"));
     for provider in providers {
-        db.save_provider("claude", provider).expect("save provider");
+        db.save_provider(app, provider).expect("save provider");
     }
-    db.set_current_provider("claude", &providers[0].id)
+    db.set_current_provider(app, &providers[0].id)
         .expect("set current provider");
 
     let mut app_config = db
-        .get_proxy_config_for_app("claude")
+        .get_proxy_config_for_app(app)
         .await
         .expect("app proxy config");
     app_config.enabled = true;
@@ -335,23 +462,23 @@ async fn start_proxy_with(
     if let Some(v) = overrides.streaming_idle_timeout {
         app_config.streaming_idle_timeout = v;
     }
+    if let Some(v) = overrides.non_streaming_timeout {
+        app_config.non_streaming_timeout = v;
+    }
     let failover = app_config.auto_failover_enabled;
     db.update_proxy_config_for_app(app_config)
         .await
         .expect("update app proxy config");
     if failover {
         for provider in providers {
-            db.add_to_failover_queue("claude", &provider.id)
+            db.add_to_failover_queue(app, &provider.id)
                 .expect("add to failover queue");
         }
     }
 
     if let Some(routing) = overrides.routing {
-        db.set_setting(
-            "proxy_routing_config",
-            &json!({ "claude": routing }).to_string(),
-        )
-        .expect("store routing config");
+        db.set_setting("proxy_routing_config", &json!({ app: routing }).to_string())
+            .expect("store routing config");
     }
 
     let mut proxy_config = db.get_proxy_config().await.expect("proxy config");
@@ -361,7 +488,7 @@ async fn start_proxy_with(
         .await
         .expect("update proxy config");
 
-    let service = ProxyService::new(db);
+    let service = ProxyService::new(db.clone());
     let info = service.start().await.expect("start proxy");
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -370,6 +497,8 @@ async fn start_proxy_with(
         .expect("client");
     Harness {
         service,
+        db,
+        app,
         port: info.port,
         client,
     }
@@ -1507,5 +1636,539 @@ async fn oversized_body_is_request_too_large() {
     let body: Value = response.json().await.expect("json");
     assert_eq!(body["error"]["type"], "request_too_large");
     assert_eq!(upstream.hits(), 0);
+    harness.stop().await;
+}
+
+// ---------------------------------------------------------------------------
+// CCS-059: every app and bridge, streaming and non-streaming
+// ---------------------------------------------------------------------------
+
+/// Read a streamed client response to the end (bounded, so a hang fails the test).
+async fn read_stream(response: reqwest::Response) -> String {
+    tokio::time::timeout(Duration::from_secs(15), response.text())
+        .await
+        .expect("client stream hung")
+        .unwrap_or_default()
+}
+
+fn responses_request(stream: bool) -> Value {
+    json!({
+        "model": "gpt-5",
+        "input": [{"role": "user", "content": [{"type": "input_text", "text": "Say hello"}]}],
+        "stream": stream
+    })
+}
+
+fn gemini_request() -> Value {
+    json!({"contents": [{"role": "user", "parts": [{"text": "Say hello"}]}]})
+}
+
+fn header(recorded: &Recorded, name: &str) -> Option<String> {
+    recorded
+        .headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+}
+
+async fn start_app(app: &'static str, providers: &[Provider]) -> Harness {
+    start_proxy_with(
+        providers,
+        3,
+        Overrides {
+            app: Some(app),
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+/// Claude -> OpenAI Responses bridge, non-streaming.
+#[tokio::test]
+async fn claude_responses_bridge_non_stream() {
+    let _guard = serial().lock().await;
+    let upstream = MockUpstream::start(Reply::Json(
+        200,
+        read_json_fixture("anthropic_responses/response/text.input.json"),
+    ))
+    .await;
+    let harness = start_proxy(
+        &[claude_provider(
+            "a",
+            &upstream.base_url(),
+            Some("openai_responses"),
+        )],
+        3,
+    )
+    .await;
+
+    let response = harness.post("/v1/messages", &simple_request(false)).await;
+    assert_eq!(response.status(), 200);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["type"], "message");
+    assert_eq!(body["content"][0]["text"], "Au revoir !");
+    let recorded = upstream.last_request();
+    assert!(recorded.path.ends_with("/responses"), "{}", recorded.path);
+    assert_eq!(bearer(&recorded).as_deref(), Some("Bearer sk-test-a"));
+    assert!(recorded.body.get("input").is_some(), "{}", recorded.body);
+    assert!(recorded.body.get("messages").is_none());
+    harness.stop().await;
+}
+
+/// Claude -> OpenAI Responses bridge, streaming.
+#[tokio::test]
+async fn claude_responses_bridge_stream() {
+    let _guard = serial().lock().await;
+    let upstream = MockUpstream::start(Reply::Sse(read_fixture(
+        "anthropic_responses/stream/text.input.sse",
+    )))
+    .await;
+    let harness = start_proxy(
+        &[claude_provider(
+            "a",
+            &upstream.base_url(),
+            Some("openai_responses"),
+        )],
+        3,
+    )
+    .await;
+
+    let response = harness.post("/v1/messages", &simple_request(true)).await;
+    assert_eq!(response.status(), 200);
+    let types = event_types(&sse_events(&read_stream(response).await));
+    assert_eq!(types.first().map(String::as_str), Some("message_start"));
+    assert_eq!(types.last().map(String::as_str), Some("message_stop"));
+    assert!(types.contains(&"content_block_delta".to_string()));
+    assert!(upstream.last_request().path.ends_with("/responses"));
+    assert_eq!(upstream.last_request().body["stream"], true);
+    harness.stop().await;
+}
+
+/// Claude -> Gemini native bridge, non-streaming.
+#[tokio::test]
+async fn claude_gemini_bridge_non_stream() {
+    let _guard = serial().lock().await;
+    let upstream = MockUpstream::start(Reply::Json(
+        200,
+        read_json_fixture("anthropic_gemini/response/text.input.json"),
+    ))
+    .await;
+    let harness = start_proxy(
+        &[claude_provider(
+            "a",
+            &upstream.base_url(),
+            Some("gemini_native"),
+        )],
+        3,
+    )
+    .await;
+
+    let response = harness.post("/v1/messages", &simple_request(false)).await;
+    assert_eq!(response.status(), 200);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["type"], "message");
+    assert_eq!(body["content"][0]["type"], "text");
+    let recorded = upstream.last_request();
+    assert!(
+        recorded.path.ends_with(":generateContent"),
+        "{}",
+        recorded.path
+    );
+    assert!(recorded.body.get("contents").is_some(), "{}", recorded.body);
+    harness.stop().await;
+}
+
+/// Claude -> Gemini native bridge, streaming.
+#[tokio::test]
+async fn claude_gemini_bridge_stream() {
+    let _guard = serial().lock().await;
+    let upstream = MockUpstream::start(Reply::Sse(read_fixture(
+        "anthropic_gemini/stream/text_utf8.input.sse",
+    )))
+    .await;
+    let harness = start_proxy(
+        &[claude_provider(
+            "a",
+            &upstream.base_url(),
+            Some("gemini_native"),
+        )],
+        3,
+    )
+    .await;
+
+    let response = harness.post("/v1/messages", &simple_request(true)).await;
+    assert_eq!(response.status(), 200);
+    let text = read_stream(response).await;
+    let types = event_types(&sse_events(&text));
+    assert_eq!(types.first().map(String::as_str), Some("message_start"));
+    assert_eq!(types.last().map(String::as_str), Some("message_stop"));
+    assert!(text.contains("héllo 你好 🙂"), "{text}");
+    let recorded = upstream.last_request();
+    assert!(
+        recorded.path.ends_with(":streamGenerateContent"),
+        "{}",
+        recorded.path
+    );
+    harness.stop().await;
+}
+
+/// Codex native Responses passthrough, non-streaming: the body reaches the client
+/// unchanged and the upstream sees the provider key.
+#[tokio::test]
+async fn codex_responses_passthrough_non_stream() {
+    let _guard = serial().lock().await;
+    let reply = read_json_fixture("anthropic_responses/response/text.input.json");
+    let upstream = MockUpstream::start(Reply::Json(200, reply.clone())).await;
+    let harness = start_app("codex", &[codex_provider("a", &upstream.base_url(), None)]).await;
+
+    let response = harness
+        .post_bearer("/v1/responses", &responses_request(false))
+        .await;
+    assert_eq!(response.status(), 200);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body, reply);
+    let recorded = upstream.last_request();
+    assert_eq!(recorded.path, "/v1/responses");
+    assert_eq!(bearer(&recorded).as_deref(), Some("Bearer sk-test-a"));
+    assert_eq!(recorded.body["input"], responses_request(false)["input"]);
+    harness.stop().await;
+}
+
+/// Codex native Responses passthrough, streaming.
+#[tokio::test]
+async fn codex_responses_passthrough_stream() {
+    let _guard = serial().lock().await;
+    let upstream = MockUpstream::start(Reply::Sse(read_fixture(
+        "anthropic_responses/stream/text.input.sse",
+    )))
+    .await;
+    let harness = start_app("codex", &[codex_provider("a", &upstream.base_url(), None)]).await;
+
+    let response = harness
+        .post_bearer("/v1/responses", &responses_request(true))
+        .await;
+    assert_eq!(response.status(), 200);
+    let types = event_types(&sse_events(&read_stream(response).await));
+    assert_eq!(types.first().map(String::as_str), Some("response.created"));
+    assert_eq!(types.last().map(String::as_str), Some("response.completed"));
+    assert_eq!(upstream.last_request().path, "/v1/responses");
+    harness.stop().await;
+}
+
+/// Codex -> OpenAI Chat bridge, non-streaming: the client gets a Responses object.
+#[tokio::test]
+async fn codex_chat_bridge_non_stream() {
+    let _guard = serial().lock().await;
+    let upstream = MockUpstream::start(Reply::Json(
+        200,
+        read_json_fixture("codex_chat/response/text.input.json"),
+    ))
+    .await;
+    let harness = start_app(
+        "codex",
+        &[codex_provider(
+            "a",
+            &upstream.base_url(),
+            Some("openai_chat"),
+        )],
+    )
+    .await;
+
+    let response = harness
+        .post_bearer("/v1/responses", &responses_request(false))
+        .await;
+    assert_eq!(response.status(), 200);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["object"], "response", "{body}");
+    assert_eq!(body["status"], "completed", "{body}");
+    let recorded = upstream.last_request();
+    assert!(
+        recorded.path.ends_with("/chat/completions"),
+        "{}",
+        recorded.path
+    );
+    assert!(recorded.body.get("messages").is_some(), "{}", recorded.body);
+    assert_eq!(bearer(&recorded).as_deref(), Some("Bearer sk-test-a"));
+    harness.stop().await;
+}
+
+/// Codex -> OpenAI Chat bridge, streaming.
+#[tokio::test]
+async fn codex_chat_bridge_stream() {
+    let _guard = serial().lock().await;
+    let upstream = MockUpstream::start(Reply::Sse(read_fixture(
+        "codex_chat/stream/text_utf8.input.sse",
+    )))
+    .await;
+    let harness = start_app(
+        "codex",
+        &[codex_provider(
+            "a",
+            &upstream.base_url(),
+            Some("openai_chat"),
+        )],
+    )
+    .await;
+
+    let response = harness
+        .post_bearer("/v1/responses", &responses_request(true))
+        .await;
+    assert_eq!(response.status(), 200);
+    let types = event_types(&sse_events(&read_stream(response).await));
+    assert_eq!(types.first().map(String::as_str), Some("response.created"));
+    assert_eq!(types.last().map(String::as_str), Some("response.completed"));
+    assert!(upstream.last_request().path.ends_with("/chat/completions"));
+    harness.stop().await;
+}
+
+/// Codex -> Anthropic Messages bridge, non-streaming.
+#[tokio::test]
+async fn codex_anthropic_bridge_non_stream() {
+    let _guard = serial().lock().await;
+    let upstream = MockUpstream::start(Reply::Json(
+        200,
+        read_json_fixture("codex_anthropic/response/text.input.json"),
+    ))
+    .await;
+    let harness = start_app(
+        "codex",
+        &[codex_provider("a", &upstream.base_url(), Some("anthropic"))],
+    )
+    .await;
+
+    let response = harness
+        .post_bearer("/v1/responses", &responses_request(false))
+        .await;
+    assert_eq!(response.status(), 200);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["object"], "response", "{body}");
+    let recorded = upstream.last_request();
+    assert!(recorded.path.ends_with("/messages"), "{}", recorded.path);
+    assert!(recorded.body.get("messages").is_some(), "{}", recorded.body);
+    assert!(
+        recorded.body.get("max_tokens").is_some(),
+        "{}",
+        recorded.body
+    );
+    harness.stop().await;
+}
+
+/// Codex -> Anthropic Messages bridge, streaming.
+#[tokio::test]
+async fn codex_anthropic_bridge_stream() {
+    let _guard = serial().lock().await;
+    let upstream = MockUpstream::start(Reply::Sse(read_fixture(
+        "codex_anthropic/stream/text_utf8.input.sse",
+    )))
+    .await;
+    let harness = start_app(
+        "codex",
+        &[codex_provider("a", &upstream.base_url(), Some("anthropic"))],
+    )
+    .await;
+
+    let response = harness
+        .post_bearer("/v1/responses", &responses_request(true))
+        .await;
+    assert_eq!(response.status(), 200);
+    let types = event_types(&sse_events(&read_stream(response).await));
+    assert_eq!(types.first().map(String::as_str), Some("response.created"));
+    assert_eq!(types.last().map(String::as_str), Some("response.completed"));
+    assert!(upstream.last_request().path.ends_with("/messages"));
+    harness.stop().await;
+}
+
+/// Gemini native passthrough, non-streaming: the API key goes in the Gemini header,
+/// never the client's placeholder.
+#[tokio::test]
+async fn gemini_passthrough_non_stream() {
+    let _guard = serial().lock().await;
+    let reply = read_json_fixture("anthropic_gemini/response/text.input.json");
+    let upstream = MockUpstream::start(Reply::Json(200, reply.clone())).await;
+    let harness = start_app("gemini", &[gemini_provider("a", &upstream.base_url())]).await;
+
+    let response = harness
+        .client
+        .post(harness.url("/v1beta/models/gemini-2.5-pro:generateContent"))
+        .header("x-goog-api-key", "client-placeholder-key")
+        .json(&gemini_request())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body, reply);
+    let recorded = upstream.last_request();
+    assert_eq!(
+        recorded.path,
+        "/v1beta/models/gemini-2.5-pro:generateContent"
+    );
+    assert_eq!(
+        header(&recorded, "x-goog-api-key").as_deref(),
+        Some("gm-test-a")
+    );
+    assert_eq!(recorded.body, gemini_request());
+    harness.stop().await;
+}
+
+/// Gemini native passthrough, streaming (`alt=sse`).
+#[tokio::test]
+async fn gemini_passthrough_stream() {
+    let _guard = serial().lock().await;
+    let upstream = MockUpstream::start(Reply::Sse(read_fixture(
+        "anthropic_gemini/stream/text_utf8.input.sse",
+    )))
+    .await;
+    let harness = start_app("gemini", &[gemini_provider("a", &upstream.base_url())]).await;
+
+    let response = harness
+        .client
+        .post(harness.url("/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse"))
+        .header("x-goog-api-key", "client-placeholder-key")
+        .json(&gemini_request())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let text = read_stream(response).await;
+    let events = sse_events(&text);
+    assert!(events.len() >= 2, "{text}");
+    assert!(text.contains("héllo 你好 🙂"), "{text}");
+    let recorded = upstream.last_request();
+    assert_eq!(
+        recorded.path,
+        "/v1beta/models/gemini-2.5-pro:streamGenerateContent"
+    );
+    assert_eq!(
+        header(&recorded, "x-goog-api-key").as_deref(),
+        Some("gm-test-a")
+    );
+    harness.stop().await;
+}
+
+// ---------------------------------------------------------------------------
+// CCS-059: first-byte, total timeout and client disconnect
+// ---------------------------------------------------------------------------
+
+/// A streaming upstream that never sends its headers trips the first-byte timeout:
+/// the request fails over to the next provider, the stalled provider's breaker opens
+/// (threshold 1) and the next request skips it.
+#[tokio::test]
+async fn first_byte_timeout_fails_over_and_opens_the_breaker() {
+    let _guard = serial().lock().await;
+    let stalled = MockUpstream::start(Reply::Stall).await;
+    let healthy = MockUpstream::start(Reply::Sse(read_fixture(
+        "codex_anthropic/stream/text_utf8.input.sse",
+    )))
+    .await;
+    let harness = start_proxy_with(
+        &[
+            claude_provider("a", &stalled.base_url(), None),
+            claude_provider("b", &healthy.base_url(), None),
+        ],
+        1,
+        Overrides {
+            streaming_first_byte_timeout: Some(1),
+            ..Default::default()
+        },
+    )
+    .await;
+
+    let started = std::time::Instant::now();
+    let response = harness.post("/v1/messages", &simple_request(true)).await;
+    assert_eq!(response.status(), 200);
+    let types = event_types(&sse_events(&read_stream(response).await));
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(types.last().map(String::as_str), Some("message_stop"));
+    assert_eq!((stalled.hits(), healthy.hits()), (1, 1));
+
+    let (healthy_a, failures_a) = harness.wait_for_health("a", |ok, _| !ok).await;
+    assert!(
+        !healthy_a,
+        "first-byte timeout must count against provider a"
+    );
+    assert!(failures_a >= 1);
+
+    let second = harness.post("/v1/messages", &simple_request(true)).await;
+    assert_eq!(second.status(), 200);
+    let _ = read_stream(second).await;
+    assert_eq!(stalled.hits(), 1, "the open breaker must skip provider a");
+    assert_eq!(healthy.hits(), 2);
+    harness.stop().await;
+}
+
+/// A non-streaming upstream that never answers trips the total timeout: failover to
+/// the next provider, and the stalled provider is marked unhealthy.
+#[tokio::test]
+async fn non_streaming_total_timeout_fails_over_and_opens_the_breaker() {
+    let _guard = serial().lock().await;
+    let stalled = MockUpstream::start(Reply::Stall).await;
+    let healthy = MockUpstream::start(Reply::Json(200, anthropic_message("from B"))).await;
+    let harness = start_proxy_with(
+        &[
+            claude_provider("a", &stalled.base_url(), None),
+            claude_provider("b", &healthy.base_url(), None),
+        ],
+        1,
+        Overrides {
+            non_streaming_timeout: Some(1),
+            ..Default::default()
+        },
+    )
+    .await;
+
+    let started = std::time::Instant::now();
+    let response = harness.post("/v1/messages", &simple_request(false)).await;
+    assert_eq!(response.status(), 200);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["content"][0]["text"], "from B");
+    assert!(started.elapsed() < Duration::from_secs(10));
+
+    let (healthy_a, _) = harness.wait_for_health("a", |ok, _| !ok).await;
+    assert!(!healthy_a, "total timeout must count against provider a");
+
+    let second = harness.post("/v1/messages", &simple_request(false)).await;
+    assert_eq!(second.status(), 200);
+    assert_eq!(stalled.hits(), 1, "the open breaker must skip provider a");
+    harness.stop().await;
+}
+
+/// The client hangs up in the middle of a stream: the proxy cancels the upstream
+/// request (the upstream body is dropped) and does not count the hang-up against the
+/// provider.
+#[tokio::test]
+async fn client_disconnect_cancels_the_upstream_stream() {
+    let _guard = serial().lock().await;
+    let full = read_fixture("codex_anthropic/stream/text_utf8.input.sse");
+    let head: String = full.split_inclusive("\n\n").take(2).collect();
+    let upstream = MockUpstream::start(Reply::SseForever(head)).await;
+    let harness = start_proxy(&[claude_provider("a", &upstream.base_url(), None)], 1).await;
+
+    let response = harness.post("/v1/messages", &simple_request(true)).await;
+    assert_eq!(response.status(), 200);
+    let mut body = response.bytes_stream();
+    let first = tokio::time::timeout(Duration::from_secs(10), body.next())
+        .await
+        .expect("first chunk");
+    assert!(matches!(first, Some(Ok(_))));
+    drop(body);
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while upstream.dropped() == 0 && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        upstream.dropped(),
+        1,
+        "a client hang-up must cancel the upstream stream"
+    );
+
+    let (healthy_a, failures_a) = harness.wait_for_health("a", |_, _| false).await;
+    assert!(healthy_a, "a client hang-up is not a provider failure");
+    assert_eq!(failures_a, 0);
+
+    upstream.set_reply(Reply::Json(200, anthropic_message("still serving")));
+    let next = harness.post("/v1/messages", &simple_request(false)).await;
+    assert_eq!(next.status(), 200, "provider a must stay available");
     harness.stop().await;
 }
