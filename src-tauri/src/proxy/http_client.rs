@@ -259,7 +259,52 @@ pub fn is_proxy_enabled() -> bool {
 
 /// 构建 HTTP 客户端
 fn build_client(proxy_url: Option<&str>) -> Result<Client, String> {
-    build_client_with(proxy_url, reqwest::redirect::Policy::default())
+    build_client_with(proxy_url, same_origin_redirect_policy())
+}
+
+/// Follow redirects only within the same origin (scheme, host, port).
+///
+/// reqwest strips `Authorization`/`Cookie` on a cross-host redirect but keeps
+/// every other header, so vendor credentials such as `x-api-key`,
+/// `x-goog-api-key` or a signed S3 request would be sent to whatever host a
+/// redirect names. A cross-origin redirect is returned to the caller as-is
+/// instead.
+fn same_origin_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 10 {
+            return attempt.error("too many redirects");
+        }
+        let allowed = attempt
+            .previous()
+            .last()
+            .is_some_and(|prev| redirect_allowed(prev, attempt.url()));
+        if allowed {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    })
+}
+
+/// Same origin, or GitHub's own unauthenticated download hand-off
+/// (`github.com/.../archive/...` -> `codeload.github.com`, release assets ->
+/// `*.githubusercontent.com`) over https. cc-switch sends no credentials to
+/// github.com, and skill/catalog downloads depend on these redirects.
+fn redirect_allowed(prev: &reqwest::Url, next: &reqwest::Url) -> bool {
+    if is_same_origin(prev, next) {
+        return true;
+    }
+    let from_github = matches!(prev.host_str(), Some("github.com" | "api.github.com"));
+    let to_github_cdn = next.host_str().is_some_and(|host| {
+        host == "codeload.github.com" || host.ends_with(".githubusercontent.com")
+    });
+    prev.scheme() == "https" && next.scheme() == "https" && from_github && to_github_cdn
+}
+
+fn is_same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
+    a.scheme() == b.scheme()
+        && a.host_str() == b.host_str()
+        && a.port_or_known_default() == b.port_or_known_default()
 }
 
 /// 构建不跟随重定向的 HTTP 客户端
@@ -447,6 +492,50 @@ pub(crate) fn truncate_error_text(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redirects_are_followed_only_within_the_same_origin() {
+        let base = reqwest::Url::parse("https://api.example.com/v1/models").unwrap();
+        assert!(is_same_origin(
+            &base,
+            &reqwest::Url::parse("https://api.example.com:443/v2/models").unwrap()
+        ));
+        assert!(!is_same_origin(
+            &base,
+            &reqwest::Url::parse("https://evil.example.net/v1/models").unwrap()
+        ));
+        assert!(!is_same_origin(
+            &base,
+            &reqwest::Url::parse("http://api.example.com/v1/models").unwrap()
+        ));
+        assert!(!is_same_origin(
+            &base,
+            &reqwest::Url::parse("https://api.example.com:8443/v1").unwrap()
+        ));
+    }
+
+    #[test]
+    fn github_download_redirects_to_its_cdn_are_followed() {
+        let url = |s: &str| reqwest::Url::parse(s).unwrap();
+        let archive = url("https://github.com/o/r/archive/refs/heads/main.zip");
+        assert!(redirect_allowed(
+            &archive,
+            &url("https://codeload.github.com/o/r/zip/refs/heads/main")
+        ));
+        assert!(redirect_allowed(
+            &url("https://github.com/o/r/releases/download/v1/a.zip"),
+            &url("https://objects.githubusercontent.com/x")
+        ));
+        assert!(!redirect_allowed(
+            &archive,
+            &url("http://codeload.github.com/o/r/zip/refs/heads/main")
+        ));
+        assert!(!redirect_allowed(
+            &url("https://api.vendor.example/v1"),
+            &url("https://codeload.github.com/x")
+        ));
+        assert!(!redirect_allowed(&archive, &url("https://evil.example/x")));
+    }
     use std::sync::{Mutex, OnceLock};
 
     /// SEC-26: every log statement in the global-proxy code paths that mentions

@@ -15,6 +15,23 @@ export interface SessionTrashEntry {
   items: TrashedItem[];
 }
 
+/** Thrown by {@link sessionTrashApi.undoDelete} when no trash entry exists. */
+export class SessionNotInTrashError extends Error {
+  constructor() {
+    super("SESSION_NOT_IN_TRASH");
+    this.name = "SessionNotInTrashError";
+  }
+}
+
+/**
+ * Whether deleting a session from `sourcePath` creates a trash entry.
+ * SQLite-backed sessions (`sqlite:<db>...`, OpenCode and Hermes databases)
+ * delete rows and cannot be restored.
+ */
+export function isTrashableSessionSource(sourcePath: string): boolean {
+  return !sourcePath.startsWith("sqlite:");
+}
+
 export const sessionTrashApi = {
   list(): Promise<SessionTrashEntry[]> {
     return invoke<SessionTrashEntry[]>("list_session_trash");
@@ -34,7 +51,7 @@ export const sessionTrashApi = {
       (e) => e.providerId === providerId && e.sessionId === sessionId,
     );
     if (!entry) {
-      throw new Error("This session is not in the trash");
+      throw new SessionNotInTrashError();
     }
     return sessionTrashApi.restore(entry.id);
   },

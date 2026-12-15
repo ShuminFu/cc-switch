@@ -286,25 +286,62 @@ pub fn delete_session(_root: &Path, path: &Path, session_id: &str) -> Result<boo
         ));
     }
 
-    // SESS-41: move to the restorable session trash instead of deleting.
-    crate::session_manager::trash::move_to_trash("codex", session_id, &[path])?;
-
-    // Keep Codex's own resume picker in sync. The `threads` table in the state
-    // DB is owned by Codex and left untouched.
     let index_path = get_codex_config_dir().join(CODEX_SESSION_INDEX_FILENAME);
-    if let Err(err) = prune_session_index_entry(&index_path, session_id) {
-        log::warn!("{err}");
-    }
-
+    trash_session(path, session_id, &index_path)?;
     Ok(true)
 }
 
-/// Remove the `session_index.jsonl` line(s) for `session_id`, rewriting the
-/// file atomically. Unparseable lines are preserved verbatim.
-fn prune_session_index_entry(index_path: &Path, session_id: &str) -> Result<bool, String> {
-    let content = match std::fs::read_to_string(index_path) {
+/// SESS-41: move the rollout file to the restorable session trash and prune
+/// its `session_index.jsonl` line(s), storing them in the trash entry so
+/// [`restore_trashed_index`] can put them back. The `threads` table in the
+/// state DB is owned by Codex and left untouched.
+fn trash_session(path: &Path, session_id: &str, index_path: &Path) -> Result<(), String> {
+    let trash_id = crate::session_manager::trash::move_to_trash("codex", session_id, &[path])?;
+
+    // Keep Codex's own resume picker in sync.
+    match prune_session_index_entry(index_path, session_id) {
+        Ok(removed) if !removed.is_empty() => {
+            if let Some(id) = trash_id {
+                let extra = serde_json::json!({
+                    TRASH_EXTRA_INDEX_KEY: {
+                        "path": index_path,
+                        "lines": removed,
+                    }
+                });
+                if let Err(err) = crate::session_manager::trash::set_extra(&id, extra) {
+                    log::warn!("{err}");
+                }
+            }
+        }
+        Ok(_) => {}
+        Err(err) => log::warn!("{err}"),
+    }
+    Ok(())
+}
+
+const TRASH_EXTRA_INDEX_KEY: &str = "codexSessionIndex";
+
+/// Re-append the `session_index.jsonl` lines a trashed Codex session had,
+/// skipping ids the index lists again.
+pub(crate) fn restore_trashed_index(extra: &Value) -> Result<(), String> {
+    let Some(stored) = extra.get(TRASH_EXTRA_INDEX_KEY) else {
+        return Ok(());
+    };
+    let Some(index_path) = stored.get("path").and_then(Value::as_str) else {
+        return Ok(());
+    };
+    let index_path = Path::new(index_path);
+    let lines: Vec<&str> = stored
+        .get("lines")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    if lines.is_empty() {
+        return Ok(());
+    }
+    let mut content = match std::fs::read_to_string(index_path) {
         Ok(content) => content,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(err) => {
             return Err(format!(
                 "Failed to read Codex session index {}: {err}",
@@ -312,7 +349,58 @@ fn prune_session_index_entry(index_path: &Path, session_id: &str) -> Result<bool
             ))
         }
     };
-    let mut removed = false;
+    let line_id = |line: &str| {
+        serde_json::from_str::<Value>(line.trim())
+            .ok()
+            .and_then(|entry| {
+                entry
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(|id| id.trim().to_string())
+            })
+    };
+    let present: std::collections::HashSet<String> = content.lines().filter_map(line_id).collect();
+    let mut appended = false;
+    for line in lines {
+        if line_id(line).is_some_and(|id| present.contains(&id)) {
+            continue;
+        }
+        if !content.is_empty() && !content.ends_with('\n') {
+            content.push('\n');
+        }
+        content.push_str(line);
+        content.push('\n');
+        appended = true;
+    }
+    if !appended {
+        return Ok(());
+    }
+    if let Some(parent) = index_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    crate::config::atomic_write(index_path, content.as_bytes()).map_err(|e| {
+        format!(
+            "Failed to restore Codex session index {}: {e}",
+            index_path.display()
+        )
+    })
+}
+
+/// Remove the `session_index.jsonl` line(s) for `session_id`, rewriting the
+/// file atomically, and return the removed lines. Unparseable lines are
+/// preserved verbatim.
+fn prune_session_index_entry(index_path: &Path, session_id: &str) -> Result<Vec<String>, String> {
+    let content = match std::fs::read_to_string(index_path) {
+        Ok(content) => content,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => {
+            return Err(format!(
+                "Failed to read Codex session index {}: {err}",
+                index_path.display()
+            ))
+        }
+    };
+    let mut removed = Vec::new();
     let mut kept = String::with_capacity(content.len());
     for line in content.lines() {
         let matches = serde_json::from_str::<Value>(line.trim())
@@ -325,13 +413,13 @@ fn prune_session_index_entry(index_path: &Path, session_id: &str) -> Result<bool
             })
             .unwrap_or(false);
         if matches {
-            removed = true;
+            removed.push(line.to_string());
         } else {
             kept.push_str(line);
             kept.push('\n');
         }
     }
-    if removed {
+    if !removed.is_empty() {
         crate::config::atomic_write(index_path, kept.as_bytes()).map_err(|e| {
             format!(
                 "Failed to update Codex session index {}: {e}",
@@ -1061,11 +1149,51 @@ mod tests {
             "{\"id\":\"keep\",\"thread_name\":\"A\"}\n{\"id\":\"gone\",\"thread_name\":\"B\"}\nnot json\n",
         )
         .unwrap();
-        assert!(prune_session_index_entry(&index, "gone").unwrap());
+        assert_eq!(prune_session_index_entry(&index, "gone").unwrap().len(), 1);
         let content = std::fs::read_to_string(&index).unwrap();
         assert!(content.contains("\"keep\""));
         assert!(!content.contains("\"gone\""));
         assert!(content.contains("not json"));
-        assert!(!prune_session_index_entry(&index, "missing").unwrap());
+        assert!(prune_session_index_entry(&index, "missing")
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn trashed_session_restore_puts_index_line_back() {
+        let temp = tempfile::tempdir().unwrap();
+        crate::session_manager::trash::set_test_root(Some(temp.path().join("trash")));
+        let sid = "019cc369-bd7c-7891-b371-7b20b4fe0b18";
+        let path = temp
+            .path()
+            .join(format!("rollout-2026-03-06T21-50-12-{sid}.jsonl"));
+        std::fs::write(
+            &path,
+            format!("{{\"timestamp\":\"2026-03-06T21:50:12Z\",\"type\":\"session_meta\",\"payload\":{{\"id\":\"{sid}\",\"cwd\":\"/tmp/project\"}}}}\n"),
+        )
+        .unwrap();
+        let index = temp.path().join(CODEX_SESSION_INDEX_FILENAME);
+        std::fs::write(
+            &index,
+            format!("{{\"id\":\"keep\",\"thread_name\":\"A\"}}\n{{\"id\":\"{sid}\",\"thread_name\":\"Mine\"}}\n"),
+        )
+        .unwrap();
+
+        trash_session(&path, sid, &index).unwrap();
+        assert!(!path.exists());
+        assert!(!std::fs::read_to_string(&index).unwrap().contains(sid));
+
+        let entry = crate::session_manager::trash::list()
+            .into_iter()
+            .find(|e| e.session_id == sid)
+            .expect("trash entry");
+        crate::session_manager::trash::restore(&entry.id).unwrap();
+        crate::session_manager::trash::set_test_root(None);
+
+        assert!(path.exists());
+        let content = std::fs::read_to_string(&index).unwrap();
+        assert!(content.contains(sid), "index line restored: {content}");
+        assert!(content.contains("\"Mine\""));
+        assert_eq!(content.matches("\"keep\"").count(), 1);
     }
 }

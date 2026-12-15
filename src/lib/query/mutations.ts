@@ -8,7 +8,11 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { providersApi, sessionsApi, settingsApi, type AppId } from "@/lib/api";
 import type { DeleteSessionOptions } from "@/lib/api/sessions";
-import { sessionTrashApi } from "@/lib/api/sessionTrash";
+import {
+  isTrashableSessionSource,
+  SessionNotInTrashError,
+  sessionTrashApi,
+} from "@/lib/api/sessionTrash";
 import type { SwitchResult } from "@/lib/api/providers";
 import type { Provider, SessionMeta, Settings } from "@/types";
 import {
@@ -477,34 +481,39 @@ export const useDeleteSessionMutation = () => {
         queryKey: queryKeys.sessions.all,
       });
 
-      toast.success(
-        t("sessionManager.sessionDeleted", {
-          defaultValue: "Session deleted",
-        }),
-        {
-          // SESS-41: file-based sessions go to the trash; offer to put it back.
-          action: {
-            label: t("sessionManager.undoDelete", { defaultValue: "Undo" }),
-            onClick: () => {
-              void sessionTrashApi
-                .undoDelete(input.providerId, input.sessionId)
-                .then(() =>
-                  queryClient.invalidateQueries({
-                    queryKey: queryKeys.sessions.all,
-                  }),
-                )
-                .catch((error: unknown) =>
-                  toast.error(
-                    extractErrorMessage(error) ||
-                      t("sessionManager.restoreFailed", {
-                        defaultValue: "Could not restore the session",
-                      }),
-                  ),
+      const deletedMessage = t("sessionManager.sessionDeleted", {
+        defaultValue: "Session deleted",
+      });
+      // SESS-41: file-based sessions go to the trash; offer to put them back.
+      // SQLite-backed sessions delete rows and have nothing to restore.
+      if (!isTrashableSessionSource(input.sourcePath)) {
+        toast.success(deletedMessage);
+        return;
+      }
+      toast.success(deletedMessage, {
+        action: {
+          label: t("sessionManager.undoDelete", { defaultValue: "Undo" }),
+          onClick: () => {
+            void sessionTrashApi
+              .undoDelete(input.providerId, input.sessionId)
+              .then(() =>
+                queryClient.invalidateQueries({
+                  queryKey: queryKeys.sessions.all,
+                }),
+              )
+              .catch((error: unknown) => {
+                const restoreFailed = t("sessionManager.restoreFailed", {
+                  defaultValue: "Could not restore the session",
+                });
+                toast.error(
+                  error instanceof SessionNotInTrashError
+                    ? restoreFailed
+                    : extractErrorMessage(error) || restoreFailed,
                 );
-            },
+              });
           },
         },
-      );
+      });
     },
     onError: (error: unknown) => {
       const detail = extractErrorMessage(error) || t("common.unknown");

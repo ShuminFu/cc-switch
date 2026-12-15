@@ -36,6 +36,10 @@ pub struct TrashEntry {
     /// Unix milliseconds.
     pub deleted_at: i64,
     pub items: Vec<TrashedItem>,
+    /// Provider-specific state removed together with the files that
+    /// [`restore`] must put back (e.g. Codex `session_index.jsonl` lines).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra: Option<serde_json::Value>,
 }
 
 #[cfg(test)]
@@ -73,6 +77,15 @@ fn sanitize(component: &str) -> String {
         })
         .take(80)
         .collect()
+}
+
+/// Entry ids are built from sanitized components and may exceed the 80-char
+/// cap of [`sanitize`], so validate the character set only.
+fn is_valid_entry_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 /// Move `path` to `dest`: rename, or copy + remove across filesystems.
@@ -139,6 +152,7 @@ pub fn move_to_trash(
         session_id: session_id.to_string(),
         deleted_at,
         items: Vec::new(),
+        extra: None,
     };
     for (index, path) in existing.into_iter().enumerate() {
         let base = path
@@ -169,6 +183,17 @@ fn write_manifest(dir: &Path, entry: &TrashEntry) -> Result<(), String> {
         .map_err(|e| format!("Failed to write session trash manifest: {e}"))
 }
 
+/// Attach provider-specific restore state to an existing entry.
+pub fn set_extra(id: &str, extra: serde_json::Value) -> Result<(), String> {
+    if !is_valid_entry_id(id) {
+        return Err(format!("Invalid trash entry id: {id}"));
+    }
+    let dir = trash_root().join(id);
+    let mut entry = read_entry(&dir).ok_or_else(|| format!("Trash entry not found: {id}"))?;
+    entry.extra = Some(extra);
+    write_manifest(&dir, &entry)
+}
+
 fn read_entry(dir: &Path) -> Option<TrashEntry> {
     let data = std::fs::read(dir.join(MANIFEST)).ok()?;
     serde_json::from_slice(&data).ok()
@@ -194,7 +219,7 @@ fn list_in(root: &Path) -> Vec<TrashEntry> {
 /// Move a trashed session back to its original location. Refuses to
 /// overwrite a path that exists again.
 pub fn restore(id: &str) -> Result<TrashEntry, String> {
-    if id.is_empty() || sanitize(id) != id {
+    if !is_valid_entry_id(id) {
         return Err(format!("Invalid trash entry id: {id}"));
     }
     let dir = trash_root().join(id);
@@ -213,6 +238,15 @@ pub fn restore(id: &str) -> Result<TrashEntry, String> {
         }
         move_path(&dir.join(&item.stored_name), &item.original_path)
             .map_err(|e| format!("Failed to restore {}: {e}", item.original_path.display()))?;
+    }
+    if entry.provider_id == "codex" {
+        if let Some(extra) = &entry.extra {
+            // Files are back; a failed index re-append only hides the
+            // session from Codex's own picker, so log instead of failing.
+            if let Err(e) = crate::session_manager::providers::codex::restore_trashed_index(extra) {
+                log::warn!("{e}");
+            }
+        }
     }
     let _ = std::fs::remove_dir_all(&dir);
     Ok(entry)
