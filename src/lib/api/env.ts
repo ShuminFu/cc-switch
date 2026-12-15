@@ -40,14 +40,21 @@ export async function restoreEnvBackup(backupPath: string): Promise<void> {
  * 检查所有应用的环境变量冲突
  * @returns 按应用类型分组的环境变量冲突
  */
+/** Apps covered by {@link checkAllEnvConflicts}. */
+export const ENV_SCAN_APPS: readonly string[] = [
+  "claude",
+  "codex",
+  "gemini",
+  "grokbuild",
+];
+
 export async function checkAllEnvConflicts(): Promise<
   Record<string, EnvConflict[]>
 > {
-  const apps = ["claude", "codex", "gemini", "grokbuild"];
   const results: Record<string, EnvConflict[]> = {};
 
   await Promise.all(
-    apps.map(async (app) => {
+    ENV_SCAN_APPS.map(async (app) => {
       try {
         results[app] = await checkEnvConflicts(app);
       } catch (error) {

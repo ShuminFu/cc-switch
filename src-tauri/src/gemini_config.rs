@@ -298,6 +298,10 @@ pub fn read_gemini_env() -> Result<HashMap<String, String>, AppError> {
 /// 同一个键有重复定义时也只删命中的那条，被它遮住的上一条会重新生效——这正是想要的
 /// 结果，因为遮住它的恰恰是泄漏值。
 ///
+/// 匹配走与读取端相同的 dotenv 解析（`parse_env_line`）：`export ` 前缀、引号和
+/// 未加引号值后的 ` # 注释` 都不影响命中——写入端会保留/添加这些写法，按原始文本
+/// 比较会漏删泄漏值。未命中的行逐字保留。
+///
 /// 返回 `None` 表示没有任何一行命中，调用方据此跳过写盘。
 pub fn remove_env_entries_preserving_layout(
     content: &str,
@@ -307,14 +311,11 @@ pub fn remove_env_entries_preserving_layout(
     let mut kept: Vec<&str> = Vec::new();
 
     for line in content.split('\n') {
-        let trimmed = line.trim();
-        let hit = !trimmed.is_empty()
-            && !trimmed.starts_with('#')
-            && trimmed.split_once('=').is_some_and(|(key, value)| {
-                doomed
-                    .get(key.trim())
-                    .is_some_and(|doomed_value| doomed_value == value.trim())
-            });
+        let hit = parse_env_line(line).is_some_and(|entry| {
+            doomed
+                .get(&entry.key)
+                .is_some_and(|doomed_value| *doomed_value == entry.value)
+        });
 
         if hit {
             removed = true;
@@ -326,15 +327,23 @@ pub fn remove_env_entries_preserving_layout(
     removed.then(|| kept.join("\n"))
 }
 
+/// 对已解码的 live `.env` 做定向删除，并按原文件的 BOM / 换行风格还原
+fn remove_env_entries_from_live(
+    live: &crate::adapters::live_file::LiveText,
+    doomed: &HashMap<String, String>,
+) -> Option<String> {
+    remove_env_entries_preserving_layout(&live.text, doomed).map(|text| live.style.apply(&text))
+}
+
 /// 从 `~/.gemini/.env` 中定向删除「键=值」完全匹配的行，返回是否真的改了文件
+///
+/// 读取走 `read_text_lenient`（BOM、UTF-16 都能读），写回时保留原文件风格。
 pub fn remove_gemini_env_entries(doomed: &HashMap<String, String>) -> Result<bool, AppError> {
     let path = get_gemini_env_path();
-    if !path.exists() {
+    let Some(live) = crate::adapters::live_file::read_text_lenient(&path)? else {
         return Ok(false);
-    }
-
-    let content = fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))?;
-    match remove_env_entries_preserving_layout(&content, doomed) {
+    };
+    match remove_env_entries_from_live(&live, doomed) {
         Some(cleaned) => {
             write_gemini_env_text_atomic(&cleaned)?;
             Ok(true)
@@ -741,6 +750,47 @@ GEMINI_MODEL=gemini-3.5-flash
             map.get("GEMINI_MODEL"),
             Some(&"gemini-3.5-flash".to_string())
         );
+    }
+
+    #[test]
+    fn remove_env_entries_matches_through_dotenv_parsing() {
+        let mut doomed = HashMap::new();
+        doomed.insert("GEMINI_API_KEY".to_string(), "abc".to_string());
+        let content = "# keep me\nGEMINI_API_KEY=\"abc\"\nexport GEMINI_API_KEY=abc\nGEMINI_API_KEY=abc # note\nGEMINI_API_KEY='abc'\nGEMINI_API_KEY=other\n  export   OTHER=\"abc\"  \n";
+        let out = remove_env_entries_preserving_layout(content, &doomed).expect("hits");
+        assert_eq!(
+            out,
+            "# keep me\nGEMINI_API_KEY=other\n  export   OTHER=\"abc\"  \n"
+        );
+        // nothing doomed -> no rewrite
+        let mut miss = HashMap::new();
+        miss.insert("GEMINI_API_KEY".to_string(), "zzz".to_string());
+        assert!(remove_env_entries_preserving_layout(content, &miss).is_none());
+    }
+
+    #[test]
+    fn remove_env_entries_handles_bom_crlf_and_utf16_files() {
+        use crate::adapters::live_file::decode_text;
+        let mut doomed = HashMap::new();
+        doomed.insert("GEMINI_API_KEY".to_string(), "abc".to_string());
+        let path = std::path::Path::new(".env");
+
+        // UTF-8 BOM + CRLF: the leaked key is the first line.
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(b"GEMINI_API_KEY=\"abc\"\r\nGEMINI_MODEL=pro\r\n");
+        let live = decode_text(&bytes, path);
+        let out = remove_env_entries_from_live(&live, &doomed).expect("BOM line matched");
+        assert_eq!(out, "\u{FEFF}GEMINI_MODEL=pro\r\n");
+
+        // UTF-16 LE with BOM is decoded instead of failing to read.
+        let text = "export GEMINI_API_KEY=abc\nKEEP=1\n";
+        let mut utf16 = vec![0xFF, 0xFE];
+        for unit in text.encode_utf16() {
+            utf16.extend_from_slice(&unit.to_le_bytes());
+        }
+        let live = decode_text(&utf16, path);
+        let out = remove_env_entries_from_live(&live, &doomed).expect("UTF-16 line matched");
+        assert_eq!(out.trim_start_matches('\u{FEFF}'), "KEEP=1\n");
     }
 
     #[test]
