@@ -55,12 +55,12 @@ describe("managed auth status failures", () => {
     );
 
     expect(screen.getByRole("alert")).toHaveTextContent(
-      "无法加载 ChatGPT 账号状态，请重试。",
+      "Failed to load ChatGPT account status. Please retry.",
     );
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
     expect(onAccountSelect).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(authMocks.refetchCodex).toHaveBeenCalledTimes(1);
   });
 
@@ -75,12 +75,12 @@ describe("managed auth status failures", () => {
     );
 
     expect(screen.getByRole("alert")).toHaveTextContent(
-      "无法加载 GitHub Copilot 账号状态，请重试。",
+      "Failed to load GitHub Copilot account status. Please retry.",
     );
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
     expect(onAccountSelect).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(authMocks.refetchCopilot).toHaveBeenCalledTimes(1);
   });
 });

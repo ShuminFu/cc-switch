@@ -58,6 +58,8 @@ describe("XaiOAuthSection", () => {
     expect(screen.getByRole("combobox")).toHaveTextContent(
       "expired@example.com",
     );
-    expect(screen.getByRole("combobox")).toHaveTextContent("凭据已失效");
+    expect(screen.getByRole("combobox")).toHaveTextContent(
+      "Credentials expired",
+    );
   });
 });

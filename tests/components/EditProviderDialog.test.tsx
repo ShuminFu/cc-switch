@@ -368,7 +368,7 @@ describe("EditProviderDialog", () => {
       ).toEqual(expectedSettings);
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(handleSubmit).toHaveBeenCalledTimes(1));
     expect(handleSubmit.mock.calls[0][0].provider.settingsConfig).toEqual(
@@ -449,7 +449,7 @@ describe("EditProviderDialog", () => {
       JSON.parse(screen.getByTestId("settings-config").textContent ?? "{}"),
     ).toEqual(provider.settingsConfig);
 
-    fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(handleSubmit).toHaveBeenCalledTimes(1));
     expect(handleSubmit.mock.calls[0][0].provider.settingsConfig).toEqual(
@@ -552,7 +552,7 @@ describe("EditProviderDialog", () => {
     );
 
     // Save stays disabled until the live backfill finished (FE-PROV-02).
-    const saveButton = screen.getByRole("button", { name: "common.save" });
+    const saveButton = screen.getByRole("button", { name: "Save" });
     await waitFor(() => expect(saveButton).toBeEnabled());
     fireEvent.click(saveButton);
 
@@ -587,7 +587,7 @@ describe("EditProviderDialog", () => {
     );
 
     // Save stays disabled until the live backfill finished (FE-PROV-02).
-    const saveButton = screen.getByRole("button", { name: "common.save" });
+    const saveButton = screen.getByRole("button", { name: "Save" });
     await waitFor(() => expect(saveButton).toBeEnabled());
     fireEvent.click(saveButton);
 
@@ -633,7 +633,7 @@ describe("EditProviderDialog", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(handleSubmit).toHaveBeenCalledTimes(1));
     expect(handleSubmit.mock.calls[0][0].provider.meta).toMatchObject({
@@ -659,7 +659,7 @@ describe("EditProviderDialog", () => {
     const { rerender } = render(<EditProviderDialog open {...props} />);
 
     const saveButton = await screen.findByRole("button", {
-      name: "common.save",
+      name: "Save",
     });
     await waitFor(() => expect(saveButton).toBeEnabled());
     const staleCallback = submitReadyCallbacks.at(-1);
@@ -669,7 +669,7 @@ describe("EditProviderDialog", () => {
     mockFormReady = false;
     rerender(<EditProviderDialog open {...props} />);
     const reopenedButton = await screen.findByRole("button", {
-      name: "common.save",
+      name: "Save",
     });
     await waitFor(() => expect(reopenedButton).toBeDisabled());
 

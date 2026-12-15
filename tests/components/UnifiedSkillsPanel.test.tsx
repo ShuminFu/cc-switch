@@ -241,10 +241,10 @@ describe("UnifiedSkillsPanel", () => {
     renderPanel();
 
     const user = userEvent.setup();
-    await user.click(screen.getByTitle("skills.uninstall"));
+    await user.click(screen.getByTitle("Uninstall"));
     await user.click(
       screen.getByRole("button", {
-        name: "common.confirm",
+        name: "Confirm",
       }),
     );
 
@@ -258,7 +258,7 @@ describe("UnifiedSkillsPanel", () => {
     renderPanel();
 
     const user = userEvent.setup();
-    const uninstall = screen.getByTitle("skills.uninstall");
+    const uninstall = screen.getByTitle("Uninstall");
     for (let i = 0; i < 50 && document.activeElement !== uninstall; i++) {
       await user.tab();
     }
@@ -279,14 +279,18 @@ describe("UnifiedSkillsPanel", () => {
     renderPanel();
 
     const user = userEvent.setup();
-    await user.click(screen.getByTitle("skills.uninstall"));
-    await user.click(screen.getByRole("button", { name: "common.confirm" }));
+    await user.click(screen.getByTitle("Uninstall"));
+    await user.click(screen.getByRole("button", { name: "Confirm" }));
 
     await waitFor(() => {
-      expect(toastWarningMock).toHaveBeenCalledWith("skills.uninstallSuccess", {
-        description: "skills.uninstallPiPreserved",
-        closeButton: true,
-      });
+      expect(toastWarningMock).toHaveBeenCalledWith(
+        "Skill Pi Skill uninstalled",
+        {
+          description:
+            "Pi's copy could not be verified as CC Switch-managed and was left in place: /tmp/pi/skills/pi-skill",
+          closeButton: true,
+        },
+      );
     });
     expect(toastSuccessMock).not.toHaveBeenCalled();
   });
@@ -297,14 +301,18 @@ describe("UnifiedSkillsPanel", () => {
     renderPanel();
 
     const user = userEvent.setup();
-    await user.click(screen.getByTitle("skills.uninstall"));
-    await user.click(screen.getByRole("button", { name: "common.confirm" }));
+    await user.click(screen.getByTitle("Uninstall"));
+    await user.click(screen.getByRole("button", { name: "Confirm" }));
 
     await waitFor(() => {
-      expect(toastWarningMock).toHaveBeenCalledWith("skills.uninstallSuccess", {
-        description: "skills.uninstallPiCleanupIncomplete",
-        closeButton: true,
-      });
+      expect(toastWarningMock).toHaveBeenCalledWith(
+        "Skill Pi Skill uninstalled",
+        {
+          description:
+            "Pi cleanup could not be completed. Check the Pi Skills directory manually for a leftover copy.",
+          closeButton: true,
+        },
+      );
     });
     expect(toastSuccessMock).not.toHaveBeenCalled();
   });
@@ -340,7 +348,7 @@ describe("UnifiedSkillsPanel", () => {
     const user = userEvent.setup();
     await user.type(
       screen.getByRole("textbox", {
-        name: "skills.installedSearchAriaLabel",
+        name: "Search installed skills",
       }),
       `  ${query.toUpperCase()}  `,
     );
@@ -352,9 +360,9 @@ describe("UnifiedSkillsPanel", () => {
   it("distinguishes an empty list from an installed-Skill search miss", async () => {
     const { rerender } = renderPanel();
 
-    expect(screen.getByText("skills.noInstalled")).toBeInTheDocument();
+    expect(screen.getByText("No skills installed")).toBeInTheDocument();
     expect(
-      screen.queryByText("skills.noInstalledSearchResults"),
+      screen.queryByText("No installed skills match your search"),
     ).not.toBeInTheDocument();
 
     installedSkillsMock = [makeInstalledSkill()];
@@ -364,15 +372,15 @@ describe("UnifiedSkillsPanel", () => {
     const user = userEvent.setup();
     await user.type(
       screen.getByRole("textbox", {
-        name: "skills.installedSearchAriaLabel",
+        name: "Search installed skills",
       }),
       "missing",
     );
 
     expect(
-      screen.getByText("skills.noInstalledSearchResults"),
+      screen.getByText("No installed skills match your search"),
     ).toBeInTheDocument();
-    expect(screen.queryByText("skills.noInstalled")).not.toBeInTheDocument();
+    expect(screen.queryByText("No skills installed")).not.toBeInTheDocument();
   });
 
   it("keeps the search control outside the visible scroll viewport", () => {
@@ -380,7 +388,7 @@ describe("UnifiedSkillsPanel", () => {
     const { container } = renderPanel();
 
     const searchInput = screen.getByRole("textbox", {
-      name: "skills.installedSearchAriaLabel",
+      name: "Search installed skills",
     });
     const viewport = container.querySelector(
       "[data-radix-scroll-area-viewport]",
@@ -409,7 +417,7 @@ describe("UnifiedSkillsPanel", () => {
     const user = userEvent.setup();
     await user.type(
       screen.getByRole("textbox", {
-        name: "skills.installedSearchAriaLabel",
+        name: "Search installed skills",
       }),
       "Visible Skill",
     );
@@ -477,9 +485,12 @@ describe("UnifiedSkillsPanel", () => {
     await user.click(screen.getByText("Claude:").closest("button")!);
 
     await waitFor(() => {
-      expect(toastErrorMock).toHaveBeenCalledWith("common.bulkToggleFailed", {
-        description: "Error: permission denied",
-      });
+      expect(toastErrorMock).toHaveBeenCalledWith(
+        "Failed to update 1 item(s)",
+        {
+          description: "Error: permission denied",
+        },
+      );
     });
   });
 
@@ -511,7 +522,7 @@ describe("UnifiedSkillsPanel", () => {
 
       expect(appToggleButtons).toHaveLength(7);
       appToggleButtons.forEach((button) => expect(button).toBeDisabled());
-      expect(screen.getByTitle("skills.uninstall")).toBeDisabled();
+      expect(screen.getByTitle("Uninstall")).toBeDisabled();
       await userEvent.setup().click(appToggleButtons[0]);
       expect(toggleSkillAppMock).not.toHaveBeenCalled();
     },
@@ -535,7 +546,7 @@ describe("UnifiedSkillsPanel", () => {
         hasSkills: true,
       });
     });
-    expect(screen.queryByText("skills.checkUpdates")).not.toBeInTheDocument();
+    expect(screen.queryByText("Check Updates")).not.toBeInTheDocument();
 
     unmount();
     expect(onCheckUpdatesStateChange).toHaveBeenLastCalledWith({
@@ -596,7 +607,7 @@ describe("UnifiedSkillsPanel", () => {
       expect(onNavigationBlockedChange).toHaveBeenLastCalledWith(false);
     });
     expect(screen.getByText("Claude:").closest("button")).toBeDisabled();
-    expect(screen.getByTitle("skills.uninstall")).toBeDisabled();
+    expect(screen.getByTitle("Uninstall")).toBeDisabled();
 
     await act(async () => {
       await ref.current?.openImport();
@@ -622,12 +633,10 @@ describe("UnifiedSkillsPanel", () => {
     expect(refetchSkillBackupsMock).toHaveBeenCalledWith({
       throwOnError: true,
     });
-    expect(toastErrorMock).toHaveBeenCalledWith("common.error", {
+    expect(toastErrorMock).toHaveBeenCalledWith("Error", {
       description: "Error: refresh failed",
     });
-    expect(
-      screen.queryByText("skills.restoreFromBackup.title"),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Restore From Backup")).not.toBeInTheDocument();
   });
 
   it("blocks writes immediately when an update check starts", async () => {
@@ -655,7 +664,7 @@ describe("UnifiedSkillsPanel", () => {
     await act(async () => {
       await ref.current?.openImport();
     });
-    await userEvent.setup().click(screen.getByTitle("skills.uninstall"));
+    await userEvent.setup().click(screen.getByTitle("Uninstall"));
     await userEvent
       .setup()
       .click(screen.getByText("Claude:").closest("button")!);
@@ -678,10 +687,10 @@ describe("UnifiedSkillsPanel", () => {
     ];
     renderPanel();
 
-    expect(screen.getAllByText("skills.updateAvailable")).toHaveLength(1);
+    expect(screen.getAllByText("Update")).toHaveLength(1);
     await userEvent.setup().click(
       screen.getByRole("button", {
-        name: "skills.updateAll",
+        name: "Update All (1)",
       }),
     );
 
@@ -723,16 +732,16 @@ describe("UnifiedSkillsPanel", () => {
     const user = userEvent.setup();
     await user.click(
       screen.getByRole("button", {
-        name: "skills.restoreFromBackup.delete",
+        name: "Delete",
       }),
     );
     const confirmDialog = screen
-      .getByText("skills.restoreFromBackup.deleteConfirmTitle")
+      .getByText("Delete Backup")
       .closest<HTMLElement>('[role="dialog"]');
     expect(confirmDialog).not.toBeNull();
     await user.click(
       within(confirmDialog!).getByRole("button", {
-        name: "skills.restoreFromBackup.delete",
+        name: "Delete",
       }),
     );
 
@@ -746,14 +755,12 @@ describe("UnifiedSkillsPanel", () => {
     await waitFor(() => {
       expect(toastErrorMock).toHaveBeenCalledTimes(1);
       expect(toastErrorMock).toHaveBeenCalledWith(
-        "skills.restoreFromBackup.deleteFailed",
+        "Failed to delete skill backup",
         { description: "undefined" },
       );
     });
     expect(toastSuccessMock).not.toHaveBeenCalled();
-    expect(
-      screen.queryByText("skills.restoreFromBackup.deleteConfirmTitle"),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Delete Backup")).not.toBeInTheDocument();
   });
 
   it("does not report a completed deletion as failed when refresh rejects", async () => {
@@ -787,22 +794,22 @@ describe("UnifiedSkillsPanel", () => {
     const user = userEvent.setup();
     await user.click(
       screen.getByRole("button", {
-        name: "skills.restoreFromBackup.delete",
+        name: "Delete",
       }),
     );
     const confirmDialog = screen
-      .getByText("skills.restoreFromBackup.deleteConfirmTitle")
+      .getByText("Delete Backup")
       .closest<HTMLElement>('[role="dialog"]');
     expect(confirmDialog).not.toBeNull();
     await user.click(
       within(confirmDialog!).getByRole("button", {
-        name: "skills.restoreFromBackup.delete",
+        name: "Delete",
       }),
     );
 
     await waitFor(() => {
       expect(toastSuccessMock).toHaveBeenCalledWith(
-        "skills.restoreFromBackup.deleteSuccess",
+        "Deleted backup for Backup Skill",
         { closeButton: true },
       );
     });

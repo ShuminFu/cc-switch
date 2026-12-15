@@ -143,7 +143,7 @@ describe("useManagedAuth", () => {
 
     await waitFor(() => expect(result.current.pollingState).toBe("error"));
     expect(result.current.error).toBe(
-      "该 ChatGPT 账号已添加，请直接使用现有账号。",
+      "This ChatGPT account has already been added. Use the existing account.",
     );
   });
 
@@ -274,7 +274,7 @@ describe("useManagedAuth", () => {
       ),
     );
     await waitFor(() =>
-      expect(toastMocks.success).toHaveBeenCalledWith("账号已移除"),
+      expect(toastMocks.success).toHaveBeenCalledWith("Account removed"),
     );
   });
 });

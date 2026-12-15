@@ -522,14 +522,14 @@ type = "stdio"
     );
     const { onSave, onClose } = renderForm();
 
-    fireEvent.change(screen.getByPlaceholderText("mcp.form.titlePlaceholder"), {
+    fireEvent.change(screen.getByPlaceholderText("my-mcp-server"), {
       target: { value: "pending-save" },
     });
-    fireEvent.change(screen.getByPlaceholderText("mcp.form.jsonPlaceholder"), {
+    fireEvent.change(screen.getByPlaceholderText(JSON_PLACEHOLDER), {
       target: { value: '{"type":"stdio","command":"run"}' },
     });
 
-    fireEvent.click(screen.getByText("common.add"));
+    fireEvent.click(screen.getByText("Add"));
     await waitFor(() => expect(upsertMock).toHaveBeenCalledTimes(1));
 
     const backButton = document

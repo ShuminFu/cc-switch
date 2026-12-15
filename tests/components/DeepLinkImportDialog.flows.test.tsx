@@ -130,7 +130,13 @@ describe("DeepLinkImportDialog flows (TEST-32)", () => {
   });
 
   it("a prompt import refreshes the prompt list of its app", async () => {
-    const { invalidate } = renderDialog();
+    // Upstream's prompt panels keep their own state and reload on the
+    // `prompt-imported` window event instead of a query invalidation.
+    const promptImported = vi.fn();
+    const onPromptImported = (event: Event) =>
+      promptImported((event as CustomEvent).detail);
+    window.addEventListener("prompt-imported", onPromptImported);
+    renderDialog();
     await emit({
       version: "v1",
       resource: "prompt",
@@ -143,10 +149,9 @@ describe("DeepLinkImportDialog flows (TEST-32)", () => {
     await clickImport();
 
     await waitFor(() =>
-      expect(invalidate).toHaveBeenCalledWith({
-        queryKey: queryKeys.prompts.byApp("codex"),
-      }),
+      expect(promptImported).toHaveBeenCalledWith({ app: "codex" }),
     );
+    window.removeEventListener("prompt-imported", onPromptImported);
     expect(toastMock.success).toHaveBeenCalledWith(
       "Prompt imported successfully",
       expect.anything(),

@@ -396,7 +396,7 @@ describe("useProviderActions", () => {
     });
 
     expect(toastWarningMock).toHaveBeenCalledWith(
-      expect.stringContaining("托管 OAuth"),
+      expect.stringContaining("managed OAuth"),
     );
     expect(switchProviderMutateAsync).toHaveBeenCalledWith(provider.id);
   });

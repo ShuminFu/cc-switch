@@ -63,7 +63,7 @@ describe("ProviderActions Pi provider switching", () => {
       />,
     );
 
-    expect(screen.queryByTitle("provider.duplicate")).not.toBeInTheDocument();
+    expect(screen.queryByTitle("Duplicate")).not.toBeInTheDocument();
   });
 
   it("enables a provider that is not in Pi", async () => {
@@ -74,7 +74,7 @@ describe("ProviderActions Pi provider switching", () => {
 
     expect(onSwitch).toHaveBeenCalledTimes(1);
     expect(
-      screen.queryByRole("button", { name: "provider.setAsDefault" }),
+      screen.queryByRole("button", { name: "Set Default" }),
     ).not.toBeInTheDocument();
   });
 
@@ -104,7 +104,7 @@ describe("ProviderActions Pi provider switching", () => {
     expect(
       screen.queryByRole("button", { name: "Current Default" }),
     ).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "common.delete" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Delete" })).toBeEnabled();
   });
 
   it("fails closed while Pi's authoritative state is unavailable", async () => {
@@ -115,9 +115,9 @@ describe("ProviderActions Pi provider switching", () => {
 
     const enableButton = screen.getByRole("button", { name: "Enable" });
     const deleteButton = screen.getByRole("button", {
-      name: "common.delete",
+      name: "Delete",
     });
-    const editButton = screen.getByRole("button", { name: "common.edit" });
+    const editButton = screen.getByRole("button", { name: "Edit" });
     expect(enableButton).toBeDisabled();
     expect(deleteButton).toBeDisabled();
     expect(editButton).toBeEnabled();
@@ -144,7 +144,7 @@ describe("ProviderActions Pi provider switching", () => {
     expect(onSwitch).toHaveBeenCalledTimes(1);
     expect(onToggleFailover).not.toHaveBeenCalled();
     expect(
-      screen.queryByRole("button", { name: "failover.addQueue" }),
+      screen.queryByRole("button", { name: "Add" }),
     ).not.toBeInTheDocument();
   });
 });

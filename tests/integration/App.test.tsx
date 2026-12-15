@@ -431,7 +431,7 @@ describe("App integration with MSW", { timeout: 20_000 }, () => {
     fireEvent.click(screen.getByText("remove"));
 
     expect(screen.getByTestId("confirm-message")).toHaveTextContent(
-      "confirm.piDefaultProviderWarning",
+      "Pi's global default currently points to this provider. If you continue, Pi will try another available model; use /model to choose one or /login to sign in to another provider.",
     );
     fireEvent.click(screen.getByText("confirm-delete"));
     await waitFor(() =>
@@ -476,7 +476,9 @@ describe("App integration with MSW", { timeout: 20_000 }, () => {
 
     await waitFor(() => {
       expect(toastErrorMock).toHaveBeenCalledWith(
-        expect.stringContaining("Failed to read provider keys from the config"),
+        expect.stringContaining(
+          "Failed to read provider identifiers from config",
+        ),
       );
     });
 
@@ -496,7 +498,7 @@ describe("App integration with MSW", { timeout: 20_000 }, () => {
       await screen.findByTestId("unified-skills-panel"),
     ).toBeInTheDocument();
     const checkUpdatesButton = await screen.findByRole("button", {
-      name: "skills.checkUpdates",
+      name: "Check Updates",
     });
     await waitFor(() => expect(checkUpdatesButton).toBeEnabled());
 
@@ -514,7 +516,7 @@ describe("App integration with MSW", { timeout: 20_000 }, () => {
     ).toBeInTheDocument();
     fireEvent.click(
       await screen.findByRole("button", {
-        name: "skills.discover",
+        name: "Discover Skills",
       }),
     );
 
@@ -555,7 +557,7 @@ describe("App integration with MSW", { timeout: 20_000 }, () => {
 
     await waitFor(() =>
       expect(toastErrorMock).toHaveBeenCalledWith(
-        "notifications.removeFromConfigFailed",
+        "Could not remove provider",
         expect.objectContaining({
           description: expect.stringContaining("unparsable openclaw.json"),
         }),

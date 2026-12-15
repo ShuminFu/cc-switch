@@ -133,7 +133,7 @@ describe("UsageDashboard", () => {
   it("filters usage queries to Pi", async () => {
     renderDashboard();
 
-    fireEvent.click(screen.getByRole("button", { name: "usage.appFilter.pi" }));
+    fireEvent.click(screen.getByRole("button", { name: "Pi" }));
 
     await waitFor(() =>
       expect(useProviderStatsMock).toHaveBeenLastCalledWith(
