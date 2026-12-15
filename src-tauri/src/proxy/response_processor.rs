@@ -625,8 +625,11 @@ pub(crate) fn usage_logging_enabled(state: &ProxyState) -> bool {
 /// （路由接管映射后的真值，无映射时等于 request_model）。该模式的语义是
 /// 「按代理发出的请求计价、不信任上游回显」，接管场景下发出的请求模型是
 /// 映射后的 Y 而非客户端别名 X，按 X 计价会用错定价表行。
+///
+/// The multiplier and pricing source come from the config snapshot; the
+/// pricing lookup and the insert run on the blocking pool (CCS-209).
 #[allow(clippy::too_many_arguments)]
-async fn log_usage_internal(
+pub(crate) async fn log_usage_internal(
     state: &ProxyState,
     provider_id: &str,
     app_type: &str,
@@ -640,11 +643,16 @@ async fn log_usage_internal(
     status_code: u16,
     session_id: Option<String>,
 ) {
-    use super::usage::logger::UsageLogger;
+    use super::usage::logger::{spawn_usage_write, PricingSettings};
 
-    let logger = UsageLogger::new(&state.db);
     let (multiplier, pricing_model_source) =
-        logger.resolve_pricing_config(provider_id, app_type).await;
+        match state.provider_router.config_snapshot(app_type).await {
+            Ok(snapshot) => snapshot.pricing.resolve(provider_id, app_type),
+            Err(e) => {
+                log::warn!("[USG-003] 读取计费配置失败 (app_type={app_type}): {e}");
+                PricingSettings::default().resolve(provider_id, app_type)
+            }
+        };
     let pricing_model = if pricing_model_source == PRICING_SOURCE_REQUEST {
         outbound_model
     } else {
@@ -662,22 +670,34 @@ async fn log_usage_internal(
         usage.cache_creation_tokens
     );
 
-    if let Err(e) = logger.log_with_calculation(
-        request_id,
-        provider_id.to_string(),
-        app_type.to_string(),
-        model.to_string(),
-        request_model.to_string(),
-        pricing_model.to_string(),
-        usage,
-        multiplier,
-        latency_ms,
-        first_token_ms,
-        status_code,
-        session_id,
-        None, // provider_type
-        is_streaming,
-    ) {
+    let provider_id = provider_id.to_string();
+    let app_type = app_type.to_string();
+    let model = model.to_string();
+    let request_model = request_model.to_string();
+    let pricing_model = pricing_model.to_string();
+    let write = spawn_usage_write(
+        state.db.clone(),
+        "[USG-001] 记录使用量失败",
+        move |logger| {
+            logger.log_with_calculation(
+                request_id,
+                provider_id,
+                app_type,
+                model,
+                request_model,
+                pricing_model,
+                usage,
+                multiplier,
+                latency_ms,
+                first_token_ms,
+                status_code,
+                session_id,
+                None, // provider_type
+                is_streaming,
+            )
+        },
+    );
+    if let Err(e) = write.await {
         log::warn!("[USG-001] 记录使用量失败: {e}");
     }
 }
@@ -1122,8 +1142,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_claude_desktop_inherits_claude_global_defaults() -> Result<(), AppError> {
-        use crate::proxy::usage::logger::UsageLogger;
-
         let db = Arc::new(Database::memory()?);
 
         // 全局计费配置只有 claude/codex/gemini 三行；claude-desktop 的
@@ -1131,10 +1149,14 @@ mod tests {
         db.set_default_cost_multiplier("claude", "1.5").await?;
         db.set_pricing_model_source("claude", "request").await?;
 
-        let logger = UsageLogger::new(&db);
-        let (multiplier, source) = logger
-            .resolve_pricing_config("nonexistent-provider", "claude-desktop")
-            .await;
+        let state = build_state(db);
+        let snapshot = state
+            .provider_router
+            .config_snapshot("claude-desktop")
+            .await?;
+        let (multiplier, source) = snapshot
+            .pricing
+            .resolve("nonexistent-provider", "claude-desktop");
 
         assert_eq!(multiplier, Decimal::from_str("1.5").unwrap());
         assert_eq!(source, "request");
@@ -1197,6 +1219,77 @@ mod tests {
             Decimal::from_str(&total_cost).unwrap(),
             Decimal::from_str("1.5").unwrap()
         );
+        Ok(())
+    }
+
+    /// CCS-209: the multiplier is taken from the config snapshot, and changing
+    /// the global default or the provider override applies to the next row.
+    #[tokio::test]
+    async fn test_pricing_changes_apply_to_the_next_logged_request() -> Result<(), AppError> {
+        let db = Arc::new(Database::memory()?);
+        let app_type = "claude";
+        db.set_default_cost_multiplier(app_type, "1.5").await?;
+        seed_pricing(&db)?;
+        insert_provider(&db, "provider-4", app_type, ProviderMeta::default())?;
+        let state = build_state(db.clone());
+
+        let log_one = || {
+            log_usage_internal(
+                &state,
+                "provider-4",
+                app_type,
+                "resp-model",
+                "req-model",
+                "req-model",
+                TokenUsage {
+                    input_tokens: 1_000_000,
+                    ..TokenUsage::default()
+                },
+                10,
+                None,
+                false,
+                200,
+                None,
+            )
+        };
+        let multipliers = || -> Result<Vec<Decimal>, AppError> {
+            let conn = crate::database::lock_conn!(db.conn);
+            let mut stmt = conn
+                .prepare(
+                    "SELECT cost_multiplier FROM proxy_request_logs
+                     WHERE provider_id = 'provider-4' ORDER BY rowid",
+                )
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|e| AppError::Database(e.to_string()))?
+                .map(|value| Decimal::from_str(&value.unwrap()).unwrap())
+                .collect();
+            Ok(rows)
+        };
+
+        log_one().await;
+        db.set_default_cost_multiplier(app_type, "3").await?;
+        log_one().await;
+        let meta = ProviderMeta {
+            cost_multiplier: Some("2".to_string()),
+            ..ProviderMeta::default()
+        };
+        {
+            let conn = crate::database::lock_conn!(db.conn);
+            conn.execute(
+                "UPDATE providers SET meta = ?1 WHERE id = 'provider-4'",
+                [serde_json::to_string(&meta).unwrap()],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        }
+        log_one().await;
+
+        let expected: Vec<Decimal> = ["1.5", "3", "2"]
+            .iter()
+            .map(|value| Decimal::from_str(value).unwrap())
+            .collect();
+        assert_eq!(multipliers()?, expected);
         Ok(())
     }
 }

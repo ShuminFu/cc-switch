@@ -19,6 +19,7 @@ use crate::proxy::caller_auth::CallerAuthSettings;
 use crate::proxy::types::{
     AppProxyConfig, CopilotOptimizerConfig, OptimizerConfig, RectifierConfig,
 };
+use crate::proxy::usage::logger::PricingSettings;
 use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -65,6 +66,8 @@ pub struct AppConfigSnapshot {
     pub failover_providers: Vec<Provider>,
     /// The effective current provider (local settings first, then the DB flag).
     pub current_provider: Option<Provider>,
+    /// Cost multiplier and pricing-model source the usage logger prices with.
+    pub pricing: PricingSettings,
     /// Local-settings current provider id the snapshot was built with.
     local_current_id: Option<String>,
 }
@@ -190,6 +193,7 @@ impl ConfigSnapshotCache {
             None => db.get_current_provider(app_type)?,
         };
         let current_provider = current_id.and_then(|id| all_providers.get(&id).cloned());
+        let pricing = PricingSettings::load(db, app_type, all_providers.values()).await;
 
         Ok(AppConfigSnapshot {
             app_config,
@@ -198,6 +202,7 @@ impl ConfigSnapshotCache {
             copilot_optimizer_config,
             failover_providers,
             current_provider,
+            pricing,
             local_current_id,
         })
     }

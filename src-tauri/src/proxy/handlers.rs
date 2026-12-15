@@ -33,7 +33,7 @@ use super::{
         transform_responses,
     },
     response_processor::{
-        create_logged_passthrough_stream, process_response, read_decoded_body,
+        create_logged_passthrough_stream, log_usage_internal, process_response, read_decoded_body,
         strip_entity_headers_for_rebuilt_body, strip_hop_by_hop_response_headers,
         usage_logging_enabled, SseUsageCollector,
     },
@@ -44,7 +44,6 @@ use super::{
     ProxyError,
 };
 use crate::app_config::AppType;
-use crate::database::PRICING_SOURCE_REQUEST;
 use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -2330,37 +2329,47 @@ fn merge_tool_call_delta(
 
 /// Record a request that failed before any upstream response could be used.
 /// Honors the usage-logging opt-out like every other request-log write
-/// ([`usage_logging_enabled`]).
+/// ([`usage_logging_enabled`]). The insert runs on the blocking pool and is not
+/// awaited, so the error response never waits for the connection mutex
+/// (CCS-209).
 fn log_forward_error(
     state: &ProxyState,
     ctx: &RequestContext,
     is_streaming: bool,
     error: &ProxyError,
 ) {
-    use super::usage::logger::UsageLogger;
+    use super::usage::logger::spawn_usage_write;
 
     if !usage_logging_enabled(state) {
         return;
     }
-    let logger = UsageLogger::new(&state.db);
     let status_code = map_proxy_error_to_status(error);
     let error_message = get_error_message(error);
     let request_id = uuid::Uuid::new_v4().to_string();
+    let provider_id = ctx.provider.id.clone();
+    let app_type = ctx.app_type_str.to_string();
+    let model = ctx.request_model.clone();
+    let latency_ms = ctx.latency_ms();
+    let session_id = Some(ctx.session_id.clone());
 
-    if let Err(e) = logger.log_error_with_context(
-        request_id,
-        ctx.provider.id.clone(),
-        ctx.app_type_str.to_string(),
-        ctx.request_model.clone(),
-        status_code,
-        error_message,
-        ctx.latency_ms(),
-        is_streaming,
-        Some(ctx.session_id.clone()),
-        None,
-    ) {
-        log::warn!("记录失败请求日志失败: {e}");
-    }
+    spawn_usage_write(
+        state.db.clone(),
+        "记录失败请求日志失败",
+        move |logger| {
+            logger.log_error_with_context(
+                request_id,
+                provider_id,
+                app_type,
+                model,
+                status_code,
+                error_message,
+                latency_ms,
+                is_streaming,
+                session_id,
+                None,
+            )
+        },
+    );
 }
 
 /// 记录请求使用量
@@ -2382,42 +2391,25 @@ async fn log_usage(
     status_code: u16,
     session_id: Option<String>,
 ) {
-    use super::usage::logger::UsageLogger;
-
     if !usage_logging_enabled(state) {
         return;
     }
 
-    let logger = UsageLogger::new(&state.db);
-
-    let (multiplier, pricing_model_source) =
-        logger.resolve_pricing_config(provider_id, app_type).await;
-    let pricing_model = if pricing_model_source == PRICING_SOURCE_REQUEST {
-        outbound_model
-    } else {
-        model
-    };
-
-    let request_id = usage.dedup_request_id();
-
-    if let Err(e) = logger.log_with_calculation(
-        request_id,
-        provider_id.to_string(),
-        app_type.to_string(),
-        model.to_string(),
-        request_model.to_string(),
-        pricing_model.to_string(),
+    log_usage_internal(
+        state,
+        provider_id,
+        app_type,
+        model,
+        request_model,
+        outbound_model,
         usage,
-        multiplier,
         latency_ms,
         first_token_ms,
+        is_streaming,
         status_code,
         session_id,
-        None, // provider_type
-        is_streaming,
-    ) {
-        log::warn!("[USG-001] 记录使用量失败: {e}");
-    }
+    )
+    .await;
 }
 
 #[cfg(test)]
@@ -3161,10 +3153,12 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
 #[cfg(test)]
 mod route_error_tests {
     use super::{handle_messages, handle_responses};
+    use crate::app_config::AppType;
     use crate::database::Database;
     use crate::provider::Provider;
     use crate::proxy::test_harness::{MockUpstream, Reply};
     use crate::proxy::{
+        config_snapshot,
         failover_switch::FailoverSwitchManager,
         providers::{codex_chat_history::CodexChatHistoryStore, gemini_shadow::GeminiShadowStore},
         server::ProxyState,
@@ -3177,6 +3171,7 @@ mod route_error_tests {
     use serial_test::serial;
     use std::collections::HashMap;
     use std::sync::Arc;
+    use std::time::Duration;
     use tokio::sync::RwLock;
 
     /// 隔离 HOME 并按新 HOME 重新加载设置缓存。
@@ -3335,6 +3330,132 @@ mod route_error_tests {
 
         let rows = request_log_rows_once_logged(&state.db, "logged").await;
         assert_eq!(rows, vec![("logged".to_string(), 429)]);
+    }
+
+    /// Holds the app-wide connection mutex on another thread, as a session
+    /// import or a restore does, until released or until `max` has passed.
+    struct HeldConnection {
+        release: std::sync::mpsc::Sender<()>,
+        holder: std::thread::JoinHandle<bool>,
+    }
+
+    impl HeldConnection {
+        fn hold(db: Arc<Database>, max: Duration) -> Self {
+            let (locked, is_locked) = std::sync::mpsc::channel();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let holder = std::thread::spawn(move || {
+                let _conn = db.conn.lock().unwrap_or_else(|e| e.into_inner());
+                locked.send(()).unwrap();
+                !matches!(
+                    released.recv_timeout(max),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                )
+            });
+            is_locked.recv().unwrap();
+            Self { release, holder }
+        }
+
+        /// Free the mutex; false when `max` ran out first.
+        fn release(self) -> bool {
+            let _ = self.release.send(());
+            self.holder.join().unwrap()
+        }
+    }
+
+    /// One Claude request answered with usage (a logged success) and one Codex
+    /// request answered with 429 (a logged forward error), sent concurrently.
+    /// Their statuses, or None when they did not both finish within `within`.
+    async fn send_logged_pair(state: &ProxyState, within: Duration) -> Option<(u16, u16)> {
+        let ok = tokio::spawn(handle_messages(
+            State(state.clone()),
+            claude_message_request(),
+        ));
+        let body = json!({"model": "gpt-test", "input": "hi"});
+        let limited = tokio::spawn(handle_responses(
+            State(state.clone()),
+            json_request("/v1/responses", body.to_string()),
+        ));
+        let statuses = async {
+            let ok = into_parts(ok.await.unwrap()).await.0.as_u16();
+            let limited = into_parts(limited.await.unwrap()).await.0.as_u16();
+            (ok, limited)
+        };
+        tokio::time::timeout(within, statuses).await.ok()
+    }
+
+    /// CCS-209: usage and error rows wait for the connection mutex on the
+    /// blocking pool, so logged requests complete while the mutex is held and
+    /// their rows land once it is free.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[serial]
+    async fn logged_requests_complete_while_the_database_is_locked() {
+        let _home = temp_home();
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let ok_upstream = MockUpstream::always(Reply::json(
+            200,
+            r#"{"type":"message","role":"assistant","model":"claude-test","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":5}}"#,
+        ))
+        .await;
+        let limited_upstream = spawn_canned_upstream(rate_limited_response()).await;
+        let state = build_state("claude", claude_provider("ok", &ok_upstream.url())).await;
+        let limited = Provider::with_id(
+            "limited".to_string(),
+            "Limited".to_string(),
+            json!({"base_url": format!("{}/v1", limited_upstream.url()), "apiKey": "sk-test"}),
+            None,
+        );
+        state.db.save_provider("codex", &limited).unwrap();
+        state.db.set_current_provider("codex", "limited").unwrap();
+        // The device-level current providers match, so no request switches providers.
+        crate::settings::set_current_provider(&AppType::Claude, Some("ok")).unwrap();
+        crate::settings::set_current_provider(&AppType::Codex, Some("limited")).unwrap();
+        let expected_rows = |pairs: usize| {
+            let mut rows = vec![("limited".to_string(), 429); pairs];
+            rows.extend(vec![("ok".to_string(), 200); pairs]);
+            rows
+        };
+        let wait_for_rows = |pairs: usize| {
+            let db = state.db.clone();
+            async move {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                while request_log_rows(&db) != expected_rows(pairs) {
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "rows: {:?}",
+                        request_log_rows(&db)
+                    );
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+        };
+
+        // Warm-up with the mutex free: config snapshots, breakers, health rows.
+        let within = Duration::from_secs(5);
+        assert_eq!(send_logged_pair(&state, within).await, Some((200, 429)));
+        wait_for_rows(1).await;
+
+        let mut pairs = 1;
+        for _ in 0..5 {
+            let generation = config_snapshot::generation();
+            let held = HeldConnection::hold(state.db.clone(), Duration::from_secs(10));
+            let statuses = send_logged_pair(&state, within).await;
+            let released_by_test = held.release();
+            pairs += 1;
+            if config_snapshot::generation() != generation {
+                // Another test bumped the shared configuration generation, so
+                // these requests had to rebuild their snapshot from SQLite.
+                continue;
+            }
+            assert_eq!(
+                statuses,
+                Some((200, 429)),
+                "requests waited for the connection mutex"
+            );
+            assert!(released_by_test, "requests waited for the connection mutex");
+            wait_for_rows(pairs).await;
+            return;
+        }
+        panic!("the configuration generation kept changing");
     }
 
     #[tokio::test]

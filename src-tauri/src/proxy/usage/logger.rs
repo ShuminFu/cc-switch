@@ -4,10 +4,13 @@ use super::calculator::{CostBreakdown, CostCalculator, ModelPricing};
 use super::parser::TokenUsage;
 use crate::database::{Database, PRICING_SOURCE_REQUEST, PRICING_SOURCE_RESPONSE};
 use crate::error::AppError;
+use crate::provider::Provider;
 use crate::services::sql_helpers::input_token_semantics_for_app;
 use crate::services::usage_stats::{find_model_pricing_row, is_placeholder_pricing_model};
 use rust_decimal::Decimal;
+use std::collections::HashMap;
 use std::str::FromStr;
+use std::sync::Arc;
 
 /// 请求日志
 #[derive(Debug, Clone)]
@@ -38,8 +41,165 @@ pub struct RequestLog {
 }
 
 /// 使用量记录器
+///
+/// Every method locks the app-wide connection, which an import or a restore
+/// can hold for seconds: from async code go through [`spawn_usage_write`],
+/// never call it on an async worker (CCS-209).
 pub struct UsageLogger<'a> {
     db: &'a Database,
+}
+
+/// Run a usage-log write on the blocking pool and log its failure as
+/// `context`. The returned handle may be awaited or dropped.
+pub fn spawn_usage_write<F>(
+    db: Arc<Database>,
+    context: &'static str,
+    write: F,
+) -> tokio::task::JoinHandle<()>
+where
+    F: FnOnce(&UsageLogger<'_>) -> Result<(), AppError> + Send + 'static,
+{
+    tokio::task::spawn_blocking(move || {
+        if let Err(e) = write(&UsageLogger::new(&db)) {
+            log::warn!("{context}: {e}");
+        }
+    })
+}
+
+/// What a usage row is priced with: the app's global default multiplier and
+/// pricing-model source plus each provider's own overrides. It is kept in the
+/// proxy config snapshot, so logging a request does not query SQLite for it
+/// (CCS-209).
+#[derive(Debug, Clone)]
+pub struct PricingSettings {
+    default_cost_multiplier: String,
+    default_pricing_model_source: String,
+    /// Provider id -> its `(cost_multiplier, pricing_model_source)` meta values.
+    provider_overrides: HashMap<String, (Option<String>, Option<String>)>,
+}
+
+impl Default for PricingSettings {
+    fn default() -> Self {
+        Self {
+            default_cost_multiplier: "1".to_string(),
+            default_pricing_model_source: PRICING_SOURCE_RESPONSE.to_string(),
+            provider_overrides: HashMap::new(),
+        }
+    }
+}
+
+impl PricingSettings {
+    /// Read the global defaults for `app_type` and take the overrides from its
+    /// providers.
+    pub async fn load<'p>(
+        db: &Database,
+        app_type: &str,
+        providers: impl IntoIterator<Item = &'p Provider>,
+    ) -> Self {
+        // Claude Desktop 网关没有独立的全局计费配置（proxy_config 的 CHECK 仅
+        // 允许 claude/codex/gemini，前端也只暴露三项），全局默认继承 claude；
+        // 供应商级 meta 覆盖仍按 claude-desktop 查找（providers 表按该 app_type 存）。
+        let default_app_type = if app_type == "claude-desktop" {
+            "claude"
+        } else {
+            app_type
+        };
+        let default_cost_multiplier = match db.get_default_cost_multiplier(default_app_type).await {
+            Ok(value) => value,
+            Err(e) => {
+                log::warn!("[USG-003] 获取默认倍率失败 (app_type={app_type}): {e}");
+                "1".to_string()
+            }
+        };
+        let default_pricing_model_source = match db.get_pricing_model_source(default_app_type).await
+        {
+            Ok(value) => value,
+            Err(e) => {
+                log::warn!("[USG-003] 获取默认计费模式失败 (app_type={app_type}): {e}");
+                PRICING_SOURCE_RESPONSE.to_string()
+            }
+        };
+        let provider_overrides = providers
+            .into_iter()
+            .filter_map(|provider| {
+                let meta = provider.meta.as_ref()?;
+                if meta.cost_multiplier.is_none() && meta.pricing_model_source.is_none() {
+                    return None;
+                }
+                Some((
+                    provider.id.clone(),
+                    (
+                        meta.cost_multiplier.clone(),
+                        meta.pricing_model_source.clone(),
+                    ),
+                ))
+            })
+            .collect();
+
+        Self {
+            default_cost_multiplier,
+            default_pricing_model_source,
+            provider_overrides,
+        }
+    }
+
+    /// 获取有效的倍率与计费模式来源（供应商优先，未配置则回退全局默认）
+    pub fn resolve(&self, provider_id: &str, app_type: &str) -> (Decimal, String) {
+        let default_multiplier_raw = &self.default_cost_multiplier;
+        let default_multiplier = match Decimal::from_str(default_multiplier_raw) {
+            Ok(value) => value,
+            Err(e) => {
+                log::warn!(
+                    "[USG-003] 默认倍率解析失败 (app_type={app_type}): {default_multiplier_raw} - {e}"
+                );
+                Decimal::from(1)
+            }
+        };
+
+        let default_pricing_source_raw = &self.default_pricing_model_source;
+        let default_pricing_source = if default_pricing_source_raw == PRICING_SOURCE_RESPONSE
+            || default_pricing_source_raw == PRICING_SOURCE_REQUEST
+        {
+            default_pricing_source_raw.clone()
+        } else {
+            log::warn!(
+                "[USG-003] 默认计费模式无效 (app_type={app_type}): {default_pricing_source_raw}"
+            );
+            PRICING_SOURCE_RESPONSE.to_string()
+        };
+
+        let (provider_multiplier, provider_pricing_source) = self
+            .provider_overrides
+            .get(provider_id)
+            .map(|(multiplier, source)| (multiplier.as_deref(), source.as_deref()))
+            .unwrap_or((None, None));
+
+        let cost_multiplier = match provider_multiplier {
+            Some(value) => match Decimal::from_str(value) {
+                Ok(parsed) => parsed,
+                Err(e) => {
+                    log::warn!(
+                        "[USG-003] 供应商倍率解析失败 (provider_id={provider_id}): {value} - {e}"
+                    );
+                    default_multiplier
+                }
+            },
+            None => default_multiplier,
+        };
+
+        let pricing_model_source = match provider_pricing_source {
+            Some(value) if value == PRICING_SOURCE_RESPONSE || value == PRICING_SOURCE_REQUEST => {
+                value.to_string()
+            }
+            Some(value) => {
+                log::warn!("[USG-003] 供应商计费模式无效 (provider_id={provider_id}): {value}");
+                default_pricing_source
+            }
+            None => default_pricing_source,
+        };
+
+        (cost_multiplier, pricing_model_source)
+    }
 }
 
 impl<'a> UsageLogger<'a> {
@@ -209,101 +369,6 @@ impl<'a> UsageLogger<'a> {
             }
             None => Ok(None),
         }
-    }
-
-    /// 获取有效的倍率与计费模式来源（供应商优先，未配置则回退全局默认）
-    pub async fn resolve_pricing_config(
-        &self,
-        provider_id: &str,
-        app_type: &str,
-    ) -> (Decimal, String) {
-        // Claude Desktop 网关没有独立的全局计费配置（proxy_config 的 CHECK 仅
-        // 允许 claude/codex/gemini，前端也只暴露三项），全局默认继承 claude；
-        // 供应商级 meta 覆盖仍按 claude-desktop 查找（providers 表按该 app_type 存）。
-        let default_app_type = if app_type == "claude-desktop" {
-            "claude"
-        } else {
-            app_type
-        };
-        let default_multiplier_raw =
-            match self.db.get_default_cost_multiplier(default_app_type).await {
-                Ok(value) => value,
-                Err(e) => {
-                    log::warn!("[USG-003] 获取默认倍率失败 (app_type={app_type}): {e}");
-                    "1".to_string()
-                }
-            };
-        let default_multiplier = match Decimal::from_str(&default_multiplier_raw) {
-            Ok(value) => value,
-            Err(e) => {
-                log::warn!(
-                    "[USG-003] 默认倍率解析失败 (app_type={app_type}): {default_multiplier_raw} - {e}"
-                );
-                Decimal::from(1)
-            }
-        };
-
-        let default_pricing_source_raw =
-            match self.db.get_pricing_model_source(default_app_type).await {
-                Ok(value) => value,
-                Err(e) => {
-                    log::warn!("[USG-003] 获取默认计费模式失败 (app_type={app_type}): {e}");
-                    PRICING_SOURCE_RESPONSE.to_string()
-                }
-            };
-        let default_pricing_source = if default_pricing_source_raw == PRICING_SOURCE_RESPONSE
-            || default_pricing_source_raw == PRICING_SOURCE_REQUEST
-        {
-            default_pricing_source_raw
-        } else {
-            log::warn!(
-                "[USG-003] 默认计费模式无效 (app_type={app_type}): {default_pricing_source_raw}"
-            );
-            PRICING_SOURCE_RESPONSE.to_string()
-        };
-
-        let provider = self
-            .db
-            .get_provider_by_id(provider_id, app_type)
-            .ok()
-            .flatten();
-
-        let (provider_multiplier, provider_pricing_source) = provider
-            .as_ref()
-            .and_then(|p| p.meta.as_ref())
-            .map(|meta| {
-                (
-                    meta.cost_multiplier.as_deref(),
-                    meta.pricing_model_source.as_deref(),
-                )
-            })
-            .unwrap_or((None, None));
-
-        let cost_multiplier = match provider_multiplier {
-            Some(value) => match Decimal::from_str(value) {
-                Ok(parsed) => parsed,
-                Err(e) => {
-                    log::warn!(
-                        "[USG-003] 供应商倍率解析失败 (provider_id={provider_id}): {value} - {e}"
-                    );
-                    default_multiplier
-                }
-            },
-            None => default_multiplier,
-        };
-
-        let pricing_model_source = match provider_pricing_source {
-            Some(value) if value == PRICING_SOURCE_RESPONSE || value == PRICING_SOURCE_REQUEST => {
-                value.to_string()
-            }
-            Some(value) => {
-                log::warn!("[USG-003] 供应商计费模式无效 (provider_id={provider_id}): {value}");
-                default_pricing_source.clone()
-            }
-            None => default_pricing_source.clone(),
-        };
-
-        (cost_multiplier, pricing_model_source)
     }
 
     /// 计算并记录请求
