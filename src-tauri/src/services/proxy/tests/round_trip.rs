@@ -137,6 +137,38 @@ command = "demo" # keep me
     .await;
 }
 
+/// Review B17: the release path keeps the user's own `auth.json` style.
+/// 4-space indentation and non-alphabetical key order must survive, not
+/// only the trailing newline of the default 2-space style.
+#[tokio::test]
+#[serial]
+async fn codex_takeover_round_trip_keeps_custom_auth_json_style() {
+    let config = r#"model_provider = "custom"
+model = "gpt-5"
+
+[model_providers.custom]
+name = "custom"
+base_url = "https://codex.example.com/v1"
+wire_api = "responses"
+"#;
+    let auth = "{\n    \"tokens\": null,\n    \"OPENAI_API_KEY\": \"sk-live-codex\"\n}\n";
+    let provider = Provider::with_id(
+        "p1".to_string(),
+        "P1".to_string(),
+        json!({"auth": {"OPENAI_API_KEY": "sk-live-codex"}, "config": config}),
+        None,
+    );
+    assert_round_trip(
+        "codex",
+        provider,
+        vec![
+            (crate::codex_config::get_codex_config_path, config),
+            (crate::codex_config::get_codex_auth_path, auth),
+        ],
+    )
+    .await;
+}
+
 #[tokio::test]
 #[serial]
 async fn gemini_takeover_round_trip_restores_live_bytes() {
