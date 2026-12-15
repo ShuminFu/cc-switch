@@ -865,6 +865,21 @@ pub fn create_tray_menu(
     Ok(menu)
 }
 
+/// The section submenu handles in `TRAY_SECTIONS` order, cloned so the lock is
+/// released before they are used. Off the main thread, `Submenu::set_text`
+/// waits for a task on the main thread, and a menu rebuild there
+/// (`create_tray_menu`) takes this lock: holding it across `set_text` can
+/// freeze the app (CCS-262).
+fn section_submenus<T: Clone>(
+    submenus: &std::sync::Mutex<std::collections::HashMap<AppType, T>>,
+) -> Vec<(&'static TrayAppSection, T)> {
+    let submenus = submenus.lock().unwrap_or_else(|p| p.into_inner());
+    TRAY_SECTIONS
+        .iter()
+        .filter_map(|section| Some((section, submenus.get(&section.app_type)?.clone())))
+        .collect()
+}
+
 /// 就地更新各 app 分区子菜单的标题（usage 后缀变化时走这条），
 /// 避免 `set_menu` 导致用户打开中的菜单被关闭。
 /// 句柄由上一次 `create_tray_menu` 填充；为空（从未构建过菜单）时无事发生。
@@ -872,15 +887,7 @@ fn update_tray_usage_labels(app: &tauri::AppHandle) {
     let Some(app_state) = app.try_state::<AppState>() else {
         return;
     };
-    let handles = match TRAY_SECTION_SUBMENUS.lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-
-    for section in TRAY_SECTIONS.iter() {
-        let Some(submenu) = handles.get(&section.app_type) else {
-            continue;
-        };
+    for (section, submenu) in section_submenus(&TRAY_SECTION_SUBMENUS) {
         let Ok(providers) = app_state.db.get_all_providers(section.app_type.as_str()) else {
             continue;
         };
@@ -1131,6 +1138,65 @@ pub(crate) async fn refresh_all_usage_in_tray(app: &tauri::AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::{format_script_summary, format_subscription_summary, TRAY_ID, TRAY_SECTIONS};
+
+    /// CCS-262: the label update runs `set_text` off the main thread, which
+    /// waits for the main thread, while a menu rebuild on the main thread
+    /// stores new handles under the same lock. The handles are copied out of
+    /// the lock first, so the rebuild and the label update both complete.
+    #[test]
+    fn label_update_holds_no_lock_while_waiting_for_the_main_thread() {
+        use crate::app_config::AppType;
+        use std::collections::HashMap;
+        use std::sync::{mpsc, Arc, Mutex};
+        use std::time::Duration;
+
+        let submenus = Arc::new(Mutex::new(HashMap::from([
+            (AppType::Claude, "claude"),
+            (AppType::Codex, "codex"),
+        ])));
+        // The "main thread" runs posted tasks, like Tauri's run_on_main_thread.
+        let (main_tx, main_rx) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        let main = std::thread::spawn(move || {
+            while let Ok(task) = main_rx.recv() {
+                task();
+            }
+        });
+
+        let updater = {
+            let submenus = Arc::clone(&submenus);
+            let main_tx = main_tx.clone();
+            std::thread::spawn(move || {
+                let mut updated = Vec::new();
+                for (section, handle) in super::section_submenus(&submenus) {
+                    // A menu rebuild reaches the main thread first ...
+                    let rebuild_submenus = Arc::clone(&submenus);
+                    main_tx
+                        .send(Box::new(move || {
+                            *rebuild_submenus.lock().unwrap() = HashMap::new();
+                        }))
+                        .unwrap();
+                    // ... then `set_text` posts its task and blocks on the reply.
+                    let (done_tx, done_rx) = mpsc::channel();
+                    main_tx
+                        .send(Box::new(move || done_tx.send(()).unwrap()))
+                        .unwrap();
+                    done_rx
+                        .recv_timeout(Duration::from_secs(5))
+                        .expect("the main thread must not block on the submenu lock");
+                    updated.push((section.app_type.clone(), handle));
+                }
+                updated
+            })
+        };
+
+        let updated = updater.join().unwrap();
+        assert_eq!(
+            updated,
+            vec![(AppType::Claude, "claude"), (AppType::Codex, "codex")]
+        );
+        drop(main_tx);
+        main.join().unwrap();
+    }
 
     mod actions {
         use crate::app_config::AppType;
