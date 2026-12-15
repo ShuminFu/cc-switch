@@ -3363,7 +3363,8 @@ fn has_claude_launch_config_shape(path: &Path) -> bool {
 
 fn is_provider_launch_file_name(name: &str) -> bool {
     (name.starts_with("claude_") && name.ends_with(".json"))
-        || (name.starts_with("cc_switch_launcher_") && name.ends_with(".sh"))
+        || (name.starts_with("cc_switch_launcher_")
+            && (name.ends_with(".sh") || name.ends_with(".bat")))
         || (name.starts_with("cc_switch_claude_") && name.ends_with(".bat"))
 }
 
@@ -3994,6 +3995,50 @@ fn run_windows_start_command(args: &[&str], terminal_name: &str) -> Result<(), S
     Ok(())
 }
 
+/// launch_terminal_running 脚本的文件名前缀；残留启动文件清理认得它。
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+fn running_script_prefix(label: &str) -> String {
+    format!("cc_switch_launcher_{}_", sanitize_launch_file_label(label))
+}
+
+/// launch_terminal_running 在 macOS / Linux 上执行的脚本（CCS-259）：建在私有的
+/// `<app_config_dir>/run`（0700）中，文件名随机、以 create_new 创建，因此不会跟随
+/// 预先放置的符号链接；脚本本身 0700，退出时删除自身。
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn create_running_script(command_line: &str, label: &str) -> Result<PathBuf, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let script = create_launch_file(
+        &provider_launch_dir()?,
+        &running_script_prefix(label),
+        ".sh",
+        |path| render_running_script(&path.to_string_lossy(), label, command_line),
+    )?;
+    if let Err(e) = std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)) {
+        let _ = std::fs::remove_file(&script);
+        return Err(format!("设置脚本权限失败: {e}"));
+    }
+    Ok(script)
+}
+
+/// 渲染 launch_terminal_running 的 sh 脚本；脚本路径与 provider 启动脚本一样
+/// 单引号转义（CCS-190）。
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn render_running_script(script_path: &str, label: &str, command_line: &str) -> String {
+    let remove_script = format!("rm -f -- {}", shell_single_quote(script_path));
+    format!(
+        r#"#!/usr/bin/env sh
+trap {trap_body} EXIT
+echo "[cc-switch] Starting: {label}"
+echo ""
+{command_line}
+echo ""
+echo "[cc-switch] Command exited. Press Enter to close."
+read -r _
+"#,
+        trap_body = shell_single_quote(&remove_script),
+    )
+}
+
 /// 打开用户首选终端并在其中执行一段可信命令脚本。脚本尾部 `read -r` / `pause`
 /// 是刻意设计的——让命令退出后窗口不要瞬间关闭，用户才看得到 `command
 /// not found` / `ModuleNotFoundError` 这类诊断信息。
@@ -4001,37 +4046,9 @@ fn run_windows_start_command(args: &[&str], terminal_name: &str) -> Result<(), S
 /// **Security**：`command_line` 会被原样拼进 shell/batch 脚本，调用方必须
 /// 保证它是可信字符串（当前只由后端硬编码调用）。
 pub(crate) fn launch_terminal_running(command_line: &str, label: &str) -> Result<(), String> {
-    let temp_dir = std::env::temp_dir();
-    let pid = std::process::id();
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let (script_file, script_content) = {
-        let file = temp_dir.join(format!("cc_switch_{}_{}.sh", label, pid));
-        let content = format!(
-            r#"#!/usr/bin/env sh
-trap 'rm -f "{script_path}"' EXIT
-echo "[cc-switch] Starting: {label}"
-echo ""
-{cmd}
-echo ""
-echo "[cc-switch] Command exited. Press Enter to close."
-read -r _
-"#,
-            script_path = file.display(),
-            label = label,
-            cmd = command_line,
-        );
-        (file, content)
-    };
-
     #[cfg(target_os = "macos")]
     {
-        use std::os::unix::fs::PermissionsExt;
-
-        std::fs::write(&script_file, &script_content)
-            .map_err(|e| format!("写入启动脚本失败: {e}"))?;
-        std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| format!("设置脚本权限失败: {e}"))?;
+        let script_file = create_running_script(command_line, label)?;
 
         let preferred = crate::settings::get_preferred_terminal();
         let terminal = preferred.as_deref().unwrap_or("terminal");
@@ -4060,13 +4077,9 @@ read -r _
 
     #[cfg(target_os = "linux")]
     {
-        use std::os::unix::fs::PermissionsExt;
         use std::process::Command;
 
-        std::fs::write(&script_file, &script_content)
-            .map_err(|e| format!("写入启动脚本失败: {e}"))?;
-        std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| format!("设置脚本权限失败: {e}"))?;
+        let script_file = create_running_script(command_line, label)?;
 
         let preferred = crate::settings::get_preferred_terminal();
         let default_terminals = [
@@ -4133,13 +4146,18 @@ read -r _
         let preferred = crate::settings::get_preferred_terminal();
         let terminal = preferred.as_deref().unwrap_or("cmd");
 
-        let bat_file = temp_dir.join(format!("cc_switch_{}_{}.bat", label, pid));
         let content = format!(
             "@echo off\r\necho [cc-switch] Starting: {label}\r\necho.\r\n{cmd}\r\necho.\r\necho [cc-switch] Command exited. Press any key to close.\r\npause >nul\r\ndel \"%~f0\" >nul 2>&1\r\n",
             label = label,
             cmd = command_line,
         );
-        std::fs::write(&bat_file, &content).map_err(|e| format!("写入批处理文件失败: {e}"))?;
+        // 随机文件名、create_new 创建，不跟随预先放置的链接（CCS-259）
+        let bat_file = create_launch_file(
+            &provider_launch_dir()?,
+            &running_script_prefix(label),
+            ".bat",
+            |_| content,
+        )?;
 
         let bat_path = bat_file.to_string_lossy();
         let ps_cmd = format!("& '{}'", bat_path);
@@ -4175,7 +4193,7 @@ read -r _
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
-        let _ = (temp_dir, pid, command_line, label);
+        let _ = (command_line, label);
         Err("不支持的操作系统".to_string())
     }
 }
@@ -4860,12 +4878,103 @@ mod tests {
         );
     }
 
+    /// CCS-259: the scripts of launch_terminal_running are created in the
+    /// private run dir under random names, 0700, and a symlink planted at the
+    /// old predictable path in the temp dir is left alone.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[serial_test::serial]
+    fn running_scripts_are_private_random_and_ignore_planted_symlinks() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut home = crate::test_support::TestHome::new();
+        let tmp = home.path().join("tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        home.env().set("TMPDIR", &tmp);
+        let victim = home.path().join("victim.txt");
+        std::fs::write(&victim, "keep").unwrap();
+        let planted = tmp.join(format!(
+            "cc_switch_hermes_dashboard_{}.sh",
+            std::process::id()
+        ));
+        std::os::unix::fs::symlink(&victim, &planted).unwrap();
+
+        let first = create_running_script("echo running-hermes", "hermes_dashboard").unwrap();
+        let second = create_running_script("true", "hermes_dashboard").unwrap();
+
+        let run_dir = crate::config::get_app_config_dir().join("run");
+        assert_ne!(first, second);
+        for script in [&first, &second] {
+            assert_eq!(script.parent(), Some(run_dir.as_path()));
+            let name = script.file_name().unwrap().to_string_lossy().to_string();
+            assert!(
+                name.starts_with("cc_switch_launcher_hermes_dashboard_") && name.ends_with(".sh"),
+                "{name}"
+            );
+            assert!(is_provider_launch_file_name(&name), "{name}");
+            assert_eq!(
+                std::fs::metadata(script).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
+        assert_eq!(
+            std::fs::metadata(&run_dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+        assert_eq!(std::fs::read_link(&planted).unwrap(), victim);
+        assert_eq!(
+            std::fs::read_dir(&tmp).unwrap().count(),
+            1,
+            "nothing in temp"
+        );
+
+        // The script runs the command, waits for Enter and removes itself.
+        let mut child = std::process::Command::new("sh")
+            .arg(&first)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("run sh");
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"\n").unwrap();
+        let out = child.wait_with_output().expect("wait for sh");
+        assert!(out.status.success());
+        assert!(String::from_utf8_lossy(&out.stdout).contains("running-hermes"));
+        assert!(!first.exists(), "script removes itself");
+        std::fs::remove_file(&second).unwrap();
+    }
+
+    /// The running script's path is quoted: one with `$HOME`, quotes and a
+    /// backtick in it still removes exactly itself.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn running_script_quotes_a_hostile_path() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("a $HOME b'c\"d`e");
+        std::fs::create_dir_all(&dir).unwrap();
+        let bystander = root.path().join("keep.sh");
+        std::fs::write(&bystander, "x").unwrap();
+        let script = create_launch_file(&dir, "cc_switch_launcher_x_", ".sh", |path| {
+            render_running_script(&path.to_string_lossy(), "x", "exit 3")
+        })
+        .unwrap();
+        let out = std::process::Command::new("sh")
+            .arg(&script)
+            .env("HOME", root.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run sh");
+        assert_eq!(out.status.code(), Some(3));
+        assert!(!script.exists(), "trap removes the script");
+        assert!(bystander.exists() && dir.exists());
+    }
+
     #[test]
     fn stale_launch_files_are_removed_and_others_kept() {
         let dir = tempfile::tempdir().unwrap();
         let names = [
             "claude_p_1.json",
             "cc_switch_launcher_abc.sh",
+            "cc_switch_launcher_hermes_dashboard_abc.bat",
             "cc_switch_claude_abc.bat",
             "unrelated.json",
             "claude_notes.txt",
@@ -4889,7 +4998,7 @@ mod tests {
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(25 * 60 * 60);
         assert_eq!(
             remove_stale_launch_files(dir.path(), max_age, later, LaunchFileMatch::Loose),
-            3
+            4
         );
         assert!(dir.path().join("unrelated.json").exists());
         assert!(dir.path().join("claude_notes.txt").exists());
