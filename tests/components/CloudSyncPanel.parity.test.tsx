@@ -426,6 +426,15 @@ describe("cloud sync helpers", () => {
     );
   });
 
+  it("detects Jianguoyun by host, not by a substring anywhere (CCS-026)", () => {
+    expect(
+      detectWebdavPreset("https://dav.example.com/jianguoyun.com/dav/"),
+    ).toBe("custom");
+    expect(detectWebdavPreset("https://jianguoyun.com.example.net/")).toBe(
+      "custom",
+    );
+  });
+
   it("recognises both conflict kinds and ignores other errors", () => {
     expect(detectSyncConflict(REMOTE_CHANGED)).toBe("remote_changed");
     expect(detectSyncConflict(LOCAL_CHANGED)).toBe("local_changed");

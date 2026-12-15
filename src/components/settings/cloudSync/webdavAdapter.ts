@@ -1,5 +1,6 @@
 import { settingsApi } from "@/lib/api";
 import type { WebDavSyncSettings } from "@/types";
+import { urlHostIs } from "@/utils/urlHost";
 import { buildSyncMessages } from "./messages";
 import {
   CURRENT_REMOTE_LAYOUT_SEGMENT,
@@ -39,7 +40,7 @@ export const WEBDAV_PRESETS: readonly WebdavPreset[] = [
     label: "settings.webdavSync.presets.jianguoyun",
     baseUrl: "https://dav.jianguoyun.com/dav/",
     hint: "settings.webdavSync.presets.jianguoyunHint",
-    matches: (url) => url.includes("jianguoyun.com"),
+    matches: (url) => urlHostIs(url, "jianguoyun.com"),
   },
   {
     id: "nextcloud",

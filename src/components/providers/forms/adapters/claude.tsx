@@ -5,6 +5,7 @@ import type { ProviderPreset } from "@/config/claudeProviderPresets";
 import { resolveManagedAccountId } from "@/lib/authBinding";
 import { getProviderCodec, parseSettingsConfig } from "@/lib/providerCodecs";
 import { applyTemplateValues } from "@/utils/providerConfigUtils";
+import { urlHostIs } from "@/utils/urlHost";
 import { ClaudeFormFields } from "../ClaudeFormFields";
 import { CommonConfigEditor } from "../CommonConfigEditor";
 import { CLAUDE_DEFAULT_CONFIG } from "../helpers/opencodeFormUtils";
@@ -166,7 +167,7 @@ function ClaudeAdapterBody({ ctx }: { ctx: ProviderFormAdapterContext }) {
   const isCopilotProvider =
     presetProviderType === "github_copilot" ||
     initialProviderType === "github_copilot" ||
-    baseUrl.includes("githubcopilot.com");
+    urlHostIs(baseUrl, "githubcopilot.com");
   const isCodexOauthProvider =
     presetProviderType === "codex_oauth" ||
     initialProviderType === "codex_oauth";
