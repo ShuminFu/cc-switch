@@ -71,6 +71,16 @@ export const parentView = (view: View): View =>
 export const firstVisibleApp = (visibleApps: VisibleApps): AppId =>
   APP_IDS.find((appId) => visibleApps[appId]) ?? "claude";
 
+/**
+ * True while a modal overlay is open: FullScreenPanel locks body scroll with
+ * an inline `overflow: hidden`, Radix modal dialogs mark
+ * `body[data-scroll-locked]`. The overlay handles keys itself, and switching
+ * views underneath would unmount whatever it is editing.
+ */
+const isOverlayOpen = (): boolean =>
+  document.body.style.overflow === "hidden" ||
+  document.body.hasAttribute("data-scroll-locked");
+
 const readStoredApp = (): AppId => {
   const saved = localStorage.getItem(APP_STORAGE_KEY);
   return isAppId(saved) ? saved : "claude";
@@ -135,6 +145,9 @@ export function useAppNavigation(visibleApps: VisibleApps): AppNavigation {
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "," && (event.metaKey || event.ctrlKey)) {
+        // Opening Settings would unmount an open Add/Edit provider or prompt
+        // form (and its unsaved values) under the overlay.
+        if (isOverlayOpen()) return;
         event.preventDefault();
         openSettings();
         return;
@@ -142,8 +155,8 @@ export function useAppNavigation(visibleApps: VisibleApps): AppNavigation {
 
       if (event.key !== "Escape" || event.defaultPrevented) return;
 
-      // An open modal (body scroll locked) handles Escape itself.
-      if (document.body.style.overflow === "hidden") return;
+      // An open modal handles Escape itself.
+      if (isOverlayOpen()) return;
 
       const view = currentViewRef.current;
       if (view === "providers") return;

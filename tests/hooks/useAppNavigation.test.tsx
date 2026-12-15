@@ -1,6 +1,20 @@
-import { act, renderHook } from "@testing-library/react";
+import { useState } from "react";
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VisibleApps } from "@/types";
+import { FullScreenPanel } from "@/components/common/FullScreenPanel";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import {
   APP_STORAGE_KEY,
   VIEW_STORAGE_KEY,
@@ -33,6 +47,33 @@ const pressKey = (init: KeyboardEventInit, target: EventTarget = window) => {
   return event;
 };
 
+/**
+ * App shell stand-in: the providers view owns an Add-provider style form in a
+ * FullScreenPanel, so switching views unmounts it (CCS-267).
+ */
+function ShellWithProviderForm() {
+  const { currentView } = useAppNavigation(ALL_VISIBLE);
+  return (
+    <>
+      <span data-testid="view">{currentView}</span>
+      {currentView === "providers" && <ProviderFormPanel />}
+    </>
+  );
+}
+
+function ProviderFormPanel() {
+  const [apiKey, setApiKey] = useState("");
+  return (
+    <FullScreenPanel isOpen title="Add Provider" onClose={() => {}}>
+      <input
+        aria-label="api key"
+        value={apiKey}
+        onChange={(event) => setApiKey(event.target.value)}
+      />
+    </FullScreenPanel>
+  );
+}
+
 describe("useAppNavigation", () => {
   beforeEach(() => {
     localStorage.clear();
@@ -42,6 +83,7 @@ describe("useAppNavigation", () => {
   afterEach(() => {
     localStorage.clear();
     document.body.style.overflow = "";
+    document.body.removeAttribute("data-scroll-locked");
   });
 
   it("restores the persisted app and view and persists view changes", () => {
@@ -120,6 +162,43 @@ describe("useAppNavigation", () => {
       expect(result.current.settingsDefaultTab).toBe("general");
 
       act(() => result.current.setCurrentView("providers"));
+      pressKey({ key: ",", metaKey: true });
+      expect(result.current.currentView).toBe("settings");
+    });
+
+    it("Ctrl/Cmd+, keeps an open FullScreenPanel form and its values (CCS-267)", () => {
+      render(<ShellWithProviderForm />);
+      const input = screen.getByLabelText("api key");
+      fireEvent.change(input, { target: { value: "sk-pasted-key" } });
+
+      const ctrl = pressKey({ key: ",", ctrlKey: true }, input);
+      const meta = pressKey({ key: ",", metaKey: true });
+
+      expect(ctrl.defaultPrevented).toBe(false);
+      expect(meta.defaultPrevented).toBe(false);
+      expect(screen.getByTestId("view")).toHaveTextContent("providers");
+      expect(screen.getByLabelText("api key")).toHaveValue("sk-pasted-key");
+    });
+
+    it("Ctrl/Cmd+, does not change the view while a Radix dialog is open (CCS-267)", () => {
+      const { result } = renderHook(() => useAppNavigation(ALL_VISIBLE));
+      act(() => result.current.setCurrentView("mcp"));
+
+      const { unmount } = render(
+        <Dialog open>
+          <DialogContent>
+            <DialogTitle>Confirm</DialogTitle>
+            <DialogDescription>Body</DialogDescription>
+          </DialogContent>
+        </Dialog>,
+      );
+      expect(document.body).toHaveAttribute("data-scroll-locked");
+
+      pressKey({ key: ",", metaKey: true });
+      expect(result.current.currentView).toBe("mcp");
+
+      unmount();
+      expect(document.body).not.toHaveAttribute("data-scroll-locked");
       pressKey({ key: ",", metaKey: true });
       expect(result.current.currentView).toBe("settings");
     });
