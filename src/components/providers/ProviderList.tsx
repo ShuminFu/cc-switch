@@ -32,6 +32,7 @@ import {
 import { useStreamCheck } from "@/hooks/useStreamCheck";
 import { ProviderCard } from "@/components/providers/ProviderCard";
 import { ProviderEmptyState } from "@/components/providers/ProviderEmptyState";
+import { ProviderLoadErrorBanner } from "@/components/providers/ProviderLoadErrorBanner";
 import {
   useAutoFailoverEnabled,
   useFailoverQueue,
@@ -68,6 +69,10 @@ interface ProviderListProps {
   onOpenTerminal?: (provider: Provider) => void;
   onCreate?: () => void;
   isLoading?: boolean;
+  /** Error of the last provider-list load, or null/undefined (CCS-264). */
+  loadError?: unknown;
+  onRetryLoad?: () => void;
+  isRetryingLoad?: boolean;
   isProxyRunning?: boolean; // 代理服务运行状态
   isProxyTakeover?: boolean; // 代理接管模式（Live配置已被接管）
   activeProviderId?: string; // 代理当前实际使用的供应商 ID（用于故障转移模式下标注绿色边框）
@@ -90,6 +95,9 @@ export function ProviderList({
   onOpenTerminal,
   onCreate,
   isLoading = false,
+  loadError,
+  onRetryLoad,
+  isRetryingLoad = false,
   isProxyRunning = false,
   isProxyTakeover = false,
   activeProviderId,
@@ -363,6 +371,23 @@ export function ProviderList({
     );
   }
 
+  const hasLoadError = loadError !== null && loadError !== undefined;
+
+  // A failed first load is not "no providers": show the error with Retry
+  // instead of the empty state and its Import button.
+  if (hasLoadError && sortedProviders.length === 0) {
+    return (
+      <div className="mt-4">
+        <ProviderLoadErrorBanner
+          error={loadError}
+          showingLastList={false}
+          onRetry={onRetryLoad}
+          retrying={isRetryingLoad}
+        />
+      </div>
+    );
+  }
+
   if (sortedProviders.length === 0) {
     return (
       <ProviderEmptyState
@@ -449,6 +474,14 @@ export function ProviderList({
 
   return (
     <div className="mt-4 space-y-4">
+      {hasLoadError && (
+        <ProviderLoadErrorBanner
+          error={loadError}
+          showingLastList
+          onRetry={onRetryLoad}
+          retrying={isRetryingLoad}
+        />
+      )}
       {claudeDesktopStatusMessages.length > 0 && (
         <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-900 dark:text-amber-200">
           <div className="flex items-center gap-2 font-medium">

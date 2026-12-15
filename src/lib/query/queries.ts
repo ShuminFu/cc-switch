@@ -77,20 +77,21 @@ export const useProvidersQuery = (
     // 当代理服务运行时，每 10 秒刷新一次供应商列表
     // 这样可以自动反映后端熔断器自动禁用代理目标的变更
     refetchInterval: isProxyRunning ? 10000 : false,
-    queryFn: async () => {
-      let providers: Record<string, Provider> = {};
-      let currentProviderId = "";
+    queryFn: async ({ client, queryKey }) => {
+      // A failed list read must reject: React Query then keeps the last good
+      // list and reports isError. Resolving with {} instead would cache an
+      // empty list that the UI shows as "no providers" (CCS-264).
+      const providers = await providersApi.getAll(appId);
 
-      try {
-        providers = await providersApi.getAll(appId);
-      } catch (error) {
-        console.error("获取供应商列表失败:", error);
-      }
-
+      let currentProviderId: string;
       try {
         currentProviderId = await providersApi.getCurrent(appId);
       } catch (error) {
         console.error("获取当前供应商失败:", error);
+        // Keep the last known marker instead of clearing it until the next poll.
+        currentProviderId =
+          client.getQueryData<ProvidersQueryData>(queryKey)
+            ?.currentProviderId ?? "";
       }
 
       return {

@@ -93,7 +93,14 @@ function App() {
     return target?.provider_id;
   }, [proxyStatus?.active_targets, activeApp]);
 
-  const { data, isLoading, refetch } = useProvidersQuery(activeApp, {
+  const {
+    data,
+    isLoading,
+    isError: isProvidersError,
+    error: providersError,
+    isFetching: isProvidersFetching,
+    refetch,
+  } = useProvidersQuery(activeApp, {
     isProxyRunning,
   });
   const providers = useMemo(() => data?.providers ?? {}, [data]);
@@ -202,6 +209,9 @@ function App() {
               providers={providers}
               currentProviderId={currentProviderId}
               isLoading={isLoading}
+              loadError={isProvidersError ? providersError : null}
+              onRetryLoad={() => void refetch()}
+              isRetryingLoad={isProvidersFetching}
               isProxyRunning={isProxyRunning}
               isCurrentAppTakeoverActive={isCurrentAppTakeoverActive}
               activeProviderId={activeProviderId}

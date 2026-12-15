@@ -59,6 +59,10 @@ interface ProvidersViewProps {
   providers: Record<string, Provider>;
   currentProviderId: string;
   isLoading: boolean;
+  /** Error of the last provider-list load, or null (CCS-264). */
+  loadError?: unknown;
+  onRetryLoad?: () => void;
+  isRetryingLoad?: boolean;
   isProxyRunning: boolean;
   isCurrentAppTakeoverActive: boolean;
   activeProviderId?: string;
@@ -72,6 +76,9 @@ export function ProvidersView({
   providers,
   currentProviderId,
   isLoading,
+  loadError,
+  onRetryLoad,
+  isRetryingLoad,
   isProxyRunning,
   isCurrentAppTakeoverActive,
   activeProviderId,
@@ -328,6 +335,9 @@ export function ProvidersView({
                 currentProviderId={currentProviderId}
                 appId={activeApp}
                 isLoading={isLoading}
+                loadError={loadError}
+                onRetryLoad={onRetryLoad}
+                isRetryingLoad={isRetryingLoad}
                 isProxyRunning={isProxyRunning}
                 isProxyTakeover={isProxyRunning && isCurrentAppTakeoverActive}
                 activeProviderId={activeProviderId}
