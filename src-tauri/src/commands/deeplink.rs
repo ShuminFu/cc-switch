@@ -504,7 +504,8 @@ fn provider_share_fields(
             // (Codex 0.149) providers whose key lives in config.toml as
             // `experimental_bearer_token` are shared correctly.
             let config_text = settings.get("config").and_then(Value::as_str);
-            let base_url = config_text.and_then(crate::codex_config::extract_codex_base_url);
+            let base_url =
+                config_text.and_then(crate::codex_config::extract_codex_effective_base_url);
             let api_key =
                 crate::codex_config::extract_codex_api_key(settings.get("auth"), config_text);
             let model = config_text
@@ -561,6 +562,16 @@ mod pending_tests {
         });
         let (_, api_key, _) = provider_share_fields("codex", &settings);
         assert_eq!(api_key.as_deref(), Some("sk-auth"));
+    }
+
+    #[test]
+    fn codex_share_fields_read_implicit_openai_base_url() {
+        let settings = serde_json::json!({
+            "auth": { "OPENAI_API_KEY": "sk-auth" },
+            "config": "openai_base_url = \"https://x\"\nmodel = \"gpt-5\"\n"
+        });
+        let (base_url, _, _) = provider_share_fields("codex", &settings);
+        assert_eq!(base_url.as_deref(), Some("https://x"));
     }
 
     fn request(resource: &str) -> DeepLinkImportRequest {
