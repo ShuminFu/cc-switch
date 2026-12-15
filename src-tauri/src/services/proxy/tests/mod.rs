@@ -6,6 +6,7 @@ use serial_test::serial;
 mod claude_takeover;
 mod codex;
 mod hot_switch;
+mod lifecycle;
 mod restore;
 mod round_trips;
 

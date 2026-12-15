@@ -290,6 +290,8 @@
     "officialBlockedByProxy": "Cannot switch to official provider while local routing is active. Using routing with official APIs may cause account bans.",
     "proxyOfficialWarning": "Current provider {{name}} is official. Consider switching to a third-party provider before using local routing.",
     "trayActionFailed": "Tray action failed: {{error}}",
+    "proxyTakeoverRestoreFailed": "Couldn't restore routing for {{apps}} at launch: {{error}}",
+    "proxyTakeoverRestoreKept": "Routing stays on and is retried at the next launch. To retry now, turn it off and on again.",
     "proxyReasonClaudeDesktop": "uses Claude Desktop local route mode",
     "mcpImportedBeforeSwitch": "Imported MCP servers that CC Switch was not managing from the config file: {{ids}}",
     "mcpDroppedOnSwitch": "Could not import MCP servers that CC Switch was not managing; the switch removed them from the config file: {{ids}}"

@@ -19,6 +19,12 @@ impl ProxyService {
 
     /// 启动代理服务器
     pub async fn start(&self) -> Result<ProxyServerInfo, String> {
+        let _lifecycle = self.lifecycle.lock().await;
+        self.start_locked().await
+    }
+
+    /// [`Self::start`] for a caller that already holds `self.lifecycle`.
+    pub(super) async fn start_locked(&self) -> Result<ProxyServerInfo, String> {
         // 1. 启动时自动设置 proxy_enabled = true
         let mut global_config = self
             .db
@@ -132,6 +138,12 @@ impl ProxyService {
 
     /// 停止代理服务器
     pub async fn stop(&self) -> Result<(), String> {
+        let _lifecycle = self.lifecycle.lock().await;
+        self.stop_locked().await
+    }
+
+    /// [`Self::stop`] for a caller that already holds `self.lifecycle`.
+    pub(super) async fn stop_locked(&self) -> Result<(), String> {
         if let Some(server) = self.server.write().await.take() {
             server
                 .stop()
@@ -163,8 +175,11 @@ impl ProxyService {
     ///
     /// 会清除 settings 表中的代理状态，下次启动不会自动恢复。
     pub async fn stop_with_restore(&self) -> Result<(), String> {
+        // Held across the teardown too: a takeover enabled meanwhile would
+        // otherwise restart the server and then have its live config restored.
+        let _lifecycle = self.lifecycle.lock().await;
         // 1. 停止代理服务器（即使未运行也继续执行恢复逻辑）
-        if let Err(e) = self.stop().await {
+        if let Err(e) = self.stop_locked().await {
             log::warn!("停止代理服务器失败（将继续恢复 Live 配置）: {e}");
         }
 
@@ -188,8 +203,9 @@ impl ProxyService {
     ///
     /// 用于程序正常退出时，保留代理状态以便下次启动时自动恢复
     pub async fn stop_with_restore_keep_state(&self) -> Result<(), String> {
+        let _lifecycle = self.lifecycle.lock().await;
         // 1. 停止代理服务器（即使未运行也继续执行恢复逻辑）
-        if let Err(e) = self.stop().await {
+        if let Err(e) = self.stop_locked().await {
             log::warn!("停止代理服务器失败（将继续恢复 Live 配置）: {e}");
         }
 
@@ -208,6 +224,100 @@ impl ProxyService {
 
         log::info!("代理已停止，Live 配置已恢复（保留代理状态，下次启动将自动恢复）");
         Ok(())
+    }
+
+    /// Take over again, at launch, the apps whose takeover flag is set.
+    ///
+    /// The server is started first. If that fails (the instance being replaced
+    /// still holds the port, or another IO error) it is tried once more after a
+    /// short delay; if it fails again every flag is kept, so the next launch
+    /// tries again. An app whose own takeover then fails has a configuration
+    /// problem (a missing or unreadable live file, say): its flag is cleared as
+    /// before. Failures are returned and reported with one
+    /// [`EVENT_TAKEOVER_RESTORE_FAILED`] event.
+    pub async fn restore_takeover_on_startup(&self, apps: &[&str]) -> Vec<TakeoverRestoreFailure> {
+        self.restore_takeover_with_retry_delay(apps, STARTUP_START_RETRY_DELAY)
+            .await
+    }
+
+    pub(super) async fn restore_takeover_with_retry_delay(
+        &self,
+        apps: &[&str],
+        retry_delay: std::time::Duration,
+    ) -> Vec<TakeoverRestoreFailure> {
+        if apps.is_empty() {
+            return Vec::new();
+        }
+        let started = match self.start().await {
+            Ok(_) => Ok(()),
+            Err(e) => {
+                log::warn!("启动时启动代理服务器失败，{retry_delay:?} 后重试一次: {e}");
+                tokio::time::sleep(retry_delay).await;
+                self.start().await.map(|_| ())
+            }
+        };
+
+        let mut failures = Vec::new();
+        match started {
+            Err(e) => {
+                log::error!(
+                    "启动时无法启动代理服务器，保留 {apps:?} 的接管状态，下次启动再试: {e}"
+                );
+                failures.extend(apps.iter().map(|app| TakeoverRestoreFailure {
+                    app_type: app.to_string(),
+                    error: e.clone(),
+                    enabled_kept: true,
+                }));
+            }
+            Ok(()) => {
+                for app in apps {
+                    let Err(e) = self.set_takeover_for_app(app, true).await else {
+                        log::info!("✓ 已恢复 {app} 的代理接管状态");
+                        continue;
+                    };
+                    log::error!("✗ 恢复 {app} 的代理接管状态失败: {e}");
+                    // The app's own config is the problem: clear its flag so
+                    // every launch does not fail on it again.
+                    let cleared = self.set_takeover_for_app(app, false).await;
+                    if let Err(clear_err) = &cleared {
+                        log::error!("清除 {app} 代理状态失败: {clear_err}");
+                    }
+                    failures.push(TakeoverRestoreFailure {
+                        app_type: app.to_string(),
+                        error: e,
+                        enabled_kept: cleared.is_err(),
+                    });
+                }
+            }
+        }
+
+        if !failures.is_empty() {
+            self.emit_event(
+                EVENT_TAKEOVER_RESTORE_FAILED,
+                json!({ "failures": failures }),
+            )
+            .await;
+        }
+        failures
+    }
+
+    /// Send an event to the frontend; a no-op until the AppHandle is set.
+    pub(super) async fn emit_event(&self, event: &str, payload: Value) {
+        #[cfg(test)]
+        self.emitted_events
+            .lock()
+            .expect("event recorder")
+            .push((event.to_string(), payload.clone()));
+        if let Some(handle) = self.app_handle.read().await.as_ref() {
+            if let Err(e) = handle.emit(event, payload) {
+                log::warn!("发送 {event} 事件失败: {e}");
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn emitted_events(&self) -> Vec<(String, Value)> {
+        self.emitted_events.lock().expect("event recorder").clone()
     }
 
     /// 获取服务器状态

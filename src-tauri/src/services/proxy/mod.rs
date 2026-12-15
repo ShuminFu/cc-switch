@@ -152,6 +152,14 @@ pub struct ProxyService {
     /// AppHandle，用于传递给 ProxyServer 以支持故障转移时的 UI 更新
     app_handle: Arc<RwLock<Option<tauri::AppHandle>>>,
     switch_locks: SwitchLockManager,
+    /// Held while the server is started or stopped and across a takeover change
+    /// that may start or stop it, so a "running?" check and the start or stop
+    /// that follows never interleave with another caller's. Taken before any
+    /// app switch lock.
+    lifecycle: Arc<tokio::sync::Mutex<()>>,
+    /// Events sent through [`ProxyService::emit_event`], kept for assertions.
+    #[cfg(test)]
+    emitted_events: Arc<std::sync::Mutex<Vec<(String, Value)>>>,
 }
 
 /// Apps whose live config can be taken over by the proxy.
@@ -176,6 +184,23 @@ pub struct HotSwitchOutcome {
     pub logical_target_changed: bool,
 }
 
+/// Event sent when launch could not take an app over again (CCS-223).
+pub const EVENT_TAKEOVER_RESTORE_FAILED: &str = "proxy-takeover-restore-failed";
+
+/// How long launch waits before it tries once more to start a server that did
+/// not start, e.g. while the instance being replaced still holds the port.
+const STARTUP_START_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// An app whose takeover launch could not restore.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TakeoverRestoreFailure {
+    pub app_type: String,
+    pub error: String,
+    /// The app's takeover flag is still set, so the next launch tries again.
+    pub enabled_kept: bool,
+}
+
 mod claude_takeover;
 mod hot_switch;
 mod lifecycle;
@@ -190,6 +215,9 @@ impl ProxyService {
             server: Arc::new(RwLock::new(None)),
             app_handle: Arc::new(RwLock::new(None)),
             switch_locks: SwitchLockManager::new(),
+            lifecycle: Arc::new(tokio::sync::Mutex::new(())),
+            #[cfg(test)]
+            emitted_events: Arc::default(),
         }
     }
 }

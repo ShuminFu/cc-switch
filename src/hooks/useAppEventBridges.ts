@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { providersApi, type AppId, type ProviderSwitchEvent } from "@/lib/api";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
+import { getAppLabel, isAppId } from "@/config/appConfig";
 import {
   invalidateSettings,
   mcpKeys,
@@ -16,6 +17,12 @@ interface McpProjectionSkip {
   app: string;
   id: string;
   reason: string;
+}
+
+interface TakeoverRestoreFailure {
+  appType: string;
+  error: string;
+  enabledKept: boolean;
 }
 
 interface SyncStatusUpdatedPayload {
@@ -164,6 +171,37 @@ export function useAppEventBridges(
               list: skips.map((s) => `${s.id} (${s.app})`).join(", "),
             });
       toast.warning(message, { id: "mcp-projection-skipped", duration: 8000 });
+    },
+  );
+
+  // Launch could not take apps over again. A server that did not start keeps
+  // their takeover on (the next launch retries); a broken live config turned
+  // that app's takeover off.
+  useTauriEvent<{ failures?: TakeoverRestoreFailure[] } | null | undefined>(
+    "proxy-takeover-restore-failed",
+    async (payload) => {
+      const failures = payload?.failures ?? [];
+      if (failures.length === 0) return;
+      await queryClient.invalidateQueries({ queryKey: proxyKeys.status });
+      await queryClient.invalidateQueries({
+        queryKey: proxyKeys.takeoverStatus,
+      });
+      const apps = failures
+        .map(({ appType }) =>
+          isAppId(appType) ? getAppLabel(appType) : appType,
+        )
+        .join(", ");
+      const error = [...new Set(failures.map((f) => f.error))].join("; ");
+      toast.error(
+        t("notifications.proxyTakeoverRestoreFailed", { apps, error }),
+        {
+          id: "proxy-takeover-restore-failed",
+          description: failures.some((f) => f.enabledKept)
+            ? t("notifications.proxyTakeoverRestoreKept")
+            : undefined,
+          duration: 10000,
+        },
+      );
     },
   );
 

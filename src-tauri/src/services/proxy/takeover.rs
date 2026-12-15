@@ -25,114 +25,26 @@ impl ProxyService {
     pub async fn set_takeover_for_app(&self, app_type: &str, enabled: bool) -> Result<(), String> {
         let app = AppType::from_str(app_type).map_err(|e| format!("无效的应用类型: {e}"))?;
         let app_type_str = app.as_str();
+        // The lifecycle lock first (stop_with_restore takes them in this order):
+        // concurrent takeovers then share one server, and a failed one can stop
+        // the server it started without racing another app's takeover.
+        let _lifecycle = self.lifecycle.lock().await;
         let _guard = self.switch_locks.lock_for_app(app_type_str).await;
 
         if enabled {
             // 1) 代理服务未运行则自动启动
-            if !self.is_running().await {
-                self.start().await?;
+            let started_here = !self.is_running().await;
+            if started_here {
+                self.start_locked().await?;
             }
-
-            // 2) 已接管则直接返回（幂等）；但如果缺少备份或占位符残留，需要重建接管
-            let current_config = self
-                .db
-                .get_proxy_config_for_app(app_type_str)
-                .await
-                .map_err(|e| format!("获取 {app_type_str} 配置失败: {e}"))?;
-
-            let mut restore_existing_backup_before_takeover = false;
-            if current_config.enabled {
-                let has_backup = match self.db.get_live_backup(app_type_str).await {
-                    Ok(v) => v.is_some(),
-                    Err(e) => {
-                        log::warn!("读取 {app_type_str} 备份失败（将继续重建接管）: {e}");
-                        false
-                    }
-                };
-                let live_matches_current_proxy =
-                    match self.live_takeover_matches_current_proxy(&app).await {
-                        Ok(value) => value,
-                        Err(e) => {
-                            log::warn!("检测 {app_type_str} 接管配置失败（将继续重建接管）: {e}");
-                            false
-                        }
-                    };
-
-                // 必须 backup 存在，且 live 确实指向当前代理地址，才算真接管。
-                // 只看占位符会把半接管/旧端口残留误判为可复用，导致开启接管后
-                // live 文件仍停留在普通供应商配置。
-                if has_backup && live_matches_current_proxy {
-                    self.refresh_active_target_from_current_provider(&app).await;
-                    return Ok(());
-                }
-                restore_existing_backup_before_takeover = has_backup;
-
-                log::warn!(
-                    "{app_type_str} 标记为已接管，但 backup={has_backup} live_matches_current_proxy={live_matches_current_proxy}，正在重新接管并补齐 Live"
-                );
-            }
-
-            // 3) 备份 Live 配置（严格：目标 app 不存在则报错）
-            if restore_existing_backup_before_takeover {
-                self.restore_live_config_for_app_inner(&app).await?;
-            } else {
-                self.backup_live_config_strict(&app).await?;
-
-                // 4) 同步 Live Token 到数据库（仅当前 app）
-                if let Err(e) = self.sync_live_to_provider(&app).await {
-                    let _ = self.db.delete_live_backup(app_type_str).await;
-                    return Err(e);
+            let result = self.enable_takeover_locked(&app).await;
+            if result.is_err() && started_here && !self.proxy_used_besides(&app).await {
+                // This call started the server for nothing: stop it again.
+                if let Err(e) = self.stop_locked().await {
+                    log::warn!("{app_type_str} 接管失败后停止代理服务失败: {e}");
                 }
             }
-
-            // 5) 写入接管配置（仅当前 app）
-            if let Err(e) = self.takeover_live_config_strict(&app).await {
-                log::error!("{app_type_str} 接管 Live 配置失败，尝试恢复: {e}");
-                match self.restore_live_config_for_app_inner(&app).await {
-                    Ok(()) => {
-                        // 恢复成功才清理备份，避免失败场景下丢失唯一可回滚来源
-                        let _ = self.db.delete_live_backup(app_type_str).await;
-                    }
-                    Err(restore_err) => {
-                        log::error!(
-                            "{app_type_str} 恢复 Live 配置失败，将保留备份以便下次启动恢复: {restore_err}"
-                        );
-                    }
-                }
-                return Err(e);
-            }
-
-            // 6) 设置 proxy_config.enabled = true
-            self.db
-                .set_takeover_enabled(app_type_str, true)
-                .map_err(|e| format!("设置 {app_type_str} enabled 状态失败: {e}"))?;
-
-            self.refresh_active_target_from_current_provider(&app).await;
-
-            // 7) Warn if the current provider is official (risk of account ban via proxy)
-            if let Ok(Some(current_id)) =
-                crate::settings::get_effective_current_provider(&self.db, &app)
-            {
-                if let Ok(Some(provider)) = self.db.get_provider_by_id(&current_id, app_type_str) {
-                    if provider.category.as_deref() == Some("official")
-                        && !crate::services::provider::official_provider_supports_proxy_takeover(
-                            &app, &provider,
-                        )
-                    {
-                        if let Some(handle) = self.app_handle.read().await.as_ref() {
-                            let _ = handle.emit(
-                                "proxy-official-warning",
-                                serde_json::json!({
-                                    "appType": app_type_str,
-                                    "providerName": provider.name,
-                                }),
-                            );
-                        }
-                    }
-                }
-            }
-
-            return Ok(());
+            return result;
         }
 
         // 关闭接管：检查 enabled 状态
@@ -180,10 +92,135 @@ impl ProxyService {
 
         if !any_enabled && self.is_running().await {
             // 此时没有任何 app 处于接管状态，停止服务即可
-            let _ = self.stop().await;
+            let _ = self.stop_locked().await;
         }
 
         Ok(())
+    }
+
+    /// Steps 2-7 of enabling `app`'s takeover; the caller holds the lifecycle
+    /// lock and `app`'s switch lock, and the server is running.
+    async fn enable_takeover_locked(&self, app: &AppType) -> Result<(), String> {
+        let app_type_str = app.as_str();
+        // 2) 已接管则直接返回（幂等）；但如果缺少备份或占位符残留，需要重建接管
+        let current_config = self
+            .db
+            .get_proxy_config_for_app(app_type_str)
+            .await
+            .map_err(|e| format!("获取 {app_type_str} 配置失败: {e}"))?;
+
+        let mut restore_existing_backup_before_takeover = false;
+        if current_config.enabled {
+            let has_backup = match self.db.get_live_backup(app_type_str).await {
+                Ok(v) => v.is_some(),
+                Err(e) => {
+                    log::warn!("读取 {app_type_str} 备份失败（将继续重建接管）: {e}");
+                    false
+                }
+            };
+            let live_matches_current_proxy =
+                match self.live_takeover_matches_current_proxy(app).await {
+                    Ok(value) => value,
+                    Err(e) => {
+                        log::warn!("检测 {app_type_str} 接管配置失败（将继续重建接管）: {e}");
+                        false
+                    }
+                };
+
+            // 必须 backup 存在，且 live 确实指向当前代理地址，才算真接管。
+            // 只看占位符会把半接管/旧端口残留误判为可复用，导致开启接管后
+            // live 文件仍停留在普通供应商配置。
+            if has_backup && live_matches_current_proxy {
+                self.refresh_active_target_from_current_provider(app).await;
+                return Ok(());
+            }
+            restore_existing_backup_before_takeover = has_backup;
+
+            log::warn!(
+                "{app_type_str} 标记为已接管，但 backup={has_backup} live_matches_current_proxy={live_matches_current_proxy}，正在重新接管并补齐 Live"
+            );
+        }
+
+        // 3) 备份 Live 配置（严格：目标 app 不存在则报错）
+        if restore_existing_backup_before_takeover {
+            self.restore_live_config_for_app_inner(app).await?;
+        } else {
+            self.backup_live_config_strict(app).await?;
+
+            // 4) 同步 Live Token 到数据库（仅当前 app）
+            if let Err(e) = self.sync_live_to_provider(app).await {
+                let _ = self.db.delete_live_backup(app_type_str).await;
+                return Err(e);
+            }
+        }
+
+        // 5) 写入接管配置（仅当前 app）
+        if let Err(e) = self.takeover_live_config_strict(app).await {
+            log::error!("{app_type_str} 接管 Live 配置失败，尝试恢复: {e}");
+            match self.restore_live_config_for_app_inner(app).await {
+                Ok(()) => {
+                    // 恢复成功才清理备份，避免失败场景下丢失唯一可回滚来源
+                    let _ = self.db.delete_live_backup(app_type_str).await;
+                }
+                Err(restore_err) => {
+                    log::error!(
+                        "{app_type_str} 恢复 Live 配置失败，将保留备份以便下次启动恢复: {restore_err}"
+                    );
+                }
+            }
+            return Err(e);
+        }
+
+        // 6) 设置 proxy_config.enabled = true
+        self.db
+            .set_takeover_enabled(app_type_str, true)
+            .map_err(|e| format!("设置 {app_type_str} enabled 状态失败: {e}"))?;
+
+        self.refresh_active_target_from_current_provider(app).await;
+
+        // 7) Warn if the current provider is official (risk of account ban via proxy)
+        if let Ok(Some(current_id)) = crate::settings::get_effective_current_provider(&self.db, app)
+        {
+            if let Ok(Some(provider)) = self.db.get_provider_by_id(&current_id, app_type_str) {
+                if provider.category.as_deref() == Some("official")
+                    && !crate::services::provider::official_provider_supports_proxy_takeover(
+                        app, &provider,
+                    )
+                {
+                    if let Some(handle) = self.app_handle.read().await.as_ref() {
+                        let _ = handle.emit(
+                            "proxy-official-warning",
+                            serde_json::json!({
+                                "appType": app_type_str,
+                                "providerName": provider.name,
+                            }),
+                        );
+                    }
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Whether the server is still needed after `app`'s takeover failed: another
+    /// app has takeover on, or `app`'s live config was left pointing at the
+    /// proxy. (The Claude Desktop route cannot be using a server the failed
+    /// call started: it was stopped when the call began, and the lifecycle lock
+    /// kept anyone else from starting it since.)
+    async fn proxy_used_besides(&self, app: &AppType) -> bool {
+        for other in TAKEOVER_APPS.iter().filter(|other| *other != app) {
+            let enabled = self
+                .db
+                .get_proxy_config_for_app(other.as_str())
+                .await
+                .map(|config| config.enabled)
+                .unwrap_or(true);
+            if enabled {
+                return true;
+            }
+        }
+        self.detect_takeover_in_live_config_for_app(app)
     }
 
     /// The per-install caller token that taken-over CLIs send to the proxy.

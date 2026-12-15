@@ -174,3 +174,60 @@ describe("useAppEventBridges MCP projection skips", () => {
     ).toBeInTheDocument();
   });
 });
+
+describe("useAppEventBridges takeover restore failures", () => {
+  beforeEach(() => {
+    handlers.clear();
+    t.mockClear();
+  });
+
+  it("names the apps and the error, and says when takeover stays on", async () => {
+    renderBridges();
+    const handler = handlers.get("proxy-takeover-restore-failed");
+    expect(handler).toBeDefined();
+
+    await act(async () => {
+      await handler!({
+        failures: [
+          { appType: "claude", error: "port in use", enabledKept: true },
+          { appType: "codex", error: "port in use", enabledKept: true },
+        ],
+      });
+    });
+
+    expect(
+      await screen.findByText("notifications.proxyTakeoverRestoreFailed"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("notifications.proxyTakeoverRestoreKept"),
+    ).toBeInTheDocument();
+    expect(t).toHaveBeenCalledWith("notifications.proxyTakeoverRestoreFailed", {
+      apps: "Claude, Codex",
+      error: "port in use",
+    });
+  });
+
+  it("leaves out the retry hint when the app's takeover was turned off", async () => {
+    renderBridges();
+    const handler = handlers.get("proxy-takeover-restore-failed");
+
+    await act(async () => {
+      await handler!({
+        failures: [
+          { appType: "gemini", error: "missing .env", enabledKept: false },
+        ],
+      });
+    });
+
+    expect(
+      await screen.findByText("notifications.proxyTakeoverRestoreFailed"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("notifications.proxyTakeoverRestoreKept"),
+    ).not.toBeInTheDocument();
+    expect(t).toHaveBeenCalledWith("notifications.proxyTakeoverRestoreFailed", {
+      apps: "Gemini",
+      error: "missing .env",
+    });
+  });
+});

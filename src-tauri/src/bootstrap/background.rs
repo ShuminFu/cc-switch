@@ -292,29 +292,12 @@ pub(crate) async fn restore_proxy_state_on_startup(state: &store::AppState) {
 
     log::info!("检测到上次代理状态需要恢复，应用列表: {apps_to_restore:?}");
 
-    // 逐个恢复接管状态
-    for app_type in apps_to_restore {
-        match state
-            .proxy_service
-            .set_takeover_for_app(app_type, true)
-            .await
-        {
-            Ok(()) => {
-                log::info!("✓ 已恢复 {app_type} 的代理接管状态");
-            }
-            Err(e) => {
-                log::error!("✗ 恢复 {app_type} 的代理接管状态失败: {e}");
-                // 失败时清除该应用的状态，避免下次启动再次尝试
-                if let Err(clear_err) = state
-                    .proxy_service
-                    .set_takeover_for_app(app_type, false)
-                    .await
-                {
-                    log::error!("清除 {app_type} 代理状态失败: {clear_err}");
-                }
-            }
-        }
-    }
+    // A server that does not start keeps every flag (retried next launch); an
+    // app whose own config fails has its flag cleared. The UI is told either way.
+    state
+        .proxy_service
+        .restore_takeover_on_startup(&apps_to_restore)
+        .await;
 }
 
 fn initialize_common_config_snippets(state: &store::AppState) {
