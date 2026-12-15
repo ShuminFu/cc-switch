@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -56,5 +57,17 @@ describe("docs/release/behaviour-changes.md", () => {
     expect(
       releasing.match(/docs\/release\/behaviour-changes\.md/g)?.length,
     ).toBeGreaterThanOrEqual(2);
+  });
+
+  it("is not hidden by .gitignore, so it ships in a clean checkout", () => {
+    // Review B03: a bare `release/` rule also ignored docs/release/, so the
+    // page only existed in local working trees and this suite failed in CI.
+    const res = spawnSync(
+      "git",
+      ["check-ignore", "-q", "--no-index", "docs/release/behaviour-changes.md"],
+      { cwd: path.resolve(__dirname, "../..") },
+    );
+    if (res.error) return; // git unavailable: nothing to check
+    expect(res.status).toBe(1);
   });
 });
