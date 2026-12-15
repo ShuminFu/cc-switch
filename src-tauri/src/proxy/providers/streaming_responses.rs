@@ -95,92 +95,7 @@ fn responses_json_to_anthropic_sse(body: Value) -> Vec<Bytes> {
 
     if let Some(content) = message.get("content").and_then(Value::as_array) {
         for (index, block) in content.iter().enumerate() {
-            let index = index as u64;
-            match block.get("type").and_then(Value::as_str) {
-                Some("text") => {
-                    events.push(anthropic_sse(
-                        "content_block_start",
-                        &json!({"type":"content_block_start","index":index,"content_block":{"type":"text","text":""}}),
-                    ));
-                    if let Some(text) = block.get("text").and_then(Value::as_str) {
-                        if !text.is_empty() {
-                            events.push(anthropic_sse(
-                                "content_block_delta",
-                                &json!({"type":"content_block_delta","index":index,"delta":{"type":"text_delta","text":text}}),
-                            ));
-                        }
-                    }
-                    events.push(anthropic_sse(
-                        "content_block_stop",
-                        &json!({"type":"content_block_stop","index":index}),
-                    ));
-                }
-                Some("tool_use") => {
-                    events.push(anthropic_sse(
-                        "content_block_start",
-                        &json!({
-                            "type":"content_block_start",
-                            "index":index,
-                            "content_block":{
-                                "type":"tool_use",
-                                "id":block.get("id").cloned().unwrap_or_else(|| json!("")),
-                                "name":block.get("name").cloned().unwrap_or_else(|| json!("")),
-                                "input":{}
-                            }
-                        }),
-                    ));
-                    let input = block.get("input").cloned().unwrap_or_else(|| json!({}));
-                    events.push(anthropic_sse(
-                        "content_block_delta",
-                        &json!({
-                            "type":"content_block_delta",
-                            "index":index,
-                            "delta":{"type":"input_json_delta","partial_json":serde_json::to_string(&input).unwrap_or_else(|_| "{}".to_string())}
-                        }),
-                    ));
-                    events.push(anthropic_sse(
-                        "content_block_stop",
-                        &json!({"type":"content_block_stop","index":index}),
-                    ));
-                }
-                Some("thinking") => {
-                    events.push(anthropic_sse(
-                        "content_block_start",
-                        &json!({"type":"content_block_start","index":index,"content_block":{"type":"thinking","thinking":""}}),
-                    ));
-                    if let Some(thinking) = block.get("thinking").and_then(Value::as_str) {
-                        if !thinking.is_empty() {
-                            events.push(anthropic_sse(
-                                "content_block_delta",
-                                &json!({"type":"content_block_delta","index":index,"delta":{"type":"thinking_delta","thinking":thinking}}),
-                            ));
-                        }
-                    }
-                    if let Some(signature) = block.get("signature").and_then(Value::as_str) {
-                        if !signature.is_empty() {
-                            events.push(anthropic_sse(
-                                "content_block_delta",
-                                &json!({"type":"content_block_delta","index":index,"delta":{"type":"signature_delta","signature":signature}}),
-                            ));
-                        }
-                    }
-                    events.push(anthropic_sse(
-                        "content_block_stop",
-                        &json!({"type":"content_block_stop","index":index}),
-                    ));
-                }
-                Some("redacted_thinking") => {
-                    events.push(anthropic_sse(
-                        "content_block_start",
-                        &json!({"type":"content_block_start","index":index,"content_block":block}),
-                    ));
-                    events.push(anthropic_sse(
-                        "content_block_stop",
-                        &json!({"type":"content_block_stop","index":index}),
-                    ));
-                }
-                _ => {}
-            }
+            events.extend(anthropic_block_events(index as u64, block));
         }
     }
 
@@ -200,6 +115,175 @@ fn responses_json_to_anthropic_sse(body: Value) -> Vec<Bytes> {
         &json!({"type":"message_stop"}),
     ));
     events
+}
+
+/// The start, delta and stop events of one complete Anthropic content block
+/// (text, tool_use, thinking or redacted_thinking); other blocks yield none.
+fn anthropic_block_events(index: u64, block: &Value) -> Vec<Bytes> {
+    let mut events = Vec::with_capacity(4);
+    match block.get("type").and_then(Value::as_str) {
+        Some("text") => {
+            events.push(anthropic_sse(
+                "content_block_start",
+                &json!({"type":"content_block_start","index":index,"content_block":{"type":"text","text":""}}),
+            ));
+            if let Some(text) = block.get("text").and_then(Value::as_str) {
+                if !text.is_empty() {
+                    events.push(anthropic_sse(
+                        "content_block_delta",
+                        &json!({"type":"content_block_delta","index":index,"delta":{"type":"text_delta","text":text}}),
+                    ));
+                }
+            }
+        }
+        Some("tool_use") => {
+            events.push(anthropic_sse(
+                "content_block_start",
+                &json!({
+                    "type":"content_block_start",
+                    "index":index,
+                    "content_block":{
+                        "type":"tool_use",
+                        "id":block.get("id").cloned().unwrap_or_else(|| json!("")),
+                        "name":block.get("name").cloned().unwrap_or_else(|| json!("")),
+                        "input":{}
+                    }
+                }),
+            ));
+            let input = block.get("input").cloned().unwrap_or_else(|| json!({}));
+            events.push(anthropic_sse(
+                "content_block_delta",
+                &json!({
+                    "type":"content_block_delta",
+                    "index":index,
+                    "delta":{"type":"input_json_delta","partial_json":serde_json::to_string(&input).unwrap_or_else(|_| "{}".to_string())}
+                }),
+            ));
+        }
+        Some("thinking") => {
+            events.push(anthropic_sse(
+                "content_block_start",
+                &json!({"type":"content_block_start","index":index,"content_block":{"type":"thinking","thinking":""}}),
+            ));
+            if let Some(thinking) = block.get("thinking").and_then(Value::as_str) {
+                if !thinking.is_empty() {
+                    events.push(anthropic_sse(
+                        "content_block_delta",
+                        &json!({"type":"content_block_delta","index":index,"delta":{"type":"thinking_delta","thinking":thinking}}),
+                    ));
+                }
+            }
+            if let Some(signature) = block.get("signature").and_then(Value::as_str) {
+                if !signature.is_empty() {
+                    events.push(anthropic_sse(
+                        "content_block_delta",
+                        &json!({"type":"content_block_delta","index":index,"delta":{"type":"signature_delta","signature":signature}}),
+                    ));
+                }
+            }
+        }
+        Some("redacted_thinking") => {
+            events.push(anthropic_sse(
+                "content_block_start",
+                &json!({"type":"content_block_start","index":index,"content_block":block}),
+            ));
+        }
+        _ => return events,
+    }
+    events.push(anthropic_sse(
+        "content_block_stop",
+        &json!({"type":"content_block_stop","index":index}),
+    ));
+    events
+}
+
+/// Events that add `text` to the text block at `index`, opening it first if
+/// it is not open yet.
+fn text_delta_events(index: u32, text: &str, open_indices: &mut HashSet<u32>) -> Vec<Bytes> {
+    let mut events = Vec::with_capacity(2);
+    if open_indices.insert(index) {
+        events.push(anthropic_sse(
+            "content_block_start",
+            &json!({
+                "type": "content_block_start",
+                "index": index,
+                "content_block": {"type": "text", "text": ""}
+            }),
+        ));
+    }
+    events.push(anthropic_sse(
+        "content_block_delta",
+        &json!({
+            "type": "content_block_delta",
+            "index": index,
+            "delta": {"type": "text_delta", "text": text}
+        }),
+    ));
+    events
+}
+
+/// Keys of the message content part a text or refusal event belongs to, by
+/// item id and by output index; `*` when the event names no content index and
+/// `?` when it names neither (CCS-220).
+fn text_part_keys(data: &Value) -> Vec<String> {
+    let part = data
+        .get("content_index")
+        .and_then(Value::as_u64)
+        .map_or_else(|| "*".to_string(), |index| index.to_string());
+    let mut keys = Vec::with_capacity(2);
+    if let Some(item_id) = data.get("item_id").and_then(Value::as_str) {
+        keys.push(format!("{item_id}:{part}"));
+    }
+    if let Some(output_index) = data.get("output_index").and_then(Value::as_u64) {
+        keys.push(format!("out:{output_index}:{part}"));
+    }
+    if keys.is_empty() {
+        keys.push("?".to_string());
+    }
+    keys
+}
+
+/// The output_text/refusal texts of a finished message item whose parts were
+/// never streamed as deltas or done events (CCS-220).
+fn unstreamed_message_parts(data: &Value, emitted_parts: &HashSet<String>) -> Vec<String> {
+    let Some(item) = data
+        .get("item")
+        .filter(|item| item.get("type").and_then(Value::as_str) == Some("message"))
+    else {
+        return Vec::new();
+    };
+    let Some(content) = item.get("content").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let item_id = item
+        .get("id")
+        .and_then(Value::as_str)
+        .or_else(|| data.get("item_id").and_then(Value::as_str));
+    let output_index = data.get("output_index").and_then(Value::as_u64);
+    let streamed = |position: usize| {
+        let mut keys = vec!["?".to_string()];
+        for part in [position.to_string(), "*".to_string()] {
+            if let Some(item_id) = item_id {
+                keys.push(format!("{item_id}:{part}"));
+            }
+            if let Some(output_index) = output_index {
+                keys.push(format!("out:{output_index}:{part}"));
+            }
+        }
+        keys.iter().any(|key| emitted_parts.contains(key))
+    };
+    content
+        .iter()
+        .enumerate()
+        .filter(|(position, _)| !streamed(*position))
+        .filter_map(|(_, part)| match part.get("type").and_then(Value::as_str) {
+            Some("output_text") => part.get("text").and_then(Value::as_str),
+            Some("refusal") => part.get("refusal").and_then(Value::as_str),
+            _ => None,
+        })
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 #[inline]
@@ -306,8 +390,10 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
         let mut open_indices: HashSet<u32> = HashSet::new();
         let mut fallback_open_index: Option<u32> = None;
         let mut current_text_index: Option<u32> = None;
-        // Text blocks that received at least one output_text.delta.
+        // Text blocks that received text (a delta, or the text of a done event).
         let mut text_delta_seen: HashSet<u32> = HashSet::new();
+        // Message content parts whose text was emitted ([`text_part_keys`]).
+        let mut text_parts_emitted: HashSet<String> = HashSet::new();
         let mut tool_index_by_item_id: HashMap<String, u32> = HashMap::new();
         let mut tool_name_by_index: HashMap<u32, String> = HashMap::new();
         let mut tool_args_by_index: HashMap<u32, String> = HashMap::new();
@@ -398,11 +484,15 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                             continue;
                         }
 
-                        // Some gateways send a text part only on output_text.done, without
-                        // deltas: surface that text instead of dropping it.
-                        let done_only_text = (event_name == "response.output_text.done")
-                            .then(|| data.get("text").and_then(Value::as_str))
-                            .flatten()
+                        // Some gateways send a text part only on output_text.done or
+                        // refusal.done, without deltas: surface that text instead of
+                        // dropping it (CCS-196, CCS-220).
+                        let done_only_text = match event_name {
+                            "response.output_text.done" => data.get("text"),
+                            "response.refusal.done" => data.get("refusal"),
+                            _ => None,
+                        }
+                            .and_then(Value::as_str)
                             .filter(|text| !text.is_empty())
                             .filter(|_| match current_text_index {
                                 Some(index) => !text_delta_seen.contains(&index),
@@ -410,7 +500,15 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                     .is_some_and(|key| index_by_key.contains_key(&key)),
                             })
                             .map(str::to_string);
-                        let delta_requires_message_start = done_only_text.is_some() || matches!(
+                        // ... or only in output_item.done for the message (CCS-220).
+                        let unstreamed_parts = if event_name == "response.output_item.done" {
+                            unstreamed_message_parts(&data, &text_parts_emitted)
+                        } else {
+                            Vec::new()
+                        };
+                        let delta_requires_message_start = done_only_text.is_some()
+                            || !unstreamed_parts.is_empty()
+                            || matches!(
                             event_name,
                             "response.output_text.delta"
                                 | "response.refusal.delta"
@@ -581,6 +679,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                         serde_json::to_string(&event).unwrap_or_default());
                                     yield Ok(Bytes::from(sse));
                                     text_delta_seen.insert(index);
+                                    text_parts_emitted.extend(text_part_keys(&data));
                                 }
                             }
 
@@ -628,6 +727,8 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                     let sse = format!("event: content_block_delta\ndata: {}\n\n",
                                         serde_json::to_string(&event).unwrap_or_default());
                                     yield Ok(Bytes::from(sse));
+                                    text_delta_seen.insert(index);
+                                    text_parts_emitted.extend(text_part_keys(&data));
                                 }
                             }
 
@@ -936,6 +1037,21 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                             // response.refusal.done → content_block_stop
                             // ================================================
                             "response.refusal.done" => {
+                                if let Some(text) = done_only_text {
+                                    let index = *current_text_index.get_or_insert_with(|| {
+                                        resolve_content_index(
+                                            &data,
+                                            &mut next_content_index,
+                                            &mut index_by_key,
+                                            &mut fallback_open_index,
+                                        )
+                                    });
+                                    for event in text_delta_events(index, &text, &mut open_indices) {
+                                        yield Ok(event);
+                                    }
+                                    text_delta_seen.insert(index);
+                                    text_parts_emitted.extend(text_part_keys(&data));
+                                }
                                 let index = current_text_index.take().or_else(|| {
                                     let key = content_part_key(&data);
                                     if let Some(k) = key {
@@ -1184,6 +1300,29 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                     ));
                                     has_sent_message_start = true;
                                 }
+                                // A stream that emitted no content block at all (the
+                                // gateway put everything in the terminal response):
+                                // rebuild the blocks from response.output (CCS-220).
+                                if next_content_index == 0 {
+                                    let rebuilt = responses_to_anthropic(response_obj.clone())
+                                        .ok()
+                                        .and_then(|message| message.get("content").cloned())
+                                        .and_then(|content| match content {
+                                            Value::Array(blocks) => Some(blocks),
+                                            _ => None,
+                                        })
+                                        .unwrap_or_default();
+                                    for block in &rebuilt {
+                                        let index = next_content_index;
+                                        next_content_index += 1;
+                                        if block.get("type").and_then(Value::as_str) == Some("tool_use") {
+                                            has_tool_use = true;
+                                        }
+                                        for event in anthropic_block_events(u64::from(index), block) {
+                                            yield Ok(event);
+                                        }
+                                    }
+                                }
                                 let terminal_status = response_obj
                                     .get("status")
                                     .and_then(Value::as_str)
@@ -1268,38 +1407,19 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                             // Listed explicitly so new events trigger a match-completeness review.
                             "response.output_text.done" => {
                                 if let Some(text) = done_only_text {
-                                    let index = match current_text_index {
-                                        Some(index) => index,
-                                        None => {
-                                            let index = resolve_content_index(
-                                                &data,
-                                                &mut next_content_index,
-                                                &mut index_by_key,
-                                                &mut fallback_open_index,
-                                            );
-                                            current_text_index = Some(index);
-                                            index
-                                        }
-                                    };
-                                    if open_indices.insert(index) {
-                                        yield Ok(anthropic_sse(
-                                            "content_block_start",
-                                            &json!({
-                                                "type": "content_block_start",
-                                                "index": index,
-                                                "content_block": {"type": "text", "text": ""}
-                                            }),
-                                        ));
+                                    let index = *current_text_index.get_or_insert_with(|| {
+                                        resolve_content_index(
+                                            &data,
+                                            &mut next_content_index,
+                                            &mut index_by_key,
+                                            &mut fallback_open_index,
+                                        )
+                                    });
+                                    for event in text_delta_events(index, &text, &mut open_indices) {
+                                        yield Ok(event);
                                     }
-                                    yield Ok(anthropic_sse(
-                                        "content_block_delta",
-                                        &json!({
-                                            "type": "content_block_delta",
-                                            "index": index,
-                                            "delta": {"type": "text_delta", "text": text}
-                                        }),
-                                    ));
                                     text_delta_seen.insert(index);
+                                    text_parts_emitted.extend(text_part_keys(&data));
                                 }
                                 if let Some(index) = current_text_index.take() {
                                     if open_indices.remove(&index) {
@@ -1475,6 +1595,38 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                                         }
                                         reasoning_item_by_index.remove(&index);
                                         reasoning_text_by_index.remove(&index);
+                                    }
+                                    Some("message") => {
+                                        // Parts sent only here, never as deltas or done events
+                                        // (CCS-220). An empty text block opened for this message
+                                        // takes the first one.
+                                        for text in unstreamed_parts {
+                                            let index = current_text_index
+                                                .filter(|index| {
+                                                    open_indices.contains(index)
+                                                        && !text_delta_seen.contains(index)
+                                                })
+                                                .unwrap_or_else(|| {
+                                                    let assigned = next_content_index;
+                                                    next_content_index += 1;
+                                                    assigned
+                                                });
+                                            for event in text_delta_events(index, &text, &mut open_indices) {
+                                                yield Ok(event);
+                                            }
+                                            text_delta_seen.insert(index);
+                                            open_indices.remove(&index);
+                                            yield Ok(anthropic_sse(
+                                                "content_block_stop",
+                                                &json!({"type": "content_block_stop", "index": index}),
+                                            ));
+                                            if current_text_index == Some(index) {
+                                                current_text_index = None;
+                                            }
+                                            if fallback_open_index == Some(index) {
+                                                fallback_open_index = None;
+                                            }
+                                        }
                                     }
                                     _ => {}
                                 }
@@ -2350,6 +2502,134 @@ mod tests {
             .filter_map(|event| event.data.pointer("/delta/text").and_then(|v| v.as_str()))
             .collect();
         assert_eq!(text, "only done");
+    }
+
+    fn streamed_text(events: &[crate::proxy::providers::sse_contract::SseEvent]) -> String {
+        events
+            .iter()
+            .filter_map(|event| event.data.pointer("/delta/text").and_then(|v| v.as_str()))
+            .collect()
+    }
+
+    fn stop_reason(events: &[crate::proxy::providers::sse_contract::SseEvent]) -> Value {
+        events
+            .iter()
+            .find(|event| event.name == "message_delta")
+            .map(|event| event.data["delta"]["stop_reason"].clone())
+            .expect("message_delta")
+    }
+
+    fn message_added() -> Value {
+        json!({"type": "response.output_item.added", "output_index": 0,
+            "item": {"id": "msg_1", "type": "message", "role": "assistant", "content": []}})
+    }
+
+    fn usage() -> Value {
+        json!({"input_tokens": 1, "output_tokens": 1})
+    }
+
+    /// CCS-220: a refusal sent only on refusal.done reaches the client, with or
+    /// without an opened content part, and the stop reason is unchanged.
+    #[tokio::test]
+    async fn fixture_refusal_only_done_becomes_one_text_block() {
+        let message = json!({"id": "msg_1", "type": "message", "role": "assistant",
+            "content": [{"type": "refusal", "refusal": "I can't help with that."}]});
+        let refusal_done = json!({"type": "response.refusal.done", "item_id": "msg_1",
+            "output_index": 0, "content_index": 0, "refusal": "I can't help with that."});
+        let item_done =
+            json!({"type": "response.output_item.done", "output_index": 0, "item": message});
+        let part_added = json!({"type": "response.content_part.added", "item_id": "msg_1",
+            "output_index": 0, "content_index": 0, "part": {"type": "refusal", "refusal": ""}});
+        for with_part in [false, true] {
+            let mut events = vec![created(), message_added()];
+            if with_part {
+                events.push(part_added.clone());
+            }
+            events.extend([
+                refusal_done.clone(),
+                item_done.clone(),
+                completed(json!([message]), usage()),
+            ]);
+            let events = convert_events(&events).await;
+            assert_eq!(block_types(&events), ["text"], "with_part={with_part}");
+            assert_eq!(streamed_text(&events), "I can't help with that.");
+            assert_eq!(stop_reason(&events), "end_turn");
+        }
+    }
+
+    /// CCS-220: a message sent only as output_item.done becomes one text block.
+    #[tokio::test]
+    async fn fixture_item_only_message_becomes_one_text_block() {
+        let message = json!({"id": "msg_1", "type": "message", "role": "assistant",
+            "content": [{"type": "output_text", "text": "Hello", "annotations": []}]});
+        let events = convert_events(&[
+            created(),
+            message_added(),
+            json!({"type": "response.output_item.done", "output_index": 0, "item": message}),
+            completed(json!([message]), usage()),
+        ])
+        .await;
+        assert_eq!(block_types(&events), ["text"]);
+        assert_eq!(streamed_text(&events), "Hello");
+        assert_eq!(stop_reason(&events), "end_turn");
+    }
+
+    /// CCS-220: a stream that put all content in response.completed is rebuilt
+    /// from response.output, tool calls included.
+    #[tokio::test]
+    async fn fixture_terminal_only_output_is_rebuilt() {
+        let output = json!([
+            {"id": "msg_1", "type": "message", "role": "assistant",
+             "content": [{"type": "output_text", "text": "Reading it.", "annotations": []}]},
+            {"id": "fc_1", "type": "function_call", "call_id": "call_1", "name": "read_file",
+             "arguments": "{\"path\":\"a.txt\"}"}
+        ]);
+        let events = convert_events(&[created(), completed(output, usage())]).await;
+        assert_eq!(block_types(&events), ["text", "tool_use"]);
+        assert_eq!(streamed_text(&events), "Reading it.");
+        assert_eq!(stop_reason(&events), "tool_use");
+    }
+
+    /// CCS-220: text streamed as deltas is not repeated by the done events that
+    /// carry it again (output_text.done, refusal.done, output_item.done).
+    #[tokio::test]
+    async fn fixture_deltas_plus_done_events_do_not_duplicate_text() {
+        let message = json!({"id": "msg_1", "type": "message", "role": "assistant",
+            "content": [{"type": "output_text", "text": "Hello", "annotations": []}]});
+        let events = convert_events(&[
+            created(),
+            message_added(),
+            json!({"type": "response.content_part.added", "item_id": "msg_1", "output_index": 0,
+                "content_index": 0, "part": {"type": "output_text", "text": ""}}),
+            json!({"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0,
+                "content_index": 0, "delta": "Hel"}),
+            json!({"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0,
+                "content_index": 0, "delta": "lo"}),
+            json!({"type": "response.output_text.done", "item_id": "msg_1", "output_index": 0,
+                "content_index": 0, "text": "Hello"}),
+            json!({"type": "response.content_part.done", "item_id": "msg_1", "output_index": 0,
+                "content_index": 0, "part": {"type": "output_text", "text": "Hello"}}),
+            json!({"type": "response.output_item.done", "output_index": 0, "item": message}),
+            completed(json!([message]), usage()),
+        ])
+        .await;
+        assert_eq!(block_types(&events), ["text"]);
+        assert_eq!(streamed_text(&events), "Hello");
+
+        // Deltas without part coordinates still count for the whole message.
+        let refusal = json!({"id": "msg_1", "type": "message", "role": "assistant",
+            "content": [{"type": "refusal", "refusal": "No."}]});
+        let events = convert_events(&[
+            created(),
+            message_added(),
+            json!({"type": "response.refusal.delta", "delta": "No."}),
+            json!({"type": "response.refusal.done", "refusal": "No."}),
+            json!({"type": "response.output_item.done", "output_index": 0, "item": refusal}),
+            completed(json!([refusal]), usage()),
+        ])
+        .await;
+        assert_eq!(block_types(&events), ["text"]);
+        assert_eq!(streamed_text(&events), "No.");
     }
 
     #[tokio::test]
