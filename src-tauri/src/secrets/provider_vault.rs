@@ -683,6 +683,49 @@ fn resolve_lenient_in_place(
     }
 }
 
+/// Like [`for_storage`], but placeholders that are already in `config` are
+/// kept as they are, foreign ones included (CCS-039). For data that is a
+/// copy of a live file (the takeover backups): a placeholder there must stay
+/// visible, so the live-write guard refuses to restore it.
+pub fn vault_inline_secrets(app: &str, owner_id: &str, config: &Value) -> Value {
+    if !enabled() {
+        return config.clone();
+    }
+    let mut out = config.clone();
+    if let Err(e) = extract(vault_backend(), app, owner_id, &mut out) {
+        log::warn!(
+            "[Vault] Could not move secrets of {app}/{owner_id} to the keychain ({e}); stored inline"
+        );
+        return config.clone();
+    }
+    out
+}
+
+/// Resolve only the placeholders `(app, owner_id)` owns; every other one,
+/// and any that cannot be read, is kept (CCS-039: the live-write guard then
+/// refuses it instead of a foreign key reaching a live file).
+pub fn resolve_owned(app: &str, owner_id: &str, config: Value) -> Value {
+    fn walk(backend: &dyn SecretBackend, prefix: &str, value: &mut Value) {
+        match value {
+            Value::String(s) => {
+                if let Some(r) = placeholder_ref(s) {
+                    if r.starts_with(prefix) {
+                        if let Ok(Some(secret)) = backend.get(&account_for(r)) {
+                            *s = secret;
+                        }
+                    }
+                }
+            }
+            Value::Object(map) => map.values_mut().for_each(|v| walk(backend, prefix, v)),
+            Value::Array(items) => items.iter_mut().for_each(|v| walk(backend, prefix, v)),
+            _ => {}
+        }
+    }
+    let mut config = config;
+    walk(vault_backend(), &owned_prefix(app, owner_id), &mut config);
+    config
+}
+
 /// DAO read path: replace placeholders with the real values. Unresolvable
 /// placeholders (missing entry on this device, locked keychain) are kept, so
 /// saving the provider back never loses the reference, and a placeholder that

@@ -450,6 +450,22 @@ impl Database {
             .load(Ordering::Acquire)
     }
 
+    /// Rebuild the database file and empty the WAL (CCS-039 / P1-11), so
+    /// values that rows no longer hold (API keys moved to the keychain) do
+    /// not survive in free pages, old cell content or WAL frames. Expensive
+    /// on a large database: only for one-off events such as switching the
+    /// secret vault on.
+    pub(crate) fn purge_freed_pages(&self) -> Result<(), AppError> {
+        let conn = lock_conn!(self.conn);
+        conn.execute_batch("VACUUM;")
+            .map_err(|e| AppError::Database(format!("VACUUM 失败: {e}")))?;
+        // In WAL mode VACUUM writes through the log: copy it into the main
+        // file and truncate it to zero bytes. A no-op without WAL.
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |_| Ok(()))
+            .map_err(|e| AppError::Database(format!("WAL checkpoint 失败: {e}")))?;
+        Ok(())
+    }
+
     /// Run `f` inside one write transaction on the main connection (SVC-11).
     ///
     /// The transaction commits only when `f` returns `Ok`; an error (or a

@@ -992,3 +992,58 @@ experimental_bearer_token = "PROXY_MANAGED"
         );
     }
 }
+
+/// CCS-039: with the vault on, the takeover backup keeps only placeholders
+/// in the database, and stopping the takeover writes the real token back to
+/// the live file.
+#[tokio::test]
+#[serial]
+async fn vaulted_live_backup_restores_the_real_token() {
+    let _home = TempHome::new();
+    crate::settings::reload_settings().expect("reload settings");
+    crate::secrets::provider_vault::set_enabled_for_test(Some(true));
+
+    let db = Arc::new(Database::memory().expect("init db"));
+    let service = ProxyService::new(db.clone());
+    let original = json!({
+        "env": {
+            "ANTHROPIC_AUTH_TOKEN": "sk-takeover-real-token",
+            "ANTHROPIC_BASE_URL": "https://real.example"
+        }
+    });
+    service
+        .write_claude_live(&original)
+        .expect("seed live file");
+    service
+        .backup_live_config_strict(&AppType::Claude)
+        .await
+        .expect("backup live");
+
+    let raw: String = db
+        .write(|conn| {
+            conn.query_row(
+                "SELECT original_config FROM proxy_live_backup WHERE app_type = 'claude'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| crate::error::AppError::Database(e.to_string()))
+        })
+        .expect("raw backup");
+    assert!(!raw.contains("sk-takeover-real-token"), "{raw}");
+    assert!(raw.contains(crate::secrets::provider_vault::PLACEHOLDER_PREFIX));
+
+    service
+        .write_claude_live(&json!({
+            "env": {
+                "ANTHROPIC_AUTH_TOKEN": PROXY_TOKEN_PLACEHOLDER,
+                "ANTHROPIC_BASE_URL": "http://127.0.0.1:15721"
+            }
+        }))
+        .expect("taken-over live file");
+    service
+        .restore_live_config_for_app_with_fallback(&AppType::Claude)
+        .await
+        .expect("restore claude live");
+    assert_eq!(service.read_claude_live().expect("read live"), original);
+    crate::secrets::provider_vault::set_enabled_for_test(None);
+}

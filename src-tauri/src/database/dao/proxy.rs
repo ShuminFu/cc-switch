@@ -6,7 +6,9 @@ use std::str::FromStr;
 
 use crate::error::AppError;
 use crate::proxy::types::*;
+use crate::secrets::provider_vault;
 use rust_decimal::Decimal;
+use serde_json::Value;
 
 use super::super::{lock_conn, Database};
 
@@ -810,21 +812,77 @@ impl Database {
 
     // ==================== Live Backup ====================
 
+    /// Vault owner of a live-config backup (CCS-039): the secrets of the
+    /// `app_type` backup are stored under `live-backup/<app_type>/…`.
+    const LIVE_BACKUP_VAULT_APP: &'static str = "live-backup";
+
+    /// The backup text as stored: with the vault on, the tokens of a JSON
+    /// backup are moved to the keychain and replaced by placeholders
+    /// (CCS-039). Non-JSON text and backups without secrets are kept as is;
+    /// a keychain failure keeps the inline values with a warning.
+    fn live_backup_for_storage(app_type: &str, config_json: &str) -> (String, Option<Value>) {
+        let Ok(value) = serde_json::from_str::<Value>(config_json) else {
+            return (config_json.to_string(), None);
+        };
+        let stored =
+            provider_vault::vault_inline_secrets(Self::LIVE_BACKUP_VAULT_APP, app_type, &value);
+        if stored == value {
+            return (config_json.to_string(), Some(value));
+        }
+        match serde_json::to_string(&stored) {
+            Ok(text) => (text, Some(stored)),
+            Err(_) => (config_json.to_string(), Some(value)),
+        }
+    }
+
+    /// Delete the keychain entries of a stored backup that `next` (the text
+    /// replacing it, `None` when the row is deleted) no longer references.
+    fn forget_live_backup_secrets(app_type: &str, previous: &str, next: Option<&Value>) {
+        if !previous.contains(provider_vault::PLACEHOLDER_PREFIX) {
+            return;
+        }
+        if let Ok(previous) = serde_json::from_str::<Value>(previous) {
+            provider_vault::forget_stale(Self::LIVE_BACKUP_VAULT_APP, app_type, &previous, next);
+        }
+    }
+
     /// 保存 Live 配置备份
     pub async fn save_live_backup(
         &self,
         app_type: &str,
         config_json: &str,
     ) -> Result<(), AppError> {
-        let conn = lock_conn!(self.conn);
-        let now = chrono::Utc::now().to_rfc3339();
+        self.save_live_backup_sync(app_type, config_json)
+    }
 
-        conn.execute(
-            "INSERT OR REPLACE INTO proxy_live_backup (app_type, original_config, backed_up_at)
-             VALUES (?1, ?2, ?3)",
-            rusqlite::params![app_type, config_json, now],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
+    pub(crate) fn save_live_backup_sync(
+        &self,
+        app_type: &str,
+        config_json: &str,
+    ) -> Result<(), AppError> {
+        // Keychain work happens outside the DB lock.
+        let (stored, stored_value) = Self::live_backup_for_storage(app_type, config_json);
+        let now = chrono::Utc::now().to_rfc3339();
+        let previous: Option<String> = {
+            let conn = lock_conn!(self.conn);
+            let previous = conn
+                .query_row(
+                    "SELECT original_config FROM proxy_live_backup WHERE app_type = ?1",
+                    rusqlite::params![app_type],
+                    |row| row.get(0),
+                )
+                .ok();
+            conn.execute(
+                "INSERT OR REPLACE INTO proxy_live_backup (app_type, original_config, backed_up_at)
+                 VALUES (?1, ?2, ?3)",
+                rusqlite::params![app_type, stored, now],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+            previous
+        };
+        if let Some(previous) = previous {
+            Self::forget_live_backup_secrets(app_type, &previous, stored_value.as_ref());
+        }
 
         log::info!("已备份 {app_type} Live 配置");
         Ok(())
@@ -842,37 +900,126 @@ impl Database {
     }
 
     /// 获取 Live 配置备份
+    ///
+    /// Placeholders are resolved from the keychain (CCS-039), outside the DB
+    /// lock. One that cannot be resolved is kept, so the live-write guard
+    /// refuses to write it into a live file.
     pub async fn get_live_backup(&self, app_type: &str) -> Result<Option<LiveBackup>, AppError> {
-        let conn = lock_conn!(self.conn);
+        self.get_live_backup_sync(app_type)
+    }
 
-        let result = conn.query_row(
-            "SELECT app_type, original_config, backed_up_at FROM proxy_live_backup WHERE app_type = ?1",
-            rusqlite::params![app_type],
-            |row| {
-                Ok(LiveBackup {
-                    app_type: row.get(0)?,
-                    original_config: row.get(1)?,
-                    backed_up_at: row.get(2)?,
-                })
-            },
-        );
+    pub(crate) fn get_live_backup_sync(
+        &self,
+        app_type: &str,
+    ) -> Result<Option<LiveBackup>, AppError> {
+        let result = {
+            let conn = lock_conn!(self.conn);
+            conn.query_row(
+                "SELECT app_type, original_config, backed_up_at FROM proxy_live_backup WHERE app_type = ?1",
+                rusqlite::params![app_type],
+                |row| {
+                    Ok(LiveBackup {
+                        app_type: row.get(0)?,
+                        original_config: row.get(1)?,
+                        backed_up_at: row.get(2)?,
+                    })
+                },
+            )
+        };
 
         match result {
-            Ok(backup) => Ok(Some(backup)),
+            Ok(mut backup) => {
+                if backup
+                    .original_config
+                    .contains(provider_vault::PLACEHOLDER_PREFIX)
+                {
+                    if let Ok(value) = serde_json::from_str::<Value>(&backup.original_config) {
+                        let resolved = provider_vault::resolve_owned(
+                            Self::LIVE_BACKUP_VAULT_APP,
+                            app_type,
+                            value,
+                        );
+                        if let Ok(text) = serde_json::to_string(&resolved) {
+                            backup.original_config = text;
+                        }
+                    }
+                }
+                Ok(Some(backup))
+            }
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(AppError::Database(e.to_string())),
         }
     }
 
+    /// Re-store every live backup under the current vault setting
+    /// (CCS-039): switching the vault on moves their tokens to the keychain,
+    /// switching it off inlines them again. Returns the rows rewritten.
+    pub(crate) fn restore_live_backups_for_vault(&self) -> Result<usize, AppError> {
+        let app_types: Vec<String> = {
+            let conn = lock_conn!(self.conn);
+            let mut stmt = conn
+                .prepare("SELECT app_type FROM proxy_live_backup")
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            let rows = stmt
+                .query_map([], |row| row.get(0))
+                .map_err(|e| AppError::Database(e.to_string()))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            rows
+        };
+        let mut rewritten = 0;
+        for app_type in app_types {
+            let Some(backup) = self.get_live_backup_sync(&app_type)? else {
+                continue;
+            };
+            let conn_text: Option<String> = {
+                let conn = lock_conn!(self.conn);
+                conn.query_row(
+                    "SELECT original_config FROM proxy_live_backup WHERE app_type = ?1",
+                    rusqlite::params![app_type],
+                    |row| row.get(0),
+                )
+                .ok()
+            };
+            let (stored, _) = Self::live_backup_for_storage(&app_type, &backup.original_config);
+            if conn_text.as_deref() == Some(stored.as_str()) {
+                continue;
+            }
+            // Keep the original backup time: the row still describes the
+            // same live config.
+            self.save_live_backup_sync(&app_type, &backup.original_config)?;
+            let conn = lock_conn!(self.conn);
+            conn.execute(
+                "UPDATE proxy_live_backup SET backed_up_at = ?2 WHERE app_type = ?1",
+                rusqlite::params![app_type, backup.backed_up_at],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+            rewritten += 1;
+        }
+        Ok(rewritten)
+    }
+
     /// 删除 Live 配置备份
     pub async fn delete_live_backup(&self, app_type: &str) -> Result<(), AppError> {
-        let conn = lock_conn!(self.conn);
-
-        conn.execute(
-            "DELETE FROM proxy_live_backup WHERE app_type = ?1",
-            rusqlite::params![app_type],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
+        let previous: Option<String> = {
+            let conn = lock_conn!(self.conn);
+            let previous = conn
+                .query_row(
+                    "SELECT original_config FROM proxy_live_backup WHERE app_type = ?1",
+                    rusqlite::params![app_type],
+                    |row| row.get(0),
+                )
+                .ok();
+            conn.execute(
+                "DELETE FROM proxy_live_backup WHERE app_type = ?1",
+                rusqlite::params![app_type],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+            previous
+        };
+        if let Some(previous) = previous {
+            Self::forget_live_backup_secrets(app_type, &previous, None);
+        }
 
         log::info!("已删除 {app_type} Live 配置备份");
         Ok(())
@@ -880,10 +1027,22 @@ impl Database {
 
     /// 删除所有 Live 配置备份
     pub async fn delete_all_live_backups(&self) -> Result<(), AppError> {
-        let conn = lock_conn!(self.conn);
-
-        conn.execute("DELETE FROM proxy_live_backup", [])
-            .map_err(|e| AppError::Database(e.to_string()))?;
+        let previous: Vec<(String, String)> = {
+            let conn = lock_conn!(self.conn);
+            let previous = conn
+                .prepare("SELECT app_type, original_config FROM proxy_live_backup")
+                .and_then(|mut stmt| {
+                    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .unwrap_or_default();
+            conn.execute("DELETE FROM proxy_live_backup", [])
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            previous
+        };
+        for (app_type, config) in previous {
+            Self::forget_live_backup_secrets(&app_type, &config, None);
+        }
 
         log::info!("已删除所有 Live 配置备份");
         Ok(())

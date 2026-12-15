@@ -167,6 +167,19 @@ pub fn set_enabled(db: &Database, enabled: bool) -> Result<VaultStatus, AppError
         }
     };
 
+    // CCS-039: the original live configs kept while the proxy has taken an
+    // app over follow the same setting.
+    if let Err(e) = db.restore_live_backups_for_vault() {
+        log::warn!("[Vault] Could not move live-config backups: {e}");
+    }
+    if enabled {
+        // P1-11: the plaintext keys the rows held must not survive in free
+        // pages or the WAL.
+        if let Err(e) = db.purge_freed_pages() {
+            log::warn!("[Vault] Could not purge freed database pages: {e}");
+        }
+    }
+
     let mut status = status(db)?;
     status.warning = warning;
     Ok(status)
@@ -455,6 +468,137 @@ mod tests {
             provider_vault::vault_backend(),
             "universal/vault-universal/apiKey"
         ));
+        provider_vault::set_enabled_for_test(None);
+    }
+
+    fn block<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(f)
+    }
+
+    fn raw_live_backup(db: &Database, app: &str) -> String {
+        db.write(|conn| {
+            conn.query_row(
+                "SELECT original_config FROM proxy_live_backup WHERE app_type = ?1",
+                [app],
+                |row| row.get(0),
+            )
+            .map_err(|e| AppError::Database(e.to_string()))
+        })
+        .unwrap()
+    }
+
+    /// CCS-039: with the vault on, a live-config backup stores placeholders,
+    /// reads back the real token, and deleting it removes its entries.
+    #[test]
+    fn live_backup_tokens_are_vaulted_and_forgotten() {
+        let db = Database::memory().unwrap();
+        provider_vault::set_enabled_for_test(Some(true));
+        let live = json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "sk-live-backup-secret", "ANTHROPIC_BASE_URL": "https://x" } });
+        block(db.save_live_backup("claude", &live.to_string())).unwrap();
+
+        let raw = raw_live_backup(&db, "claude");
+        assert!(!raw.contains("sk-live-backup-secret"), "{raw}");
+        assert!(raw.contains(provider_vault::PLACEHOLDER_PREFIX));
+        let backup = block(db.get_live_backup("claude")).unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&backup.original_config).unwrap(),
+            live
+        );
+
+        let refs = provider_vault::placeholder_refs(&serde_json::from_str(&raw).unwrap());
+        assert_eq!(refs.len(), 1);
+        let backend = provider_vault::vault_backend();
+        assert!(provider_vault::ref_exists(backend, &refs[0]));
+        block(db.delete_live_backup("claude")).unwrap();
+        assert!(!provider_vault::ref_exists(backend, &refs[0]));
+
+        // A provider's placeholder inside a live backup is never resolved
+        // (CCS-033): it stays, so the live-write guard refuses the restore.
+        db.save_provider("claude", &provider("live-foreign", "sk-foreign-provider"))
+            .unwrap();
+        let foreign = &provider_vault::placeholder_refs(&raw_config(&db, "live-foreign"))[0];
+        let with_foreign = json!({ "env": { "ANTHROPIC_AUTH_TOKEN":
+            format!("{}{foreign}", provider_vault::PLACEHOLDER_PREFIX) } });
+        block(db.save_live_backup("claude", &with_foreign.to_string())).unwrap();
+        let backup = block(db.get_live_backup("claude")).unwrap().unwrap();
+        assert!(!backup.original_config.contains("sk-foreign-provider"));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&backup.original_config).unwrap(),
+            with_foreign
+        );
+        block(db.delete_live_backup("claude")).unwrap();
+        assert!(provider_vault::ref_exists(backend, foreign));
+        provider_vault::set_enabled_for_test(None);
+    }
+
+    /// CCS-039: switching the vault on moves the tokens of an existing live
+    /// backup into the keychain; switching it off inlines them again.
+    #[test]
+    fn toggling_the_vault_migrates_existing_live_backups() {
+        let db = Database::memory().unwrap();
+        provider_vault::set_enabled_for_test(Some(false));
+        let live =
+            json!({ "auth": { "OPENAI_API_KEY": "sk-toggle-live" }, "config": "model = 'x'" });
+        block(db.save_live_backup("codex", &live.to_string())).unwrap();
+        assert!(raw_live_backup(&db, "codex").contains("sk-toggle-live"));
+
+        set_enabled(&db, true).unwrap();
+        let raw = raw_live_backup(&db, "codex");
+        assert!(!raw.contains("sk-toggle-live"), "{raw}");
+        let backup = block(db.get_live_backup("codex")).unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&backup.original_config).unwrap(),
+            live
+        );
+
+        set_enabled(&db, false).unwrap();
+        assert!(raw_live_backup(&db, "codex").contains("sk-toggle-live"));
+        let refs = provider_vault::placeholder_refs(&serde_json::from_str(&raw).unwrap());
+        assert!(!provider_vault::ref_exists(
+            provider_vault::vault_backend(),
+            &refs[0]
+        ));
+        provider_vault::set_enabled_for_test(None);
+    }
+
+    /// P1-11 (CCS-039): after the vault is switched on, neither the database
+    /// file nor its WAL holds any of the planted keys (old cell content and
+    /// free pages are purged).
+    #[test]
+    fn enabling_the_vault_leaves_no_planted_key_in_the_db_or_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cc-switch.db");
+        let db = Database::open_file(&path).unwrap();
+        provider_vault::set_enabled_for_test(Some(false));
+        let planted: Vec<String> = (0..20).map(|i| format!("sk-planted-{i:02}-zq7")).collect();
+        for (i, key) in planted.iter().enumerate() {
+            db.save_provider("claude", &provider(&format!("byte-scan-{i}"), key))
+                .unwrap();
+        }
+        let live_key = "sk-planted-live-backup-zq7";
+        block(db.save_live_backup(
+            "claude",
+            &json!({ "env": { "ANTHROPIC_AUTH_TOKEN": live_key } }).to_string(),
+        ))
+        .unwrap();
+
+        let bytes = |path: &std::path::Path| std::fs::read(path).unwrap_or_default();
+        let wal = dir.path().join("cc-switch.db-wal");
+        let found = |needle: &str| {
+            let n = needle.as_bytes();
+            [bytes(&path), bytes(&wal)]
+                .iter()
+                .any(|b| b.windows(n.len()).any(|w| w == n))
+        };
+        assert!(found(&planted[0]), "keys are on disk before the toggle");
+
+        set_enabled(&db, true).unwrap();
+        for key in planted.iter().map(String::as_str).chain([live_key]) {
+            assert!(!found(key), "{key} still on disk after enabling the vault");
+        }
         provider_vault::set_enabled_for_test(None);
     }
 }
