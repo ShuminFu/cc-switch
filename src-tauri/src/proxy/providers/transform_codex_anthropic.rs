@@ -14,7 +14,7 @@ use super::transform_codex_chat::{build_codex_tool_context_from_request, CodexTo
 use super::transform_responses::{sanitize_anthropic_tool_use_input, TOOL_RESULT_ERROR_MARKER};
 use crate::proxy::error::ProxyError;
 use crate::proxy::json_canonical::canonical_json_string;
-use crate::proxy::sse::{strip_sse_field, take_sse_block};
+use crate::proxy::sse::take_sse_block;
 use crate::proxy::tool_media::{
     strip_and_clamp_media_from_tool_value, ToolMediaScope, TOOL_RESULT_MEDIA_ATTACHED_MARKER,
 };
@@ -1299,15 +1299,9 @@ pub fn anthropic_sse_to_message_value(body: &str) -> Result<Value, ProxyError> {
     let mut collector = Collector::default();
     let mut buffer = body.to_string();
     let mut process_block = |block: &str| {
-        let mut data = String::new();
-        for line in block.lines() {
-            if let Some(chunk) = strip_sse_field(line, "data") {
-                if !data.is_empty() {
-                    data.push('\n');
-                }
-                data.push_str(chunk);
-            }
-        }
+        let data = crate::proxy::sse::SseEvent::parse(block)
+            .data()
+            .unwrap_or_default();
         let data = data.trim();
         if data.is_empty() || data == "[DONE]" {
             return;

@@ -19,6 +19,16 @@ pub(crate) fn encode_event<T: serde::Serialize + ?Sized>(name: &str, payload: &T
     Bytes::from(buf)
 }
 
+/// Encode one data-only SSE frame `data: {json}\n\n`.
+pub(crate) fn encode_data<T: serde::Serialize + ?Sized>(payload: &T) -> Bytes {
+    let mut buf = b"data: ".to_vec();
+    if serde_json::to_writer(&mut buf, payload).is_err() {
+        buf.truncate(6);
+    }
+    buf.extend_from_slice(b"\n\n");
+    Bytes::from(buf)
+}
+
 /// Strip an SSE field prefix (`field: value` or `field:value`) without allocating.
 #[inline]
 pub(crate) fn strip_sse_field<'a>(line: &'a str, field: &str) -> Option<&'a str> {
@@ -26,25 +36,167 @@ pub(crate) fn strip_sse_field<'a>(line: &'a str, field: &str) -> Option<&'a str>
     Some(rest.strip_prefix(' ').unwrap_or(rest))
 }
 
-/// Locate the first SSE event delimiter (`\n\n` or `\r\n\r\n`, whichever
-/// starts first) in one pass. Returns `(block_end, delimiter_len)`.
+/// Locate the first SSE event delimiter (`\n\n`, `\r\n\r\n` or a bare-CR
+/// `\r\r`, whichever starts first) in one pass. Returns
+/// `(block_end, delimiter_len)`.
 #[inline]
 fn find_sse_delimiter(bytes: &[u8], from: usize) -> Option<(usize, usize)> {
     let mut i = from;
     while i < bytes.len() {
-        let rel = bytes[i..].iter().position(|&b| b == b'\n')?;
-        let nl = i + rel;
-        match bytes.get(nl + 1) {
-            Some(b'\n') => return Some((nl, 2)),
-            Some(b'\r')
-                if nl >= 1 && bytes[nl - 1] == b'\r' && bytes.get(nl + 2) == Some(&b'\n') =>
+        let rel = bytes[i..].iter().position(|&b| b == b'\n' || b == b'\r')?;
+        let at = i + rel;
+        match (bytes[at], bytes.get(at + 1)) {
+            (b'\n', Some(b'\n')) => return Some((at, 2)),
+            (b'\n', Some(b'\r'))
+                if at >= 1 && bytes[at - 1] == b'\r' && bytes.get(at + 2) == Some(&b'\n') =>
             {
-                return Some((nl - 1, 4));
+                return Some((at - 1, 4));
             }
-            _ => i = nl + 1,
+            // Bare CR line endings (B2-24): an empty line is `\r\r`.
+            (b'\r', Some(b'\r')) => return Some((at, 2)),
+            _ => i = at + 1,
         }
     }
     None
+}
+
+/// One parsed SSE event: the `event:` name and the `data:` payloads.
+///
+/// This is the proxy's single SSE field parser (CCS-055). Lines end at `\r\n`,
+/// `\n` or a bare `\r`; `:` comment lines and unknown fields are ignored.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct SseEvent<'a> {
+    pub event: Option<&'a str>,
+    data_lines: Vec<&'a str>,
+}
+
+impl<'a> SseEvent<'a> {
+    /// Parse one block (as returned by [`SseBlockBuffer::next_block`] or
+    /// [`take_sse_block`]).
+    pub(crate) fn parse(block: &'a str) -> Self {
+        let mut event = Self::default();
+        for line in block.split(['\n', '\r']) {
+            // Indented field lines are tolerated (gateways that pretty-print).
+            let line = line.trim_start();
+            if let Some(name) = strip_sse_field(line, "event") {
+                event.event = Some(name.trim());
+            } else if let Some(data) = strip_sse_field(line, "data") {
+                event.data_lines.push(data);
+            }
+        }
+        event
+    }
+
+    /// The event's data lines joined with `\n` per the SSE spec; `None` when
+    /// the block has no `data:` line.
+    pub(crate) fn data(&self) -> Option<String> {
+        (!self.data_lines.is_empty()).then(|| self.data_lines.join("\n"))
+    }
+
+    /// The event's data payloads.
+    ///
+    /// Per the SSE spec a block's `data:` lines join with `\n` into one payload
+    /// (a pretty-printed JSON object spread over several lines). Some gateways
+    /// instead put several complete JSON chunks in one block, one per `data:`
+    /// line; when the joined text is not valid JSON but every line is (or is
+    /// `[DONE]`), each line is returned as its own payload.
+    pub(crate) fn data_payloads(&self) -> Vec<std::borrow::Cow<'a, str>> {
+        use std::borrow::Cow;
+        let lines: Vec<&'a str> = self
+            .data_lines
+            .iter()
+            .copied()
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        match lines.as_slice() {
+            [] => Vec::new(),
+            [single] => vec![Cow::Borrowed(*single)],
+            _ => {
+                let joined = self.data_lines.join("\n");
+                let is_payload = |text: &str| {
+                    text.trim() == "[DONE]"
+                        || serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok()
+                };
+                if !is_payload(&joined) && lines.iter().all(|line| is_payload(line)) {
+                    lines.into_iter().map(Cow::Borrowed).collect()
+                } else {
+                    vec![Cow::Owned(joined)]
+                }
+            }
+        }
+    }
+}
+
+/// Wrap an upstream body that should be an SSE stream (CCS-055):
+///
+/// - At a clean EOF a blank line is appended, so a final event the upstream
+///   did not terminate is still parsed by the block splitter.
+/// - A body whose first non-blank byte is `{` is a plain JSON document (a
+///   gateway that ignored `stream: true`). It is buffered to EOF and replaced
+///   by `replay_json(value)`, which renders it as equivalent SSE events.
+///   A body that is not valid JSON passes through unchanged.
+pub(crate) fn normalize_sse_body<E>(
+    stream: impl futures::Stream<Item = Result<Bytes, E>> + Send + 'static,
+    replay_json: fn(serde_json::Value) -> Bytes,
+) -> impl futures::Stream<Item = Result<Bytes, E>> + Send + 'static
+where
+    E: Send + 'static,
+{
+    use futures::StreamExt;
+    /// A JSON body larger than this is passed through rather than buffered.
+    const MAX_JSON_BODY_BYTES: usize = 64 * 1024 * 1024;
+
+    async_stream::stream! {
+        // None: only whitespace so far; Some(true): JSON body; Some(false): SSE.
+        let mut is_json: Option<bool> = None;
+        let mut held = BytesMut::new();
+        tokio::pin!(stream);
+        while let Some(item) = stream.next().await {
+            let bytes = match item {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    if !held.is_empty() {
+                        yield Ok(held.split().freeze());
+                    }
+                    yield Err(e);
+                    return;
+                }
+            };
+            match is_json {
+                Some(false) => {
+                    yield Ok(bytes);
+                    continue;
+                }
+                Some(true) => held.extend_from_slice(&bytes),
+                None => {
+                    held.extend_from_slice(&bytes);
+                    is_json = held
+                        .iter()
+                        .find(|b| !b.is_ascii_whitespace())
+                        .map(|first| *first == b'{');
+                    if is_json == Some(false) {
+                        yield Ok(held.split().freeze());
+                        continue;
+                    }
+                }
+            }
+            if is_json == Some(true) && held.len() > MAX_JSON_BODY_BYTES {
+                is_json = Some(false);
+                yield Ok(held.split().freeze());
+            }
+        }
+        if is_json == Some(true) {
+            if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&held) {
+                log::warn!("[SSE] upstream answered a streaming request with a JSON body; replaying it as SSE events");
+                yield Ok(replay_json(value));
+                return;
+            }
+        }
+        if !held.is_empty() {
+            yield Ok(held.split().freeze());
+        }
+        yield Ok(Bytes::from_static(b"\n\n"));
+    }
 }
 
 #[inline]
@@ -98,9 +250,17 @@ impl SseBlockBuffer {
     }
 
     /// Bytes buffered after the last complete block.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn remaining(&self) -> &[u8] {
         &self.buf
+    }
+
+    /// At upstream EOF: the final event that was not followed by a blank line,
+    /// if any non-blank bytes are left (CCS-055). Empties the buffer.
+    pub(crate) fn finish(&mut self) -> Option<Bytes> {
+        self.scan_from = 0;
+        let rest = self.buf.split().freeze();
+        (!rest.iter().all(u8::is_ascii_whitespace)).then_some(rest)
     }
 
     /// Number of bytes buffered after the last complete block.
@@ -180,7 +340,12 @@ pub(crate) fn append_utf8_safe(buffer: &mut String, remainder: &mut Vec<u8>, new
 
 #[cfg(test)]
 mod tests {
-    use super::{append_utf8_safe, strip_sse_field, take_sse_block, SseBlockBuffer};
+    use super::{
+        append_utf8_safe, normalize_sse_body, strip_sse_field, take_sse_block, SseBlockBuffer,
+        SseEvent,
+    };
+    use bytes::Bytes;
+    use futures::StreamExt;
 
     #[test]
     fn encode_event_is_byte_identical_to_the_format_based_frame() {
@@ -288,6 +453,112 @@ mod tests {
             );
             assert_eq!(buffer.remaining(), b"data: tail");
         }
+    }
+
+    // ------------------------------------------------------------------
+    // CCS-055: one event parser, bare CR, EOF flush, JSON replay
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn bare_cr_blank_line_ends_a_block() {
+        let mut buffer = "data: 1\r\rdata: 2\r\r".to_string();
+        assert_eq!(take_sse_block(&mut buffer), Some("data: 1".to_string()));
+        assert_eq!(take_sse_block(&mut buffer), Some("data: 2".to_string()));
+        assert_eq!(buffer, "");
+
+        let mut blocks = SseBlockBuffer::new();
+        blocks.push(b"event: a\rdata: {}\r");
+        assert!(blocks.next_block().is_none());
+        blocks.push(b"\rrest");
+        assert_eq!(
+            blocks.next_block().as_deref(),
+            Some(&b"event: a\rdata: {}"[..])
+        );
+    }
+
+    #[test]
+    fn sse_event_parses_fields_on_any_line_ending() {
+        let event = SseEvent::parse(": comment\revent: error\r\nid: 7\ndata: {\"a\":1}");
+        assert_eq!(event.event, Some("error"));
+        assert_eq!(event.data_payloads(), vec!["{\"a\":1}"]);
+        assert!(SseEvent::parse("event: ping").data_payloads().is_empty());
+    }
+
+    #[test]
+    fn sse_event_joins_multi_line_data_per_spec() {
+        let event = SseEvent::parse("data: {\"a\":\ndata: 1}");
+        assert_eq!(event.data_payloads(), vec!["{\"a\":\n1}"]);
+    }
+
+    #[test]
+    fn sse_event_keeps_one_json_chunk_per_data_line() {
+        // Non-compliant gateways: several complete chunks in one block.
+        let event = SseEvent::parse("data: {\"a\":1}\ndata: {\"b\":2}\ndata: [DONE]");
+        assert_eq!(
+            event.data_payloads(),
+            vec!["{\"a\":1}", "{\"b\":2}", "[DONE]"]
+        );
+    }
+
+    #[test]
+    fn block_buffer_finish_returns_the_unterminated_tail() {
+        let mut buffer = SseBlockBuffer::new();
+        buffer.push(b"data: 1\n\ndata: {\"type\":\"response.completed\"}\n");
+        assert_eq!(buffer.next_block().as_deref(), Some(&b"data: 1"[..]));
+        assert!(buffer.next_block().is_none());
+        assert_eq!(
+            buffer.finish().as_deref(),
+            Some(&b"data: {\"type\":\"response.completed\"}\n"[..])
+        );
+        assert_eq!(buffer.pending_len(), 0);
+        buffer.push(b" \r\n");
+        assert!(buffer.finish().is_none(), "blank tail is not an event");
+    }
+
+    fn replay_marker(value: serde_json::Value) -> Bytes {
+        Bytes::from(format!("replayed:{value}"))
+    }
+
+    async fn normalize(chunks: Vec<&'static str>) -> String {
+        let upstream = futures::stream::iter(
+            chunks
+                .into_iter()
+                .map(|c| Ok::<_, std::io::Error>(Bytes::from_static(c.as_bytes()))),
+        );
+        let out: Vec<_> = normalize_sse_body(upstream, replay_marker).collect().await;
+        out.into_iter()
+            .map(|b| String::from_utf8(b.unwrap().to_vec()).unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn normalize_appends_a_blank_line_at_eof() {
+        assert_eq!(
+            normalize(vec!["data: 1\n\n", "data: 2"]).await,
+            "data: 1\n\ndata: 2\n\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn normalize_replays_a_json_body() {
+        assert_eq!(
+            normalize(vec!["\n  {\"id\":", "1}"]).await,
+            "replayed:{\"id\":1}"
+        );
+        // Not valid JSON: passed through for the converter to report.
+        assert_eq!(normalize(vec!["{\"id\":"]).await, "{\"id\":\n\n");
+    }
+
+    #[tokio::test]
+    async fn normalize_passes_errors_through_without_a_terminator() {
+        let upstream = futures::stream::iter(vec![
+            Ok(Bytes::from_static(b"data: 1")),
+            Err(std::io::Error::other("reset")),
+        ]);
+        let out: Vec<_> = normalize_sse_body(upstream, replay_marker).collect().await;
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].as_ref().unwrap().as_ref(), b"data: 1");
+        assert!(out[1].is_err());
     }
 
     // ------------------------------------------------------------------

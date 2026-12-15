@@ -210,6 +210,69 @@ pub(crate) fn decode_response(
     })
 }
 
+/// A non-streaming `chat.completion` body rendered as the equivalent Chat
+/// stream: one chunk whose delta carries the whole message, then `[DONE]`
+/// (CCS-055, for gateways that ignore `stream: true`). A body without
+/// `choices` (an error envelope) is forwarded as a single data event so the
+/// stream converters report it.
+pub(crate) fn completion_as_sse(body: Value) -> bytes::Bytes {
+    let Some(choices) = body.get("choices").and_then(Value::as_array) else {
+        return crate::proxy::sse::encode_data(&body);
+    };
+    let choices: Vec<Value> = choices
+        .iter()
+        .enumerate()
+        .map(|(position, choice)| {
+            let mut delta = choice
+                .get("message")
+                .or_else(|| choice.get("delta"))
+                .filter(|message| message.is_object())
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
+            if let Some(parts) = delta.get("content").and_then(Value::as_array) {
+                let text: String = parts
+                    .iter()
+                    .filter(|part| {
+                        matches!(
+                            part.get("type").and_then(Value::as_str),
+                            Some("text" | "output_text")
+                        )
+                    })
+                    .filter_map(|part| part.get("text").and_then(Value::as_str))
+                    .collect();
+                delta["content"] = Value::String(text);
+            }
+            if let Some(calls) = delta.get_mut("tool_calls").and_then(Value::as_array_mut) {
+                for (index, call) in calls.iter_mut().enumerate() {
+                    if let Some(call) = call.as_object_mut() {
+                        call.entry("index").or_insert_with(|| index.into());
+                    }
+                }
+            }
+            serde_json::json!({
+                "index": choice.get("index").cloned().unwrap_or_else(|| position.into()),
+                "delta": delta,
+                "finish_reason": choice.get("finish_reason").cloned().unwrap_or(Value::Null),
+            })
+        })
+        .collect();
+    let mut chunk = serde_json::json!({
+        "id": body.get("id").cloned().unwrap_or(Value::Null),
+        "object": "chat.completion.chunk",
+        "model": body.get("model").cloned().unwrap_or(Value::Null),
+        "choices": choices,
+    });
+    if let Some(created) = body.get("created") {
+        chunk["created"] = created.clone();
+    }
+    if let Some(usage) = body.get("usage").filter(|usage| !usage.is_null()) {
+        chunk["usage"] = usage.clone();
+    }
+    let mut out = crate::proxy::sse::encode_data(&chunk).to_vec();
+    out.extend_from_slice(b"data: [DONE]\n\n");
+    out.into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

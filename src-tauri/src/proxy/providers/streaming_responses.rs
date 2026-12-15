@@ -16,7 +16,7 @@ use super::transform_responses::{
     web_search_results_from_action, web_search_results_from_output_item,
     web_search_tool_result_error,
 };
-use crate::proxy::sse::{strip_sse_field, take_sse_block};
+use crate::proxy::sse::{take_sse_block, SseEvent};
 use bytes::Bytes;
 use futures::stream::{Stream, StreamExt};
 use serde_json::{json, Value};
@@ -2062,11 +2062,7 @@ impl WebSearchResultOrderingState {
 
 fn anthropic_event_value(bytes: &Bytes) -> Option<Value> {
     let body = std::str::from_utf8(bytes).ok()?;
-    let data = body
-        .lines()
-        .filter_map(|line| strip_sse_field(line, "data"))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let data = SseEvent::parse(body).data()?;
     serde_json::from_str(data.trim()).ok()
 }
 
@@ -2277,22 +2273,11 @@ fn create_anthropic_sse_stream_from_responses_raw<E: std::error::Error + Send + 
                         }
 
                         // 解析 SSE 块：提取 event: 和 data: 行
-                        let mut event_type: Option<String> = None;
-                        let mut data_parts: Vec<String> = Vec::new();
-
-                        for line in block.lines() {
-                            if let Some(evt) = strip_sse_field(line, "event") {
-                                event_type = Some(evt.trim().to_string());
-                            } else if let Some(d) = strip_sse_field(line, "data") {
-                                data_parts.push(d.to_string());
-                            }
-                        }
-
-                        if data_parts.is_empty() {
+                        let parsed = SseEvent::parse(&block);
+                        let event_type = parsed.event.map(ToString::to_string);
+                        let Some(data_str) = parsed.data() else {
                             continue;
-                        }
-
-                        let data_str = data_parts.join("\n");
+                        };
 
                         // 解析 JSON 数据
                         let data: Value = match serde_json::from_str(&data_str) {
@@ -4427,6 +4412,7 @@ fn create_anthropic_sse_stream_from_responses_raw<E: std::error::Error + Send + 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proxy::sse::strip_sse_field;
     use futures::stream;
     use futures::StreamExt;
     use std::collections::HashMap;

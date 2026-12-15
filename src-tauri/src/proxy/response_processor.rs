@@ -12,7 +12,7 @@ use super::{
     handler_context::{RequestContext, StreamingTimeoutConfig},
     hyper_client::{ProxyResponse, MAX_RESPONSE_BODY_BYTES},
     server::ProxyState,
-    sse::{strip_sse_field, SseBlockBuffer},
+    sse::{SseBlockBuffer, SseEvent},
     usage::parser::TokenUsage,
     ProxyError,
 };
@@ -1025,34 +1025,7 @@ fn create_logged_stream(
                         // 尝试解析并记录完整的 SSE 事件（块以 ASCII 分隔符结尾，
                         // 不会切断多字节字符；合法 UTF-8 时 from_utf8_lossy 零拷贝）
                         while let Some(block) = sse_buffer.next_block() {
-                            let event_text = String::from_utf8_lossy(&block);
-                            {
-                                // 提取 data 部分；只有 usage collector 存在时才解析 JSON。
-                                for line in event_text.lines() {
-                                    if let Some(data) = strip_sse_field(line, "data") {
-                                        if data.trim() != "[DONE]" {
-                                            let collected = match &collector {
-                                                Some(c) if c.should_collect(data) => {
-                                                    match serde_json::from_str::<Value>(data) {
-                                                        Ok(json_value) => {
-                                                            c.push(json_value).await;
-                                                            true
-                                                        }
-                                                        Err(_) => false,
-                                                    }
-                                                }
-                                                _ => false,
-                                            };
-                                            log::trace!(
-                                                "[{tag}] <<< SSE data: bytes={}, usage_collected={collected} (content omitted)",
-                                                data.len()
-                                            );
-                                        } else {
-                                            log::trace!("[{tag}] <<< SSE: [DONE]");
-                                        }
-                                    }
-                                }
-                            }
+                            inspect_sse_block(tag, &block, collector.as_ref()).await;
                         }
 
                         // PROXY-23: a body labelled text/event-stream that never
@@ -1080,7 +1053,12 @@ fn create_logged_stream(
                     break;
                 }
                 None => {
-                    // 流正常结束
+                    // 流正常结束。最后一个事件可能没有空行结尾（CCS-055）。
+                    if inspect_sse_events {
+                        if let Some(block) = sse_buffer.finish() {
+                            inspect_sse_block(tag, &block, collector.as_ref()).await;
+                        }
+                    }
                     if let Some(guard) = conn_guard.as_mut() {
                         guard.report_stream_success();
                     }
@@ -1095,6 +1073,33 @@ fn create_logged_stream(
         if let Some(guard) = &mut finish_guard {
             guard.disarm();
         }
+    }
+}
+
+/// Log one passthrough SSE block and hand its JSON payloads to the usage
+/// collector (parsing only when a collector exists).
+async fn inspect_sse_block(tag: &str, block: &[u8], collector: Option<&SseUsageCollector>) {
+    // 块以 ASCII 分隔符结尾，不会切断多字节字符；合法 UTF-8 时 from_utf8_lossy 零拷贝
+    let event_text = String::from_utf8_lossy(block);
+    for data in SseEvent::parse(&event_text).data_payloads() {
+        if data.trim() == "[DONE]" {
+            log::trace!("[{tag}] <<< SSE: [DONE]");
+            continue;
+        }
+        let collected = match collector {
+            Some(c) if c.should_collect(&data) => match serde_json::from_str::<Value>(&data) {
+                Ok(json_value) => {
+                    c.push(json_value).await;
+                    true
+                }
+                Err(_) => false,
+            },
+            _ => false,
+        };
+        log::trace!(
+            "[{tag}] <<< SSE data: bytes={}, usage_collected={collected} (content omitted)",
+            data.len()
+        );
     }
 }
 
@@ -1256,22 +1261,22 @@ pub(crate) mod tests {
     #[test]
     fn test_strip_sse_field_accepts_optional_space() {
         assert_eq!(
-            super::strip_sse_field("data: {\"ok\":true}", "data"),
+            crate::proxy::sse::strip_sse_field("data: {\"ok\":true}", "data"),
             Some("{\"ok\":true}")
         );
         assert_eq!(
-            super::strip_sse_field("data:{\"ok\":true}", "data"),
+            crate::proxy::sse::strip_sse_field("data:{\"ok\":true}", "data"),
             Some("{\"ok\":true}")
         );
         assert_eq!(
-            super::strip_sse_field("event: message_start", "event"),
+            crate::proxy::sse::strip_sse_field("event: message_start", "event"),
             Some("message_start")
         );
         assert_eq!(
-            super::strip_sse_field("event:message_start", "event"),
+            crate::proxy::sse::strip_sse_field("event:message_start", "event"),
             Some("message_start")
         );
-        assert_eq!(super::strip_sse_field("id:1", "data"), None);
+        assert_eq!(crate::proxy::sse::strip_sse_field("id:1", "data"), None);
     }
 
     #[test]
@@ -1691,6 +1696,57 @@ pub(crate) mod tests {
         collector.finish().await;
         let events = captured.lock().unwrap().clone();
         events
+    }
+
+    /// CCS-055: a passthrough Responses stream whose final
+    /// `response.completed` has no trailing blank line still records usage.
+    #[tokio::test]
+    async fn usage_collector_reads_the_unterminated_final_event() {
+        let config = crate::proxy::handler_config::CODEX_PARSER_CONFIG;
+        let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = captured.clone();
+        let collector = SseUsageCollector::with_retention(
+            std::time::Instant::now(),
+            config.stream_event_filter,
+            config.stream_event_retention,
+            move |events, _| {
+                *sink.lock().unwrap() = events;
+            },
+        );
+        let completed = serde_json::json!({
+            "type": "response.completed",
+            "response": {"id": "resp_1", "model": "gpt-5.4", "status": "completed",
+                "usage": {"input_tokens": 12, "output_tokens": 4, "total_tokens": 16}}
+        });
+        let upstream = futures::stream::iter(vec![
+            Ok::<_, std::io::Error>(Bytes::from_static(
+                b"event: response.created\ndata: {\"type\":\"response.created\"}\n\n",
+            )),
+            Ok(Bytes::from(format!(
+                "event: response.completed\ndata: {completed}"
+            ))),
+        ]);
+        let logged = create_logged_stream(
+            upstream,
+            "test",
+            Some(collector),
+            StreamingTimeoutConfig {
+                first_byte_timeout: 0,
+                idle_timeout: 0,
+            },
+            None,
+            None,
+            StreamErrorFormat::Responses,
+        );
+        let text = collect_text(logged).await;
+        assert!(
+            text.ends_with(&completed.to_string()),
+            "passthrough unchanged"
+        );
+        let events = captured.lock().unwrap().clone();
+        let usage = (config.stream_parser)(&events).expect("usage recorded");
+        assert_eq!(usage.input_tokens, 12);
+        assert_eq!(usage.output_tokens, 4);
     }
 
     /// An OpenAI-chat upstream for the Claude transform: one content chunk,

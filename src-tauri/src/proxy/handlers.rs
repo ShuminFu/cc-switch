@@ -48,7 +48,7 @@ use super::{
         UpstreamActivity, UsageLogTarget, UsageSource,
     },
     server::ProxyState,
-    sse::{strip_sse_field, take_sse_block},
+    sse::{take_sse_block, SseEvent},
     types::*,
     usage::parser::TokenUsage,
     ProxyError,
@@ -1640,23 +1640,11 @@ fn responses_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
         if !strict && completed_response.is_some() {
             return Ok(());
         }
-        let mut event_name = "";
-        let mut data_lines: Vec<&str> = Vec::new();
-
-        for line in block.lines() {
-            let line = line.trim_start();
-            if let Some(evt) = strip_sse_field(line, "event") {
-                event_name = evt.trim();
-            } else if let Some(d) = strip_sse_field(line, "data") {
-                data_lines.push(d);
-            }
-        }
-
-        if data_lines.is_empty() {
+        let parsed = SseEvent::parse(block);
+        let event_name = parsed.event.unwrap_or("");
+        let Some(data_str) = parsed.data() else {
             return Ok(());
-        }
-
-        let data_str = data_lines.join("\n");
+        };
         if data_str.trim() == "[DONE]" {
             return Ok(());
         }
@@ -1828,17 +1816,9 @@ fn error_event_message(error: &Value) -> Option<String> {
 /// 行首允许前导空白后再匹配字段名——与 body_looks_like_sse 的 trim 宽容度对齐，
 /// 否则缩进的 `  data:` 行被嗅探接受却在此静默丢失（C4）。返回 None 表示无 data 行。
 fn sse_block_parts(block: &str) -> Option<(String, String)> {
-    let mut event_name = String::new();
-    let mut data_lines: Vec<&str> = Vec::new();
-    for line in block.lines() {
-        let line = line.trim_start();
-        if let Some(evt) = strip_sse_field(line, "event") {
-            event_name = evt.trim().to_string();
-        } else if let Some(d) = strip_sse_field(line, "data") {
-            data_lines.push(d);
-        }
-    }
-    (!data_lines.is_empty()).then(|| (event_name, data_lines.join("\n")))
+    let parsed = SseEvent::parse(block);
+    let data = parsed.data()?;
+    Some((parsed.event.unwrap_or("").to_string(), data))
 }
 
 /// 把 Chat Completions 流式 SSE 聚合为单个 chat.completion JSON（#2234 兜底）。

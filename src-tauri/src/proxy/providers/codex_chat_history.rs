@@ -1,5 +1,5 @@
 use super::codex_chat_common::{is_empty_value, response_item_call_id};
-use crate::proxy::sse::{append_utf8_safe, strip_sse_field, take_sse_block};
+use crate::proxy::sse::{append_utf8_safe, take_sse_block, SseEvent};
 use bytes::Bytes;
 use futures::{Stream, StreamExt};
 use serde_json::Value;
@@ -474,14 +474,7 @@ async fn inspect_sse_block(
         return;
     }
 
-    let mut data_parts = Vec::new();
-    for line in block.lines() {
-        if let Some(data) = strip_sse_field(line, "data") {
-            data_parts.push(data.to_string());
-        }
-    }
-
-    let data = data_parts.join("\n");
+    let data = SseEvent::parse(block).data().unwrap_or_default();
     if data.trim().is_empty() || data.trim() == "[DONE]" {
         return;
     }

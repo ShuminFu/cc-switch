@@ -202,19 +202,9 @@ fn reportable_error(value: &Value) -> Option<String> {
 
 /// Split one SSE block into its event name and joined data payload.
 fn sse_event(block: &str) -> Option<(Option<String>, String)> {
-    let mut named_event = None;
-    let mut data_lines = Vec::new();
-    for line in block.lines() {
-        if let Some(event) = crate::proxy::sse::strip_sse_field(line, "event") {
-            named_event = Some(event.trim().to_string());
-        } else if let Some(data) = crate::proxy::sse::strip_sse_field(line, "data") {
-            data_lines.push(data);
-        }
-    }
-    if data_lines.is_empty() {
-        return None;
-    }
-    Some((named_event, data_lines.join("\n")))
+    let parsed = crate::proxy::sse::SseEvent::parse(block);
+    let data = parsed.data()?;
+    Some((parsed.event.map(ToString::to_string), data))
 }
 
 /// Inspect one complete SSE block. `None` = lifecycle-only, keep priming;

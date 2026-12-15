@@ -3,7 +3,7 @@
 //! 实现 OpenAI SSE → Anthropic SSE 格式转换
 
 use super::chat_tool_call_slots::ChatToolCallSlots;
-use crate::proxy::sse::{strip_sse_field, take_sse_block};
+use crate::proxy::sse::{take_sse_block, SseEvent};
 use bytes::Bytes;
 use futures::stream::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -262,6 +262,9 @@ fn close_open_blocks(
 pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
     stream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
+    // A final event without a blank line, or a JSON completion for a
+    // streaming request, still converts (CCS-055).
+    let stream = crate::proxy::sse::normalize_sse_body(stream, super::ir::chat::completion_as_sse);
     async_stream::stream! {
         let mut buffer = String::new();
         let mut utf8_remainder: Vec<u8> = Vec::new();
@@ -297,14 +300,14 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
                             continue;
                         }
 
-                        let mut block_event: Option<String> = None;
-                        for l in line.lines() {
-                            if let Some(event) = strip_sse_field(l, "event") {
-                                block_event = Some(event.trim().to_string());
-                                continue;
-                            }
-                            if let Some(data) = strip_sse_field(l, "data") {
-                                if data.trim().is_empty() {
+                        let parsed = SseEvent::parse(&line);
+                        let block_event = parsed.event;
+                        for data in parsed.data_payloads() {
+                            let data: &str = &data;
+                            {
+                                if has_sent_message_stop && data.trim() != "[DONE]" {
+                                    // Anything after a completed message (trailing
+                                    // garbage, a late chunk) is ignored (CCS-055).
                                     continue;
                                 }
                                 if data.trim() == "[DONE]" {
@@ -371,7 +374,7 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
                                 };
 
                                 if let Some((message, error_type)) =
-                                    upstream_chat_error(block_event.as_deref(), &payload)
+                                    upstream_chat_error(block_event, &payload)
                                 {
                                     log::warn!("[Claude/OpenRouter] upstream stream error ({error_type}): {message}");
                                     yield Ok(anthropic_error_event(&error_type, &message));
@@ -794,6 +797,7 @@ fn map_stop_reason(finish_reason: Option<&str>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proxy::sse::strip_sse_field;
     use futures::stream;
     use futures::StreamExt;
     use serde_json::Value;
@@ -1726,6 +1730,150 @@ mod tests {
         assert_eq!(
             collect_delta_text(&events, "text_delta", "/delta/text"),
             "答案是 42"
+        );
+    }
+
+    // ---- CCS-055: unterminated final events and JSON bodies ----
+
+    async fn convert_raw(input: &str) -> String {
+        let upstream = stream::iter(vec![Ok::<_, std::io::Error>(Bytes::from(
+            input.as_bytes().to_vec(),
+        ))]);
+        let chunks: Vec<_> = create_anthropic_sse_stream(upstream).collect().await;
+        chunks
+            .into_iter()
+            .map(|chunk| String::from_utf8_lossy(chunk.unwrap().as_ref()).to_string())
+            .collect()
+    }
+
+    const CCS055_HEAD: &str = "data: {\"id\":\"chatcmpl_t\",\"model\":\"gpt-4o\",\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n";
+    const CCS055_FINAL: &str = "data: {\"id\":\"chatcmpl_t\",\"model\":\"gpt-4o\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":3}}";
+
+    #[tokio::test]
+    async fn ccs055_final_event_without_blank_line_matches_terminated_stream() {
+        let terminated =
+            convert_raw(&format!("{CCS055_HEAD}{CCS055_FINAL}\n\ndata: [DONE]\n\n")).await;
+        assert!(terminated.contains("message_stop"), "{terminated}");
+        for variant in [
+            // Final chunk with no blank line and no [DONE].
+            format!("{CCS055_HEAD}{CCS055_FINAL}"),
+            format!("{CCS055_HEAD}{CCS055_FINAL}\n"),
+            format!("{CCS055_HEAD}{CCS055_FINAL}\r\n"),
+            // `data: [DONE]` at EOF with no newline.
+            format!("{CCS055_HEAD}{CCS055_FINAL}\n\ndata: [DONE]"),
+        ] {
+            assert_eq!(convert_raw(&variant).await, terminated, "{variant:?}");
+        }
+        let events = collect_anthropic_events(&format!("{CCS055_HEAD}{CCS055_FINAL}")).await;
+        let delta = events
+            .iter()
+            .find(|event| event_type(event) == Some("message_delta"))
+            .expect("message_delta");
+        assert_eq!(delta.pointer("/usage/output_tokens"), Some(&json!(3)));
+        assert_eq!(
+            events.last().and_then(|e| event_type(e)),
+            Some("message_stop")
+        );
+    }
+
+    #[tokio::test]
+    async fn ccs055_garbage_after_completed_stream_is_ignored() {
+        let clean = format!("{CCS055_HEAD}{CCS055_FINAL}\n\ndata: [DONE]\n\n");
+        let expected = convert_raw(&clean).await;
+        for tail in [
+            "data: {not json",
+            "garbage",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"late\"}}]}\n\n",
+        ] {
+            let output = convert_raw(&format!("{clean}{tail}")).await;
+            assert_eq!(output, expected, "{tail:?}");
+            assert!(!output.contains("\"type\":\"error\""));
+        }
+    }
+
+    #[tokio::test]
+    async fn ccs055_json_completion_for_stream_request_converts_to_full_sse() {
+        let body = json!({
+            "id": "chatcmpl_json",
+            "object": "chat.completion",
+            "model": "gpt-4o",
+            "choices": [{
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": "checking",
+                    "tool_calls": [{
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "get_weather", "arguments": "{\"city\":\"Paris\"}"}
+                    }]
+                },
+                "finish_reason": "tool_calls"
+            }],
+            "usage": {"prompt_tokens": 11, "completion_tokens": 5}
+        });
+        let events = collect_anthropic_events(&serde_json::to_string_pretty(&body).unwrap()).await;
+        let types: Vec<_> = events.iter().filter_map(|e| event_type(e)).collect();
+        assert_eq!(types.first(), Some(&"message_start"), "{types:?}");
+        assert_eq!(types.last(), Some(&"message_stop"), "{types:?}");
+        assert!(!types.contains(&"error"), "{types:?}");
+        assert_eq!(
+            collect_delta_text(&events, "text_delta", "/delta/text"),
+            "checking"
+        );
+        let tool_start = events
+            .iter()
+            .find(|e| e.pointer("/content_block/type").and_then(|v| v.as_str()) == Some("tool_use"))
+            .expect("tool_use block");
+        assert_eq!(
+            tool_start.pointer("/content_block/name"),
+            Some(&json!("get_weather"))
+        );
+        assert_eq!(
+            collect_delta_text(&events, "input_json_delta", "/delta/partial_json"),
+            "{\"city\":\"Paris\"}"
+        );
+        let delta = events
+            .iter()
+            .find(|e| event_type(e) == Some("message_delta"))
+            .expect("message_delta");
+        assert_eq!(
+            delta.pointer("/delta/stop_reason"),
+            Some(&json!("tool_use"))
+        );
+        assert_eq!(delta.pointer("/usage/output_tokens"), Some(&json!(5)));
+        assert_eq!(delta.pointer("/usage/input_tokens"), Some(&json!(11)));
+    }
+
+    #[tokio::test]
+    async fn ccs055_json_error_body_for_stream_request_reports_the_error() {
+        let events = collect_anthropic_events(
+            "{\"error\":{\"message\":\"quota exceeded\",\"type\":\"insufficient_quota\"}}",
+        )
+        .await;
+        let error = events
+            .iter()
+            .find(|e| event_type(e) == Some("error"))
+            .expect("error event");
+        assert_eq!(
+            error.pointer("/error/message"),
+            Some(&json!("quota exceeded"))
+        );
+        assert!(!has_event(&events, "message_stop"));
+    }
+
+    #[tokio::test]
+    async fn ccs055_multi_line_data_joins_into_one_payload() {
+        let input = "data: {\"id\":\"chatcmpl_m\",\"model\":\"gpt-4o\",\n data: \"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\r\rdata: [DONE]\r\r";
+        let input = input.replace("\n data", "\ndata");
+        let events = collect_anthropic_events(&input).await;
+        assert_eq!(
+            collect_delta_text(&events, "text_delta", "/delta/text"),
+            "hi"
+        );
+        assert_eq!(
+            events.last().and_then(|e| event_type(e)),
+            Some("message_stop")
         );
     }
 }

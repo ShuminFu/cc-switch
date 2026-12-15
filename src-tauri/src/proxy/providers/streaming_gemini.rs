@@ -8,7 +8,7 @@ use super::transform_gemini::{
     build_anthropic_usage, is_synthesized_tool_call_id, rectify_tool_call_parts,
     synthesize_tool_call_id, AnthropicToolSchemaHints,
 };
-use crate::proxy::sse::{append_utf8_safe, strip_sse_field, take_sse_block};
+use crate::proxy::sse::{append_utf8_safe, take_sse_block, SseEvent};
 use bytes::Bytes;
 use futures::stream::{Stream, StreamExt};
 use serde_json::{json, Value};
@@ -588,6 +588,11 @@ pub fn create_anthropic_sse_stream_from_gemini_with_text_mode<
     tool_schema_hints: Option<AnthropicToolSchemaHints>,
     text_mode: GeminiTextStreamMode,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
+    // A final chunk without a blank line still converts, and a single JSON
+    // response for a streaming request is one stream chunk (CCS-055).
+    let stream = crate::proxy::sse::normalize_sse_body(stream, |value| {
+        crate::proxy::sse::encode_data(&value)
+    });
     async_stream::stream! {
         let mut buffer = String::new();
         let mut utf8_remainder = Vec::new();
@@ -618,18 +623,9 @@ pub fn create_anthropic_sse_stream_from_gemini_with_text_mode<
                             continue;
                         }
 
-                        let mut data_lines: Vec<String> = Vec::new();
-                        for line in block.lines() {
-                            if let Some(data) = strip_sse_field(line, "data") {
-                                data_lines.push(data.to_string());
-                            }
-                        }
-
-                        if data_lines.is_empty() {
+                        let Some(data) = SseEvent::parse(&block).data() else {
                             continue;
-                        }
-
-                        let data = data_lines.join("\n");
+                        };
                         if data.trim() == "[DONE]" {
                             break;
                         }
@@ -998,6 +994,7 @@ mod tests {
     use super::*;
     use crate::proxy::providers::gemini_shadow::GeminiShadowStore;
     use crate::proxy::providers::transform_gemini::anthropic_to_gemini_with_shadow;
+    use crate::proxy::sse::strip_sse_field;
     use std::sync::Arc;
 
     fn collect_stream_output(chunks: Vec<&str>) -> String {
@@ -1737,5 +1734,37 @@ mod tests {
         assert!(output.contains("event: error"));
         assert!(output.contains("connection reset"));
         assert!(!output.contains("message_stop"));
+    }
+
+    /// CCS-055: a final chunk without the trailing blank line, or the whole
+    /// response as one JSON body, converts like a terminated stream.
+    #[test]
+    fn unterminated_final_chunk_and_json_body_match_terminated_stream() {
+        let convert = |chunks: Vec<String>| {
+            let stream = futures::stream::iter(
+                chunks
+                    .into_iter()
+                    .map(|chunk| Ok::<Bytes, std::io::Error>(Bytes::from(chunk))),
+            );
+            let converted = create_anthropic_sse_stream_from_gemini(stream, None, None, None, None);
+            futures::executor::block_on(converted.collect::<Vec<_>>())
+                .into_iter()
+                .map(|item| String::from_utf8(item.unwrap().to_vec()).unwrap())
+                .collect::<String>()
+        };
+        let finish = finish_chunk();
+        let terminated = convert(vec![text_chunk("Hel"), finish.clone()]);
+        assert!(terminated.contains("message_stop"), "{terminated}");
+        let unterminated = finish.trim_end().to_string();
+        assert_eq!(convert(vec![text_chunk("Hel"), unterminated]), terminated);
+
+        let json_body = finish
+            .trim()
+            .strip_prefix("data: ")
+            .expect("data line")
+            .to_string();
+        let replayed = convert(vec![json_body]);
+        assert!(replayed.contains("message_stop"), "{replayed}");
+        assert!(!replayed.contains("event: error"), "{replayed}");
     }
 }

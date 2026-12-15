@@ -15,7 +15,7 @@ use super::{
     },
 };
 use crate::proxy::json_canonical::canonicalize_tool_arguments_str;
-use crate::proxy::sse::{strip_sse_field, take_sse_block};
+use crate::proxy::sse::{take_sse_block, SseEvent};
 use bytes::Bytes;
 use futures::stream::{Stream, StreamExt};
 use serde_json::{json, Value};
@@ -837,6 +837,9 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
     stream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
     tool_context: CodexToolContext,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
+    // A final event without a blank line, or a JSON completion for a
+    // streaming request, still converts (CCS-055).
+    let stream = crate::proxy::sse::normalize_sse_body(stream, super::ir::chat::completion_as_sse);
     async_stream::stream! {
         let mut buffer = String::new();
         let mut utf8_remainder: Vec<u8> = Vec::new();
@@ -855,43 +858,39 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
                             continue;
                         }
 
-                        let mut event_name: Option<String> = None;
-                        let mut data_parts: Vec<String> = Vec::new();
-                        for line in block.lines() {
-                            if let Some(event) = strip_sse_field(line, "event") {
-                                event_name = Some(event.trim().to_string());
+                        let parsed = SseEvent::parse(&block);
+                        let event_name = parsed.event;
+                        for data in parsed.data_payloads() {
+                            if state.completed {
+                                // Anything after response.completed (trailing
+                                // garbage, a late chunk) is ignored (CCS-055).
+                                break;
                             }
-                            if let Some(data) = strip_sse_field(line, "data") {
-                                data_parts.push(data.to_string());
+                            if data.trim() == "[DONE]" {
+                                for event in state.finalize() {
+                                    yield Ok(event);
+                                }
+                                continue;
                             }
-                        }
 
-                        if data_parts.is_empty() {
-                            continue;
-                        }
+                            let chunk: Value = match serde_json::from_str(&data) {
+                                Ok(value) => value,
+                                Err(_) => continue,
+                            };
 
-                        let data = data_parts.join("\n");
-                        if data.trim() == "[DONE]" {
-                            for event in state.finalize() {
+                            if event_name == Some("error") || chunk.get("error").is_some() {
+                                let (message, error_type) = extract_chat_sse_error(&chunk);
+                                yield Ok(state.failed_event(message, error_type));
+                                stream_failed = true;
+                                break;
+                            }
+
+                            for event in state.handle_chat_chunk(&chunk) {
                                 yield Ok(event);
                             }
-                            continue;
                         }
-
-                        let chunk: Value = match serde_json::from_str(&data) {
-                            Ok(value) => value,
-                            Err(_) => continue,
-                        };
-
-                        if event_name.as_deref() == Some("error") || chunk.get("error").is_some() {
-                            let (message, error_type) = extract_chat_sse_error(&chunk);
-                            yield Ok(state.failed_event(message, error_type));
-                            stream_failed = true;
+                        if stream_failed {
                             break;
-                        }
-
-                        for event in state.handle_chat_chunk(&chunk) {
-                            yield Ok(event);
                         }
                     }
 
@@ -1578,5 +1577,94 @@ mod tests {
         assert!(output.contains("quota exceeded"));
         assert!(output.contains("rate_limit_exceeded"));
         assert!(!output.contains("event: response.completed"));
+    }
+
+    // ---- CCS-055: unterminated final events and JSON bodies ----
+
+    const CCS055_HEAD: &str = "data: {\"id\":\"chatcmpl_t\",\"created\":123,\"model\":\"gpt-5.4\",\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n";
+    const CCS055_FINAL: &str = "data: {\"id\":\"chatcmpl_t\",\"created\":123,\"model\":\"gpt-5.4\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":3,\"total_tokens\":10}}";
+
+    #[tokio::test]
+    async fn ccs055_final_event_without_blank_line_matches_terminated_stream() {
+        let terminated = collect(vec![
+            CCS055_HEAD,
+            &format!("{CCS055_FINAL}\n\ndata: [DONE]\n\n"),
+        ])
+        .await;
+        let completed = parse_sse_events(&terminated)
+            .into_iter()
+            .find(|event| event["type"] == "response.completed")
+            .expect("response.completed");
+        assert_eq!(completed["response"]["status"], "completed");
+        assert_eq!(completed["response"]["usage"]["output_tokens"], 3);
+        for tail in [
+            CCS055_FINAL.to_string(),
+            format!("{CCS055_FINAL}\r\n"),
+            format!("{CCS055_FINAL}\n\ndata: [DONE]"),
+        ] {
+            assert_eq!(
+                collect(vec![CCS055_HEAD, &tail]).await,
+                terminated,
+                "{tail:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn ccs055_garbage_after_completed_stream_is_ignored() {
+        let clean = format!("{CCS055_HEAD}{CCS055_FINAL}\n\ndata: [DONE]\n\n");
+        let expected = collect(vec![&clean]).await;
+        for tail in [
+            "data: {not json",
+            "garbage",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"late\"}}]}\n\n",
+            "data: {\"error\":{\"message\":\"late\"}}\n\n",
+        ] {
+            let output = collect(vec![&clean, tail]).await;
+            assert_eq!(output, expected, "{tail:?}");
+            assert!(!output.contains("response.failed"));
+        }
+    }
+
+    #[tokio::test]
+    async fn ccs055_json_completion_for_stream_request_converts_to_full_sse() {
+        let body = json!({
+            "id": "chatcmpl_json",
+            "object": "chat.completion",
+            "created": 123,
+            "model": "gpt-5.4",
+            "choices": [{
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "checking"}],
+                    "tool_calls": [{
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "get_weather", "arguments": "{\"city\":\"Paris\"}"}
+                    }]
+                },
+                "finish_reason": "tool_calls"
+            }],
+            "usage": {"prompt_tokens": 11, "completion_tokens": 5, "total_tokens": 16}
+        });
+        let output = collect(vec![&serde_json::to_string_pretty(&body).unwrap()]).await;
+        let events = parse_sse_events(&output);
+        assert_eq!(events.first().unwrap()["type"], "response.created");
+        let completed = events.last().unwrap();
+        assert_eq!(completed["type"], "response.completed", "{output}");
+        assert_eq!(completed["response"]["status"], "completed");
+        assert_eq!(completed["response"]["usage"]["input_tokens"], 11);
+        assert_eq!(completed["response"]["usage"]["output_tokens"], 5);
+        let output_items = completed["response"]["output"].as_array().unwrap();
+        assert!(output_items
+            .iter()
+            .any(|item| item["type"] == "message" && item["content"][0]["text"] == "checking"));
+        assert!(output_items
+            .iter()
+            .any(|item| item["type"] == "function_call"
+                && item["name"] == "get_weather"
+                && item["call_id"] == "call_1"
+                && item["arguments"] == "{\"city\":\"Paris\"}"));
     }
 }
