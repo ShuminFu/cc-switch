@@ -1563,6 +1563,12 @@ pub(crate) fn write_gemini_live(provider: &Provider) -> Result<(), AppError> {
                 (merged.as_object_mut(), config_value.as_object())
             {
                 for (k, v) in config_obj {
+                    // CCS-079: MCP servers are projected from the
+                    // mcp_servers table only; a stale provider snapshot must
+                    // not re-insert servers deleted in the app.
+                    if k == "mcpServers" {
+                        continue;
+                    }
                     merged_obj.insert(k.clone(), v.clone());
                 }
             }
@@ -1597,8 +1603,13 @@ pub(crate) fn write_gemini_live(provider: &Provider) -> Result<(), AppError> {
     }
 
     if let Some(config_value) = config_to_write {
-        crate::config::backup_live_file("gemini", &settings_path);
-        crate::config::write_json_file_secret(&settings_path, &config_value)?;
+        // Gemini CLI allows comments in settings.json: patch the document in
+        // place so comments, key order and formatting survive (CCS-079).
+        crate::adapters::live_file::write_json_preserving(
+            &settings_path,
+            &config_value,
+            crate::adapters::live_file::WriteOptions::backup("gemini").secret(),
+        )?;
     }
 
     // Set security.auth.selectedType based on auth type

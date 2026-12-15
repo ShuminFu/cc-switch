@@ -2176,6 +2176,14 @@ fn drop_columns(conn: &Connection, table: &str, columns: &[&str]) {
 /// `create_tables` stay in place, as they did in real installations).
 fn undo_migration(conn: &Connection, version: i32) {
     match version {
+        31 => {
+            // Data only (CCS-079): stripped mcpServers are not restored.
+            conn.execute(
+                "DELETE FROM schema_migrations WHERE name = 'gemini_provider_mcp_servers_stripped'",
+                [],
+            )
+            .expect("undo v31 ledger row");
+        }
         30 => {
             // Data only (CCS-084): nothing to drop, the row stamps stay reset.
             conn.execute(
@@ -2961,8 +2969,8 @@ fn old_fork_database_is_repaired_by_name() {
         assert_eq!(*version, migration.version as i64, "{}", migration.name);
         let expected = match migration.version {
             16..=18 => "repaired",
-            // v30 postdates the old fork: it runs normally.
-            30 => "migrated",
+            // v30 and v31 postdate the old fork: they run normally.
+            30 | 31 => "migrated",
             _ => "legacy_fork",
         };
         assert_eq!(source, expected, "{}", migration.name);
@@ -2974,7 +2982,7 @@ fn old_fork_database_is_repaired_by_name() {
             "{name}"
         );
     }
-    assert_eq!(ledger.len(), OLD_FORK_LEDGER_NAMES.len() + 4);
+    assert_eq!(ledger.len(), OLD_FORK_LEDGER_NAMES.len() + 5);
 
     // Upstream v16 ran by name: Codex session usage is rebuilt by upstream's importer.
     assert_eq!(
@@ -3180,4 +3188,46 @@ fn ledger_name_missing_with_artifacts_missing_is_reapplied() {
         ledger_by_name(&conn).get("session_log_sync_byte_cursor"),
         Some(&(18, "repaired".to_string()))
     );
+}
+
+/// CCS-079: v31 strips `config.mcpServers` from stored Gemini providers and
+/// leaves every other key and other apps' rows alone; re-running is a no-op.
+#[test]
+fn v31_strips_mcp_servers_from_stored_gemini_configs() {
+    let conn = database_at_version(30);
+    conn.execute_batch(
+        r#"INSERT INTO providers (id, app_type, name, settings_config, meta, is_current) VALUES
+             ('g1', 'gemini', 'G1',
+              '{"env":{"GEMINI_API_KEY":"k"},"config":{"mcpServers":{"github":{"command":"gh"}},"model":{"name":"gemini-2.5-pro"}}}',
+              '{}', 1),
+             ('g2', 'gemini', 'G2', '{"env":{},"config":{}}', '{}', 0),
+             ('c1', 'claude', 'C1', '{"config":{"mcpServers":{"x":{}}}}', '{}', 0);"#,
+    )
+    .expect("seed providers");
+    upgrade_like_startup(&conn);
+
+    let stored = |id: &str| -> serde_json::Value {
+        let raw: String = conn
+            .query_row(
+                "SELECT settings_config FROM providers WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .expect("read provider");
+        serde_json::from_str(&raw).expect("parse provider")
+    };
+    let g1 = stored("g1");
+    assert!(g1["config"].get("mcpServers").is_none(), "{g1}");
+    assert_eq!(g1["config"]["model"]["name"], "gemini-2.5-pro");
+    assert_eq!(g1["env"]["GEMINI_API_KEY"], "k");
+    assert_eq!(stored("g2"), json!({"env": {}, "config": {}}));
+    assert!(
+        stored("c1")["config"].get("mcpServers").is_some(),
+        "other apps are not touched"
+    );
+    assert!(Database::gemini_provider_mcp_servers_stripped(&conn).expect("probe"));
+
+    let before = stored("g1");
+    Database::migrate_v30_to_v31(&conn).expect("re-run v31");
+    assert_eq!(stored("g1"), before, "idempotent");
 }

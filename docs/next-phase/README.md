@@ -188,4 +188,4 @@ How the converged line resolves the key decisions:
   - There is no UI yet for pricing currency, modalities or FX rates.
   - The OpenClaw skills toggle is hidden.
   - The live-write preview has no Pi planner.
-- **Next schema change:** register it as fork migration v30, by name, with a probe and an `undo_migration` entry.
+- **Next schema change:** register it as fork migration v32 (v30 and v31 are taken), by name, with a probe and an `undo_migration` entry.

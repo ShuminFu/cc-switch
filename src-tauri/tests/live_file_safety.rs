@@ -7,7 +7,9 @@ use std::path::Path;
 
 use serde_json::json;
 
-use cc_switch_lib::{AppType, MultiAppConfig, Provider, ProviderService};
+use cc_switch_lib::{
+    AppType, McpApps, McpServer, McpService, MultiAppConfig, Provider, ProviderService,
+};
 
 #[path = "support.rs"]
 mod support;
@@ -243,8 +245,11 @@ fn gemini_switch_preserves_commented_settings_and_backs_up_original() {
 
     ProviderService::switch(&state, AppType::Gemini, "target").expect("switch should succeed");
 
-    let value: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&settings_path).unwrap()).unwrap();
+    // CCS-079 / P5-06: the switch patches settings.json in place, so the
+    // user's comment survives (Gemini CLI accepts comments).
+    let text = fs::read_to_string(&settings_path).unwrap();
+    assert!(text.contains("// user comment"), "comment kept:\n{text}");
+    let value: serde_json::Value = json_five::from_str(&text).unwrap();
     assert_eq!(
         value.pointer("/ui/theme").and_then(|v| v.as_str()),
         Some("GitHub"),
@@ -387,5 +392,102 @@ fn codex_switch_backs_up_auth_and_config() {
             .iter()
             .any(|(name, bytes)| name.starts_with("auth_") && bytes == auth_original.as_bytes()),
         "previous auth.json must be backed up"
+    );
+}
+
+/// CCS-079: switch A -> B, delete an MCP server in the app, change a Gemini
+/// CLI preference while on B, switch back to A. The deleted server stays
+/// gone, the preference survives, and the user's comment is kept.
+#[test]
+fn gemini_switch_back_does_not_resurrect_mcp_servers_or_revert_preferences() {
+    let _env = TestEnv::new();
+    let home = ensure_test_home();
+
+    let gemini_dir = home.join(".gemini");
+    fs::create_dir_all(&gemini_dir).unwrap();
+    let settings_path = gemini_dir.join("settings.json");
+    fs::write(
+        gemini_dir.join(".env"),
+        "GEMINI_API_KEY=a-key\nGOOGLE_GEMINI_BASE_URL=https://example.com\n",
+    )
+    .unwrap();
+    fs::write(
+        &settings_path,
+        "// keep me\n{\n  \"ui\": { \"theme\": \"Dark\" }\n}\n",
+    )
+    .unwrap();
+
+    let mut a = gemini_provider("a", true);
+    a.settings_config["config"] = json!({ "model": { "name": "gemini-2.5-pro" } });
+    let config = gemini_config(vec![a, gemini_provider("b", true)], "a");
+    let state = create_test_state_with_config(&config).expect("create test state");
+    ProviderService::switch(&state, AppType::Gemini, "a").expect("activate A");
+
+    McpService::upsert_server(
+        &state,
+        McpServer {
+            id: "github".to_string(),
+            name: "github".to_string(),
+            server: json!({ "type": "stdio", "command": "gh-mcp" }),
+            apps: McpApps {
+                gemini: true,
+                ..Default::default()
+            },
+            description: None,
+            homepage: None,
+            docs: None,
+            tags: Vec::new(),
+        },
+    )
+    .expect("add MCP server");
+    let read = || -> (String, serde_json::Value) {
+        let text = fs::read_to_string(&settings_path).unwrap();
+        let value = json_five::from_str(&text).unwrap();
+        (text, value)
+    };
+    assert!(read().1.pointer("/mcpServers/github").is_some());
+
+    ProviderService::switch(&state, AppType::Gemini, "b").expect("switch to B");
+    let stored_a = state
+        .db
+        .get_provider_by_id("a", "gemini")
+        .unwrap()
+        .expect("A row");
+    assert!(
+        stored_a.settings_config["config"]
+            .get("mcpServers")
+            .is_none(),
+        "backfill must not store MCP servers: {}",
+        stored_a.settings_config
+    );
+    assert!(
+        stored_a.settings_config["config"].get("ui").is_none(),
+        "backfill keeps only provider-owned keys: {}",
+        stored_a.settings_config
+    );
+    assert_eq!(
+        stored_a.settings_config["config"]["model"]["name"],
+        "gemini-2.5-pro"
+    );
+
+    McpService::delete_server(&state, "github").expect("delete MCP server");
+    let (text, _) = read();
+    fs::write(&settings_path, text.replace("\"Dark\"", "\"Light\"")).unwrap();
+
+    ProviderService::switch(&state, AppType::Gemini, "a").expect("switch back to A");
+    let (text, value) = read();
+    assert!(
+        value.pointer("/mcpServers/github").is_none(),
+        "deleted server must stay gone:\n{text}"
+    );
+    assert_eq!(
+        value.pointer("/ui/theme").and_then(|v| v.as_str()),
+        Some("Light"),
+        "preference changed on B survives:\n{text}"
+    );
+    assert!(text.contains("// keep me"), "comment kept:\n{text}");
+    assert_eq!(
+        value.pointer("/model/name").and_then(|v| v.as_str()),
+        Some("gemini-2.5-pro")
     );
 }

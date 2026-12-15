@@ -38,6 +38,13 @@ fn read_snapshot(
     }))
 }
 
+/// MCP servers are owned by the `mcp_servers` table, never by a provider.
+fn strip_mcp_servers(snapshot: &mut Value) {
+    if let Some(config) = snapshot.get_mut("config").and_then(Value::as_object_mut) {
+        config.remove("mcpServers");
+    }
+}
+
 impl AppAdapter for GeminiAdapter {
     fn app(&self) -> AppType {
         AppType::Gemini
@@ -70,11 +77,48 @@ impl AppAdapter for GeminiAdapter {
     }
 
     fn import_live(&self) -> Result<Value, AppError> {
-        read_snapshot(
+        let mut snapshot = read_snapshot(
             "gemini.live.missing",
             "Gemini 配置文件不存在",
             "Gemini configuration file is missing",
-        )
+        )?;
+        strip_mcp_servers(&mut snapshot);
+        Ok(snapshot)
+    }
+
+    /// CCS-079: what is stored for the outgoing provider on switch-away.
+    ///
+    /// - `mcpServers` is a projection of the `mcp_servers` table (McpService
+    ///   re-projects it); storing it made servers deleted in the app come
+    ///   back when switching back to this provider.
+    /// - Only the settings.json keys the provider already stores are kept,
+    ///   with their current live values. The rest of the file (theme, UI and
+    ///   other Gemini CLI preferences) belongs to the user; storing it made
+    ///   switching back revert preferences changed under another provider.
+    fn backfill(&self, provider: &Provider, live: Value) -> Value {
+        let mut snapshot = live;
+        let owned: Vec<String> = provider
+            .settings_config
+            .get("config")
+            .and_then(Value::as_object)
+            .map(|config| config.keys().cloned().collect())
+            .unwrap_or_default();
+        if let Some(obj) = snapshot.as_object_mut() {
+            let live_config = obj
+                .remove("config")
+                .and_then(|config| match config {
+                    Value::Object(map) => Some(map),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            let kept: serde_json::Map<String, Value> = live_config
+                .into_iter()
+                .filter(|(key, _)| key != "mcpServers" && owned.contains(key))
+                .collect();
+            obj.insert("config".to_string(), Value::Object(kept));
+        }
+        strip_mcp_servers(&mut snapshot);
+        snapshot
     }
 
     fn mcp(&self) -> Option<&dyn McpProjector> {
@@ -105,5 +149,43 @@ impl McpProjector for GeminiMcp {
     /// One read-modify-write of the whole file per projection (CFG-41).
     fn project(&self, enabled: &[(&str, &Value)], disabled: &[&str]) -> Result<(), AppError> {
         crate::mcp::project_to_gemini(enabled, disabled)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CCS-079: the stored config keeps only the provider's own keys (with
+    /// live values) and never `mcpServers`.
+    #[test]
+    fn backfill_drops_mcp_servers_and_user_preferences() {
+        let provider = Provider::with_id(
+            "a".to_string(),
+            "A".to_string(),
+            json!({
+                "env": { "GEMINI_API_KEY": "k" },
+                "config": { "model": { "name": "old" }, "mcpServers": { "x": {} } }
+            }),
+            None,
+        );
+        let live = json!({
+            "env": { "GEMINI_API_KEY": "k" },
+            "config": {
+                "model": { "name": "new" },
+                "ui": { "theme": "Dark" },
+                "mcpServers": { "github": { "command": "gh" } }
+            }
+        });
+
+        let stored = GeminiAdapter.backfill(&provider, live);
+
+        assert_eq!(
+            stored,
+            json!({
+                "env": { "GEMINI_API_KEY": "k" },
+                "config": { "model": { "name": "new" } }
+            })
+        );
     }
 }

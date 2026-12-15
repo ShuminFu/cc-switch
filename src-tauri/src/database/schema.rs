@@ -326,6 +326,14 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         up: Database::migrate_v29_to_v30,
         applied: Some(Database::sync_row_upgrade_stamps_reset),
     },
+    Migration {
+        version: 31,
+        name: "gemini_provider_mcp_servers_stripped",
+        checksum: "ae3c3d9e6f372b669db2d6e2039ab1b9d0842b83de4b5952fbf12b9083141dbc",
+        breaks_sync: false,
+        up: Database::migrate_v30_to_v31,
+        applied: Some(Database::gemini_provider_mcp_servers_stripped),
+    },
 ];
 
 /// PR #1 旧 fork 构建（旧编号 v16..v27）中出现过、但尚未（或不再）注册的迁移名称。
@@ -1151,6 +1159,47 @@ impl Database {
             return Ok(false);
         }
         Ok(true)
+    }
+
+    /// v31：没有 Gemini 供应商的 settings_config.config 仍带 mcpServers
+    pub(super) fn gemini_provider_mcp_servers_stripped(
+        conn: &Connection,
+    ) -> Result<bool, AppError> {
+        Ok(Self::gemini_rows_with_mcp_servers(conn)?.is_empty())
+    }
+
+    /// Gemini provider rows whose stored `config` still holds `mcpServers`,
+    /// with that key already removed: `(id, new settings_config)`.
+    fn gemini_rows_with_mcp_servers(conn: &Connection) -> Result<Vec<(String, String)>, AppError> {
+        if !Self::table_exists(conn, "providers")? {
+            return Ok(Vec::new());
+        }
+        let mut stmt = conn
+            .prepare("SELECT id, settings_config FROM providers WHERE app_type = 'gemini'")
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let mut changed = Vec::new();
+        for row in rows {
+            let (id, raw) = row.map_err(|e| AppError::Database(e.to_string()))?;
+            let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                continue;
+            };
+            let removed = value
+                .get_mut("config")
+                .and_then(serde_json::Value::as_object_mut)
+                .and_then(|config| config.remove("mcpServers"))
+                .is_some();
+            if removed {
+                let text =
+                    serde_json::to_string(&value).map_err(|e| AppError::Database(e.to_string()))?;
+                changed.push((id, text));
+            }
+        }
+        Ok(changed)
     }
 
     /// v30：没有行仍带着 v24 升级时打上的时间戳
@@ -2591,6 +2640,22 @@ impl Database {
         super::sync_rows::reset_upgrade_stamps(conn)
     }
 
+    /// v30 → v31 (CCS-079): MCP servers belong to the `mcp_servers` table.
+    /// Gemini provider rows captured the whole live settings.json on
+    /// switch-away, including `mcpServers`, and switching back re-inserted
+    /// servers deleted in the app. Remove the key from every stored Gemini
+    /// config. Data only; rows without the key are not touched.
+    pub(super) fn migrate_v30_to_v31(conn: &Connection) -> Result<(), AppError> {
+        for (id, settings_config) in Self::gemini_rows_with_mcp_servers(conn)? {
+            conn.execute(
+                "UPDATE providers SET settings_config = ?1 WHERE id = ?2 AND app_type = 'gemini'",
+                rusqlite::params![settings_config, id],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        }
+        Ok(())
+    }
+
     /// v23 → v24 (DB-20, first increment): per-row `sync_rev` /
     /// `sync_updated_at` (Unix ms) on the synced entity tables and a local
     /// `sync_tombstones` table recording deletions, maintained by the app's
@@ -3106,7 +3171,7 @@ mod tests {
                 SCHEMA_VERSION,
                 crate::services::sync_protocol::DB_COMPAT_VERSION
             ),
-            (30, 7),
+            (31, 7),
             "SCHEMA_VERSION changed without reviewing DB_COMPAT_VERSION (or vice versa)"
         );
         assert_eq!(
