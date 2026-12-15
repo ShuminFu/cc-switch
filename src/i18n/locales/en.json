@@ -1249,6 +1249,7 @@
     "modelIdDuplicate": "This model ID is already in the list",
     "modelRowsInvalid": "Fix the highlighted models before saving",
     "modelJsonInvalid": "Fix the models in the config JSON before saving",
+    "fetchModelsHttpError": "Failed to fetch models (HTTP {{status}})",
     "requiredFields": "Please fill in the provider name, API endpoint, API key and model",
     "providerKeyStatusLoading": "Loading provider ID status, please try again shortly",
     "saveBlockedInvalidEditor": "Cannot save: {{file}} is invalid. {{error}}",

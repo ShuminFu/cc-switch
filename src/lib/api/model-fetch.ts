@@ -1,7 +1,11 @@
 import { invoke } from "./invoke";
 import type { TFunction } from "i18next";
 import { toast } from "sonner";
-import { getCommandErrorInfo, translateCommandError } from "@/utils/errorUtils";
+import {
+  extractErrorMessage,
+  getCommandErrorInfo,
+  translateCommandError,
+} from "@/utils/errorUtils";
 
 export interface FetchedModel {
   id: string;
@@ -86,12 +90,29 @@ export function showFetchModelsError(
     toast.error(t(key));
     return;
   }
+  // Any other HTTP status: name it, with the response excerpt below.
+  const status = info?.params.status;
+  if (info?.code === "http_status" && status != null) {
+    const detail = info.params.detail;
+    toast.error(
+      t("providerForm.fetchModelsHttpError", { status }),
+      typeof detail === "string" && detail
+        ? { description: detail }
+        : undefined,
+    );
+    return;
+  }
   const byKey = translateCommandError(err, t);
   if (byKey) {
     toast.error(byKey);
     return;
   }
 
-  // 通用兜底
-  toast.error(t("providerForm.fetchModelsFailed"));
+  // 通用兜底; a plain backend message (e.g. no ChatGPT account for Codex
+  // OAuth) is shown below it.
+  const reason = info?.code === "message" ? extractErrorMessage(err) : "";
+  toast.error(
+    t("providerForm.fetchModelsFailed"),
+    reason ? { description: reason } : undefined,
+  );
 }

@@ -1237,6 +1237,7 @@
     "modelIdDuplicate": "列表中已有此模型 ID",
     "modelRowsInvalid": "请先修正标出的模型，再保存",
     "modelJsonInvalid": "请先修正配置 JSON 中的模型，再保存",
+    "fetchModelsHttpError": "获取模型列表失败（HTTP {{status}}）",
     "requiredFields": "请填写供应商名称、API 地址、API Key 和模型",
     "providerKeyStatusLoading": "正在加载供应商标识状态，请稍后再试",
     "saveBlockedInvalidEditor": "无法保存：{{file}} 内容无效。{{error}}",

@@ -88,12 +88,36 @@ describe("structured command errors", () => {
     expect(toastFor(fetchError("missing_api_key"))).toBe(
       "t:providerForm.fetchModelsNeedApiKey",
     );
-    // Any other status, and text that only looks like a status, get the
-    // generic message.
-    expect(toastFor(fetchError("http_status", { status: 500 }))).toBe(
-      "t:providerForm.fetchModelsFailed",
+    // Any other status is named (CCS-239 follow-up); text that only looks
+    // like a status gets the generic message.
+    expect(
+      toastFor(
+        fetchError("http_status", {
+          status: 429,
+          detail: "HTTP 429: slow down",
+        }),
+      ),
+    ).toBe("t:providerForm.fetchModelsHttpError");
+    expect(toastError.mock.lastCall?.[1]).toEqual({
+      description: "HTTP 429: slow down",
+    });
+    showFetchModelsError(
+      fetchError("http_status", { status: 500 }),
+      ((key: string, opts?: Record<string, unknown>) =>
+        `${key}:${JSON.stringify(opts)}`) as any,
     );
+    expect(toastError.mock.lastCall).toEqual([
+      'providerForm.fetchModelsHttpError:{"status":500}',
+      undefined,
+    ]);
     expect(toastFor("HTTP 401: nope")).toBe("t:providerForm.fetchModelsFailed");
+    // A plain backend message (Codex OAuth) is kept below the generic title.
+    expect(
+      toastFor({ code: "message", message: "No ChatGPT account available" }),
+    ).toBe("t:providerForm.fetchModelsFailed");
+    expect(toastError.mock.lastCall?.[1]).toEqual({
+      description: "No ChatGPT account available",
+    });
     expect(toastFor(new Error("request timed out"))).toBe(
       "t:providerForm.fetchModelsFailed",
     );
