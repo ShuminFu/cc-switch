@@ -1288,7 +1288,28 @@
     "searchTranscripts": "Search message contents",
     "searchIndexing": "Indexing transcripts… results will grow",
     "scanErrors": "Some sessions could not be read",
-    "messagesLoadFailed": "Failed to load this session"
+    "messagesLoadFailed": "Failed to load this session",
+    "annotations": {
+      "pinned": "Pinned",
+      "archivedBadge": "Archived",
+      "unpin": "Unpin session",
+      "pin": "Pin session",
+      "unarchive": "Unarchive session",
+      "archive": "Archive session",
+      "showArchived": "Show archived ({{count}})",
+      "saveFailed": "Could not save the session label",
+      "editTags": "Edit tags",
+      "tagsInput": "Tags, separated by commas",
+      "tagsPlaceholder": "bugfix, client-a"
+    },
+    "trash": {
+      "restored": "Session restored",
+      "open": "Recently deleted",
+      "title": "Recently deleted sessions",
+      "description": "Deleted sessions are kept for 30 days. Restore one to move it back to where it was.",
+      "empty": "No recently deleted sessions",
+      "restore": "Restore"
+    }
   },
   "console": {
     "providerSwitchReceived": "Received provider switch event:",
