@@ -900,6 +900,19 @@ mod tests {
         use winreg::enums::{HKEY_CURRENT_USER, KEY_ALL_ACCESS, REG_EXPAND_SZ};
         use winreg::{RegKey, RegValue};
 
+        /// Deletes the test's registry value when the test ends, also when an
+        /// assertion or `expect` panics first.
+        struct DeleteValueOnDrop<'a> {
+            key: &'a RegKey,
+            name: &'a str,
+        }
+
+        impl Drop for DeleteValueOnDrop<'_> {
+            fn drop(&mut self) {
+                let _ = self.key.delete_value(self.name);
+            }
+        }
+
         /// CCS-285: deleting and restoring a REG_EXPAND_SZ value brings it
         /// back as REG_EXPAND_SZ with the same bytes.
         #[test]
@@ -910,6 +923,10 @@ mod tests {
             let key = RegKey::predef(HKEY_CURRENT_USER)
                 .open_subkey_with_flags("Environment", KEY_ALL_ACCESS)
                 .expect("open HKCU\\Environment");
+            let _cleanup = DeleteValueOnDrop {
+                key: &key,
+                name: &name,
+            };
             let bytes: Vec<u8> = "%USERPROFILE%\\.claude"
                 .encode_utf16()
                 .chain(std::iter::once(0))
@@ -934,7 +951,6 @@ mod tests {
             let restored = deleted
                 .and_then(|backup| restore_from_backup(backup.backup_path))
                 .and_then(|()| key.get_raw_value(name.as_str()).map_err(|e| e.to_string()));
-            let _ = key.delete_value(name.as_str());
 
             assert!(gone, "deleted");
             let restored = restored.expect("restored");
