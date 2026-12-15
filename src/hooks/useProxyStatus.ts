@@ -38,20 +38,20 @@ export function useProxyStatus() {
         t("proxy.server.started", {
           address: info.address,
           port: info.port,
-          defaultValue: `代理服务已启动 - ${info.address}:${info.port}`,
+          defaultValue: "Routing service started - {{address}}:{{port}}",
         }),
         { closeButton: true },
       );
       queryClient.invalidateQueries({ queryKey: proxyKeys.status });
     },
-    onError: (error: Error) => {
+    onError: (error: unknown) => {
       const detail =
         extractErrorMessage(error) ||
-        t("common.unknown", { defaultValue: "未知错误" });
+        t("common.unknown", { defaultValue: "Unknown" });
       toast.error(
         t("proxy.server.startFailed", {
           detail,
-          defaultValue: `启动代理服务失败: ${detail}`,
+          defaultValue: "Failed to start routing service: {{detail}}",
         }),
       );
     },
@@ -69,10 +69,10 @@ export function useProxyStatus() {
       );
       queryClient.invalidateQueries({ queryKey: proxyKeys.status });
     },
-    onError: (error: Error) => {
+    onError: (error: unknown) => {
       const detail =
         extractErrorMessage(error) ||
-        t("common.unknown", { defaultValue: "未知错误" });
+        t("common.unknown", { defaultValue: "Unknown" });
       toast.error(
         t("proxy.server.stopFailed", {
           detail,
@@ -88,7 +88,7 @@ export function useProxyStatus() {
     onSuccess: () => {
       toast.success(
         t("proxy.stoppedWithRestore", {
-          defaultValue: "代理服务已关闭，已恢复所有接管配置",
+          defaultValue: "Routing service stopped, all routing configs restored",
         }),
         { closeButton: true },
       );
@@ -104,14 +104,14 @@ export function useProxyStatus() {
       });
       // 注意：故障转移队列和开关状态会保留，不需要刷新
     },
-    onError: (error: Error) => {
+    onError: (error: unknown) => {
       const detail =
         extractErrorMessage(error) ||
-        t("common.unknown", { defaultValue: "未知错误" });
+        t("common.unknown", { defaultValue: "Unknown" });
       toast.error(
         t("proxy.stopWithRestoreFailed", {
           detail,
-          defaultValue: `停止失败: ${detail}`,
+          defaultValue: "Stop failed: {{detail}}",
         }),
       );
     },
@@ -128,25 +128,25 @@ export function useProxyStatus() {
         variables.enabled
           ? t("proxy.takeover.enabled", {
               app: appLabel,
-              defaultValue: `已接管 ${appLabel} 配置（请求将走本地代理）`,
+              defaultValue: "{{app}} routing enabled",
             })
           : t("proxy.takeover.disabled", {
               app: appLabel,
-              defaultValue: `已恢复 ${appLabel} 配置`,
+              defaultValue: "{{app}} routing disabled",
             }),
         { closeButton: true },
       );
       queryClient.invalidateQueries({ queryKey: proxyKeys.status });
       queryClient.invalidateQueries({ queryKey: proxyKeys.takeoverStatus });
     },
-    onError: (error: Error) => {
+    onError: (error: unknown) => {
       const detail =
         extractErrorMessage(error) ||
-        t("common.unknown", { defaultValue: "未知错误" });
+        t("common.unknown", { defaultValue: "Unknown" });
       toast.error(
         t("proxy.takeover.failed", {
           detail,
-          defaultValue: `操作失败: ${detail}`,
+          defaultValue: "Failed to toggle routing: {{detail}}",
         }),
       );
     },

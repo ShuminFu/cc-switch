@@ -15,7 +15,7 @@ import { AuthSettingsPanel } from "@/components/providers/AuthSettingsPanel";
 import {
   openclawApi,
   providersApi,
-  vscodeApi,
+  endpointsApi,
   type AppId,
   type ManagedAuthProvider,
 } from "@/lib/api";
@@ -199,7 +199,7 @@ export function EditProviderDialog({
 
         const currentId = await providersApi.getCurrent(appId);
         if (currentId && providerId === currentId) {
-          const live = (await vscodeApi.getLiveProviderSettings(
+          const live = (await endpointsApi.getLiveProviderSettings(
             appId,
           )) as Record<string, unknown>;
           finish(live && typeof live === "object" ? live : null);

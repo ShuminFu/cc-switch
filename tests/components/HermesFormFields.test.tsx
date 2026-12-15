@@ -48,17 +48,17 @@ describe("HermesFormFields", () => {
   it("uses the clean Pi-style model rows without role badges", () => {
     renderHermesForm();
 
-    expect(screen.getByText("模型列表").closest("div.border-l")).toHaveClass(
+    expect(screen.getByText("Models").closest("div.border-l")).toHaveClass(
       "border-border-default",
       "pl-3",
     );
-    expect(screen.queryByText("默认模型")).not.toBeInTheDocument();
+    expect(screen.queryByText("Default Model")).not.toBeInTheDocument();
     expect(screen.queryByText("备选模型")).not.toBeInTheDocument();
-    expect(screen.queryByText("高级选项")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("上下文长度")).not.toBeInTheDocument();
+    expect(screen.queryByText("Advanced Options")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Context length")).not.toBeInTheDocument();
 
     const detailsButton = screen.getAllByRole("button", {
-      name: "展开或收起模型详情",
+      name: "Expand or collapse model details",
     })[0];
     expect(detailsButton).toHaveAttribute("aria-expanded", "false");
 
@@ -69,10 +69,10 @@ describe("HermesFormFields", () => {
       document.getElementById(detailsButton.getAttribute("aria-controls")!),
     ).toBeInTheDocument();
 
-    const contextLength = screen.getByLabelText("上下文长度");
+    const contextLength = screen.getByLabelText("Context length");
     expect(contextLength).toHaveAttribute("type", "text");
     expect(contextLength).toHaveAttribute("inputmode", "numeric");
-    expect(screen.getByText("上下文长度")).toHaveClass(
+    expect(screen.getByText("Context length")).toHaveClass(
       "text-xs",
       "font-normal",
       "text-muted-foreground",
@@ -80,7 +80,7 @@ describe("HermesFormFields", () => {
     expect(contextLength.closest("div.border-l")).toHaveClass(
       "sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_2.25rem]",
     );
-    expect(screen.getByText(/第一个模型/)).toBeInTheDocument();
+    expect(screen.getByText(/the first model becomes the Hermes default/)).toBeInTheDocument();
   });
 
   it("keeps model name composition local until the IME commits", () => {
@@ -119,9 +119,9 @@ describe("HermesFormFields", () => {
     const onRateLimitDelayChange = vi.fn();
     renderHermesForm({ onRateLimitDelayChange });
 
-    const input = screen.getByLabelText("请求间隔（秒）");
+    const input = screen.getByLabelText("Rate limit delay (seconds)");
     expect(input).toHaveValue(0.5);
-    expect(screen.getByText("请求间隔（秒）")).toHaveClass(
+    expect(screen.getByText("Rate limit delay (seconds)")).toHaveClass(
       "text-sm",
       "font-medium",
       "leading-none",

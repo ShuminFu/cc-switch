@@ -17,11 +17,8 @@ import { Download, Plus, Trash2, ChevronRight, Loader2 } from "lucide-react";
 import { ApiKeySection, ModelDropdown } from "./shared";
 import { ModelOrderButtons, moveItem } from "./shared/ModelOrderButtons";
 import { validateEndpointUrl } from "@/utils/providerInputValidation";
-import {
-  fetchModelsForConfig,
-  showFetchModelsError,
-  type FetchedModel,
-} from "@/lib/api/model-fetch";
+import { fetchModelsForConfig, type FetchedModel } from "@/lib/api/model-fetch";
+import { showFetchModelsError } from "./shared/showFetchModelsError";
 import {
   hermesApiModes,
   type HermesApiMode,
@@ -183,7 +180,7 @@ export function HermesFormFields({
     <>
       <div className="space-y-2">
         <FormLabel htmlFor="hermes-api-mode">
-          {t("hermes.form.apiMode", { defaultValue: "API 模式" })}
+          {t("hermes.form.apiMode", { defaultValue: "API Mode" })}
         </FormLabel>
         <Select
           value={apiMode}
@@ -202,14 +199,15 @@ export function HermesFormFields({
         </Select>
         <p className="text-xs text-muted-foreground">
           {t("hermes.form.apiModeHint", {
-            defaultValue: "供应商 API 协议。请根据端点选择正确的协议。",
+            defaultValue:
+              "Provider API protocol. Choose the format that matches your endpoint.",
           })}
         </p>
       </div>
 
       <div className="space-y-2">
         <FormLabel htmlFor="hermes-baseurl">
-          {t("hermes.form.baseUrl", { defaultValue: "API 端点" })}
+          {t("hermes.form.baseUrl", { defaultValue: "API Endpoint" })}
         </FormLabel>
         <ImeSafeInput
           id="hermes-baseurl"
@@ -229,7 +227,7 @@ export function HermesFormFields({
         ) : (
           <p className="text-xs text-muted-foreground">
             {t("hermes.form.baseUrlHint", {
-              defaultValue: "供应商的 API 端点地址。",
+              defaultValue: "The API endpoint URL for this provider.",
             })}
           </p>
         )}
@@ -250,7 +248,7 @@ export function HermesFormFields({
       <div className="space-y-3 border-l border-border-default pl-3">
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-normal leading-5">
-            {t("hermes.form.models", { defaultValue: "模型列表" })}
+            {t("hermes.form.models", { defaultValue: "Models" })}
           </h3>
           <div className="flex gap-1">
             <Button
@@ -276,7 +274,7 @@ export function HermesFormFields({
               className="h-7 gap-1"
             >
               <Plus className="h-3.5 w-3.5" />
-              {t("hermes.form.addModel", { defaultValue: "添加模型" })}
+              {t("hermes.form.addModel", { defaultValue: "Add model" })}
             </Button>
           </div>
         </div>
@@ -284,7 +282,8 @@ export function HermesFormFields({
         {models.length === 0 ? (
           <p className="text-sm text-muted-foreground py-2">
             {t("hermes.form.noModels", {
-              defaultValue: "暂无模型配置。切换到此供应商时将无默认模型。",
+              defaultValue:
+                "No models configured. Switching to this provider won't change the default model.",
             })}
           </p>
         ) : (
@@ -292,10 +291,10 @@ export function HermesFormFields({
             <div className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
               <span className="w-9" />
               <span className="flex-1">
-                {t("hermes.form.modelId", { defaultValue: "模型 ID" })}
+                {t("hermes.form.modelId", { defaultValue: "Model ID" })}
               </span>
               <span className="flex-1">
-                {t("hermes.form.modelName", { defaultValue: "显示名称" })}
+                {t("hermes.form.modelName", { defaultValue: "Display name" })}
               </span>
               <span className="w-7" />
               <span className="w-9" />
@@ -313,7 +312,7 @@ export function HermesFormFields({
                       size="icon"
                       onClick={() => toggleModelDetails(modelKey)}
                       aria-label={t("hermes.form.toggleModelDetails", {
-                        defaultValue: "展开或收起模型详情",
+                        defaultValue: "Expand or collapse model details",
                       })}
                       aria-expanded={isExpanded}
                       aria-controls={detailsId}
@@ -336,7 +335,7 @@ export function HermesFormFields({
                           defaultValue: "anthropic/claude-opus-5",
                         })}
                         aria-label={t("hermes.form.modelId", {
-                          defaultValue: "模型 ID",
+                          defaultValue: "Model ID",
                         })}
                         className="min-w-0 flex-1"
                       />
@@ -357,7 +356,7 @@ export function HermesFormFields({
                         defaultValue: "Claude Opus 5",
                       })}
                       aria-label={t("hermes.form.modelName", {
-                        defaultValue: "显示名称",
+                        defaultValue: "Display name",
                       })}
                       className="min-w-0 flex-1"
                     />
@@ -373,7 +372,7 @@ export function HermesFormFields({
                       size="icon"
                       onClick={() => handleRemoveModel(index)}
                       aria-label={t("hermes.form.removeModel", {
-                        defaultValue: "移除模型",
+                        defaultValue: "Remove model",
                       })}
                       className="h-9 w-9 shrink-0 text-muted-foreground hover:text-destructive"
                     >
@@ -392,7 +391,7 @@ export function HermesFormFields({
                           className="text-xs font-normal text-muted-foreground"
                         >
                           {t("hermes.form.contextLength", {
-                            defaultValue: "上下文长度",
+                            defaultValue: "Context length",
                           })}
                         </Label>
                         <Input
@@ -423,7 +422,7 @@ export function HermesFormFields({
         <p className="text-xs text-muted-foreground">
           {t("hermes.form.modelsHint", {
             defaultValue:
-              "启用为当前供应商时，第一个模型会设为 Hermes 默认模型。",
+              "When activated, the first model becomes the Hermes default.",
           })}
         </p>
       </div>
@@ -431,7 +430,7 @@ export function HermesFormFields({
       <div className="space-y-2 border-l border-border-default pl-3">
         <Label htmlFor="hermes-rate-limit-delay">
           {t("hermes.form.rateLimitDelay", {
-            defaultValue: "请求间隔（秒）",
+            defaultValue: "Rate limit delay (seconds)",
           })}
         </Label>
         <Input
@@ -455,7 +454,8 @@ export function HermesFormFields({
         />
         <p className="text-xs text-muted-foreground">
           {t("hermes.form.rateLimitDelayHint", {
-            defaultValue: "连续请求间的最小间隔秒数（可选）。留空表示无限制。",
+            defaultValue:
+              "Minimum delay in seconds between consecutive requests (optional). Leave empty for no limit.",
           })}
         </p>
       </div>

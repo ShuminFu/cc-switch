@@ -34,7 +34,7 @@ interface AddProviderDialogProps {
       ensureClaudeDesktopOfficialSeed?: boolean;
       ensureGrokBuildOfficialSeed?: boolean;
     },
-  ) => Promise<void> | void;
+  ) => Promise<unknown> | void;
 }
 
 export function AddProviderDialog({

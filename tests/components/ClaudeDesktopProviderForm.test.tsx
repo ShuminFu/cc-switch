@@ -111,9 +111,9 @@ describe("ClaudeDesktopProviderForm", () => {
       });
 
       const modelModePicker = screen.getByRole("combobox", {
-        name: "接入方式",
+        name: "Connection Mode",
       });
-      expect(modelModePicker).toHaveTextContent("模型映射");
+      expect(modelModePicker).toHaveTextContent("Model Mapping");
       expect(modelModePicker).toBeDisabled();
     },
   );
@@ -122,10 +122,10 @@ describe("ClaudeDesktopProviderForm", () => {
     renderForm(undefined);
 
     expect(
-      screen.getByRole("combobox", { name: "接入方式" }),
-    ).toHaveTextContent("直连");
-    expect(screen.getByText("模型列表")).toBeInTheDocument();
-    expect(screen.queryByText("模型角色")).not.toBeInTheDocument();
+      screen.getByRole("combobox", { name: "Connection Mode" }),
+    ).toHaveTextContent("Direct");
+    expect(screen.getByText("Model List")).toBeInTheDocument();
+    expect(screen.queryByText("Model role")).not.toBeInTheDocument();
   });
 
   it("直连预设保留预设模型列表", async () => {
@@ -181,10 +181,10 @@ describe("ClaudeDesktopProviderForm", () => {
 
     expect(screen.getByDisplayValue("upstream-sonnet")).toBeInTheDocument();
 
-    await user.click(screen.getByRole("combobox", { name: "接入方式" }));
-    await user.click(await screen.findByRole("option", { name: "直连" }));
+    await user.click(screen.getByRole("combobox", { name: "Connection Mode" }));
+    await user.click(await screen.findByRole("option", { name: "Direct" }));
 
-    expect(screen.getByText("模型列表")).toBeInTheDocument();
+    expect(screen.getByText("Model List")).toBeInTheDocument();
     expect(
       screen.queryByPlaceholderText("claude-sonnet-4-6"),
     ).not.toBeInTheDocument();
@@ -192,8 +192,8 @@ describe("ClaudeDesktopProviderForm", () => {
       screen.queryByDisplayValue("claude-sonnet-5"),
     ).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("combobox", { name: "接入方式" }));
-    await user.click(await screen.findByRole("option", { name: "模型映射" }));
+    await user.click(screen.getByRole("combobox", { name: "Connection Mode" }));
+    await user.click(await screen.findByRole("option", { name: "Model Mapping" }));
 
     expect(screen.getByDisplayValue("upstream-sonnet")).toBeInTheDocument();
   });
@@ -461,7 +461,7 @@ describe("ClaudeDesktopProviderForm", () => {
 
     await waitFor(() =>
       expect(toastMocks.error).toHaveBeenCalledWith(
-        "已绑定账号不存在或需要重新登录，请重新选择账号",
+        "The linked account is missing or needs you to sign in again. Select another account.",
       ),
     );
     expect(onSubmit).not.toHaveBeenCalled();
@@ -490,7 +490,7 @@ describe("ClaudeDesktopProviderForm", () => {
 
     await waitFor(() =>
       expect(toastMocks.error).toHaveBeenCalledWith(
-        "已绑定账号不存在或需要重新登录，请重新选择账号",
+        "The linked account is missing or needs you to sign in again. Select another account.",
       ),
     );
     expect(onSubmit).not.toHaveBeenCalled();

@@ -49,7 +49,8 @@
     "copyFailed": "複製失敗",
     "unsavedChangesTitle": "捨棄未儲存的變更？",
     "unsavedChangesMessage": "你的編輯尚未儲存，將會遺失。",
-    "discard": "捨棄"
+    "discard": "捨棄",
+    "undo": "復原"
   },
   "firstRunNotice": {
     "title": "歡迎使用 CC Switch",
@@ -189,7 +190,13 @@
     "loadFailed": "載入供應商失敗",
     "tabProviderFor": "{{app}} 供應商",
     "configStatusLoading": "正在檢查應用程式設定…",
-    "copyName": "{{name}} 副本"
+    "copyName": "{{name}} 副本",
+    "copyShareLink": "複製分享連結（不含 API 金鑰）",
+    "shareLinkCopied": "分享連結已複製（未包含 API 金鑰）",
+    "shareLinkCopyFailed": "複製分享連結失敗：{{error}}",
+    "searchShortcut": "搜尋供應商",
+    "searchCloseShortcut": "關閉供應商搜尋",
+    "duplicateName": "{{name}} 副本"
   },
   "claudeCode": {
     "needsRouting": "需要路由",
@@ -305,7 +312,8 @@
     "officialBlockedByProxy": "本地路由模式下不能切換至官方供應商，使用路由存取官方 API 可能導致帳號被封鎖",
     "proxyOfficialWarning": "目前供應商 {{name}} 是官方供應商，建議切換至第三方供應商後再使用本地路由",
     "proxyReasonClaudeDesktop": "使用 Claude Desktop 本機路由模式",
-    "openclawModelsRegisterFailed": "供應商已新增，但其模型無法註冊到 OpenClaw：{{error}}"
+    "openclawModelsRegisterFailed": "供應商已新增，但其模型無法註冊到 OpenClaw：{{error}}",
+    "undoDeleteFailed": "無法還原供應商：{{error}}"
   },
   "confirm": {
     "deleteProvider": "刪除供應商",
@@ -1169,7 +1177,14 @@
     "defaultModelHint": "Grok Build 預設請求的模型，隨時可改，無需等待軟體更新供應商範本。",
     "advancedSectionHint": "包含上游格式、思考能力與自訂 User-Agent。使用 Chat Completions / Anthropic Messages 協定的供應商需開啟路由接管才能使用。",
     "reasoningEffortHint": "上游支援 low/high/max 等思考深度控制時啟用。啟用後會自動啟用思考模式，並把請求中的 reasoning effort 轉成上游 Chat 參數。",
-    "maxOutputTokensHint": "預設上限 8192 容易在長回答或深度思考時被截斷（stop_reason=max_tokens）。此處設定會作為 Anthropic 的 max_tokens 覆蓋請求值。請勿超過該模型／閘道的真實輸出上限，否則可能 400。留空使用預設 8192。"
+    "maxOutputTokensHint": "預設上限 8192 容易在長回答或深度思考時被截斷（stop_reason=max_tokens）。此處設定會作為 Anthropic 的 max_tokens 覆蓋請求值。請勿超過該模型／閘道的真實輸出上限，否則可能 400。留空使用預設 8192。",
+    "validation": {
+      "configEmpty": "config.toml 不能為空",
+      "missingDefaultModel": "缺少 [models] 預設模型表",
+      "missingField": "缺少 {{field}}",
+      "missingKey": "缺少 api_key 或 env_key",
+      "contextWindow": "context_window 必須是正整數"
+    }
   },
   "sessionManager": {
     "title": "工作階段管理",
@@ -1469,7 +1484,8 @@
       "fieldExtractedConfig": "擷取的設定",
       "fieldMustBeObject": "{{field}}必須是 JSON 物件",
       "fieldJsonSyntaxError": "{{field}} JSON 格式錯誤，請檢查語法",
-      "commonConfigParseFailed": "設定 JSON 解析失敗，無法套用通用設定"
+      "commonConfigParseFailed": "設定 JSON 解析失敗，無法套用通用設定",
+      "fieldUnsafeKey": "{{field}} 不能包含 __proto__、constructor 或 prototype 鍵"
     },
     "codexAuthInvalid": "auth.json 不是有效的 JSON，請修正後再儲存。",
     "codexAuthNotObject": "auth.json 必須是 JSON 物件。",
@@ -1711,7 +1727,9 @@
     "reasoningGroupTitle": "思考能力",
     "reasoningSectionHint": "預設供應商已自動設定；自訂供應商會按名稱/位址自動推斷。僅當自動識別不準時才需手動覆寫。",
     "advancedSectionHint": "包含上游格式、模型映射、思考能力與自訂 User-Agent。使用 Chat Completions 協定的供應商需開啟路由接管才能使用。",
-    "noCommonConfigToApply": "通用設定片段為空或沒有可寫入的內容"
+    "noCommonConfigToApply": "通用設定片段為空或沒有可寫入的內容",
+    "fixSmartQuotes": "取代用作字串分隔符號的智慧引號",
+    "tomlInvalid": "TOML 格式無效"
   },
   "geminiConfig": {
     "envFile": "環境變數 (.env)",
@@ -3584,5 +3602,16 @@
       "body": "CC Switch 可為 Claude Code、Claude Desktop、Codex、Gemini CLI、Grok Build、OpenCode、OpenClaw 和 Hermes 管理供應商、MCP 伺服器、提示詞和技能。如果您先前已設定過其中某個工具，CC Switch 已將該設定儲存為名為「default」的供應商，不會有任何遺失。",
       "wizardHint": "這個簡短的設定會協助您選擇所用的工具、匯入現有設定，並新增第一個供應商。您可以略過，之後在 設定 → 關於 中重新開啟。"
     }
+  },
+  "palette": {
+    "openSettings": "開啟設定",
+    "goBack": "返回上一頁",
+    "shortcut": "開啟命令面板",
+    "title": "命令面板",
+    "placeholder": "切換供應商、應用程式或頁面...",
+    "empty": "無符合結果",
+    "apps": "切換應用程式",
+    "pages": "開啟頁面",
+    "shortcuts": "鍵盤快速鍵"
   }
 }

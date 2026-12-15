@@ -38,7 +38,7 @@ function Harness({ initial }: { initial: OpenClawModel[] }) {
 // Upstream's model rows expand through a labelled toggle button.
 const rowTriggers = () =>
   screen.queryAllByRole("button", {
-    name: /toggleModelDetails|展开或收起模型详情/,
+    name: /toggleModelDetails|展开或收起模型详情|Expand or collapse model details/,
   });
 
 describe("OpenClaw model rows (FE-PROV-11)", () => {

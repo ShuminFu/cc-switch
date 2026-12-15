@@ -3,7 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { proxyApi } from "@/lib/api/proxy";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
-import { useTauriEvent } from "@/hooks/useTauriEvent";
+import { useTauriEvent } from "@/lib/useTauriEvent";
 import type {
   GlobalProxyConfig,
   AppProxyConfig,
@@ -11,6 +11,7 @@ import type {
   ProxyTakeoverStatus,
 } from "@/types/proxy";
 import { queryKeys } from "./keys";
+import { extractErrorMessage } from "@/utils/errorUtils";
 
 /** Proxy query keys; the single source is the registry in `./keys` (FE-ARCH-04). */
 export const proxyKeys = queryKeys.proxy;
@@ -129,9 +130,11 @@ export function useUpdateGlobalProxyConfig() {
       queryClient.invalidateQueries({ queryKey: proxyKeys.globalConfig });
       queryClient.invalidateQueries({ queryKey: proxyKeys.status });
     },
-    onError: (error: Error) => {
+    onError: (error: unknown) => {
       toast.error(
-        t("proxy.settings.toast.saveFailed", { error: error.message }),
+        t("proxy.settings.toast.saveFailed", {
+          error: extractErrorMessage(error),
+        }),
       );
     },
   });
@@ -169,9 +172,11 @@ export function useUpdateAppProxyConfig() {
       queryClient.invalidateQueries({ queryKey: ["circuitBreakerConfig"] });
       queryClient.invalidateQueries({ queryKey: proxyKeys.status });
     },
-    onError: (error: Error) => {
+    onError: (error: unknown) => {
       toast.error(
-        t("proxy.settings.toast.saveFailed", { error: error.message }),
+        t("proxy.settings.toast.saveFailed", {
+          error: extractErrorMessage(error),
+        }),
       );
     },
   });

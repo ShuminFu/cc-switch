@@ -100,11 +100,11 @@ describe("GrokBuildProviderForm", () => {
 
     expect(container.querySelector("#grokbuild-profile")).toBeNull();
     expect(container.querySelector("#grokbuild-api-backend")).toBeNull();
-    expect(screen.getByText("高级选项")).toBeInTheDocument();
+    expect(screen.getByText("Advanced Options")).toBeInTheDocument();
     expect(container.querySelector("#grokbuild-context-window")).toHaveValue(
       500000,
     );
-    expect(screen.getByText("上游格式")).toBeInTheDocument();
+    expect(screen.getByText("Upstream Format")).toBeInTheDocument();
   });
 
   it("keeps the Grok client on Responses when the upstream uses Chat", async () => {
@@ -248,23 +248,27 @@ context_window = 500000
 
     const modelInput =
       container.querySelector<HTMLInputElement>("#codexDefaultModel");
-    expect(modelInput?.placeholder).toBe("例如: grok-4.5");
-    expect(screen.getByText(/Grok Build 默认请求的模型/)).toBeInTheDocument();
-    expect(screen.queryByText(/Codex 默认请求的模型/)).toBeNull();
+    expect(modelInput?.placeholder).toBe("e.g. grok-4.5");
+    expect(screen.getByText(/The model Grok Build requests by default/)).toBeInTheDocument();
+    expect(screen.queryByText(/The model Codex requests by default/)).toBeNull();
     // Grok 没有模型映射目录，不应出现"映射第一行"条款
-    expect(screen.queryByText(/映射第一行/)).toBeNull();
+    expect(screen.queryByText(/first mapping row/)).toBeNull();
 
     // Chat 格式且无已配置高级值时高级区默认折叠，折叠提示也应是 Grok 版本
     expect(
-      screen.getByText(/Anthropic Messages 协议的供应商需开启路由接管/),
+      screen.getByText(
+        /Chat Completions or Anthropic Messages protocol require routing takeover/,
+      ),
     ).toBeInTheDocument();
-    expect(screen.queryByText(/模型映射、思考能力/)).toBeNull();
+    expect(screen.queryByText(/model mapping, reasoning overrides/)).toBeNull();
 
-    await user.click(screen.getByRole("button", { name: /高级选项/ }));
+    await user.click(screen.getByRole("button", { name: /Advanced Options/ }));
     expect(
-      screen.getByText(/把请求中的 reasoning effort 转成上游 Chat 参数/),
+      screen.getByText(
+        /converts the request's reasoning effort into the upstream Chat parameter/,
+      ),
     ).toBeInTheDocument();
-    expect(screen.queryByText(/Codex 的 reasoning\.effort/)).toBeNull();
+    expect(screen.queryByText(/Codex's reasoning\.effort/)).toBeNull();
   });
 
   it("uses Grok-specific copy for the max output tokens hint", () => {
@@ -294,9 +298,9 @@ context_window = 500000
       />,
     );
 
-    expect(screen.getByText(/^默认上限 8192 容易在长回答/)).toBeInTheDocument();
+    expect(screen.getByText(/^The default 8192 ceiling can truncate/)).toBeInTheDocument();
     expect(
-      screen.queryByText(/Codex 不会把 model_max_output_tokens/),
+      screen.queryByText(/Codex does not forward model_max_output_tokens/),
     ).toBeNull();
   });
 });

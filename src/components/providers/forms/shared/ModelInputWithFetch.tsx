@@ -58,7 +58,13 @@ export function ModelInputWithFetch({
           autoComplete="off"
           className="flex-1"
         />
-        <Button variant="outline" size="icon" className="shrink-0" disabled>
+        <Button
+          variant="outline"
+          size="icon"
+          aria-label={t("common.loading", { defaultValue: "Loading" })}
+          className="shrink-0"
+          disabled
+        >
           <Loader2 className="h-4 w-4 animate-spin" />
         </Button>
       </div>

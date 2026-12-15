@@ -48,6 +48,7 @@ vi.mock("@/lib/query/failover", () => ({
 
 vi.mock("@/lib/query/queries", () => ({
   useUsageQuery: () => ({ data: undefined }),
+  useProviderUsage: () => ({ data: undefined }),
 }));
 
 const managedProvider = (
@@ -198,7 +199,7 @@ describe("ProviderCard Codex Official account identity", () => {
       "title",
       login,
     );
-    expect(screen.getByText("OpenAI 账号")).toBeInTheDocument();
+    expect(screen.getByText("OpenAI account")).toBeInTheDocument();
 
     const queryClient = createTestQueryClient();
     queryClient.setQueryData(
@@ -241,7 +242,7 @@ describe("ProviderCard Codex Official account identity", () => {
       screen.getByRole("heading", { name: "OpenAI Official" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByText("账号会随 Codex CLI 当前登录变化"),
+      screen.getByText("The account changes with the current Codex CLI login"),
     ).toBeInTheDocument();
     expect(screen.queryByText("codex-oauth-quota")).not.toBeInTheDocument();
   });
@@ -258,7 +259,7 @@ describe("ProviderCard Codex Official account identity", () => {
 
     expect(screen.getByText(login)).toBeInTheDocument();
     expect(
-      screen.queryByText("账号会随 Codex CLI 当前登录变化"),
+      screen.queryByText("The account changes with the current Codex CLI login"),
     ).not.toBeInTheDocument();
     expect(screen.getByText("codex-oauth-quota")).toBeInTheDocument();
   });
@@ -274,7 +275,7 @@ describe("ProviderCard Codex Official account identity", () => {
 
     expect(screen.getByText("Primary work provider")).toBeInTheDocument();
     expect(
-      screen.queryByText("账号会随 Codex CLI 当前登录变化"),
+      screen.queryByText("The account changes with the current Codex CLI login"),
     ).not.toBeInTheDocument();
   });
 
@@ -289,10 +290,10 @@ describe("ProviderCard Codex Official account identity", () => {
     renderCard(provider, { isCurrent: true });
 
 expect(
-      screen.getByText("账号会随 Codex CLI 当前登录变化"),
+      screen.getByText("The account changes with the current Codex CLI login"),
     ).toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "选择账号" }),
+      screen.queryByRole("button", { name: "Choose account" }),
     ).not.toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "duplicate-provider" }),
@@ -313,7 +314,7 @@ expect(
     });
 
     expect(
-      screen.queryByText("账号会随 Codex CLI 当前登录变化"),
+      screen.queryByText("The account changes with the current Codex CLI login"),
     ).not.toBeInTheDocument();
   });
 });
