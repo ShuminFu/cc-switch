@@ -44,6 +44,20 @@ export async function fetchCodexOauthModels(
 }
 
 /**
+ * Toast message for each model-fetch error code the backend sends (CCS-239).
+ * Other codes use the error's own i18n key, then the generic message.
+ */
+const FETCH_MODELS_ERROR_KEYS = new Map<string, string>([
+  ["missing_api_key", "providerForm.fetchModelsNeedApiKey"],
+  ["invalid_url", "providerForm.fetchModelsEndpointNotFound"],
+  ["unauthorized", "providerForm.fetchModelsAuthFailed"],
+  ["not_found", "providerForm.fetchModelsEndpointNotFound"],
+  ["timeout", "providerForm.fetchModelsTimeout"],
+  ["network", "providerForm.fetchModelsNetworkError"],
+  ["parse", "providerForm.fetchModelsInvalidResponse"],
+]);
+
+/**
  * 根据错误类型显示对应的 toast 提示
  */
 export function showFetchModelsError(
@@ -65,47 +79,16 @@ export function showFetchModelsError(
     return;
   }
 
-  // Structured backend error first: HTTP status or the error's i18n key.
+  // The backend names the failure by code; the text is never matched.
   const info = getCommandErrorInfo(err);
-  if (info?.code === "http_status") {
-    const status = Number(info.params.status);
-    if (status === 401 || status === 403) {
-      toast.error(t("providerForm.fetchModelsAuthFailed"));
-      return;
-    }
-    if (status === 404 || status === 405) {
-      toast.error(t("providerForm.fetchModelsEndpointNotFound"));
-      return;
-    }
+  const key = info && FETCH_MODELS_ERROR_KEYS.get(info.code);
+  if (key) {
+    toast.error(t(key));
+    return;
   }
   const byKey = translateCommandError(err, t);
   if (byKey) {
     toast.error(byKey);
-    return;
-  }
-
-  // Fallback: match the backend error text
-  const msg = String(err);
-
-  if (msg.includes("HTTP 401") || msg.includes("HTTP 403")) {
-    toast.error(t("providerForm.fetchModelsAuthFailed"));
-    return;
-  }
-  // 所有候选端点均返回 404/405：供应商可能未开放 /models 接口，或 Base URL 有误
-  if (msg.includes("All candidates failed")) {
-    toast.error(t("providerForm.fetchModelsEndpointNotFound"));
-    return;
-  }
-  if (msg.includes("HTTP 404") || msg.includes("HTTP 405")) {
-    toast.error(t("providerForm.fetchModelsEndpointNotFound"));
-    return;
-  }
-  if (msg.includes("timeout") || msg.includes("timed out")) {
-    toast.error(t("providerForm.fetchModelsTimeout"));
-    return;
-  }
-  if (msg.includes("Failed to parse")) {
-    toast.error(t("providerForm.fetchModelsInvalidResponse"));
     return;
   }
 

@@ -9,7 +9,7 @@ use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-use crate::error::AppError;
+use crate::error::CommandError;
 
 /// 获取到的模型信息
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -36,6 +36,10 @@ const FETCH_TIMEOUT_SECS: u64 = 15;
 /// 404/405 响应体截断长度：避免把几十 KB HTML 404 页整页保留到错误串里。
 const ERROR_BODY_MAX_CHARS: usize = 512;
 
+/// Request endpoints a full URL can end with; the model list sits next to them
+/// (`.../v4/chat/completions` → `.../v4/models`).
+const FULL_URL_ENDPOINT_SUFFIXES: &[&str] = &["/chat/completions", "/responses", "/messages"];
+
 /// 已知的「Anthropic 协议兼容子路径」后缀；按长度降序，最长前缀优先匹配。
 /// baseURL 命中这些后缀时，候选列表会追加「剥离后缀再拼 /v1/models / /models」的版本。
 const KNOWN_COMPAT_SUFFIXES: &[&str] = &[
@@ -50,6 +54,199 @@ const KNOWN_COMPAT_SUFFIXES: &[&str] = &[
     "/claude",
 ];
 
+/// Why a model list could not be fetched (CCS-239). It reaches the frontend as
+/// a [`CommandError`] whose `code` names the case (`unauthorized`, `timeout`,
+/// ...) and whose `key` is the i18n message, so the toast never depends on
+/// the error text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelFetchError {
+    /// No API key was given.
+    MissingApiKey,
+    /// The base URL is empty, or no models endpoint can be derived from it.
+    InvalidUrl { detail: String },
+    /// The endpoint answered 401 or 403.
+    Unauthorized { status: u16, detail: String },
+    /// Every candidate endpoint answered 404 or 405.
+    NotFound { status: u16, detail: String },
+    /// The request timed out.
+    Timeout { detail: String },
+    /// The request got no HTTP answer (DNS, connect, TLS, proxy...).
+    Network { detail: String },
+    /// A 2xx answer whose body is not a model list.
+    Parse { detail: String },
+    /// Any other non-success status.
+    Http { status: u16, detail: String },
+}
+
+impl ModelFetchError {
+    /// Classify a failed `send()`.
+    pub(crate) fn from_send_error(err: &reqwest::Error) -> Self {
+        let detail = describe_request_error(err);
+        if err.is_timeout() {
+            Self::Timeout { detail }
+        } else {
+            Self::Network { detail }
+        }
+    }
+
+    /// Classify a success response whose body is not the expected JSON.
+    pub(crate) fn from_body_error(err: &reqwest::Error) -> Self {
+        Self::Parse {
+            detail: describe_request_error(err),
+        }
+    }
+
+    /// Classify a non-success status; `body` is truncated here.
+    pub(crate) fn from_status(status: StatusCode, body: String) -> Self {
+        let status_code = status.as_u16();
+        let detail = format!("HTTP {status}: {}", truncate_body(body));
+        match status {
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Self::Unauthorized {
+                status: status_code,
+                detail,
+            },
+            StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED => Self::NotFound {
+                status: status_code,
+                detail,
+            },
+            _ => Self::Http {
+                status: status_code,
+                detail,
+            },
+        }
+    }
+
+    /// Stable code the frontend switches on.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::MissingApiKey => "missing_api_key",
+            Self::InvalidUrl { .. } => "invalid_url",
+            Self::Unauthorized { .. } => "unauthorized",
+            Self::NotFound { .. } => "not_found",
+            Self::Timeout { .. } => "timeout",
+            Self::Network { .. } => "network",
+            Self::Parse { .. } => "parse",
+            Self::Http { .. } => "http_status",
+        }
+    }
+
+    /// i18n key of the message; `None` for statuses with no message of their own.
+    fn key(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::MissingApiKey => "providerForm.fetchModelsNeedApiKey",
+            Self::InvalidUrl { .. } | Self::NotFound { .. } => {
+                "providerForm.fetchModelsEndpointNotFound"
+            }
+            Self::Unauthorized { .. } => "providerForm.fetchModelsAuthFailed",
+            Self::Timeout { .. } => "providerForm.fetchModelsTimeout",
+            Self::Network { .. } => "providerForm.fetchModelsNetworkError",
+            Self::Parse { .. } => "providerForm.fetchModelsInvalidResponse",
+            Self::Http { .. } => return None,
+        })
+    }
+
+    fn status(&self) -> Option<u16> {
+        match self {
+            Self::Unauthorized { status, .. }
+            | Self::NotFound { status, .. }
+            | Self::Http { status, .. } => Some(*status),
+            _ => None,
+        }
+    }
+
+    fn detail(&self) -> Option<&str> {
+        match self {
+            Self::MissingApiKey => None,
+            Self::InvalidUrl { detail }
+            | Self::Unauthorized { detail, .. }
+            | Self::NotFound { detail, .. }
+            | Self::Timeout { detail }
+            | Self::Network { detail }
+            | Self::Parse { detail }
+            | Self::Http { detail, .. } => Some(detail),
+        }
+    }
+
+    /// The message in Simplified Chinese and in English.
+    fn texts(&self) -> (String, String) {
+        match self {
+            Self::MissingApiKey => (
+                "获取模型列表需要 API Key".to_string(),
+                "API Key is required to fetch models".to_string(),
+            ),
+            Self::InvalidUrl { detail } => (
+                format!("无法确定模型列表端点: {detail}"),
+                format!("Cannot derive the models endpoint: {detail}"),
+            ),
+            Self::Unauthorized { detail, .. } => (
+                format!("鉴权失败: {detail}"),
+                format!("Authentication failed: {detail}"),
+            ),
+            Self::NotFound { detail, .. } => (
+                format!("所有候选端点均失败: {detail}"),
+                format!("All candidates failed: {detail}"),
+            ),
+            Self::Timeout { detail } => (
+                format!("请求超时: {detail}"),
+                format!("Request timed out: {detail}"),
+            ),
+            Self::Network { detail } => (
+                format!("请求失败: {detail}"),
+                format!("Request failed: {detail}"),
+            ),
+            Self::Parse { detail } => (
+                format!("无法解析模型列表响应: {detail}"),
+                format!("Failed to parse response: {detail}"),
+            ),
+            Self::Http { detail, .. } => (detail.clone(), detail.clone()),
+        }
+    }
+
+    /// Render for `language`, with `status` and `detail` as params.
+    pub fn into_command_error(self, language: &str) -> CommandError {
+        let (zh, en) = self.texts();
+        let mut err = CommandError::new(
+            self.code(),
+            crate::settings::localized_text(language, &zh, &en),
+        );
+        err.key = self.key();
+        if let Some(status) = self.status() {
+            err = err.with_param("status", status);
+        }
+        if let Some(detail) = self.detail() {
+            err = err.with_param("detail", detail);
+        }
+        err
+    }
+}
+
+impl std::fmt::Display for ModelFetchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.texts().1)
+    }
+}
+
+impl std::error::Error for ModelFetchError {}
+
+impl From<ModelFetchError> for CommandError {
+    fn from(err: ModelFetchError) -> Self {
+        err.into_command_error(&crate::settings::resolve_locale())
+    }
+}
+
+/// reqwest 0.12's `Display` leaves out the cause ("error sending request for
+/// url (...)"), so append the source chain ("Connection refused", ...).
+fn describe_request_error(err: &reqwest::Error) -> String {
+    let mut text = err.to_string();
+    let mut source = std::error::Error::source(err);
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
 /// 获取供应商的可用模型列表
 ///
 /// 使用 OpenAI 兼容的 GET /v1/models 端点，按候选列表顺序尝试。
@@ -59,21 +256,15 @@ pub async fn fetch_models(
     is_full_url: bool,
     models_url_override: Option<&str>,
     user_agent: Option<HeaderValue>,
-) -> Result<Vec<FetchedModel>, AppError> {
-    // Errors carry an i18n key (Localized) or the HTTP status, so the frontend
-    // picks its message by key/status instead of matching text (CCS-197).
+) -> Result<Vec<FetchedModel>, ModelFetchError> {
     if api_key.is_empty() {
-        return Err(AppError::localized(
-            "providerForm.fetchModelsNeedApiKey",
-            "获取模型列表需要 API Key",
-            "API Key is required to fetch models",
-        ));
+        return Err(ModelFetchError::MissingApiKey);
     }
 
     let candidates = build_models_url_candidates(base_url, is_full_url, models_url_override)
-        .map_err(AppError::Message)?;
+        .map_err(|detail| ModelFetchError::InvalidUrl { detail })?;
     let client = crate::proxy::http_client::get();
-    let mut last_err: Option<String> = None;
+    let mut last_err: Option<ModelFetchError> = None;
 
     for url in &candidates {
         log::debug!("[ModelFetch] Trying endpoint: {url}");
@@ -86,30 +277,18 @@ pub async fn fetch_models(
         if let Some(ua) = &user_agent {
             request = request.header(USER_AGENT, ua.clone());
         }
-        let response = match request.send().await {
-            Ok(r) => r,
-            Err(e) if e.is_timeout() => {
-                return Err(AppError::localized(
-                    "providerForm.fetchModelsTimeout",
-                    format!("请求超时: {e}"),
-                    format!("Request timed out: {e}"),
-                ));
-            }
-            Err(e) => {
-                return Err(AppError::Message(format!("Request failed: {e}")));
-            }
-        };
+        let response = request
+            .send()
+            .await
+            .map_err(|e| ModelFetchError::from_send_error(&e))?;
 
         let status = response.status();
 
         if status.is_success() {
-            let resp: ModelsResponse = response.json().await.map_err(|e| {
-                AppError::localized(
-                    "providerForm.fetchModelsInvalidResponse",
-                    format!("无法解析模型列表响应: {e}"),
-                    format!("Failed to parse response: {e}"),
-                )
-            })?;
+            let resp: ModelsResponse = response
+                .json()
+                .await
+                .map_err(|e| ModelFetchError::from_body_error(&e))?;
 
             let mut models: Vec<FetchedModel> = resp
                 .data
@@ -125,25 +304,17 @@ pub async fn fetch_models(
             return Ok(models);
         }
 
-        if status == StatusCode::NOT_FOUND || status == StatusCode::METHOD_NOT_ALLOWED {
-            let body = truncate_body(response.text().await.unwrap_or_default());
-            last_err = Some(format!("HTTP {status}: {body}"));
+        let err = ModelFetchError::from_status(status, response.text().await.unwrap_or_default());
+        if matches!(err, ModelFetchError::NotFound { .. }) {
+            last_err = Some(err);
             continue;
         }
-
-        let body = truncate_body(response.text().await.unwrap_or_default());
-        return Err(AppError::HttpStatus {
-            status: status.as_u16(),
-            body,
-        });
+        return Err(err);
     }
 
-    let last_err = last_err.unwrap_or_else(|| "no candidates".to_string());
-    Err(AppError::localized(
-        "providerForm.fetchModelsEndpointNotFound",
-        format!("所有候选端点均失败: {last_err}"),
-        format!("All candidates failed: {last_err}"),
-    ))
+    Err(last_err.unwrap_or_else(|| ModelFetchError::InvalidUrl {
+        detail: "no candidates".to_string(),
+    }))
 }
 
 /// 构造「模型列表端点」的候选 URL 列表
@@ -154,6 +325,9 @@ pub async fn fetch_models(
 ///    `/api/coding/paas/v4` 等），版本号已在路径里，改拼 `/models`
 /// 3. 版本段非 `/v1`（如 `/v4`）时再追加 `/v1/models` 作为兜底次候选
 /// 4. 若 baseURL 命中 [`KNOWN_COMPAT_SUFFIXES`]，剥离后缀再拼 `/v1/models`、`/models`
+///
+/// Full-URL mode strips [`FULL_URL_ENDPOINT_SUFFIXES`] and tries `{base}/models`
+/// first, then `{root}/v1/models`.
 ///
 /// 结果已去重且保持首次出现顺序。
 pub fn build_models_url_candidates(
@@ -176,18 +350,27 @@ pub fn build_models_url_candidates(
     let mut candidates: Vec<String> = Vec::new();
 
     if is_full_url {
+        // The model list sits next to the request endpoint the full URL names:
+        // .../api/paas/v4/chat/completions → .../api/paas/v4/models (CCS-239).
+        if let Some(base) = FULL_URL_ENDPOINT_SUFFIXES
+            .iter()
+            .find_map(|suffix| trimmed.strip_suffix(suffix))
+            .filter(|base| has_host(base))
+        {
+            candidates.push(format!("{base}/models"));
+        }
         if let Some(idx) = trimmed.find("/v1/") {
             candidates.push(format!("{}/v1/models", &trimmed[..idx]));
         } else if let Some(idx) = trimmed.rfind('/') {
             let root = &trimmed[..idx];
-            if root.contains("://") && root.len() > root.find("://").unwrap() + 3 {
+            if has_host(root) {
                 candidates.push(format!("{root}/v1/models"));
             }
         }
         if candidates.is_empty() {
             return Err("Cannot derive models endpoint from full URL".to_string());
         }
-        return Ok(candidates);
+        return Ok(dedup_candidates(candidates));
     }
 
     // baseURL 已以版本段 /v{N} 结尾时（如 `/v1`、智谱 `/api/coding/paas/v4`），
@@ -211,15 +394,23 @@ pub fn build_models_url_candidates(
         }
     }
 
-    // 候选最多 3 条，线性去重即可，不值得上 HashSet。
+    Ok(dedup_candidates(candidates))
+}
+
+/// 去重并保持首次出现顺序。候选最多 3 条，线性去重即可，不值得上 HashSet。
+fn dedup_candidates(candidates: Vec<String>) -> Vec<String> {
     let mut unique: Vec<String> = Vec::with_capacity(candidates.len());
     for url in candidates {
         if !unique.iter().any(|u| u == &url) {
             unique.push(url);
         }
     }
+    unique
+}
 
-    Ok(unique)
+/// `url` has something after `scheme://`.
+fn has_host(url: &str) -> bool {
+    url.find("://").is_some_and(|idx| url.len() > idx + 3)
 }
 
 /// 截断响应体到 [`ERROR_BODY_MAX_CHARS`] 字符，避免 HTML 404 页占用错误串。
@@ -470,6 +661,109 @@ mod tests {
         // 虚构 case：baseURL 就是 "scheme://host"，剥不出子路径，应只有一个候选。
         let c = build_models_url_candidates("https://host.example.com", false, None).unwrap();
         assert_eq!(c.len(), 1);
+    }
+
+    #[test]
+    fn full_url_candidates_try_the_models_endpoint_next_to_the_request_path() {
+        let c =
+            build_models_url_candidates("https://host/api/paas/v4/chat/completions", true, None)
+                .unwrap();
+        assert_eq!(c[0], "https://host/api/paas/v4/models");
+
+        for full_url in [
+            "https://api.example.com/v1/responses",
+            "https://api.example.com/v1/messages",
+        ] {
+            assert_eq!(
+                build_models_url_candidates(full_url, true, None).unwrap(),
+                vec!["https://api.example.com/v1/models"],
+                "{full_url}"
+            );
+        }
+    }
+
+    use crate::test_support::loopback::{
+        ensure_no_proxy_for_loopback, http_response, refused_base_url, spawn_once_server,
+    };
+
+    /// Fetch from one loopback endpoint that answers `response`.
+    async fn fetch_error_from(response: String) -> ModelFetchError {
+        let (base_url, handle) = spawn_once_server(Some(response));
+        let models_url = format!("{base_url}/v1/models");
+        let err = fetch_models(&base_url, "sk-test", false, Some(&models_url), None)
+            .await
+            .expect_err("the fetch fails");
+        handle.join().unwrap();
+        err
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn fetch_models_names_each_failure_by_code() {
+        let _no_proxy = ensure_no_proxy_for_loopback();
+
+        let unauthorized = fetch_error_from(http_response("401 Unauthorized", "{}")).await;
+        assert_eq!(unauthorized.code(), "unauthorized");
+        let unauthorized = unauthorized.into_command_error("en");
+        assert_eq!(unauthorized.code, "unauthorized");
+        assert_eq!(unauthorized.key, Some("providerForm.fetchModelsAuthFailed"));
+        assert_eq!(unauthorized.params["status"], 401);
+
+        let not_found = fetch_error_from(http_response("404 Not Found", "nope")).await;
+        assert_eq!(not_found.code(), "not_found");
+        let not_json = fetch_error_from(http_response("200 OK", "not-json")).await;
+        assert_eq!(not_json.code(), "parse");
+
+        let server_error =
+            fetch_error_from(http_response("500 Internal Server Error", "boom")).await;
+        let server_error = server_error.into_command_error("en");
+        assert_eq!(server_error.code, "http_status");
+        assert_eq!(server_error.key, None);
+        assert_eq!(server_error.params["status"], 500);
+
+        let refused = fetch_models(&refused_base_url(), "sk-test", false, None, None)
+            .await
+            .expect_err("a refused connection fails");
+        assert_eq!(refused.code(), "network");
+        // reqwest's own text leaves the cause out; the detail keeps it.
+        assert!(
+            refused.to_string().to_lowercase().contains("refused"),
+            "{refused}"
+        );
+        assert_eq!(
+            refused.into_command_error("en").key,
+            Some("providerForm.fetchModelsNetworkError")
+        );
+
+        let missing_key = fetch_models("https://api.example.com", "", false, None, None)
+            .await
+            .expect_err("no API key");
+        assert_eq!(missing_key.code(), "missing_api_key");
+        let no_url = fetch_models("  ", "sk-test", false, None, None)
+            .await
+            .expect_err("no base URL");
+        assert_eq!(no_url.code(), "invalid_url");
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_request_that_times_out_is_a_timeout() {
+        let _no_proxy = ensure_no_proxy_for_loopback();
+        // Connections complete in the backlog but no response ever comes.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let send_error = crate::proxy::http_client::get()
+            .get(format!("http://{}/", listener.local_addr().expect("addr")))
+            .timeout(Duration::from_millis(200))
+            .send()
+            .await
+            .expect_err("no answer");
+
+        let err = ModelFetchError::from_send_error(&send_error);
+        assert_eq!(err.code(), "timeout");
+        assert_eq!(
+            err.into_command_error("en").key,
+            Some("providerForm.fetchModelsTimeout")
+        );
     }
 
     #[test]

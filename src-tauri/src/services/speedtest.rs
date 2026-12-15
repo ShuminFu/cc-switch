@@ -70,6 +70,11 @@ impl SpeedtestService {
         let tasks = valid_targets.into_iter().map(|(idx, trimmed, parsed_url)| {
             let client = client.clone();
             async move {
+                // The warm-up and the measured request share one timeout
+                // budget, so an endpoint that never answers reports after one
+                // timeout, not two (CCS-239).
+                let deadline = Instant::now() + request_timeout;
+
                 // 先进行一次热身请求，忽略结果，仅用于复用连接/绕过首包惩罚。
                 let _ = client
                     .get(parsed_url.clone())
@@ -77,9 +82,20 @@ impl SpeedtestService {
                     .send()
                     .await;
 
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    let timed_out = EndpointLatency {
+                        url: trimmed,
+                        latency: None,
+                        status: None,
+                        error: Some("请求超时".to_string()),
+                    };
+                    return (idx, timed_out);
+                }
+
                 // 第二次请求开始计时，并将其作为结果返回。
                 let start = Instant::now();
-                let latency = match client.get(parsed_url).timeout(request_timeout).send().await {
+                let latency = match client.get(parsed_url).timeout(remaining).send().await {
                     Ok(resp) => EndpointLatency {
                         url: trimmed,
                         latency: Some(start.elapsed().as_millis()),
@@ -182,6 +198,29 @@ mod tests {
             result[1].error.as_deref(),
             Some("URL 不能为空"),
             "empty url should report validation error"
+        );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn an_endpoint_that_never_answers_reports_after_one_timeout() {
+        let _no_proxy = crate::test_support::loopback::ensure_no_proxy_for_loopback();
+        // Connections complete in the backlog but no response ever comes.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}/", listener.local_addr().expect("addr"));
+
+        let started = std::time::Instant::now();
+        let result = SpeedtestService::test_endpoints(vec![url], Some(5))
+            .await
+            .expect("speed test runs");
+        let elapsed = started.elapsed();
+        drop(listener);
+
+        assert_eq!(result[0].error.as_deref(), Some("请求超时"));
+        assert!(result[0].latency.is_none());
+        assert!(
+            elapsed < std::time::Duration::from_secs(6),
+            "took {elapsed:?}"
         );
     }
 }

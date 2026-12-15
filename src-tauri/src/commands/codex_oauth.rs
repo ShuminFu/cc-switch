@@ -5,6 +5,7 @@
 //! 大部分认证命令通过通用 `auth_*` 命令（参见 `commands::auth`）暴露给前端，
 //! 此处定义 State wrapper 以及 Codex OAuth 专属的订阅额度和模型列表查询命令。
 
+use crate::error::CommandError;
 use crate::proxy::providers::codex_oauth_auth::{CodexOAuthError, CodexOAuthManager};
 use crate::services::model_fetch::FetchedModel;
 use crate::services::subscription::{query_codex_quota, CredentialStatus, SubscriptionQuota};
@@ -107,7 +108,7 @@ fn map_codex_token_error(err: CodexOAuthError) -> Result<SubscriptionQuota, Stri
 pub async fn get_codex_oauth_models(
     account_id: Option<String>,
     state: State<'_, CodexOAuthState>,
-) -> Result<Vec<FetchedModel>, String> {
+) -> Result<Vec<FetchedModel>, CommandError> {
     let manager = &state.0;
     let resolved = match account_id
         .as_deref()
@@ -118,15 +119,17 @@ pub async fn get_codex_oauth_models(
         None => manager.default_account_id().await,
     };
     let Some(id) = resolved else {
-        return Err("No ChatGPT account available".to_string());
+        return Err("No ChatGPT account available".to_string().into());
     };
 
     let token = manager
         .get_valid_token_for_account(&id)
         .await
-        .map_err(|e| format!("Codex OAuth token unavailable: {e}"))?;
+        .map_err(|e| CommandError::from(format!("Codex OAuth token unavailable: {e}")))?;
 
-    crate::services::codex_oauth_models::fetch_models_with_token(&token, &id).await
+    crate::services::codex_oauth_models::fetch_models_with_token(&token, &id)
+        .await
+        .map_err(CommandError::from)
 }
 
 #[cfg(test)]

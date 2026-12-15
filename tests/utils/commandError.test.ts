@@ -57,44 +57,45 @@ describe("structured command errors", () => {
     expect(translateCommandError("plain string error", t)).toBe("");
   });
 
-  it("model fetch errors pick the toast by status or key, not by text", async () => {
+  it("model fetch errors pick the toast by code, never by text (CCS-239)", async () => {
     const { showFetchModelsError } = await import("@/lib/api/model-fetch");
-    showFetchModelsError(
-      { code: "http_status", params: { status: 401 }, message: "x" },
-      t as any,
-    );
-    expect(toastError).toHaveBeenLastCalledWith(
+    const toastFor = (err: unknown) => {
+      showFetchModelsError(err, t as any);
+      return toastError.mock.lastCall?.[0];
+    };
+    const fetchError = (code: string, params = {}) => ({
+      code,
+      params,
+      message: "Zeitüberschreitung",
+    });
+
+    expect(toastFor(fetchError("unauthorized", { status: 401 }))).toBe(
       "t:providerForm.fetchModelsAuthFailed",
     );
-    showFetchModelsError(
-      {
-        code: "localized",
-        key: "providerForm.fetchModelsTimeout",
-        params: {},
-        message: "Zeitüberschreitung",
-      },
-      t as any,
+    expect(toastFor(fetchError("not_found", { status: 404 }))).toBe(
+      "t:providerForm.fetchModelsEndpointNotFound",
     );
-    expect(toastError).toHaveBeenLastCalledWith(
+    expect(toastFor(fetchError("timeout"))).toBe(
       "t:providerForm.fetchModelsTimeout",
     );
-    // A 2xx body that is not a model list has its own key.
-    showFetchModelsError(
-      {
-        code: "localized",
-        key: "providerForm.fetchModelsInvalidResponse",
-        params: {},
-        message: "Failed to parse response: x",
-      },
-      t as any,
+    expect(toastFor(fetchError("network"))).toBe(
+      "t:providerForm.fetchModelsNetworkError",
     );
-    expect(toastError).toHaveBeenLastCalledWith(
+    // A 2xx body that is not a model list has its own message.
+    expect(toastFor(fetchError("parse"))).toBe(
       "t:providerForm.fetchModelsInvalidResponse",
     );
-    // Plain strings still go through the text fallback.
-    showFetchModelsError("HTTP 404: nope", t as any);
-    expect(toastError).toHaveBeenLastCalledWith(
-      "t:providerForm.fetchModelsEndpointNotFound",
+    expect(toastFor(fetchError("missing_api_key"))).toBe(
+      "t:providerForm.fetchModelsNeedApiKey",
+    );
+    // Any other status, and text that only looks like a status, get the
+    // generic message.
+    expect(toastFor(fetchError("http_status", { status: 500 }))).toBe(
+      "t:providerForm.fetchModelsFailed",
+    );
+    expect(toastFor("HTTP 401: nope")).toBe("t:providerForm.fetchModelsFailed");
+    expect(toastFor(new Error("request timed out"))).toBe(
+      "t:providerForm.fetchModelsFailed",
     );
   });
 });
@@ -136,6 +137,9 @@ describe("backend-keyed messages exist in every locale (CCS-180/135)", () => {
       );
       expect(env).toContain("ANTHROPIC_API_KEY");
       expect(env).not.toContain("{{");
+
+      const network = "providerForm.fetchModelsNetworkError";
+      expect(tr(network)).not.toBe(network);
     },
   );
 });

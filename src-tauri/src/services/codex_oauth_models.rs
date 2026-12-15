@@ -3,22 +3,31 @@
 //! ChatGPT Codex exposes models through `chatgpt.com/backend-api/codex/models`,
 //! which is not an OpenAI-compatible `/v1/models` endpoint.
 
-use crate::services::model_fetch::FetchedModel;
+use crate::services::model_fetch::{FetchedModel, ModelFetchError};
 use serde_json::Value;
 use std::time::Duration;
 
 const CODEX_OAUTH_MODELS_URL: &str = "https://chatgpt.com/backend-api/codex/models";
 const CODEX_OAUTH_FETCH_TIMEOUT_SECS: u64 = 15;
-const ERROR_BODY_MAX_CHARS: usize = 512;
 const CODEX_OAUTH_CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Errors are typed like the provider model fetch, so the form shows the same
+/// message for a 401, a timeout or an unreadable body (CCS-239).
 pub async fn fetch_models_with_token(
     token: &str,
     account_id: &str,
-) -> Result<Vec<FetchedModel>, String> {
+) -> Result<Vec<FetchedModel>, ModelFetchError> {
+    fetch_models_from(CODEX_OAUTH_MODELS_URL, token, account_id).await
+}
+
+async fn fetch_models_from(
+    url: &str,
+    token: &str,
+    account_id: &str,
+) -> Result<Vec<FetchedModel>, ModelFetchError> {
     let client = crate::proxy::http_client::get();
     let response = client
-        .get(CODEX_OAUTH_MODELS_URL)
+        .get(url)
         .query(&[("client_version", CODEX_OAUTH_CLIENT_VERSION)])
         .header("Authorization", format!("Bearer {token}"))
         .header("originator", "cc-switch")
@@ -26,18 +35,20 @@ pub async fn fetch_models_with_token(
         .timeout(Duration::from_secs(CODEX_OAUTH_FETCH_TIMEOUT_SECS))
         .send()
         .await
-        .map_err(|e| format!("Request failed: {e}"))?;
+        .map_err(|e| ModelFetchError::from_send_error(&e))?;
 
     let status = response.status();
     if !status.is_success() {
-        let body = truncate_body(response.text().await.unwrap_or_default());
-        return Err(format!("HTTP {status}: {body}"));
+        return Err(ModelFetchError::from_status(
+            status,
+            response.text().await.unwrap_or_default(),
+        ));
     }
 
     let value: Value = response
         .json()
         .await
-        .map_err(|e| format!("Failed to parse response: {e}"))?;
+        .map_err(|e| ModelFetchError::from_body_error(&e))?;
 
     Ok(parse_models(value))
 }
@@ -116,16 +127,6 @@ fn string_field(obj: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<S
         .map(str::to_string)
 }
 
-fn truncate_body(body: String) -> String {
-    if body.chars().count() <= ERROR_BODY_MAX_CHARS {
-        body
-    } else {
-        let mut s: String = body.chars().take(ERROR_BODY_MAX_CHARS).collect();
-        s.push_str("...");
-        s
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,5 +189,36 @@ mod tests {
             models.into_iter().map(|model| model.id).collect::<Vec<_>>(),
             vec!["gpt-5.4".to_string(), "gpt-5.5".to_string()]
         );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn codex_oauth_model_fetch_errors_are_typed() {
+        use crate::test_support::loopback::{
+            ensure_no_proxy_for_loopback, http_response, refused_base_url, spawn_once_server,
+        };
+        let _no_proxy = ensure_no_proxy_for_loopback();
+
+        let (base_url, handle) = spawn_once_server(Some(http_response(
+            "401 Unauthorized",
+            "{\"error\":\"no\"}",
+        )));
+        let err = fetch_models_from(&format!("{base_url}/models"), "tok", "acct")
+            .await
+            .expect_err("401 fails");
+        handle.join().unwrap();
+        assert_eq!(err.code(), "unauthorized");
+
+        let (base_url, handle) = spawn_once_server(Some(http_response("200 OK", "not-json")));
+        let err = fetch_models_from(&format!("{base_url}/models"), "tok", "acct")
+            .await
+            .expect_err("a body that is not JSON fails");
+        handle.join().unwrap();
+        assert_eq!(err.code(), "parse");
+
+        let err = fetch_models_from(&format!("{}/models", refused_base_url()), "tok", "acct")
+            .await
+            .expect_err("a refused connection fails");
+        assert_eq!(err.code(), "network");
     }
 }

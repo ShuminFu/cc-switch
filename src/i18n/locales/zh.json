@@ -1207,6 +1207,7 @@
     "fetchModelsInvalidResponse": "供应商返回的模型列表无法解析",
     "fetchModelsEndpointNotFound": "未找到可用的模型列表端点，请检查 Base URL 或确认供应商是否开放该接口",
     "fetchModelsTimeout": "请求超时，请检查网络连接",
+    "fetchModelsNetworkError": "无法连接到供应商，请检查端点地址、网络或代理设置",
     "requiredFields": "请填写供应商名称、API 地址、API Key 和模型",
     "providerKeyStatusLoading": "正在加载供应商标识状态，请稍后再试",
     "saveBlockedInvalidEditor": "无法保存：{{file}} 内容无效。{{error}}",

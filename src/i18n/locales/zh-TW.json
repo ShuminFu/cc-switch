@@ -1207,6 +1207,7 @@
     "fetchModelsInvalidResponse": "供應商回傳的模型清單無法解析",
     "fetchModelsEndpointNotFound": "未找到可用的模型清單端點，請檢查 Base URL 或確認供應商是否開放該 API",
     "fetchModelsTimeout": "請求逾時，請檢查網路連線",
+    "fetchModelsNetworkError": "無法連線到供應商，請檢查端點位址、網路或代理設定",
     "requiredFields": "請填寫供應商名稱、API 位址、API Key 和模型",
     "providerKeyStatusLoading": "正在載入供應商識別碼狀態，請稍後再試",
     "saveBlockedInvalidEditor": "無法儲存：{{file}} 內容無效。{{error}}",
