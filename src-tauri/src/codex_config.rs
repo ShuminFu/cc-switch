@@ -1015,9 +1015,28 @@ fn restore_journaled_file(path: &Path, content: &Option<String>) -> Result<(), A
     }
 }
 
+/// Serialises journal recovery with the two-file write. The journal exists
+/// for the whole duration of [`write_codex_live_atomic`], so a recovery
+/// running concurrently (e.g. from a UI read of the live settings, which does
+/// not hold the per-app switch lock) would otherwise restore the old files
+/// halfway through a switch and leave auth and config split (CFG-27).
+static CODEX_LIVE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_codex_live_writes() -> std::sync::MutexGuard<'static, ()> {
+    CODEX_LIVE_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
 /// Restore Codex live files from an interrupted two-file write. Returns
-/// whether a journal was found.
+/// whether a journal was found. Waits for an in-progress
+/// [`write_codex_live_atomic`], so it never sees that write's journal.
 pub fn recover_codex_live_journal() -> Result<bool, AppError> {
+    let _guard = lock_codex_live_writes();
+    recover_codex_live_journal_locked()
+}
+
+fn recover_codex_live_journal_locked() -> Result<bool, AppError> {
     let journal_path = codex_live_journal_path();
     let Ok(raw) = fs::read_to_string(&journal_path) else {
         return Ok(false);
@@ -1047,7 +1066,9 @@ pub fn write_codex_live_atomic(
     if let Some(parent) = auth_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
     }
-    recover_codex_live_journal()?;
+    // held until the journal is removed again: see CODEX_LIVE_WRITE_LOCK
+    let _guard = lock_codex_live_writes();
+    recover_codex_live_journal_locked()?;
 
     // 准备写入内容
     let cfg_text = match config_text_opt {
@@ -8227,6 +8248,29 @@ web_search = "disabled"
             r#"{"OPENAI_API_KEY":"old"}"#
         );
         assert_eq!(fs::read_to_string(&config).unwrap(), "model = \"old\"\n");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn journal_recovery_waits_for_an_in_progress_two_file_write() {
+        // While a write holds the lock its journal exists; a concurrent
+        // recovery (e.g. a UI read of the live settings) must not restore
+        // the old files halfway through the switch.
+        let guard = lock_codex_live_writes();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let _ = recover_codex_live_journal();
+            tx.send(()).unwrap();
+        });
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(200))
+                .is_err(),
+            "recovery must block while a two-file write is in progress"
+        );
+        drop(guard);
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("recovery proceeds once the write finished");
+        handle.join().unwrap();
     }
 
     #[test]
