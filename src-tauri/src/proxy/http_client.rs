@@ -294,8 +294,6 @@ fn reset_system_proxy_matcher() {
 /// variables change (reading the OS settings on every request would hit the
 /// registry / SCDynamicStore each time).
 fn system_proxy_matcher() -> std::sync::Arc<hyper_util::client::proxy::matcher::Matcher> {
-    use hyper_util::client::proxy::matcher::Matcher;
-
     const KEYS: [&str; 9] = [
         "ALL_PROXY",
         "all_proxy",
@@ -321,11 +319,24 @@ fn system_proxy_matcher() -> std::sync::Arc<hyper_util::client::proxy::matcher::
             return matcher.clone();
         }
     }
-    let matcher = std::sync::Arc::new(Matcher::from_system());
+    let matcher = std::sync::Arc::new(new_system_proxy_matcher());
     *SYSTEM_PROXY_MATCHER
         .write()
         .unwrap_or_else(|e| e.into_inner()) = Some((key, matcher.clone()));
     matcher
+}
+
+/// Builds the env + OS proxy matcher. Unit tests read the environment only,
+/// so a macOS/Windows system proxy on the developer machine (the usual
+/// Clash setup) cannot leak into env-driven assertions.
+#[cfg(not(test))]
+fn new_system_proxy_matcher() -> hyper_util::client::proxy::matcher::Matcher {
+    hyper_util::client::proxy::matcher::Matcher::from_system()
+}
+
+#[cfg(test)]
+fn new_system_proxy_matcher() -> hyper_util::client::proxy::matcher::Matcher {
+    hyper_util::client::proxy::matcher::Matcher::from_env()
 }
 
 /// `scheme://user:pass@host:port` for a matched env/system proxy, with the
