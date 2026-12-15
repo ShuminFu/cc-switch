@@ -349,7 +349,7 @@ pub async fn ensure_codex_official_provider(handle: AppHandle) -> Result<bool, S
 #[tauri::command]
 #[specta::specta]
 pub async fn ensure_grokbuild_official_provider(handle: AppHandle) -> Result<bool, String> {
-    run_blocking_with_state(handle, |state| {
+    timed_blocking_with_state("ensure_grokbuild_official_provider", handle, |state| {
         state
             .db
             .ensure_official_seed_by_id(

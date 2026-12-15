@@ -2557,6 +2557,9 @@ mod tests {
     /// exported, and an import keeps the local values.
     #[test]
     fn sync_keeps_registry_device_keys_local() -> Result<(), AppError> {
+        // The sync import writes a safety backup under the home dir; use a
+        // per-thread home so a parallel test's HOME guard cannot remove it.
+        let _home = crate::test_support::isolated_home();
         let remote_db = Database::memory()?;
         seed_provider(&remote_db, "remote-provider");
         remote_db.set_setting("proxy_access_token", "remote-proxy-token")?;

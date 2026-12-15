@@ -108,14 +108,9 @@ fn decode_tool_result(block: &Value) -> Result<RequestPart, Unsupported> {
         None => String::new(),
         Some(Value::String(s)) => s.clone(),
         Some(Value::Array(items)) => {
-            let mut texts = Vec::new();
             for item in items {
                 match item.get("type").and_then(Value::as_str) {
-                    Some("text") => {
-                        if let Some(t) = item.get("text").and_then(Value::as_str) {
-                            texts.push(t.to_string());
-                        }
-                    }
+                    Some("text") => {}
                     other => {
                         return Err(unsupported(format!(
                             "tool_result item {}",
@@ -124,7 +119,9 @@ fn decode_tool_result(block: &Value) -> Result<RequestPart, Unsupported> {
                     }
                 }
             }
-            texts.join("\n")
+            // Same encoding as the legacy converter: a text-only block list is
+            // sent as its canonical JSON string (prompt-cache stability, S14).
+            canonical_json_string(&Value::Array(items.clone()))
         }
         Some(other) => canonical_json_string(other),
     };
@@ -342,14 +339,16 @@ pub(crate) fn encode_chat_request(req: &Request) -> Value {
             req.tools
                 .iter()
                 .map(|t| {
-                    json!({
-                        "type": "function",
-                        "function": {
-                            "name": t.name,
-                            "description": t.description,
-                            "parameters": t.parameters
-                        }
-                    })
+                    let mut function = json!({
+                        "name": t.name,
+                        "parameters": t.parameters
+                    });
+                    // Like the legacy converter (upstream #7319): no
+                    // `description: null` for tools that have none.
+                    if !t.description.is_null() {
+                        function["description"] = t.description.clone();
+                    }
+                    json!({ "type": "function", "function": function })
                 })
                 .collect(),
         );

@@ -55,7 +55,7 @@
           }
         ]
       },
-      { "role": "tool", "tool_call_id": "toolu_1", "content": "18C" },
+      { "role": "tool", "tool_call_id": "toolu_1", "content": "[{\"text\":\"18C\",\"type\":\"text\"}]" },
       { "role": "user", "content": "Thanks" },
       { "role": "tool", "tool_call_id": "toolu_2", "content": "[error] timeout" }
     ],
@@ -77,7 +77,6 @@
         "type": "function",
         "function": {
           "name": "no_description",
-          "description": null,
           "parameters": { "type": "object", "properties": {} }
         }
       }
