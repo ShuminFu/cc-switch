@@ -1,0 +1,278 @@
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import DailyMemoryPanel from "@/components/workspace/DailyMemoryPanel";
+import type {
+  DailyMemoryFileInfo,
+  DailyMemorySearchResult,
+} from "@/lib/api/workspace";
+
+// framer-motion measures layout via window.scrollTo, which jsdom does not implement.
+window.scrollTo = vi.fn() as unknown as typeof window.scrollTo;
+
+type Deferred<T> = {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason: unknown) => void;
+};
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+const api = vi.hoisted(() => ({
+  listDailyMemoryFiles: vi.fn(),
+  readDailyMemoryFile: vi.fn(),
+  writeDailyMemoryFile: vi.fn(),
+  searchDailyMemoryFiles: vi.fn(),
+}));
+
+vi.mock("@/lib/api/workspace", () => ({
+  workspaceApi: {
+    listDailyMemoryFiles: () => api.listDailyMemoryFiles(),
+    readDailyMemoryFile: (filename: string) =>
+      api.readDailyMemoryFile(filename),
+    writeDailyMemoryFile: (filename: string, content: string) =>
+      api.writeDailyMemoryFile(filename, content),
+    searchDailyMemoryFiles: (query: string) =>
+      api.searchDailyMemoryFiles(query),
+    deleteDailyMemoryFile: vi.fn(async () => {}),
+    openDirectory: vi.fn(async () => {}),
+  },
+}));
+
+vi.mock("sonner", () => ({
+  toast: { success: vi.fn(), error: vi.fn() },
+}));
+
+vi.mock("@/components/MarkdownEditor", () => ({
+  default: ({
+    value,
+    onChange,
+  }: {
+    value: string;
+    onChange?: (value: string) => void;
+  }) => (
+    <textarea
+      aria-label="editor"
+      value={value}
+      onChange={(event) => onChange?.(event.target.value)}
+    />
+  ),
+}));
+
+const fileInfo = (date: string): DailyMemoryFileInfo => ({
+  filename: `${date}.md`,
+  date,
+  sizeBytes: 10,
+  modifiedAt: 0,
+  preview: "",
+});
+
+const searchHit = (date: string): DailyMemorySearchResult => ({
+  filename: `${date}.md`,
+  date,
+  sizeBytes: 10,
+  modifiedAt: 0,
+  snippet: `snippet ${date}`,
+  matchCount: 1,
+});
+
+const TODAY = "2026-12-15";
+const todayButton = () =>
+  screen.getByRole("button", { name: "workspace.dailyMemory.createToday" });
+const saveButton = () => screen.getByRole("button", { name: "common.save" });
+
+describe("DailyMemoryPanel (CCS-265)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 15, 9, 30));
+    api.listDailyMemoryFiles.mockReset();
+    api.readDailyMemoryFile.mockReset();
+    api.writeDailyMemoryFile.mockReset().mockResolvedValue(undefined);
+    api.searchDailyMemoryFiles.mockReset();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("Today opens today's note from disk even when the cached list misses it", async () => {
+    // The list was loaded before OpenClaw wrote today's note.
+    api.listDailyMemoryFiles.mockResolvedValue([]);
+    api.readDailyMemoryFile.mockResolvedValue("# written by the agent");
+    render(<DailyMemoryPanel isOpen onClose={vi.fn()} />);
+    await waitFor(() => expect(todayButton()).toBeEnabled());
+
+    fireEvent.click(todayButton());
+
+    expect(await screen.findByLabelText("editor")).toHaveValue(
+      "# written by the agent",
+    );
+    expect(api.readDailyMemoryFile).toHaveBeenCalledWith(`${TODAY}.md`);
+
+    fireEvent.click(saveButton());
+    await waitFor(() =>
+      expect(api.writeDailyMemoryFile).toHaveBeenCalledWith(
+        `${TODAY}.md`,
+        "# written by the agent",
+      ),
+    );
+  });
+
+  it("Today opens an empty buffer only when today's note does not exist", async () => {
+    api.listDailyMemoryFiles.mockResolvedValue([]);
+    api.readDailyMemoryFile.mockResolvedValue(null);
+    render(<DailyMemoryPanel isOpen onClose={vi.fn()} />);
+    await waitFor(() => expect(todayButton()).toBeEnabled());
+
+    fireEvent.click(todayButton());
+
+    expect(await screen.findByLabelText("editor")).toHaveValue("");
+    expect(api.writeDailyMemoryFile).not.toHaveBeenCalled();
+  });
+
+  it("disables Today while the list is loading", async () => {
+    const list = deferred<DailyMemoryFileInfo[]>();
+    api.listDailyMemoryFiles.mockReturnValue(list.promise);
+    render(<DailyMemoryPanel isOpen onClose={vi.fn()} />);
+
+    expect(todayButton()).toBeDisabled();
+
+    await act(async () => {
+      list.resolve([]);
+    });
+    expect(todayButton()).toBeEnabled();
+  });
+
+  it("opening note A then quickly note B never shows A's content in B's editor", async () => {
+    api.listDailyMemoryFiles.mockResolvedValue([
+      fileInfo("2026-12-14"),
+      fileInfo("2026-12-13"),
+    ]);
+    const readA = deferred<string | null>();
+    const readB = deferred<string | null>();
+    api.readDailyMemoryFile
+      .mockReturnValueOnce(readA.promise)
+      .mockReturnValueOnce(readB.promise);
+    render(<DailyMemoryPanel isOpen onClose={vi.fn()} />);
+
+    fireEvent.click(await screen.findByText("2026-12-14"));
+    fireEvent.click(screen.getByRole("button", { name: "common.back" }));
+    fireEvent.click(await screen.findByText("2026-12-13"));
+    expect(api.readDailyMemoryFile).toHaveBeenLastCalledWith("2026-12-13.md");
+
+    await act(async () => {
+      readA.resolve("# note A");
+    });
+    expect(screen.queryByLabelText("editor")).not.toBeInTheDocument();
+    expect(saveButton()).toBeDisabled();
+
+    await act(async () => {
+      readB.resolve("# note B");
+    });
+    expect(screen.getByLabelText("editor")).toHaveValue("# note B");
+  });
+
+  it("a late read failure of note A does not close note B's editor", async () => {
+    api.listDailyMemoryFiles.mockResolvedValue([
+      fileInfo("2026-12-14"),
+      fileInfo("2026-12-13"),
+    ]);
+    const readA = deferred<string | null>();
+    api.readDailyMemoryFile
+      .mockReturnValueOnce(readA.promise)
+      .mockResolvedValueOnce("# note B");
+    render(<DailyMemoryPanel isOpen onClose={vi.fn()} />);
+
+    fireEvent.click(await screen.findByText("2026-12-14"));
+    fireEvent.click(screen.getByRole("button", { name: "common.back" }));
+    fireEvent.click(await screen.findByText("2026-12-13"));
+    expect(await screen.findByLabelText("editor")).toHaveValue("# note B");
+
+    await act(async () => {
+      readA.reject("permission denied");
+    });
+    expect(screen.getByLabelText("editor")).toHaveValue("# note B");
+  });
+
+  it("shows only the latest query's results and keeps searching until it finishes", async () => {
+    api.listDailyMemoryFiles.mockResolvedValue([]);
+    const first = deferred<DailyMemorySearchResult[]>();
+    const second = deferred<DailyMemorySearchResult[]>();
+    api.searchDailyMemoryFiles
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    render(<DailyMemoryPanel isOpen onClose={vi.fn()} />);
+    await waitFor(() => expect(todayButton()).toBeEnabled());
+
+    fireEvent.click(screen.getByTitle("workspace.dailyMemory.searchScopeHint"));
+    const input = await screen.findByPlaceholderText(
+      "workspace.dailyMemory.searchPlaceholder",
+    );
+
+    fireEvent.change(input, { target: { value: "alpha" } });
+    await waitFor(() =>
+      expect(api.searchDailyMemoryFiles).toHaveBeenCalledWith("alpha"),
+    );
+    fireEvent.change(input, { target: { value: "beta" } });
+    await waitFor(() =>
+      expect(api.searchDailyMemoryFiles).toHaveBeenCalledWith("beta"),
+    );
+
+    // The older query finishes first: its results are dropped and the
+    // spinner keeps running for the newer one.
+    await act(async () => {
+      first.resolve([searchHit("2026-12-01")]);
+    });
+    expect(screen.getByText("workspace.dailyMemory.searching")).toBeVisible();
+    expect(screen.queryByText("2026-12-01")).not.toBeInTheDocument();
+
+    await act(async () => {
+      second.resolve([searchHit("2026-12-02")]);
+    });
+    expect(screen.getByText("2026-12-02")).toBeInTheDocument();
+    expect(screen.queryByText("2026-12-01")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("workspace.dailyMemory.searching"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("drops an older query's results that arrive after the latest one", async () => {
+    api.listDailyMemoryFiles.mockResolvedValue([]);
+    const first = deferred<DailyMemorySearchResult[]>();
+    api.searchDailyMemoryFiles
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce([searchHit("2026-12-02")]);
+    render(<DailyMemoryPanel isOpen onClose={vi.fn()} />);
+    await waitFor(() => expect(todayButton()).toBeEnabled());
+
+    fireEvent.click(screen.getByTitle("workspace.dailyMemory.searchScopeHint"));
+    const input = await screen.findByPlaceholderText(
+      "workspace.dailyMemory.searchPlaceholder",
+    );
+    fireEvent.change(input, { target: { value: "alpha" } });
+    await waitFor(() =>
+      expect(api.searchDailyMemoryFiles).toHaveBeenCalledWith("alpha"),
+    );
+    fireEvent.change(input, { target: { value: "beta" } });
+    expect(await screen.findByText("2026-12-02")).toBeInTheDocument();
+
+    await act(async () => {
+      first.resolve([searchHit("2026-12-01")]);
+    });
+    expect(screen.getByText("2026-12-02")).toBeInTheDocument();
+    expect(screen.queryByText("2026-12-01")).not.toBeInTheDocument();
+  });
+});

@@ -69,6 +69,12 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Request ids: bumped on every new read/search (and when leaving the editor
+  // or closing search) so a response that arrives late is dropped instead of
+  // landing in another note's editor or replacing newer search results.
+  const openRequestRef = useRef(0);
+  const searchRequestRef = useRef(0);
+
   // Dark mode
   const isDarkMode = useDarkMode();
 
@@ -81,6 +87,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
   // Debounced search execution
   const executeSearch = useCallback(
     async (query: string) => {
+      const requestId = ++searchRequestRef.current;
       if (!query.trim()) {
         setSearchResults([]);
         setSearching(false);
@@ -89,12 +96,15 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
       setSearching(true);
       try {
         const results = await workspaceApi.searchDailyMemoryFiles(query.trim());
+        if (requestId !== searchRequestRef.current) return;
         setSearchResults(results);
       } catch (err) {
+        if (requestId !== searchRequestRef.current) return;
         console.error("Failed to search daily memory files:", err);
         toast.error(t("workspace.dailyMemory.searchFailed"));
       } finally {
-        setSearching(false);
+        // Only the latest query ends the spinner.
+        if (requestId === searchRequestRef.current) setSearching(false);
       }
     },
     [t],
@@ -125,6 +135,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
 
   // Close search bar and clear state
   const closeSearch = useCallback(() => {
+    searchRequestRef.current += 1;
     setIsSearchOpen(false);
     setSearchTerm("");
     setSearchResults([]);
@@ -189,36 +200,35 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
   // Open file for editing
   const openFile = useCallback(
     async (filename: string) => {
+      const requestId = ++openRequestRef.current;
+      setContent("");
       setLoadingContent(true);
       setEditingFile(filename);
       try {
         const data = await workspaceApi.readDailyMemoryFile(filename);
+        if (requestId !== openRequestRef.current) return;
         setContent(data ?? "");
       } catch (err) {
+        if (requestId !== openRequestRef.current) return;
         console.error("Failed to read daily memory file:", err);
         toast.error(t("workspace.dailyMemory.loadFailed"));
         setEditingFile(null);
       } finally {
-        setLoadingContent(false);
+        if (requestId === openRequestRef.current) setLoadingContent(false);
       }
     },
     [t],
   );
 
-  // Create today's note (deferred — file is only persisted on save)
-  const handleCreateToday = useCallback(async () => {
-    const filename = getTodayFilename();
-    // Check if already exists in the list
-    const existing = files.find((f) => f.filename === filename);
-    if (existing) {
-      // Just open it
-      await openFile(filename);
-      return;
-    }
-    // Open editor with empty content — no file created until user saves
-    setEditingFile(filename);
-    setContent("");
-  }, [files, openFile]);
+  // Open today's note. Always read it from disk instead of trusting the cached
+  // list, which can be stale (OpenClaw may have written today's note since it
+  // loaded, or the list failed to load): an empty buffer would let Save
+  // overwrite that note. A missing file reads as null and opens empty, and
+  // nothing is created until the user saves.
+  const handleCreateToday = useCallback(
+    () => openFile(getTodayFilename()),
+    [openFile],
+  );
 
   // Save current file
   const handleSave = useCallback(async () => {
@@ -268,8 +278,10 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
 
   // Back from edit mode to list mode — preserve search state
   const handleBackToList = useCallback(() => {
+    openRequestRef.current += 1;
     setEditingFile(null);
     setContent("");
+    setLoadingContent(false);
     void loadFiles();
     // Re-trigger search if active (file content may have changed)
     if (isSearchOpen && searchTerm.trim()) {
@@ -279,8 +291,11 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
 
   // Close panel entirely — clear search state
   const handleClose = useCallback(() => {
+    openRequestRef.current += 1;
+    searchRequestRef.current += 1;
     setEditingFile(null);
     setContent("");
+    setLoadingContent(false);
     setIsSearchOpen(false);
     setSearchTerm("");
     setSearchResults([]);
@@ -363,6 +378,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
                 variant="outline"
                 size="sm"
                 onClick={handleCreateToday}
+                disabled={loadingList}
                 className="gap-1.5"
               >
                 <Plus className="w-3.5 h-3.5" />
