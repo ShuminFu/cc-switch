@@ -1,6 +1,7 @@
 import { renderHook } from "@testing-library/react";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { useMcpValidation } from "@/components/mcp/useMcpValidation";
+import { TomlMcpError } from "@/utils/tomlUtils";
 
 const validateTomlMock = vi.hoisted(() => vi.fn());
 const tomlToMcpServerMock = vi.hoisted(() => vi.fn());
@@ -11,7 +12,8 @@ vi.mock("react-i18next", () => ({
   }),
 }));
 
-vi.mock("@/utils/tomlUtils", () => ({
+vi.mock("@/utils/tomlUtils", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/utils/tomlUtils")>()),
   validateToml: (...args: unknown[]) => validateTomlMock(...args),
   tomlToMcpServer: (...args: unknown[]) => tomlToMcpServerMock(...args),
 }));
@@ -107,6 +109,14 @@ describe("useMcpValidation", () => {
       expect(validateTomlConfig("foo")).toBe(
         "mcp.error.tomlInvalid: normalize failed",
       );
+    });
+
+    it("translates typed tomlToMcpServer errors by code", () => {
+      tomlToMcpServerMock.mockImplementation(() => {
+        throw new TomlMcpError("urlRequired", "detail", { type: "sse" });
+      });
+      const { validateTomlConfig } = getHookResult();
+      expect(validateTomlConfig("foo")).toBe("mcp.error.tomlUrlRequired");
     });
 
     it("returns empty string when validation passes", () => {

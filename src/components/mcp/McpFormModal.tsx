@@ -308,9 +308,8 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
       } else {
         try {
           serverSpec = tomlToMcpServer(formConfig);
-        } catch (e: any) {
-          const msg = e?.message || String(e);
-          setConfigError(formatTomlError(msg));
+        } catch (e) {
+          setConfigError(formatTomlError(e));
           toast.error(t("mcp.error.tomlInvalid"), { duration: 4000 });
           return;
         }

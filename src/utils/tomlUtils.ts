@@ -2,6 +2,34 @@ import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { normalizeTomlText } from "@/utils/textNormalization";
 import { McpServerSpec } from "../types";
 
+export type TomlMcpErrorCode =
+  | "empty"
+  | "unrecognizedFormat"
+  | "notObject"
+  | "commandRequired"
+  | "urlRequired"
+  | "unsupportedType";
+
+/**
+ * Thrown by tomlToMcpServer. The UI translates `code` (with `params`); the
+ * English `message` is only for logs (CCS-242).
+ */
+export class TomlMcpError extends Error {
+  readonly code: TomlMcpErrorCode;
+  readonly params: { type?: string };
+
+  constructor(
+    code: TomlMcpErrorCode,
+    message: string,
+    params: { type?: string } = {},
+  ) {
+    super(message);
+    this.name = "TomlMcpError";
+    this.code = code;
+    this.params = params;
+  }
+}
+
 /**
  * 验证 TOML 格式并转换为 JSON 对象
  * @param text TOML 文本
@@ -52,7 +80,7 @@ export const mcpServerToToml = (server: McpServerSpec): string => {
  */
 export const tomlToMcpServer = (tomlText: string): McpServerSpec => {
   if (!tomlText.trim()) {
-    throw new Error("TOML 内容不能为空");
+    throw new TomlMcpError("empty", "TOML content is empty");
   }
 
   const parsed = parseToml(normalizeTomlText(tomlText));
@@ -89,8 +117,9 @@ export const tomlToMcpServer = (tomlText: string): McpServerSpec => {
     }
   }
 
-  throw new Error(
-    "无法识别的 TOML 格式。请提供单个 MCP 服务器配置，或使用 [mcp_servers.<id>] 格式",
+  throw new TomlMcpError(
+    "unrecognizedFormat",
+    "Unrecognized TOML format: expected a single MCP server config or [mcp_servers.<id>]",
   );
 };
 
@@ -100,7 +129,7 @@ export const tomlToMcpServer = (tomlText: string): McpServerSpec => {
  */
 function normalizeServerConfig(config: any): McpServerSpec {
   if (!config || typeof config !== "object") {
-    throw new Error("服务器配置必须是对象");
+    throw new TomlMcpError("notObject", "Server config must be a table");
   }
 
   const type = (config.type as string) || "stdio";
@@ -110,7 +139,10 @@ function normalizeServerConfig(config: any): McpServerSpec {
 
   if (type === "stdio") {
     if (!config.command || typeof config.command !== "string") {
-      throw new Error("stdio 类型的 MCP 服务器必须包含 command 字段");
+      throw new TomlMcpError(
+        "commandRequired",
+        "A stdio MCP server needs a command field",
+      );
     }
 
     const server: McpServerSpec = {
@@ -148,7 +180,11 @@ function normalizeServerConfig(config: any): McpServerSpec {
     return server;
   } else if (type === "http" || type === "sse") {
     if (!config.url || typeof config.url !== "string") {
-      throw new Error(`${type} 类型的 MCP 服务器必须包含 url 字段`);
+      throw new TomlMcpError(
+        "urlRequired",
+        `A ${type} MCP server needs a url field`,
+        { type },
+      );
     }
 
     const server: McpServerSpec = {
@@ -177,7 +213,11 @@ function normalizeServerConfig(config: any): McpServerSpec {
 
     return server;
   } else {
-    throw new Error(`不支持的 MCP 服务器类型: ${type}`);
+    throw new TomlMcpError(
+      "unsupportedType",
+      `Unsupported MCP server type: ${type}`,
+      { type },
+    );
   }
 }
 

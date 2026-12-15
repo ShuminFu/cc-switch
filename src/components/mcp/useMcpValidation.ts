@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { validateToml, tomlToMcpServer } from "@/utils/tomlUtils";
+import { validateToml, tomlToMcpServer, TomlMcpError } from "@/utils/tomlUtils";
 
 export function useMcpValidation() {
   const { t } = useTranslation();
@@ -18,13 +18,37 @@ export function useMcpValidation() {
     }
   };
 
-  // Unified TOML error formatting (localization + details)
-  const formatTomlError = (err: string): string => {
-    if (!err) return "";
-    if (err === "mustBeObject" || err === "parseError") {
+  // Localized text for a tomlToMcpServer error code (CCS-242)
+  const translateTomlMcpError = (err: TomlMcpError): string => {
+    switch (err.code) {
+      case "empty":
+        return t("mcp.error.tomlEmpty");
+      case "unrecognizedFormat":
+        return t("mcp.error.tomlUnrecognizedFormat");
+      case "notObject":
+        return t("mcp.error.tomlNotObject");
+      case "commandRequired":
+        return t("mcp.error.tomlCommandRequired");
+      case "urlRequired":
+        return t("mcp.error.tomlUrlRequired", { type: err.params.type });
+      case "unsupportedType":
+        return t("mcp.error.tomlUnsupportedType", { type: err.params.type });
+    }
+  };
+
+  // Unified TOML error formatting (localization + details). Accepts a
+  // validateToml result string or an error thrown by tomlToMcpServer.
+  const formatTomlError = (err: unknown): string => {
+    if (err instanceof TomlMcpError) {
+      return translateTomlMcpError(err);
+    }
+    const detail =
+      err instanceof Error ? err.message || String(err) : String(err ?? "");
+    if (!detail) return "";
+    if (detail === "mustBeObject" || detail === "parseError") {
       return t("mcp.error.tomlInvalid");
     }
-    return `${t("mcp.error.tomlInvalid")}: ${err}`;
+    return `${t("mcp.error.tomlInvalid")}: ${detail}`;
   };
 
   // Full TOML validation (including required field checks)
@@ -47,9 +71,8 @@ export function useMcpValidation() {
         ) {
           return t("mcp.wizard.urlRequired");
         }
-      } catch (e: any) {
-        const msg = e?.message || String(e);
-        return formatTomlError(msg);
+      } catch (e) {
+        return formatTomlError(e);
       }
     }
 
