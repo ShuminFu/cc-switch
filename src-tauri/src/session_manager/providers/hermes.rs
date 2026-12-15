@@ -223,12 +223,15 @@ fn sqlite_row_to_session_meta(row: &Value, db_source: &str) -> Option<SessionMet
 }
 
 /// A message time as stored in SQLite (epoch seconds or milliseconds, or an
-/// RFC 3339 string) in milliseconds.
+/// RFC 3339 string) in milliseconds. Hermes writes `time.time()`, so REAL
+/// seconds keep their fraction.
 fn sqlite_time_to_ms(value: rusqlite::types::Value) -> Option<i64> {
     use rusqlite::types::Value as SqlValue;
     let value = match value {
         SqlValue::Integer(n) => Value::from(n),
-        SqlValue::Real(n) => Value::Number(serde_json::Number::from_f64(n)?),
+        SqlValue::Real(n) if !n.is_finite() => return None,
+        SqlValue::Real(n) if n > 1_000_000_000_000.0 => return Some(n.round() as i64),
+        SqlValue::Real(n) => return Some((n * 1000.0).round() as i64),
         SqlValue::Text(text) => Value::String(text),
         SqlValue::Null | SqlValue::Blob(_) => return None,
     };
@@ -834,10 +837,34 @@ mod tests {
         assert_eq!(
             loaded,
             [
-                ("user", "first", Some(1_700_000_001_000)),
-                ("assistant", "second", Some(1_700_000_002_000)),
+                ("user", "first", Some(1_700_000_001_250)),
+                ("assistant", "second", Some(1_700_000_002_750)),
             ]
         );
+    }
+
+    /// CCS-233 follow-up: REAL epoch seconds keep their fraction.
+    #[test]
+    fn sqlite_message_times_keep_fractional_seconds() {
+        use rusqlite::types::Value as SqlValue;
+        for (value, want) in [
+            (SqlValue::Real(1_700_000_001.25), Some(1_700_000_001_250)),
+            (SqlValue::Real(1_700_000_001.001), Some(1_700_000_001_001)),
+            (SqlValue::Real(1_700_000_001_250.0), Some(1_700_000_001_250)),
+            (SqlValue::Integer(1_700_000_001), Some(1_700_000_001_000)),
+            (
+                SqlValue::Integer(1_700_000_001_250),
+                Some(1_700_000_001_250),
+            ),
+            (
+                SqlValue::Text("2023-11-14T22:13:21.25Z".into()),
+                Some(1_700_000_001_250),
+            ),
+            (SqlValue::Real(f64::NAN), None),
+            (SqlValue::Null, None),
+        ] {
+            assert_eq!(sqlite_time_to_ms(value.clone()), want, "{value:?}");
+        }
     }
 
     #[test]
