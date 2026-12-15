@@ -197,7 +197,8 @@
     "needsRouting": "Needs Routing",
     "noRoutingSupport": "No Routing Support",
     "officialRouting": "Official Account Routing",
-    "nativeLogin": "Codex Sign-in"
+    "nativeLogin": "Codex Sign-in",
+    "providerWithoutKey": "Provider \"{{provider}}\" has no API key of its own, so Codex would send the official login from auth.json to its base_url. Add the provider's API key first."
   },
   "claudeDesktop": {
     "officialNotice": "Claude Desktop official providers use the built-in 1P sign-in. No API key or endpoint URL is required.",

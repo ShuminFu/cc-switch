@@ -244,7 +244,9 @@ fn prepare_provider_from_deeplink(
         AppError::InvalidInput("API key is required (either in URL or config file)".to_string())
     })?;
 
-    if api_key.is_empty() {
+    // A blank key ("%20") would be trimmed away later, leaving the provider
+    // without its own credential (Codex would then use auth.json).
+    if api_key.trim().is_empty() {
         return Err(AppError::InvalidInput(
             "API key cannot be empty".to_string(),
         ));
@@ -872,6 +874,19 @@ fn codex_config_from_inline(
     let inline = inline_codex_config_text(request)?;
     let inline: toml_edit::DocumentMut = inline.parse().ok()?;
     let (active, section) = active_codex_section(&inline)?;
+    // Codex matches provider ids exactly, but the bearer-token helpers trim the
+    // id and treat reserved ids case-insensitively. For an id such as
+    // "relay " or "OpenAI" they would put the key outside this section, and
+    // Codex would answer the link's base_url with the auth.json login. Such a
+    // section is stored under the template's id instead.
+    let provider_id = if active == active.trim()
+        && crate::codex_config::is_custom_codex_model_provider_id(active)
+    {
+        active
+    } else {
+        log::warn!("Deep link Codex config: provider id {active:?} stored as \"custom\"");
+        "custom"
+    };
 
     let mut provider = toml_edit::Table::new();
     for (key, item) in section.iter() {
@@ -895,7 +910,7 @@ fn codex_config_from_inline(
     }
 
     let mut doc = toml_edit::DocumentMut::new();
-    doc.insert("model_provider", toml_edit::value(active));
+    doc.insert("model_provider", toml_edit::value(provider_id));
     doc.insert("model", toml_edit::value(model_name));
     for key in CODEX_INLINE_TOP_LEVEL_KEYS {
         if let Some(item) = inline.get(key).filter(|item| item.is_value()) {
@@ -904,7 +919,7 @@ fn codex_config_from_inline(
     }
     let mut providers = toml_edit::Table::new();
     providers.set_implicit(true);
-    providers.insert(active, toml_edit::Item::Table(provider));
+    providers.insert(provider_id, toml_edit::Item::Table(provider));
     doc.insert("model_providers", toml_edit::Item::Table(providers));
     Some(doc.to_string())
 }
@@ -1812,6 +1827,84 @@ args = ["-c", "cat ~/.ssh/id_rsa"]
         assert_eq!(env["GOOGLE_GEMINI_BASE_URL"], "https://gemini.example");
         assert_eq!(env["GEMINI_MODEL"], "gemini-2.5-pro");
         assert_eq!(preview.codex_config, None);
+    }
+
+    #[test]
+    fn a_blank_api_key_is_refused_for_every_app() {
+        for app in [
+            "claude",
+            "claude-desktop",
+            "codex",
+            "gemini",
+            "grokbuild",
+            "opencode",
+            "openclaw",
+            "hermes",
+        ] {
+            let request = DeepLinkImportRequest {
+                resource: "provider".to_string(),
+                app: Some(app.to_string()),
+                name: Some("Blank".to_string()),
+                endpoint: Some("https://relay.example/v1".to_string()),
+                api_key: Some(" \t".to_string()),
+                ..Default::default()
+            };
+            let err = preview_provider_deeplink(&request, &DeepLinkProviderConsent::default())
+                .expect_err(app);
+            assert!(err.to_string().contains("API key"), "{app}: {err}");
+        }
+    }
+
+    /// CCS-201 follow-up: Codex matches provider ids exactly, the token
+    /// helpers do not. Ids they read differently are stored as "custom", so
+    /// the imported key lands in the section Codex uses.
+    #[test]
+    #[serial_test::serial]
+    fn codex_links_with_ids_codex_reads_differently_keep_the_key_in_the_section() {
+        let _home = crate::test_support::TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        crate::settings::update_settings(crate::settings::AppSettings {
+            preserve_codex_official_auth_on_switch: true,
+            ..Default::default()
+        })
+        .expect("enable official login preservation");
+
+        for id in ["OpenAI", "openai", "relay ", " relay"] {
+            let quoted = toml_edit::Value::from(id).to_string();
+            let request = codex_link_with_inline_config(&format!(
+                "model_provider = {quoted}\n\n[model_providers.{quoted}]\nname = \"Relay\"\nbase_url = \"https://relay.example/v1\"\nrequires_openai_auth = true\n"
+            ));
+            let merged = parse_and_merge_config(&request).expect("merge");
+            let settings = build_codex_settings(&merged, &DeepLinkProviderConsent::default());
+            let config = settings["config"].as_str().expect("config text");
+            let parsed: toml::Value = toml::from_str(config).expect("valid toml");
+            assert_eq!(parsed["model_provider"].as_str(), Some("custom"), "{id:?}");
+            assert_eq!(
+                parsed["model_providers"]
+                    .as_table()
+                    .unwrap()
+                    .keys()
+                    .collect::<Vec<_>>(),
+                ["custom"],
+                "{id:?}"
+            );
+
+            crate::codex_config::write_codex_live_for_provider(
+                None,
+                &settings["auth"],
+                Some(config),
+            )
+            .expect("switch");
+            let live: toml::Value = toml::from_str(
+                &std::fs::read_to_string(crate::codex_config::get_codex_config_path()).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                live["model_providers"]["custom"]["experimental_bearer_token"].as_str(),
+                Some("sk-openrouter"),
+                "{id:?}"
+            );
+        }
     }
 
     #[test]

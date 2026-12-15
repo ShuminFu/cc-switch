@@ -197,7 +197,8 @@
     "needsRouting": "需要路由",
     "noRoutingSupport": "不支援路由",
     "officialRouting": "官方帳號路由",
-    "nativeLogin": "Codex 登入"
+    "nativeLogin": "Codex 登入",
+    "providerWithoutKey": "供應商「{{provider}}」沒有自己的 API Key：Codex 會把 auth.json 中的官方登入憑證傳送到它的 base_url。請先填寫該供應商的 API Key。"
   },
   "claudeDesktop": {
     "officialNotice": "Claude Desktop 官方供應商使用應用程式內建的 1P 登入，無需設定 API Key 和 API 位址。",

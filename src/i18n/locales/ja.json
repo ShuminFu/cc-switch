@@ -197,7 +197,8 @@
     "needsRouting": "ルーティングが必要",
     "noRoutingSupport": "ルーティング非対応",
     "officialRouting": "公式アカウントルーティング",
-    "nativeLogin": "Codex ログイン"
+    "nativeLogin": "Codex ログイン",
+    "providerWithoutKey": "プロバイダー「{{provider}}」には独自の API キーがないため、Codex は auth.json の公式ログイン情報をその base_url に送信してしまいます。先にこのプロバイダーの API キーを入力してください。"
   },
   "claudeDesktop": {
     "officialNotice": "Claude Desktop の公式プロバイダーは内蔵の 1P サインインを使用します。API キーやエンドポイントの設定は不要です。",

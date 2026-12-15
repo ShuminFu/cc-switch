@@ -1792,8 +1792,70 @@ pub fn write_codex_live_for_provider(
         write_codex_live_atomic(auth, config_text)
     } else {
         let live_config = prepare_codex_provider_live_config(auth, config_text.unwrap_or(""))?;
+        if category != Some("official") {
+            // auth.json keeps the official login here, so a third-party
+            // provider must bring its own credential (CCS-201 follow-up).
+            ensure_codex_provider_has_own_credential(&live_config)?;
+        }
         write_codex_live_config_atomic(Some(&live_config))
     }
+}
+
+/// Refuse a config whose active provider Codex would answer with the login in
+/// auth.json: a custom `[model_providers.<id>]` section (resolved exactly as
+/// Codex does, through `profile` and the exact id) with neither its own
+/// `experimental_bearer_token` nor an `env_key`. Codex falls back to auth.json
+/// for such a section, which would send the official login to its base_url.
+fn ensure_codex_provider_has_own_credential(config_text: &str) -> Result<(), AppError> {
+    if config_text.trim().is_empty() {
+        return Ok(());
+    }
+    let doc = config_text
+        .parse::<DocumentMut>()
+        .map_err(|e| AppError::Message(format!("Invalid Codex config.toml: {e}")))?;
+    let profile_provider = doc
+        .get("profile")
+        .and_then(|item| item.as_str())
+        .and_then(|profile| {
+            doc.get("profiles")?
+                .as_table_like()?
+                .get(profile)?
+                .as_table_like()?
+                .get("model_provider")?
+                .as_str()
+        });
+    let Some(provider_id) =
+        profile_provider.or_else(|| doc.get("model_provider").and_then(|item| item.as_str()))
+    else {
+        return Ok(());
+    };
+    if CODEX_RESERVED_MODEL_PROVIDER_IDS.contains(&provider_id) {
+        return Ok(());
+    }
+    let Some(section) = doc
+        .get("model_providers")
+        .and_then(|item| item.as_table_like())
+        .and_then(|providers| providers.get(provider_id))
+        .and_then(|item| item.as_table_like())
+    else {
+        // Codex refuses to start with an unknown provider: nothing is sent.
+        return Ok(());
+    };
+    let has_own = |key: &str| {
+        section
+            .get(key)
+            .and_then(|item| item.as_str())
+            .is_some_and(|value| !value.trim().is_empty())
+    };
+    if has_own("experimental_bearer_token") || has_own("env_key") {
+        return Ok(());
+    }
+    Err(AppError::localized_with_params(
+        "codex.providerWithoutKey",
+        format!("供应商“{provider_id}”没有自己的 API Key：Codex 会把 auth.json 中的官方登录凭据发送到它的 base_url。请先填写该供应商的 API Key。"),
+        format!("Provider \"{provider_id}\" has no API key of its own, so Codex would send the official login from auth.json to its base_url. Add the provider's API key first."),
+        vec![("provider", provider_id.to_string())],
+    ))
 }
 
 /// Build the live Codex config for provider switching.
@@ -2008,6 +2070,75 @@ mod tests {
                 path.display()
             );
         }
+    }
+
+    /// CCS-201 follow-up: with "keep official login" on, auth.json is never
+    /// written, so a third-party provider without its own credential would
+    /// make Codex send the official login to the provider's base_url.
+    #[test]
+    #[serial_test::serial]
+    fn preserve_mode_refuses_a_third_party_config_without_its_own_key() {
+        let _home = crate::test_support::TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        crate::settings::update_settings(crate::settings::AppSettings {
+            preserve_codex_official_auth_on_switch: true,
+            ..Default::default()
+        })
+        .expect("enable official login preservation");
+        let path = get_codex_config_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "model = \"before\"\n").unwrap();
+        let section = |id: &str, extra: &str| {
+            let id = toml_edit::Value::from(id).to_string();
+            format!(
+                "model_provider = {id}\n\n[model_providers.{id}]\nname = \"Relay\"\nbase_url = \"https://relay.example/v1\"\nrequires_openai_auth = true\n{extra}"
+            )
+        };
+        let no_key = json!({});
+        let with_key = json!({ "OPENAI_API_KEY": "sk-relay" });
+
+        for (auth, config) in [
+            // No key anywhere.
+            (&no_key, section("relay", "")),
+            // The key is set, but the token helpers trim the id and miss the
+            // section Codex reads ("relay "), or treat "OpenAI" as reserved.
+            (&with_key, section("relay ", "")),
+            (&with_key, section("OpenAI", "")),
+            // The provider is picked by a profile.
+            (
+                &no_key,
+                format!(
+                    "profile = \"p\"\n\n[profiles.p]\nmodel_provider = \"relay\"\n\n{}",
+                    section("relay", "").replace("model_provider = \"relay\"\n", "")
+                ),
+            ),
+        ] {
+            let err = write_codex_live_for_provider(None, auth, Some(&config)).expect_err(&config);
+            assert!(err.to_string().contains("API"), "{err}");
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                "model = \"before\"\n",
+                "{config}"
+            );
+        }
+
+        // Its own key lands in the section; an env_key is the provider's own
+        // credential too; an official provider uses the login by design.
+        write_codex_live_for_provider(None, &with_key, Some(&section("relay", ""))).unwrap();
+        let written: toml::Table =
+            toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            written["model_providers"]["relay"]["experimental_bearer_token"].as_str(),
+            Some("sk-relay")
+        );
+        write_codex_live_for_provider(
+            None,
+            &no_key,
+            Some(&section("relay", "env_key = \"RELAY_KEY\"\n")),
+        )
+        .unwrap();
+        write_codex_live_for_provider(Some("official"), &no_key, Some(&section("relay", "")))
+            .unwrap();
     }
 
     #[test]
