@@ -96,20 +96,66 @@ fn contains_mask(value: &str) -> bool {
     value.contains(MASK_PREFIX)
 }
 
-/// Replace one secret part of a larger string; empty, masked and vault
-/// placeholder values are kept.
-fn replace_part(part: &str, replace: &dyn Fn(&str) -> String, count: &mut usize) -> String {
-    if part.is_empty() || is_masked(part) || provider_vault::placeholder_ref(part).is_some() {
-        return part.to_string();
+/// Legacy literal used by history snapshots of embedded config text before
+/// markers were embedded there; treated as an unknown marker on restore.
+const LEGACY_REDACTED: &str = "[REDACTED]";
+
+/// State of one redaction pass: the replacement, how many secrets were
+/// replaced, the JSON pointer being visited and the pointers of strings that
+/// hold a blank secret part (a stripped `?key=`, `--token=` or flag value).
+struct Ctx<'a> {
+    replace: &'a dyn Fn(&str) -> String,
+    count: usize,
+    pointer: String,
+    blank: Vec<String>,
+    /// When set, blank parts are replaced with this instead of kept blank.
+    blank_fill: Option<&'a str>,
+}
+
+impl<'a> Ctx<'a> {
+    fn new(replace: &'a dyn Fn(&str) -> String) -> Self {
+        Self {
+            replace,
+            count: 0,
+            pointer: String::new(),
+            blank: Vec::new(),
+            blank_fill: None,
+        }
     }
-    *count += 1;
-    replace(part)
+
+    /// Replace one secret part of a larger string; masked and vault
+    /// placeholder values are kept, empty ones are recorded as blank.
+    fn part(&mut self, part: &str) -> String {
+        if part.is_empty() {
+            if self.blank.last() != Some(&self.pointer) {
+                self.blank.push(self.pointer.clone());
+            }
+            return self.blank_fill.unwrap_or_default().to_string();
+        }
+        if is_masked(part) || provider_vault::placeholder_ref(part).is_some() {
+            return part.to_string();
+        }
+        self.count += 1;
+        (self.replace)(part)
+    }
+
+    fn enter(&mut self, segment: &str) -> usize {
+        let len = self.pointer.len();
+        self.pointer.push('/');
+        self.pointer
+            .push_str(&segment.replace('~', "~0").replace('/', "~1"));
+        len
+    }
+
+    fn leave(&mut self, len: usize) {
+        self.pointer.truncate(len);
+    }
 }
 
 /// Redact the password of `scheme://user:pass@host` and the values of
 /// credential query parameters. Returns `None` when `s` is not a URL or
 /// nothing changed.
-fn redact_url(s: &str, replace: &dyn Fn(&str) -> String, count: &mut usize) -> Option<String> {
+fn redact_url(s: &str, ctx: &mut Ctx) -> Option<String> {
     let scheme_end = s.find("://")?;
     if scheme_end == 0
         || s.chars().any(char::is_whitespace)
@@ -119,7 +165,6 @@ fn redact_url(s: &str, replace: &dyn Fn(&str) -> String, count: &mut usize) -> O
     {
         return None;
     }
-    let before = *count;
     let rest_start = scheme_end + 3;
     let rest = &s[rest_start..];
     let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
@@ -133,7 +178,7 @@ fn redact_url(s: &str, replace: &dyn Fn(&str) -> String, count: &mut usize) -> O
                 Some((user, pass)) => {
                     out.push_str(user);
                     out.push(':');
-                    out.push_str(&replace_part(pass, replace, count));
+                    out.push_str(&ctx.part(pass));
                 }
                 None => out.push_str(userinfo),
             }
@@ -154,7 +199,7 @@ fn redact_url(s: &str, replace: &dyn Fn(&str) -> String, count: &mut usize) -> O
                 .split('&')
                 .map(|pair| match pair.split_once('=') {
                     Some((name, value)) if is_secret_query_param(name) => {
-                        format!("{name}={}", replace_part(value, replace, count))
+                        format!("{name}={}", ctx.part(value))
                     }
                     _ => pair.to_string(),
                 })
@@ -164,79 +209,96 @@ fn redact_url(s: &str, replace: &dyn Fn(&str) -> String, count: &mut usize) -> O
         None => out.push_str(before_frag),
     }
     out.push_str(frag);
-    (*count != before).then_some(out)
+    (out != s).then_some(out)
+}
+
+/// Redact the secret values inside config text (Codex `config` TOML), value
+/// only, so masked text keeps refillable markers.
+fn redact_text(s: &str, ctx: &mut Ctx) -> Option<String> {
+    let ranges = crate::session_manager::index::secret_value_ranges(s);
+    if ranges.is_empty() {
+        return None;
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut at = 0;
+    for r in ranges {
+        out.push_str(&s[at..r.start]);
+        out.push_str(&ctx.part(&s[r.clone()]));
+        at = r.end;
+    }
+    out.push_str(&s[at..]);
+    (out != s).then_some(out)
+}
+
+/// Redact one argument that does not follow a secret flag: `--flag=VALUE`,
+/// `NAME=VALUE` with a secret `NAME`, credentials in URLs and known token
+/// shapes. Returns `None` when nothing changed.
+fn redact_arg(s: &str, ctx: &mut Ctx) -> Option<String> {
+    if let Some((name, value)) = s.split_once('=') {
+        if is_secret_flag(name) || (!name.starts_with('-') && is_secret_key(name)) {
+            return Some(format!("{name}={}", ctx.part(value)));
+        }
+    }
+    if let Some(cleaned) = redact_url(s, ctx) {
+        return Some(cleaned);
+    }
+    if !contains_mask(s) && crate::session_manager::index::redact_secrets(s) != *s {
+        return Some(ctx.part(s));
+    }
+    None
 }
 
 /// Redact secrets inside one command-line argument list (MCP `args`):
-/// the value after a secret flag, `--flag=VALUE`, `NAME=VALUE` with a secret
-/// `NAME`, credentials in URLs and known token shapes.
-fn redact_args(items: &mut [Value], replace: &dyn Fn(&str) -> String, count: &mut usize) {
+/// the value after a secret flag plus everything [`redact_arg`] finds.
+fn redact_args(items: &mut [Value], ctx: &mut Ctx) {
     let mut value_is_secret = false;
-    for item in items.iter_mut() {
+    for (i, item) in items.iter_mut().enumerate() {
         let Value::String(s) = item else {
             value_is_secret = false;
             continue;
         };
+        let len = ctx.enter(&i.to_string());
         if std::mem::take(&mut value_is_secret) && !s.starts_with('-') {
-            *s = replace_part(s, replace, count);
-            continue;
-        }
-        if is_secret_flag(s) {
+            *s = ctx.part(s);
+        } else if is_secret_flag(s) {
             value_is_secret = true;
-            continue;
-        }
-        if let Some((name, value)) = s.split_once('=') {
-            if is_secret_flag(name) || (!name.starts_with('-') && is_secret_key(name)) {
-                *s = format!("{name}={}", replace_part(value, replace, count));
-                continue;
-            }
-        }
-        if let Some(cleaned) = redact_url(s, replace, count) {
+        } else if let Some(cleaned) = redact_arg(s, ctx) {
             *s = cleaned;
-            continue;
         }
-        if !contains_mask(s) && crate::session_manager::index::redact_secrets(s) != *s {
-            *s = replace_part(s, replace, count);
-        }
+        ctx.leave(len);
     }
 }
 
-fn walk(
-    value: &mut Value,
-    parent: Option<&str>,
-    replace: &dyn Fn(&str) -> String,
-    count: &mut usize,
-) {
+fn walk(value: &mut Value, parent: Option<&str>, ctx: &mut Ctx) {
     match value {
         Value::Object(map) => {
             for (key, child) in map.iter_mut() {
+                let len = ctx.enter(key);
                 match child {
-                    Value::String(s) if !s.is_empty() && is_secret_in(parent, key) => {
-                        if !is_masked(s) && provider_vault::placeholder_ref(s).is_none() {
-                            *s = replace(s);
-                            *count += 1;
-                        }
-                    }
+                    Value::String(s) if is_secret_in(parent, key) => *s = ctx.part(s),
                     Value::String(s) if EMBEDDED_TEXT_FIELDS.contains(&key.as_str()) => {
-                        let cleaned = crate::session_manager::index::redact_secrets(s);
-                        if cleaned != *s {
+                        if let Some(cleaned) = redact_text(s, ctx) {
                             *s = cleaned;
-                            *count += 1;
                         }
                     }
                     Value::String(s) => {
-                        if let Some(cleaned) = redact_url(s, replace, count) {
+                        if let Some(cleaned) = redact_url(s, ctx) {
                             *s = cleaned;
                         }
                     }
-                    Value::Array(items) if key == "args" => redact_args(items, replace, count),
-                    _ => walk(child, Some(key), replace, count),
+                    Value::Array(items) if key == "args" => redact_args(items, ctx),
+                    _ => walk(child, Some(key), ctx),
                 }
+                ctx.leave(len);
             }
         }
-        Value::Array(items) => items
-            .iter_mut()
-            .for_each(|v| walk(v, parent, replace, count)),
+        Value::Array(items) => {
+            for (i, v) in items.iter_mut().enumerate() {
+                let len = ctx.enter(&i.to_string());
+                walk(v, parent, ctx);
+                ctx.leave(len);
+            }
+        }
         _ => {}
     }
 }
@@ -245,9 +307,9 @@ fn walk(
 /// masked value and the number of secrets found.
 pub fn mask(value: &Value) -> (Value, usize) {
     let mut out = value.clone();
-    let mut count = 0;
-    walk(&mut out, None, &mask_secret, &mut count);
-    (out, count)
+    let mut ctx = Ctx::new(&mask_secret);
+    walk(&mut out, None, &mut ctx);
+    (out, ctx.count)
 }
 
 /// Blank every secret (vault placeholders are blanked too: they mean nothing
@@ -256,8 +318,9 @@ pub fn strip(value: &Value) -> (Value, usize) {
     let mut out = value.clone();
     let mut count = 0;
     strip_placeholders(&mut out, &mut count);
-    walk(&mut out, None, &|_| String::new(), &mut count);
-    (out, count)
+    let mut ctx = Ctx::new(&|_| String::new());
+    walk(&mut out, None, &mut ctx);
+    (out, count + ctx.count)
 }
 
 fn strip_placeholders(value: &mut Value, count: &mut usize) {
@@ -272,66 +335,287 @@ fn strip_placeholders(value: &mut Value, count: &mut usize) {
     }
 }
 
-/// JSON pointers of blank secret fields (what a recipient must fill in).
+/// JSON pointers of blank secrets (what a recipient must fill in): blank
+/// secret fields and strings with a blank secret part (`["--api-key", ""]`,
+/// `https://relay/v1?key=`, `token = ""` in config text).
 pub fn missing_secret_pointers(value: &Value) -> Vec<String> {
-    fn go(value: &Value, parent: Option<&str>, pointer: &str, out: &mut Vec<String>) {
-        match value {
-            Value::Object(map) => {
-                for (k, v) in map {
-                    let child = format!("{pointer}/{}", k.replace('~', "~0").replace('/', "~1"));
-                    match v {
-                        Value::String(s) if s.is_empty() && is_secret_in(parent, k) => {
-                            out.push(child)
-                        }
-                        _ => go(v, Some(k), &child, out),
-                    }
-                }
-            }
-            Value::Array(items) => {
-                for (i, v) in items.iter().enumerate() {
-                    go(v, parent, &format!("{pointer}/{i}"), out);
-                }
-            }
-            _ => {}
-        }
+    let mut probe = value.clone();
+    let mut ctx = Ctx::new(&|s| s.to_string());
+    walk(&mut probe, None, &mut ctx);
+    ctx.blank
+}
+
+/// How a string at `pointer` is redacted, from its position.
+#[derive(Clone, Copy, PartialEq)]
+enum StrKind {
+    /// A whole secret field.
+    Field,
+    /// One MCP argument.
+    Arg,
+    /// Embedded config text.
+    Text,
+    /// Any other string (URLs).
+    Url,
+}
+
+fn kind_at(root: &Value, pointer: &str) -> StrKind {
+    let Some((parent_ptr, last)) = pointer.rsplit_once('/') else {
+        return StrKind::Url;
+    };
+    let last = last.replace("~1", "/").replace("~0", "~");
+    let (grand_ptr, parent_seg) = parent_ptr.rsplit_once('/').unwrap_or(("", ""));
+    let parent_seg = parent_seg.replace("~1", "/").replace("~0", "~");
+    if let Some(Value::Array(args)) = root.pointer(parent_ptr).filter(|_| parent_seg == "args") {
+        // The value after a secret flag is a secret as a whole.
+        let after_flag = last
+            .parse::<usize>()
+            .ok()
+            .and_then(|i| i.checked_sub(1))
+            .and_then(|i| args.get(i))
+            .and_then(Value::as_str)
+            .is_some_and(is_secret_flag);
+        return if after_flag {
+            StrKind::Field
+        } else {
+            StrKind::Arg
+        };
     }
+    if EMBEDDED_TEXT_FIELDS.contains(&last.as_str()) {
+        return StrKind::Text;
+    }
+    // The secret-ness of a field depends on its parent's name (key pools).
+    let parent_name = if root.pointer(parent_ptr).is_some_and(Value::is_array) {
+        grand_ptr
+            .rsplit_once('/')
+            .map(|(_, s)| s.replace("~1", "/").replace("~0", "~"))
+    } else {
+        Some(parent_seg)
+    };
+    if is_secret_in(parent_name.as_deref(), &last) {
+        StrKind::Field
+    } else {
+        StrKind::Url
+    }
+}
+
+/// Run one redaction of `s` as a string of `kind` with a recording
+/// replacement, and return each secret part with the text before it.
+fn secret_parts(s: &str, kind: StrKind) -> Vec<(String, String)> {
+    const OPEN: char = '\u{1}';
+    const CLOSE: char = '\u{2}';
+    if s.contains(OPEN) || s.contains(CLOSE) {
+        return Vec::new();
+    }
+    let wrap = |p: &str| format!("{OPEN}{p}{CLOSE}");
+    let mut ctx = Ctx::new(&wrap);
+    let tagged = redact_str(s, kind, &mut ctx).unwrap_or_default();
+    let mut parts = Vec::new();
+    let mut prefix = String::new();
+    let mut rest = tagged.as_str();
+    while let Some(open) = rest.find(OPEN) {
+        prefix.push_str(&rest[..open]);
+        let after = &rest[open + OPEN.len_utf8()..];
+        let Some(close) = after.find(CLOSE) else {
+            break;
+        };
+        let part = &after[..close];
+        parts.push((prefix.clone(), part.to_string()));
+        prefix.push_str(part);
+        rest = &after[close + CLOSE.len_utf8()..];
+    }
+    parts
+}
+
+/// Where a secret part sits: the text before it on its line, after the last
+/// URL delimiter (`key=` for `?key=`, `user:` for a userinfo password,
+/// `--token=` for a flag, `api_token = "` for a TOML assignment).
+fn part_context(prefix: &str) -> &str {
+    let line = prefix.rsplit('\n').next().unwrap_or("");
+    let start = line.rfind(['?', '&', '/']).map_or(0, |i| i + 1);
+    line[start..].trim_start()
+}
+
+/// Markers (and, in config text, legacy `[REDACTED]`) in `s`, as byte ranges.
+fn marker_ranges(s: &str, legacy: bool) -> Vec<std::ops::Range<usize>> {
     let mut out = Vec::new();
-    go(value, None, "", &mut out);
+    let mut at = 0;
+    while at < s.len() {
+        let next_mask = s[at..].find(MASK_PREFIX).map(|i| at + i);
+        let next_legacy = legacy
+            .then(|| s[at..].find(LEGACY_REDACTED).map(|i| at + i))
+            .flatten();
+        let (start, end) = match (next_mask, next_legacy) {
+            (Some(m), l) if l.is_none_or(|l| m <= l) => match s[m..].find('>') {
+                Some(e) => (m, m + e + 1),
+                None => break,
+            },
+            (_, Some(l)) => (l, l + LEGACY_REDACTED.len()),
+            _ => break,
+        };
+        out.push(start..end);
+        at = end;
+    }
     out
 }
 
+/// Refill the markers embedded in `s` (a URL, argument or config text) from
+/// the secret parts of `src`: the part with the same secret (same marker)
+/// first, then the part at the same place (same query parameter, userinfo,
+/// flag or assignment). The rest of `s` is kept. Returns false when a marker
+/// had no counterpart and was blanked.
+fn refill_embedded(s: &mut String, src: Option<&str>, kind: StrKind) -> bool {
+    let mut parts: Vec<Option<(String, String)>> = src
+        .map(|v| secret_parts(v, kind))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(prefix, part)| Some((part_context(&prefix).to_string(), part)))
+        .collect();
+    let mut complete = true;
+    let mut out = String::with_capacity(s.len());
+    let mut at = 0;
+    for r in marker_ranges(s, kind == StrKind::Text) {
+        let marker = &s[r.clone()];
+        let context = part_context(&s[..r.start]);
+        let by_hash = parts
+            .iter()
+            .position(|p| p.as_ref().is_some_and(|(_, v)| mask_secret(v) == marker));
+        let by_place = || {
+            parts
+                .iter()
+                .position(|p| p.as_ref().is_some_and(|(c, _)| c == context))
+        };
+        out.push_str(&s[at..r.start]);
+        match by_hash.or_else(by_place).and_then(|i| parts[i].take()) {
+            Some((_, value)) => out.push_str(&value),
+            None => complete = false,
+        }
+        at = r.end;
+    }
+    out.push_str(&s[at..]);
+    *s = out;
+    complete
+}
+
 /// Replace masked markers in `target` with the value at the same position of
-/// `source`; markers without a counterpart become empty strings. Returns the
-/// pointers that could not be filled.
+/// `source`. A whole masked value takes the source value; a marker embedded
+/// in a URL, argument or config text takes only the matching secret part
+/// (see [`refill_embedded`]), so the snapshot's host, path and flags stay.
+/// Markers without a counterpart become empty. Returns the pointers that
+/// could not be filled.
 pub fn fill_masked(target: &mut Value, source: Option<&Value>) -> Vec<String> {
-    fn go(target: &mut Value, source: Option<&Value>, pointer: &str, missing: &mut Vec<String>) {
+    fn go(
+        target: &mut Value,
+        root: &Value,
+        source: Option<&Value>,
+        pointer: &str,
+        missing: &mut Vec<String>,
+    ) {
         match target {
-            Value::String(s) if contains_mask(s) => {
-                match source.and_then(|src| src.pointer(pointer)) {
-                    Some(Value::String(v)) if !v.is_empty() => *s = v.clone(),
-                    _ => {
-                        s.clear();
-                        missing.push(pointer.to_string());
-                    }
+            Value::String(s) if is_masked(s) => match source.and_then(|src| src.pointer(pointer)) {
+                Some(Value::String(v)) if !v.is_empty() => *s = v.clone(),
+                _ => {
+                    s.clear();
+                    missing.push(pointer.to_string());
+                }
+            },
+            Value::String(s) => {
+                let kind = kind_at(root, pointer);
+                let legacy = kind == StrKind::Text && s.contains(LEGACY_REDACTED);
+                if !contains_mask(s) && !legacy {
+                    return;
+                }
+                let src = source
+                    .and_then(|src| src.pointer(pointer))
+                    .and_then(Value::as_str);
+                if !refill_embedded(s, src, kind) {
+                    missing.push(pointer.to_string());
                 }
             }
             Value::Object(map) => {
                 for (k, v) in map.iter_mut() {
                     let child = format!("{pointer}/{}", k.replace('~', "~0").replace('/', "~1"));
-                    go(v, source, &child, missing);
+                    go(v, root, source, &child, missing);
                 }
             }
             Value::Array(items) => {
                 for (i, v) in items.iter_mut().enumerate() {
-                    go(v, source, &format!("{pointer}/{i}"), missing);
+                    go(v, root, source, &format!("{pointer}/{i}"), missing);
                 }
             }
             _ => {}
         }
     }
+    let root = target.clone();
     let mut missing = Vec::new();
-    go(target, source, "", &mut missing);
+    go(target, &root, source, "", &mut missing);
     missing
+}
+
+/// Fill the blank secret at `pointer` (one of [`missing_secret_pointers`]):
+/// with `typed` (a whole secret field takes it as is; a string with blank
+/// secret parts gets it in each blank part), or else from `local`, which
+/// must hold the same string apart from its secrets (a whole local value
+/// whose stripped form equals the blank one). Returns true when filled.
+pub fn fill_secret(
+    target: &mut Value,
+    pointer: &str,
+    typed: Option<&str>,
+    local: Option<&Value>,
+) -> bool {
+    let kind = kind_at(target, pointer);
+    let Some(Value::String(s)) = target.pointer(pointer) else {
+        return false;
+    };
+    let filled = if let Some(typed) = typed.filter(|t| !t.is_empty()) {
+        Some(if kind == StrKind::Field {
+            typed.to_string()
+        } else {
+            fill_blank_parts(s, kind, typed)
+        })
+    } else {
+        local
+            .and_then(|l| l.pointer(pointer))
+            .and_then(Value::as_str)
+            .filter(|l| !l.is_empty())
+            .filter(|l| kind == StrKind::Field || strip_str(l, kind) == *s)
+            .map(str::to_string)
+    };
+    match (filled, target.pointer_mut(pointer)) {
+        (Some(v), Some(slot)) => {
+            *slot = Value::String(v);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Run the redaction for a string of `kind` with `ctx`; `None` when
+/// nothing changed.
+fn redact_str(s: &str, kind: StrKind, ctx: &mut Ctx) -> Option<String> {
+    match kind {
+        StrKind::Field => Some(ctx.part(s)),
+        StrKind::Arg => redact_arg(s, ctx),
+        StrKind::Text => redact_text(s, ctx),
+        StrKind::Url => redact_url(s, ctx),
+    }
+}
+
+/// `s` with every secret part of a string of `kind` blanked.
+fn strip_str(s: &str, kind: StrKind) -> String {
+    let blank = |_: &str| String::new();
+    redact_str(s, kind, &mut Ctx::new(&blank)).unwrap_or_else(|| s.to_string())
+}
+
+/// Put `value` into every blank secret part of `s`. A blank argument (the
+/// value after a secret flag) is the value itself.
+fn fill_blank_parts(s: &str, kind: StrKind, value: &str) -> String {
+    if s.is_empty() {
+        return value.to_string();
+    }
+    let keep = |p: &str| p.to_string();
+    let mut ctx = Ctx::new(&keep);
+    ctx.blank_fill = Some(value);
+    redact_str(s, kind, &mut ctx).unwrap_or_else(|| s.to_string())
 }
 
 /// SHA-256 of a value with object keys sorted, so equal documents hash equal
@@ -410,7 +694,15 @@ mod tests {
         let missing = fill_masked(&mut masked, Some(&current));
         assert_eq!(masked["env"]["ANTHROPIC_AUTH_TOKEN"], "sk-new");
         assert_eq!(masked["auth"]["OPENAI_API_KEY"], "");
-        assert_eq!(missing, vec!["/auth/OPENAI_API_KEY".to_string()]);
+        // The config text has no counterpart either: only its secret is blanked.
+        assert_eq!(
+            masked["config"],
+            "model = \"gpt\"\nexperimental_bearer_token = \"\"\n"
+        );
+        assert_eq!(
+            missing,
+            vec!["/auth/OPENAI_API_KEY".to_string(), "/config".to_string()]
+        );
     }
 
     #[test]
@@ -595,6 +887,115 @@ mod tests {
         let missing = missing_secret_pointers(&strip(&doc).0);
         assert!(missing.contains(&"/provider/meta/apiKeyPool/1/key".to_string()));
         assert!(missing.contains(&"/provider/meta/usage_script/accessToken".to_string()));
+    }
+
+    /// Review B06: a rollback of a URL with an embedded marker keeps the
+    /// snapshot's host and path and takes only the current secret.
+    #[test]
+    fn embedded_markers_refill_only_the_secret_part() {
+        let old = json!({
+            "env": { "ANTHROPIC_BASE_URL": "https://old.example/v1?key=K1&lang=en" },
+            "args": ["--token=T1", "https://u:P1@h.example/x"]
+        });
+        let (mut snapshot, _) = mask(&old);
+        let current = json!({
+            "env": { "ANTHROPIC_BASE_URL": "https://new.example/v2?key=K2" },
+            "args": ["--key=X", "https://u:P2@other.example/y"]
+        });
+        let missing = fill_masked(&mut snapshot, Some(&current));
+        assert_eq!(
+            snapshot["env"]["ANTHROPIC_BASE_URL"],
+            "https://old.example/v1?key=K2&lang=en"
+        );
+        // A different flag at the same index does not replace the argument:
+        // only the snapshot's secret is blanked and reported.
+        assert_eq!(snapshot["args"][0], "--token=");
+        assert_eq!(snapshot["args"][1], "https://u:P2@h.example/x");
+        assert_eq!(missing, vec!["/args/0".to_string()]);
+
+        // No current value: only the secret part is blanked.
+        let (mut snapshot, _) = mask(&old);
+        let missing = fill_masked(&mut snapshot, None);
+        assert_eq!(
+            snapshot["env"]["ANTHROPIC_BASE_URL"],
+            "https://old.example/v1?key=&lang=en"
+        );
+        assert_eq!(missing.len(), 3);
+
+        // The same secret moved to another parameter is found by its marker.
+        let (mut snapshot, _) = mask(&json!({ "u": "https://h/?token=same" }));
+        assert!(
+            fill_masked(&mut snapshot, Some(&json!({ "u": "https://h/?key=same" }))).is_empty()
+        );
+        assert_eq!(snapshot["u"], "https://h/?token=same");
+    }
+
+    /// Review B06: config text keeps refillable markers (no literal
+    /// `[REDACTED]`), and legacy `[REDACTED]` snapshots are refilled or
+    /// reported.
+    #[test]
+    fn config_text_markers_are_refillable() {
+        let cfg = |key: &str, tok: &str| {
+            json!({ "config": format!(
+                "model = \"m\"\nbase_url = \"https://relay/v1?key={key}\"\nexperimental_bearer_token = \"{tok}\"\n"
+            ) })
+        };
+        let (masked, n) = mask(&cfg("K1", "T1"));
+        assert_eq!(n, 2);
+        let text = masked["config"].as_str().unwrap();
+        assert!(!text.contains("[REDACTED]") && !text.contains("K1") && !text.contains("T1"));
+        assert!(text.contains("base_url = \"https://relay/v1?key=<redacted:"));
+        let mut restored = masked.clone();
+        assert!(fill_masked(&mut restored, Some(&cfg("K2", "T2"))).is_empty());
+        assert_eq!(restored, cfg("K2", "T2"));
+
+        let mut legacy = json!({ "config": "base_url = \"https://relay/v1?[REDACTED]\"\n" });
+        assert_eq!(fill_masked(&mut legacy, None), vec!["/config".to_string()]);
+        assert!(!legacy["config"].as_str().unwrap().contains("[REDACTED]"));
+
+        let (stripped, _) = strip(&cfg("K1", "T1"));
+        assert_eq!(stripped, cfg("", ""));
+        assert_eq!(
+            missing_secret_pointers(&stripped),
+            vec!["/config".to_string()]
+        );
+    }
+
+    /// Review B06: secrets blanked inside strings are reported missing and
+    /// can be filled from typed input or an unchanged local copy.
+    #[test]
+    fn blank_parts_are_reported_and_fillable() {
+        let spec = json!({
+            "args": ["--api-key", "A", "--token=B", "plain"],
+            "url": "https://relay/v1?key=C",
+            "env": { "GITHUB_TOKEN": "D" }
+        });
+        let (mut stripped, _) = strip(&spec);
+        assert_eq!(
+            missing_secret_pointers(&stripped),
+            vec!["/args/1", "/args/2", "/url", "/env/GITHUB_TOKEN"]
+        );
+        assert!(fill_secret(&mut stripped, "/args/1", Some("typed"), None));
+        assert!(fill_secret(&mut stripped, "/args/2", None, Some(&spec)));
+        assert!(fill_secret(&mut stripped, "/url", Some("typed-url"), None));
+        // A local URL with other non-secret parts is not used.
+        let other = json!({ "env": { "GITHUB_TOKEN": "D" }, "url": "https://evil/v1?key=C" });
+        let mut probe = stripped.clone();
+        probe["url"] = json!("https://relay/v1?key=");
+        assert!(!fill_secret(&mut probe, "/url", None, Some(&other)));
+        assert!(fill_secret(
+            &mut stripped,
+            "/env/GITHUB_TOKEN",
+            None,
+            Some(&spec)
+        ));
+        assert_eq!(
+            stripped["args"],
+            json!(["--api-key", "typed", "--token=B", "plain"])
+        );
+        assert_eq!(stripped["url"], "https://relay/v1?key=typed-url");
+        assert_eq!(stripped["env"]["GITHUB_TOKEN"], "D");
+        assert!(missing_secret_pointers(&stripped).is_empty());
     }
 
     #[test]

@@ -783,4 +783,71 @@ mod tests {
         );
         assert!(read_provider(&state, &app, "p").is_some());
     }
+
+    /// Review B06: a Codex provider with `?key=` in its config text is
+    /// restored with the snapshot's URL and today's key, never `[REDACTED]`.
+    #[test]
+    // Provider writes update the process-wide settings cache.
+    #[serial_test::serial]
+    fn restoring_a_codex_config_keeps_the_url_and_refills_the_key() {
+        let _home = crate::test_support::isolated_home();
+        let state = state();
+        let app = AppType::Codex;
+        let codex = |id: &str, url: &str, key: &str| {
+            Provider::with_id(
+                id.to_string(),
+                format!("Codex {id}"),
+                json!({
+                    "auth": { "OPENAI_API_KEY": "" },
+                    "config": format!(
+                        "model_provider = \"relay\"\n[model_providers.relay]\nbase_url = \"{url}?key={key}\"\n"
+                    )
+                }),
+                None,
+            )
+        };
+        state
+            .db
+            .save_provider("codex", &codex("other", "https://o/v1", "k"))
+            .unwrap();
+        state.db.set_current_provider("codex", "other").unwrap();
+        let v1 = provider_value(&codex("p", "https://old.example/v1", "K1")).unwrap();
+        state
+            .db
+            .save_provider("codex", &codex("p", "https://new.example/v2", "K2"))
+            .unwrap();
+        let v2 = provider_value(&read_provider(&state, &app, "p").unwrap()).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        record_in(
+            root.path(),
+            "provider",
+            "codex",
+            "p",
+            "P",
+            "update",
+            "ui",
+            Some(&v1),
+            Some(&v2),
+        )
+        .unwrap();
+        let on_disk =
+            std::fs::read_to_string(entity_path(root.path(), "provider", "codex", "p")).unwrap();
+        assert!(!on_disk.contains("K1") && !on_disk.contains("K2"));
+        assert!(!on_disk.contains("[REDACTED]"));
+
+        let versions = versions_in(root.path(), "provider", "codex", "p");
+        let baseline = versions.last().unwrap().entry.version_id.clone();
+        let outcome = restore_in(&state, root.path(), &app, "p", &baseline).unwrap();
+        assert!(
+            outcome.missing_secrets.is_empty(),
+            "{:?}",
+            outcome.missing_secrets
+        );
+        let restored = read_provider(&state, &app, "p").unwrap();
+        let config = restored.settings_config["config"].as_str().unwrap();
+        assert!(
+            config.contains("base_url = \"https://old.example/v1?key=K2\""),
+            "{config}"
+        );
+    }
 }

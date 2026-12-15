@@ -702,6 +702,54 @@ pub fn replace_secret_shapes(text: &str, replace: &dyn Fn(&str) -> String) -> St
         .into_owned()
 }
 
+/// `key=VALUE` credential parameters, value captured (may be empty).
+static SECRET_PARAM_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)\b(?:key|api_key|apikey|api-key|token|access_token|secret|sig)=([^&\s#"']*)"#)
+        .expect("secret parameter regex")
+});
+
+/// [`SECRET_ASSIGN_RE`] with an optional value, so blank values are found.
+static SECRET_ASSIGN_ANY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)\b([A-Za-z0-9_\-]*(?:token|secret|password|api_key|apikey)\s*=\s*")([^"\r\n]*)(")"#,
+    )
+    .expect("secret assignment regex")
+});
+
+/// Byte ranges of the secret *values* in config text: token shapes, the
+/// value of `key=…` parameters and of quoted `*token = "…"` assignments.
+/// Blank parameter and assignment values are returned as empty ranges, so a
+/// caller can tell where a stripped secret was. Ranges do not overlap and
+/// are sorted.
+pub fn secret_value_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut ranges: Vec<std::ops::Range<usize>> = SECRET_RE
+        .find_iter(text)
+        .filter(|m| !m.as_str().contains('='))
+        .map(|m| m.range())
+        .collect();
+    ranges.extend(
+        SECRET_PARAM_RE
+            .captures_iter(text)
+            .filter_map(|c| c.get(1))
+            .map(|m| m.range()),
+    );
+    ranges.extend(
+        SECRET_ASSIGN_ANY_RE
+            .captures_iter(text)
+            .filter_map(|c| c.get(2))
+            .map(|m| m.range()),
+    );
+    ranges.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
+    let mut out: Vec<std::ops::Range<usize>> = Vec::with_capacity(ranges.len());
+    for r in ranges {
+        match out.last() {
+            Some(last) if r.start < last.end || r == *last => {}
+            _ => out.push(r),
+        }
+    }
+    out
+}
+
 /// Mask API keys and tokens before they are written to the search index.
 pub fn redact_secrets(text: &str) -> String {
     let shaped = SECRET_RE.replace_all(text, "[REDACTED]");

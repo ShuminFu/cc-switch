@@ -405,12 +405,7 @@ fn missing_after_fill(item: &Value, local: Option<&Value>) -> Vec<String> {
     let local = local.filter(|l| keeps_destination(item, l));
     redact::missing_secret_pointers(item)
         .into_iter()
-        .filter(|ptr| {
-            local
-                .and_then(|l| l.pointer(ptr))
-                .and_then(Value::as_str)
-                .is_none_or(str::is_empty)
-        })
+        .filter(|ptr| !redact::fill_secret(&mut item.clone(), ptr, None, local))
         .collect()
 }
 
@@ -521,19 +516,12 @@ fn fill_secrets(item: &mut Value, local: Option<&Value>, typed: Option<&BTreeMap
     // bundle chose.
     let local = local.filter(|l| keeps_destination(item, l));
     for ptr in redact::missing_secret_pointers(item) {
-        let value = typed
+        let typed = typed
             .and_then(|t| t.get(&ptr))
-            .filter(|v| !v.trim().is_empty())
-            .map(|v| v.trim().to_string())
-            .or_else(|| {
-                local
-                    .and_then(|l| l.pointer(&ptr))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-            });
-        if let (Some(v), Some(slot)) = (value, item.pointer_mut(&ptr)) {
-            *slot = Value::String(v);
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty());
+        if !(typed.is_some() && redact::fill_secret(item, &ptr, typed, None)) {
+            redact::fill_secret(item, &ptr, None, local);
         }
     }
 }
@@ -1185,6 +1173,80 @@ mod tests {
         assert_eq!(
             servers["same"].server["env"]["GITHUB_TOKEN"],
             "ghp_same_token"
+        );
+    }
+
+    /// Review B06: secrets stripped from inside a string (an MCP argument
+    /// after `--api-key`, a base URL `?key=`) are reported missing, filled
+    /// from the unchanged local copy, and filled from typed input.
+    #[test]
+    #[serial_test::serial]
+    fn secrets_stripped_inside_args_and_urls_are_reported_and_filled() {
+        let _home = crate::test_support::isolated_home();
+        let source = state();
+        let mut keyed = mcp("keyed", "ghp_keyed_local");
+        keyed.server["args"] = json!(["-y", "server", "--api-key", "arg-secret-local"]);
+        source.db.save_mcp_server(&keyed).unwrap();
+        let mut fresh = mcp("fresh", "ghp_fresh_src");
+        fresh.server["args"] = json!(["-y", "server", "--api-key", "arg-secret-src"]);
+        source.db.save_mcp_server(&fresh).unwrap();
+        let mut relay = claude("relay", "");
+        relay.settings_config["env"]["ANTHROPIC_BASE_URL"] =
+            json!("https://relay.example.com/v1?key=url-secret-src");
+        source.db.save_provider("claude", &relay).unwrap();
+        let (bundle, _) = build_bundle(&source, &all_scope()).unwrap();
+        let text = serde_json::to_string(&bundle).unwrap();
+        assert!(!text.contains("arg-secret") && !text.contains("url-secret"));
+
+        let target = state();
+        target.db.save_mcp_server(&keyed).unwrap();
+        let p = preview(&target, &bundle).unwrap();
+        let fresh_item = p.items.iter().find(|i| i.id == "fresh").unwrap();
+        assert_eq!(
+            fresh_item.missing_secrets,
+            vec!["/server/args/3", "/server/env/GITHUB_TOKEN"]
+        );
+        let keyed_item = p.items.iter().find(|i| i.id == "keyed").unwrap();
+        assert!(keyed_item.missing_secrets.is_empty());
+        let relay_item = p.items.iter().find(|i| i.id == "relay").unwrap();
+        assert!(relay_item
+            .missing_secrets
+            .contains(&"/settingsConfig/env/ANTHROPIC_BASE_URL".to_string()));
+
+        let secrets = BTreeMap::from([
+            (
+                fresh_item.key.clone(),
+                BTreeMap::from([("/server/args/3".to_string(), "typed-arg".to_string())]),
+            ),
+            (
+                relay_item.key.clone(),
+                BTreeMap::from([(
+                    "/settingsConfig/env/ANTHROPIC_BASE_URL".to_string(),
+                    "typed-url".to_string(),
+                )]),
+            ),
+        ]);
+        let result = apply(
+            &target,
+            &bundle,
+            &ApplyRequest {
+                keys: p.items.iter().map(|i| i.key.clone()).collect(),
+                overwrite: true,
+                secrets,
+            },
+        );
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        let servers = target.db.get_all_mcp_servers().unwrap();
+        assert_eq!(servers["keyed"].server["args"][3], "arg-secret-local");
+        assert_eq!(servers["fresh"].server["args"][3], "typed-arg");
+        let relay = target
+            .db
+            .get_provider_by_id("relay", "claude")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            relay.settings_config["env"]["ANTHROPIC_BASE_URL"],
+            "https://relay.example.com/v1?key=typed-url"
         );
     }
 
