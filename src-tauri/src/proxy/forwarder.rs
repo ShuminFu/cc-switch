@@ -1111,7 +1111,9 @@ impl RequestForwarder {
         log_outbound_request(adapter.name(), &log_target, &request_body, &body_bytes);
 
         // Transport.
-        let upstream_proxy_url = super::http_client::get_current_proxy_url();
+        // CCS-054: the explicit proxy, or the env/system proxy the pooled
+        // client would follow, so the raw path never goes direct instead.
+        let upstream_proxy_url = super::http_client::effective_upstream_proxy(&target.url);
         let (response, started) = transport::send(
             UpstreamRequest {
                 url: target.url,

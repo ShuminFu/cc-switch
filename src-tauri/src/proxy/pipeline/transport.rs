@@ -53,8 +53,12 @@ pub fn select_transport(
     preserve_exact_header_case: bool,
     upstream_proxy_url: Option<&str>,
 ) -> TransportKind {
-    // SOCKS5 proxies cannot carry the raw CONNECT tunnel.
-    let is_socks_proxy = upstream_proxy_url.is_some_and(|u| u.starts_with("socks5"));
+    // Only HTTP(S) proxies can carry the raw CONNECT tunnel; SOCKS proxies
+    // (socks4/socks5, explicit or from the environment) go through reqwest.
+    let is_socks_proxy = upstream_proxy_url.is_some_and(|u| {
+        let u = u.to_ascii_lowercase();
+        !(u.starts_with("http://") || u.starts_with("https://"))
+    });
     if is_socks_proxy || !preserve_exact_header_case {
         TransportKind::PooledReqwest
     } else {
@@ -380,6 +384,14 @@ mod tests {
         assert_eq!(
             select_transport(true, Some("socks5://127.0.0.1:1080")),
             TransportKind::PooledReqwest
+        );
+        assert_eq!(
+            select_transport(true, Some("socks4://127.0.0.1:1080")),
+            TransportKind::PooledReqwest
+        );
+        assert_eq!(
+            select_transport(true, Some("HTTP://127.0.0.1:7890")),
+            TransportKind::HyperRaw
         );
         assert_eq!(select_transport(false, None), TransportKind::PooledReqwest);
     }

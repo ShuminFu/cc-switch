@@ -74,6 +74,7 @@ pub fn init(proxy_url: Option<&str>) -> Result<(), String> {
         return apply_proxy(proxy_url);
     }
     store_no_redirect_client(no_redirect)?;
+    reset_system_proxy_matcher();
 
     // 初始化代理 URL 记录
     let _ = CURRENT_PROXY_URL.set(RwLock::new(effective_url.map(|s| s.to_string())));
@@ -129,6 +130,7 @@ pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
         return init(proxy_url);
     }
     store_no_redirect_client(new_no_redirect)?;
+    reset_system_proxy_matcher();
 
     // 更新代理 URL 记录
     if let Some(lock) = CURRENT_PROXY_URL.get() {
@@ -175,6 +177,7 @@ pub fn update_proxy(proxy_url: Option<&str>) -> Result<(), String> {
         return init(proxy_url);
     }
     store_no_redirect_client(new_no_redirect)?;
+    reset_system_proxy_matcher();
 
     // 更新代理 URL 记录
     if let Some(lock) = CURRENT_PROXY_URL.get() {
@@ -249,6 +252,147 @@ pub fn get_current_proxy_url() -> Option<String> {
         .get()
         .and_then(|lock| lock.read().ok())
         .and_then(|url| url.clone())
+}
+
+/// The upstream proxy a request to `target_url` goes through (CCS-054): the
+/// explicit proxy configured in CC Switch, or else the one the pooled
+/// reqwest client follows (`HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` honoring
+/// `NO_PROXY`, then the macOS/Windows system proxy). `None` means direct.
+///
+/// The raw Anthropic transport uses this, so it never goes direct while the
+/// pooled client would use a proxy. Like the pooled client, an environment
+/// proxy that points back at CC Switch's own port is ignored.
+pub fn effective_upstream_proxy(target_url: &str) -> Option<String> {
+    if let Some(url) = get_current_proxy_url() {
+        return Some(url);
+    }
+    if system_proxy_points_to_loopback() {
+        return None;
+    }
+    let uri: http::Uri = target_url.parse().ok()?;
+    let intercept = system_proxy_matcher().intercept(&uri)?;
+    Some(intercept_to_url(&intercept))
+}
+
+type CachedMatcher = Option<(
+    String,
+    std::sync::Arc<hyper_util::client::proxy::matcher::Matcher>,
+)>;
+/// Env/system proxy matcher of [`effective_upstream_proxy`], keyed by the
+/// proxy environment variables.
+static SYSTEM_PROXY_MATCHER: RwLock<CachedMatcher> = RwLock::new(None);
+
+/// Drop the cached matcher so the OS proxy settings are read again; called
+/// whenever the pooled clients are rebuilt (they re-read them too).
+fn reset_system_proxy_matcher() {
+    *SYSTEM_PROXY_MATCHER
+        .write()
+        .unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// The env/system proxy matcher, rebuilt when the proxy environment
+/// variables change (reading the OS settings on every request would hit the
+/// registry / SCDynamicStore each time).
+fn system_proxy_matcher() -> std::sync::Arc<hyper_util::client::proxy::matcher::Matcher> {
+    use hyper_util::client::proxy::matcher::Matcher;
+
+    const KEYS: [&str; 9] = [
+        "ALL_PROXY",
+        "all_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "NO_PROXY",
+        "no_proxy",
+        "REQUEST_METHOD",
+    ];
+    let key: String = KEYS
+        .iter()
+        .map(|k| env::var(k).unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("\u{0}");
+    if let Some((cached_key, matcher)) = SYSTEM_PROXY_MATCHER
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
+        if *cached_key == key {
+            return matcher.clone();
+        }
+    }
+    let matcher = std::sync::Arc::new(Matcher::from_system());
+    *SYSTEM_PROXY_MATCHER
+        .write()
+        .unwrap_or_else(|e| e.into_inner()) = Some((key, matcher.clone()));
+    matcher
+}
+
+/// `scheme://user:pass@host:port` for a matched env/system proxy, with the
+/// credentials percent-encoded again (the matcher decodes them).
+fn intercept_to_url(intercept: &hyper_util::client::proxy::matcher::Intercept) -> String {
+    use base64::Engine;
+    let uri = intercept.uri();
+    let scheme = uri.scheme_str().unwrap_or("http");
+    let authority = uri.authority().map(|a| a.as_str()).unwrap_or_default();
+    let credentials = if let Some((user, pass)) = intercept.raw_auth() {
+        Some((user.to_string(), pass.to_string()))
+    } else {
+        intercept
+            .basic_auth()
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Basic "))
+            .and_then(|b64| base64::engine::general_purpose::STANDARD.decode(b64).ok())
+            .and_then(|raw| String::from_utf8(raw).ok())
+            .map(|plain| match plain.split_once(':') {
+                Some((user, pass)) => (user.to_string(), pass.to_string()),
+                None => (plain, String::new()),
+            })
+    };
+    match credentials {
+        Some((user, pass)) => format!(
+            "{scheme}://{}:{}@{authority}",
+            percent_encode(&user),
+            percent_encode(&pass)
+        ),
+        None => format!("{scheme}://{authority}"),
+    }
+}
+
+/// Percent-decode URL userinfo (`p%40ss%231` -> `p@ss#1`). Invalid escapes
+/// are kept as they are; invalid UTF-8 is replaced.
+pub(crate) fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3])
+                .ok()
+                .and_then(|h| u8::from_str_radix(h, 16).ok());
+            if let Some(byte) = hex {
+                out.push(byte);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Percent-encode everything but RFC 3986 unreserved characters.
+fn percent_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 /// 检查是否正在使用代理
@@ -604,6 +748,79 @@ mod tests {
     fn env_lock() -> &'static Mutex<()> {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
         LOCK.get_or_init(|| Mutex::new(()))
+    }
+
+    const PROXY_ENV_KEYS: [&str; 8] = [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ];
+
+    /// CCS-054: without an explicit proxy the raw transport gets the env
+    /// proxy the pooled client follows, with NO_PROXY honored and the
+    /// credentials kept (percent-encoded) in the URL.
+    #[test]
+    fn effective_upstream_proxy_follows_the_environment() {
+        let _guard = env_lock().lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(get_current_proxy_url(), None, "no explicit proxy in tests");
+        set_proxy_port(15721);
+        let saved: Vec<_> = PROXY_ENV_KEYS
+            .iter()
+            .map(|k| (*k, env::var(k).ok()))
+            .collect();
+        for key in PROXY_ENV_KEYS {
+            env::remove_var(key);
+        }
+
+        let target = "https://api.anthropic.com/v1/messages";
+        assert_eq!(effective_upstream_proxy(target), None);
+
+        env::set_var("HTTPS_PROXY", "http://user:p%40ss%231@127.0.0.1:7890");
+        let proxy = effective_upstream_proxy(target).expect("env proxy");
+        let parsed = url::Url::parse(&proxy).unwrap();
+        assert_eq!(parsed.host_str(), Some("127.0.0.1"));
+        assert_eq!(parsed.port(), Some(7890));
+        assert_eq!(percent_decode(parsed.username()), "user");
+        assert_eq!(percent_decode(parsed.password().unwrap()), "p@ss#1");
+        // HTTPS_PROXY does not apply to plain-http targets.
+        assert_eq!(effective_upstream_proxy("http://plain.example/v1"), None);
+
+        env::set_var("NO_PROXY", "anthropic.com");
+        assert_eq!(effective_upstream_proxy(target), None);
+        env::remove_var("NO_PROXY");
+
+        // A proxy pointing back at CC Switch itself is ignored, as by reqwest.
+        env::set_var("HTTPS_PROXY", "http://127.0.0.1:15721");
+        assert_eq!(effective_upstream_proxy(target), None);
+
+        env::set_var("ALL_PROXY", "socks5://127.0.0.1:1080");
+        env::remove_var("HTTPS_PROXY");
+        assert_eq!(
+            effective_upstream_proxy(target).as_deref(),
+            Some("socks5://127.0.0.1:1080")
+        );
+
+        for (key, value) in saved {
+            match value {
+                Some(v) => env::set_var(key, v),
+                None => env::remove_var(key),
+            }
+        }
+    }
+
+    #[test]
+    fn percent_decode_handles_escapes() {
+        assert_eq!(percent_decode("p%40ss%231"), "p@ss#1");
+        assert_eq!(percent_decode("user%40corp"), "user@corp");
+        assert_eq!(percent_decode("100%"), "100%");
+        assert_eq!(percent_decode("%zz"), "%zz");
+        assert_eq!(percent_decode("caf%C3%A9"), "café");
+        assert_eq!(percent_decode(&percent_encode("a@b:c/d%")), "a@b:c/d%");
     }
 
     #[test]

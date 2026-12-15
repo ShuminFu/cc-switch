@@ -1243,3 +1243,77 @@ async fn strict_mode_and_regenerated_token_apply_without_restart() {
     assert_eq!(response.status(), 200);
     harness.stop().await;
 }
+
+/// CCS-054: with only `HTTPS_PROXY` set (no proxy configured in CC Switch), a
+/// native Anthropic request goes through that proxy instead of connecting
+/// directly, like every other provider does through the pooled client.
+#[tokio::test]
+async fn native_anthropic_request_follows_the_https_proxy_env() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let _guard = serial().lock().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock CONNECT proxy");
+    let proxy_addr = listener.local_addr().expect("proxy addr");
+    let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept");
+        let mut head = Vec::new();
+        let mut buf = [0u8; 1024];
+        while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = socket.read(&mut buf).await.unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            head.extend_from_slice(&buf[..n]);
+        }
+        let _ = tx.send(String::from_utf8_lossy(&head).into_owned());
+        let _ = socket
+            .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+            .await;
+    });
+
+    let keys = [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ];
+    let saved: Vec<_> = keys.iter().map(|k| (*k, std::env::var(k).ok())).collect();
+    for key in keys {
+        std::env::remove_var(key);
+    }
+    std::env::set_var("HTTPS_PROXY", format!("http://{proxy_addr}"));
+
+    let harness = start_proxy(
+        &[claude_provider(
+            "a",
+            "https://upstream.cc-switch.invalid",
+            None,
+        )],
+        3,
+    )
+    .await;
+    let response = harness.post("/v1/messages", &simple_request(false)).await;
+    let head = tokio::time::timeout(Duration::from_secs(10), rx).await;
+
+    for (key, value) in saved {
+        match value {
+            Some(v) => std::env::set_var(key, v),
+            None => std::env::remove_var(key),
+        }
+    }
+
+    assert!(!response.status().is_success());
+    let head = head
+        .expect("the request reached the env proxy")
+        .expect("proxy head");
+    assert!(
+        head.starts_with("CONNECT upstream.cc-switch.invalid:443 HTTP/1.1"),
+        "{head}"
+    );
+    harness.stop().await;
+}

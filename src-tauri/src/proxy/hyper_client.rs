@@ -29,6 +29,33 @@ pub(crate) struct OriginalHeaderCases {
 }
 
 impl OriginalHeaderCases {
+    /// Title-case wire names (`content-type` -> `Content-Type`) for every
+    /// header in `headers`, in map order: what the hyper-util client sends
+    /// when the client's own casing is unknown.
+    pub fn title_case(headers: &http::HeaderMap) -> Self {
+        let cases = headers
+            .keys()
+            .flat_map(|name| {
+                let lower = name.as_str().to_string();
+                let title: Vec<u8> = lower
+                    .split('-')
+                    .map(|part| {
+                        let mut chars = part.chars();
+                        match chars.next() {
+                            Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+                            None => String::new(),
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("-")
+                    .into_bytes();
+                let repeats = headers.get_all(name).iter().count();
+                std::iter::repeat_n((lower, title), repeats)
+            })
+            .collect();
+        Self { cases }
+    }
+
     /// Parse raw HTTP request bytes (from TcpStream::peek) to extract original header casings.
     pub fn from_raw_bytes(buf: &[u8]) -> Self {
         let mut headers_buf = [httparse::EMPTY_HEADER; 128];
@@ -375,9 +402,16 @@ pub async fn send_request(
     let deadline = tokio::time::Instant::now() + timeout;
     let timeout_error = || ProxyError::Timeout(format!("请求超时: {}s", timeout.as_secs()));
 
+    // CCS-054: with an upstream proxy in effect the hyper-util fallback below
+    // (which has no proxy support) must never run, so a request whose header
+    // cases were not captured still takes the raw path through the tunnel,
+    // with title-case header names.
+    let synthesized_cases =
+        (!has_cases && proxy_url.is_some()).then(|| OriginalHeaderCases::title_case(&headers));
     if let Some(original_cases) = original_cases
         .as_ref()
         .filter(|cases| !cases.cases.is_empty())
+        .or(synthesized_cases.as_ref())
     {
         // Primary path: use raw write + hyper handshake for exact header casing
         let connect_timeout = CONNECT_TIMEOUT.min(timeout);
@@ -854,9 +888,12 @@ async fn connect_via_proxy(
         .unwrap_or(if parsed.scheme() == "https" { 443 } else { 80 });
 
     // Build Proxy-Authorization header if credentials are present
+    // `url` returns userinfo percent-encoded (the settings UI encodes it with
+    // encodeURIComponent); the proxy expects the plain credentials (CCS-054).
     let proxy_auth = if !parsed.username().is_empty() {
-        let password = parsed.password().unwrap_or("");
-        let credentials = format!("{}:{}", parsed.username(), password);
+        let username = super::http_client::percent_decode(parsed.username());
+        let password = super::http_client::percent_decode(parsed.password().unwrap_or(""));
+        let credentials = format!("{username}:{password}");
         let encoded = base64::engine::general_purpose::STANDARD.encode(credentials);
         Some(format!("Proxy-Authorization: Basic {encoded}\r\n"))
     } else {
@@ -1481,6 +1518,122 @@ mod tests {
         assert!(should_fall_back(&err, false));
         // A configured upstream proxy must never be bypassed by the fallback.
         assert!(!should_fall_back(&err, true));
+    }
+
+    /// A mock HTTP proxy that records the head of the first CONNECT request
+    /// and refuses it with 502.
+    async fn recording_connect_proxy(
+    ) -> (std::net::SocketAddr, tokio::sync::oneshot::Receiver<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = socket.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                head.extend_from_slice(&buf[..n]);
+            }
+            let _ = tx.send(String::from_utf8_lossy(&head).into_owned());
+            let _ = socket
+                .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                .await;
+        });
+        (addr, rx)
+    }
+
+    fn proxy_authorization(head: &str) -> String {
+        use base64::Engine;
+        let line = head
+            .lines()
+            .find(|l| l.to_ascii_lowercase().starts_with("proxy-authorization:"))
+            .expect("Proxy-Authorization header");
+        let encoded = line.split_whitespace().last().unwrap();
+        String::from_utf8(
+            base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .unwrap(),
+        )
+        .unwrap()
+    }
+
+    /// CCS-054: percent-encoded proxy credentials are decoded before they are
+    /// sent, like reqwest does for the same URL.
+    #[tokio::test]
+    async fn proxy_credentials_are_percent_decoded() {
+        for (userinfo, expected) in [
+            ("user:p%40ss%231", "user:p@ss#1"),
+            ("user%40corp:p%3Aw%25d", "user@corp:p:w%d"),
+        ] {
+            let (addr, head) = recording_connect_proxy().await;
+            let proxy = format!("http://{userinfo}@{addr}");
+            let result = connect_via_proxy(&proxy, "upstream.example", 443).await;
+            assert!(result.is_err(), "the mock proxy refuses the tunnel");
+            let head = head.await.unwrap();
+            assert!(
+                head.starts_with("CONNECT upstream.example:443 HTTP/1.1"),
+                "{head}"
+            );
+            assert_eq!(proxy_authorization(&head), expected);
+        }
+    }
+
+    /// CCS-054: a request whose header cases were not captured still goes
+    /// through the configured proxy, never direct via the hyper-util client.
+    #[tokio::test]
+    async fn uncaptured_header_cases_still_use_the_proxy() {
+        let (addr, head) = recording_connect_proxy().await;
+        let proxy = format!("http://{addr}");
+        let uri: http::Uri = "https://upstream.cc-switch.invalid/v1/messages"
+            .parse()
+            .unwrap();
+        let result = send_request(
+            uri,
+            "test-upstream",
+            http::Method::POST,
+            sample_headers("upstream.cc-switch.invalid"),
+            http::Extensions::new(),
+            b"{}".to_vec(),
+            std::time::Duration::from_secs(10),
+            Some(&proxy),
+        )
+        .await;
+        assert!(result.is_err());
+        let head = tokio::time::timeout(std::time::Duration::from_secs(5), head)
+            .await
+            .expect("the proxy saw the request")
+            .unwrap();
+        assert!(
+            head.starts_with("CONNECT upstream.cc-switch.invalid:443 HTTP/1.1"),
+            "{head}"
+        );
+    }
+
+    #[test]
+    fn title_case_cases_cover_every_header() {
+        let mut headers = http::HeaderMap::new();
+        headers.insert("content-type", "application/json".parse().unwrap());
+        headers.append("x-api-key", "a".parse().unwrap());
+        headers.append("x-api-key", "b".parse().unwrap());
+        let cases = OriginalHeaderCases::title_case(&headers);
+        let names: Vec<_> = cases
+            .cases
+            .iter()
+            .map(|(lower, wire)| (lower.as_str(), String::from_utf8_lossy(wire).into_owned()))
+            .collect();
+        assert!(names.contains(&("content-type", "Content-Type".to_string())));
+        assert_eq!(
+            names
+                .iter()
+                .filter(|(l, w)| *l == "x-api-key" && w == "X-Api-Key")
+                .count(),
+            2
+        );
     }
 
     #[test]
