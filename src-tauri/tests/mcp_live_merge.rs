@@ -1,4 +1,5 @@
-//! MCP projection keeps app-native keys of existing live entries (CFG-42) and
+//! MCP projection keeps app-native keys of existing live entries (CFG-42)
+//! and the user's own `enabled = false` (CCS-080), and
 //! reports apps whose config directory is missing instead of silently
 //! succeeding (CFG-46).
 
@@ -34,7 +35,7 @@ fn mcp_sync_skips_reports_missing_config_dirs_without_creating_them() {
 }
 
 #[test]
-fn codex_projection_keeps_native_keys_and_enables_server() {
+fn codex_projection_keeps_native_keys_and_the_users_disabled_flag() {
     let _env = TestEnv::new();
     let home = ensure_test_home();
     let codex_dir = home.join(".codex");
@@ -59,7 +60,8 @@ fn codex_projection_keeps_native_keys_and_enables_server() {
     assert_eq!(entry["command"].as_str(), Some("npx"));
     assert_eq!(entry["startup_timeout_sec"].as_integer(), Some(45));
     assert_eq!(entry["enabled_tools"][0].as_str(), Some("search"));
-    assert_eq!(entry["enabled"].as_bool(), Some(true));
+    // CCS-080: a server the user disabled in Codex stays disabled.
+    assert_eq!(entry["enabled"].as_bool(), Some(false));
 
     // disabling removes the entry
     projector.remove_server("ctx").expect("remove");
@@ -89,5 +91,6 @@ fn opencode_projection_keeps_native_keys() {
     let entry = &value["mcp"]["ctx"];
     assert_eq!(entry["command"], json!(["npx"]));
     assert_eq!(entry["timeout"], json!(9000));
-    assert_eq!(entry["enabled"], json!(true));
+    // CCS-080 / B9-10: a server the user disabled in OpenCode stays disabled.
+    assert_eq!(entry["enabled"], json!(false));
 }

@@ -1,6 +1,6 @@
 use indexmap::IndexMap;
 
-use crate::app_config::{AppType, McpServer};
+use crate::app_config::{AppType, McpApps, McpServer};
 use crate::error::AppError;
 use crate::mcp;
 use crate::store::AppState;
@@ -77,18 +77,41 @@ impl McpService {
     }
 
     /// 删除 MCP 服务器
+    ///
+    /// CCS-080: the server is removed from every enabled app's live config
+    /// first, and one failing app (e.g. an unparsable `~/.claude.json`) does
+    /// not stop the others. The DB row is deleted only when every app was
+    /// cleaned up; otherwise it is kept with just the failed apps still
+    /// flagged, so the server stays visible and removable in CC Switch, and
+    /// the error names those apps.
     pub fn delete_server(state: &AppState, id: &str) -> Result<bool, AppError> {
-        let server = state.db.get_all_mcp_servers()?.shift_remove(id);
+        let Some(server) = state.db.get_all_mcp_servers()?.shift_remove(id) else {
+            return Ok(false);
+        };
 
-        if let Some(server) = server {
+        let failures = Self::remove_server_from_all_apps(state, id, &server);
+        if failures.is_empty() {
             state.db.delete_mcp_server(id)?;
-
-            // 从所有应用的 live 配置中移除
-            Self::remove_server_from_all_apps(state, id, &server)?;
-            Ok(true)
-        } else {
-            Ok(false)
+            return Ok(true);
         }
+
+        let mut remaining = server;
+        remaining.apps = McpApps::default();
+        for (app, _) in &failures {
+            remaining.apps.set_enabled_for(app, true);
+        }
+        state.db.save_mcp_server(&remaining)?;
+
+        let detail = failures
+            .iter()
+            .map(|(app, err)| format!("{}: {err}", app.as_str()))
+            .collect::<Vec<_>>()
+            .join("; ");
+        Err(AppError::localized(
+            "mcp.delete_partial",
+            format!("MCP 服务器 {id} 未能从以下应用移除，已保留其记录: {detail}"),
+            format!("MCP server {id} could not be removed from these apps and was kept for them: {detail}"),
+        ))
     }
 
     /// 切换指定应用的启用状态
@@ -148,17 +171,23 @@ impl McpService {
         }
     }
 
-    /// 从所有曾启用过该服务器的应用中移除
+    /// 从所有曾启用过该服务器的应用中移除；逐应用容错，返回失败的应用。
     fn remove_server_from_all_apps(
         state: &AppState,
         id: &str,
         server: &McpServer,
-    ) -> Result<(), AppError> {
-        // 从所有曾启用的应用中移除
+    ) -> Vec<(AppType, AppError)> {
+        let mut failures = Vec::new();
         for app in server.apps.enabled_apps() {
-            Self::remove_server_from_app(state, id, &app)?;
+            if let Err(err) = Self::remove_server_from_app(state, id, &app) {
+                log::warn!(
+                    "Failed to remove MCP server {id} from {}: {err}",
+                    app.as_str()
+                );
+                failures.push((app, err));
+            }
         }
-        Ok(())
+        failures
     }
 
     fn remove_server_from_app(_state: &AppState, id: &str, app: &AppType) -> Result<(), AppError> {

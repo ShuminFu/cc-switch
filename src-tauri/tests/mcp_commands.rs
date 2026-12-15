@@ -1361,3 +1361,215 @@ fn sync_all_enabled_removes_known_disabled_but_preserves_unknown_live_entries() 
         "live entries unknown to DB should be preserved"
     );
 }
+
+// ---------- CCS-080: MCP lifecycle ----------
+
+fn mcp_server(id: &str, spec: serde_json::Value, apps: McpApps) -> McpServer {
+    McpServer {
+        id: id.to_string(),
+        name: id.to_string(),
+        server: spec,
+        apps,
+        description: None,
+        homepage: None,
+        docs: None,
+        tags: Vec::new(),
+    }
+}
+
+/// With an unparsable ~/.claude.json, deleting a claude+codex+gemini server
+/// still removes it from Codex and Gemini; the row stays with only Claude
+/// flagged and the error names Claude.
+#[test]
+fn delete_with_broken_claude_json_cleans_up_other_apps_and_keeps_the_row() {
+    let _env = TestEnv::new();
+    let home = ensure_test_home();
+    fs::create_dir_all(home.join(".claude")).expect("create ~/.claude");
+    let codex_dir = home.join(".codex");
+    fs::create_dir_all(&codex_dir).expect("create ~/.codex");
+    fs::write(codex_dir.join("config.toml"), "").expect("seed config.toml");
+    let gemini_dir = home.join(".gemini");
+    fs::create_dir_all(&gemini_dir).expect("create ~/.gemini");
+    fs::write(gemini_dir.join("settings.json"), "{}").expect("seed settings.json");
+    let claude_json = get_claude_mcp_path();
+    fs::write(&claude_json, "{\n  \"mcpServers\": {}\n}\n").expect("seed ~/.claude.json");
+
+    let state = create_test_state().expect("create test state");
+    McpService::upsert_server(
+        &state,
+        mcp_server(
+            "echo",
+            json!({ "type": "stdio", "command": "echo" }),
+            McpApps {
+                claude: true,
+                codex: true,
+                gemini: true,
+                ..McpApps::default()
+            },
+        ),
+    )
+    .expect("add server");
+    let codex_toml = codex_dir.join("config.toml");
+    assert!(fs::read_to_string(&codex_toml).unwrap().contains("echo"));
+
+    // Claude Code is mid-write: the file is not valid JSON.
+    fs::write(&claude_json, "{\"mcpServers\": {\"echo\":").expect("break ~/.claude.json");
+
+    let err = McpService::delete_server(&state, "echo").expect_err("claude must fail");
+    assert!(err.to_string().contains("claude"), "names claude: {err}");
+
+    assert!(
+        !fs::read_to_string(&codex_toml).unwrap().contains("echo"),
+        "removed from Codex"
+    );
+    let gemini: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(gemini_dir.join("settings.json")).unwrap())
+            .unwrap();
+    assert!(
+        gemini.pointer("/mcpServers/echo").is_none(),
+        "removed from Gemini: {gemini}"
+    );
+    let row = state
+        .db
+        .get_all_mcp_servers()
+        .unwrap()
+        .shift_remove("echo")
+        .expect("row kept while Claude still has the server");
+    assert!(row.apps.claude);
+    assert!(!row.apps.codex && !row.apps.gemini);
+    assert_eq!(
+        fs::read_to_string(&claude_json).unwrap(),
+        "{\"mcpServers\": {\"echo\":",
+        "the broken file is not touched"
+    );
+
+    // Once ~/.claude.json is readable again, deleting finishes the job.
+    fs::write(
+        &claude_json,
+        "{\n  \"mcpServers\": {\"echo\": {\"command\": \"echo\"}}\n}\n",
+    )
+    .expect("repair ~/.claude.json");
+    assert!(McpService::delete_server(&state, "echo").expect("delete"));
+    assert!(state.db.get_all_mcp_servers().unwrap().is_empty());
+}
+
+/// A non-object user entry in ~/.claude.json mcpServers does not block a
+/// write and is preserved.
+#[test]
+fn non_object_user_entry_in_claude_json_is_kept_and_does_not_block_writes() {
+    let _env = TestEnv::new();
+    let home = ensure_test_home();
+    fs::create_dir_all(home.join(".claude")).expect("create ~/.claude");
+    let claude_json = get_claude_mcp_path();
+    fs::write(
+        &claude_json,
+        "{\n  \"mcpServers\": {\n    \"mine\": \"not-an-object\"\n  }\n}\n",
+    )
+    .expect("seed ~/.claude.json");
+
+    let state = create_test_state().expect("create test state");
+    McpService::upsert_server(
+        &state,
+        mcp_server(
+            "echo",
+            json!({ "type": "stdio", "command": "echo" }),
+            McpApps {
+                claude: true,
+                ..McpApps::default()
+            },
+        ),
+    )
+    .expect("upsert must not be blocked by a user entry");
+
+    let live: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&claude_json).unwrap()).unwrap();
+    assert_eq!(live["mcpServers"]["mine"], "not-an-object");
+    assert_eq!(live["mcpServers"]["echo"]["command"], "echo");
+}
+
+/// B9-10: an OpenCode entry the user disabled keeps `enabled: false`,
+/// `timeout` and `oauth` when cc-switch re-syncs the same id.
+#[test]
+fn opencode_resync_keeps_enabled_false_timeout_and_oauth() {
+    let _env = TestEnv::new();
+    let home = ensure_test_home();
+    let opencode_dir = home.join(".config").join("opencode");
+    fs::create_dir_all(&opencode_dir).expect("create opencode dir");
+    let config_path = opencode_dir.join("opencode.json");
+    fs::write(
+        &config_path,
+        serde_json::to_string_pretty(&json!({
+            "mcp": {
+                "docs": {
+                    "type": "remote",
+                    "url": "https://old.example.com/mcp",
+                    "enabled": false,
+                    "timeout": 9000,
+                    "oauth": { "clientId": "abc" }
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .expect("seed opencode.json");
+
+    let state = create_test_state().expect("create test state");
+    McpService::upsert_server(
+        &state,
+        mcp_server(
+            "docs",
+            json!({ "type": "http", "url": "https://new.example.com/mcp" }),
+            McpApps {
+                opencode: true,
+                ..McpApps::default()
+            },
+        ),
+    )
+    .expect("sync docs to opencode");
+    McpService::sync_all_enabled(&state).expect("re-sync all");
+
+    let live: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config_path).unwrap()).unwrap();
+    let entry = &live["mcp"]["docs"];
+    assert_eq!(entry["url"], "https://new.example.com/mcp", "{entry}");
+    assert_eq!(entry["enabled"], false, "{entry}");
+    assert_eq!(entry["timeout"], 9000, "{entry}");
+    assert_eq!(entry["oauth"]["clientId"], "abc", "{entry}");
+}
+
+/// B9-11: a url-only Codex entry is an http server, and an entry of an
+/// unknown type is skipped without dropping the servers after it.
+#[test]
+fn codex_import_reads_url_only_servers_and_skips_only_unknown_types() {
+    let _env = TestEnv::new();
+    let home = ensure_test_home();
+    let codex_dir = home.join(".codex");
+    fs::create_dir_all(&codex_dir).expect("create codex dir");
+    fs::write(
+        codex_dir.join("config.toml"),
+        r#"[mcp_servers.a]
+url = "https://mcp.example.com/a"
+
+[mcp_servers.b]
+type = "carrier-pigeon"
+command = "coo"
+
+[mcp_servers.c]
+command = "echo"
+"#,
+    )
+    .expect("seed codex config");
+
+    let state = create_test_state().expect("create test state");
+    McpService::import_from_codex(&state).expect("import from codex");
+
+    let servers = state.db.get_all_mcp_servers().expect("servers");
+    let a = servers.get("a").expect("url-only server imported");
+    assert_eq!(a.server["type"], "http");
+    assert_eq!(a.server["url"], "https://mcp.example.com/a");
+    assert!(!servers.contains_key("b"), "unknown type skipped");
+    let c = servers
+        .get("c")
+        .expect("server after the unknown one imported");
+    assert_eq!(c.server["command"], "echo");
+}

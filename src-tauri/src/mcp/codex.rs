@@ -50,11 +50,18 @@ pub fn import_from_codex(config: &mut MultiAppConfig) -> Result<usize, AppError>
                 continue;
             };
 
-            // type 缺省为 stdio
+            // type 缺省：Codex 的远程服务器只写 url（streamable HTTP），本地服务器只写
+            // command。按字段推断，避免 url-only 项被当成 stdio 丢掉 url (CCS-080)。
             let typ = entry_tbl
                 .get("type")
                 .and_then(|v| v.as_str())
-                .unwrap_or("stdio");
+                .unwrap_or_else(|| {
+                    if entry_tbl.contains_key("url") && !entry_tbl.contains_key("command") {
+                        "http"
+                    } else {
+                        "stdio"
+                    }
+                });
 
             // 构建 JSON 规范
             let mut spec = serde_json::Map::new();
@@ -125,8 +132,9 @@ pub fn import_from_codex(config: &mut MultiAppConfig) -> Result<usize, AppError>
                     }
                 }
                 _ => {
+                    // 只跳过这一项；`return` 会连带丢掉表里其余服务器 (CCS-080)。
                     log::warn!("跳过未知类型 '{typ}' 的 Codex MCP 项 '{id}'");
-                    return changed;
+                    continue;
                 }
             }
 

@@ -197,7 +197,7 @@ pub fn sync_single_server_to_hermes(
 /// Merge new spec into existing Hermes spec with the shared policy (CFG-42):
 /// core fields (command, args, env, url, headers) come from `new_spec`, every
 /// other key already in the Hermes entry (tools, sampling, auth, keys Hermes
-/// adds later, …) is preserved, and `enabled` follows cc-switch's toggle.
+/// adds later, …) is preserved, and a user's `enabled: false` is kept (CCS-080).
 fn merge_hermes_spec(existing: &Value, new_spec: &Value) -> Value {
     crate::mcp::merge::merge_live_json_entry(Some(existing), new_spec.clone())
 }
@@ -524,7 +524,7 @@ mod tests {
     }
 
     #[test]
-    fn test_merge_keeps_unknown_hermes_keys_and_enables() {
+    fn test_merge_keeps_unknown_hermes_keys_and_the_users_disabled_flag() {
         let existing = json!({
             "command": "old",
             "enabled": false,
@@ -533,7 +533,8 @@ mod tests {
         let new_spec = json!({"command": "new", "enabled": true});
         let merged = merge_hermes_spec(&existing, &new_spec);
         assert_eq!(merged["future_hermes_field"]["x"], 1);
-        assert_eq!(merged["enabled"], true);
+        // CCS-080: a server the user disabled in Hermes stays disabled.
+        assert_eq!(merged["enabled"], false);
         assert_eq!(merged["command"], "new");
     }
 

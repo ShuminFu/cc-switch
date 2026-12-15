@@ -88,8 +88,8 @@ export function useDeleteMcpServer() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => mcpApi.deleteUnifiedServer(id),
-    // Deletion reaches the database before live-config cleanup, so refresh
-    // after both success and failure to avoid operating on a removed entry.
+    // A failed delete keeps the row for the apps that could not be cleaned
+    // up (CCS-080), so refresh after both success and failure.
     onSettled: () => {
       // Writes report skips only for the apps touched; refetch the full list.
       void queryClient.refetchQueries({ queryKey: queryKeys.mcp.syncSkips });
