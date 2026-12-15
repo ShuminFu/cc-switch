@@ -54,4 +54,14 @@ describe("scripts/check-repo.mjs", () => {
       ),
     ).toEqual([1, 2, 3]);
   });
+
+  it("flags a Context7 key but not a redacted placeholder", () => {
+    // Built at runtime so this file never contains a key-shaped literal.
+    const fake = "ctx7sk-" + "0".repeat(8) + "-" + "0".repeat(4);
+    expect(
+      evalWith(
+        `[m.findLeakedKeys(${JSON.stringify(`--api-key ${fake}-0000`)}), m.findLeakedKeys("ctx7sk-<redacted>")]`,
+      ),
+    ).toEqual([["Context7 API key"], []]);
+  });
 });

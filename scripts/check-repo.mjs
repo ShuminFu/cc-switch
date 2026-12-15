@@ -10,8 +10,10 @@
 //                     (src/locales, root index.html) (CI-28)
 //  5. tool-list       product descriptions name all supported tools (DOCS-23)
 //  6. large-images    no new tracked image over 500 KB (CI-32)
+//  7. sponsors        sponsor tables match assets/partners/sponsors.json (CI-33)
+//  8. leaked-keys     no tracked file contains a Context7 API key (CCS-030)
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -301,6 +303,38 @@ function checkSponsorTables(errors) {
   }
 }
 
+// CCS-030: a real Context7 key (`ctx7sk-` + UUID) was once committed in an
+// example deep link. Placeholders such as `ctx7sk-<redacted>` do not match.
+export const LEAKED_KEY_PATTERNS = [
+  { name: "Context7 API key", source: "ctx7sk-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}" },
+];
+
+/** Names of the leaked-key patterns found in `text`. */
+export function findLeakedKeys(text) {
+  return LEAKED_KEY_PATTERNS.filter(({ source }) =>
+    new RegExp(source).test(text),
+  ).map(({ name }) => name);
+}
+
+function checkLeakedKeys(errors) {
+  for (const { name, source } of LEAKED_KEY_PATTERNS) {
+    // git grep exits 1 when nothing matches; -I skips binary files.
+    const res = spawnSync("git", ["grep", "-l", "-I", "-E", source], {
+      cwd: ROOT,
+      encoding: "utf8",
+    });
+    if (res.status === 0) {
+      for (const f of res.stdout.split("\n").filter(Boolean)) {
+        errors.push(
+          `leaked-keys: ${f} contains a ${name}; replace it with a placeholder (e.g. ctx7sk-<redacted>) and have the key revoked`,
+        );
+      }
+    } else if (res.status !== 1) {
+      errors.push(`leaked-keys: git grep failed: ${res.stderr}`);
+    }
+  }
+}
+
 function main() {
   const files = trackedFiles();
   const errors = [];
@@ -311,13 +345,14 @@ function main() {
   checkToolList(errors);
   checkLargeImages(files, errors);
   checkSponsorTables(errors);
+  checkLeakedKeys(errors);
   if (errors.length) {
     for (const e of errors) console.error(`✗ ${e}`);
     console.error(`\n${errors.length} repository check(s) failed.`);
     process.exit(1);
   }
   console.log(
-    "✓ repository checks passed (labeler globs, asset names, README parity, stale paths, tool list, image sizes, sponsor tables)",
+    "✓ repository checks passed (labeler globs, asset names, README parity, stale paths, tool list, image sizes, sponsor tables, leaked keys)",
   );
 }
 

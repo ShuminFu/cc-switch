@@ -1116,7 +1116,7 @@ Status: main **not-checked** · PR #1 **partial** · cray present · upstream pr
 
 **Problem.** If the key is live, anyone can use the maintainer's Context7 quota and account. The example also teaches users to put keys into shareable deep links.
 
-**Verification notes.** Real on main: deplink.html:532@main contains ctx7sk-4ddd4f66-..., and the base64 config links decode to JSON containing the same key. PR #1 commit 80ccb12 (SESS-06) removed it from deplink.html, and no base64 link in PR #1's deplink.html decodes to a ctx7 key. However, PR #1 re-commits the full key verbatim in docs/roadmap/board.html:228 and docs/roadmap/findings/sessions-deeplinks.md:116,120, so the 'grep -r ctx7sk- finds nothing' criterion fails on PR #1. Revocation cannot be verified from code. Whether the key is live is unknown.
+**Verification notes.** Real on main: deplink.html:532@main contains ctx7sk-<redacted>, and the base64 config links decode to JSON containing the same key. PR #1 commit 80ccb12 (SESS-06) removed it from deplink.html, and no base64 link in PR #1's deplink.html decodes to a ctx7 key. However, PR #1 re-commits the full key verbatim in docs/roadmap/board.html:228 and docs/roadmap/findings/sessions-deeplinks.md:116,120, so the 'grep -r ctx7sk- finds nothing' criterion fails on PR #1. Revocation cannot be verified from code. Whether the key is live is unknown.
 
 **Evidence**
 
