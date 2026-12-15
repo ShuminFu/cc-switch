@@ -6,7 +6,7 @@
 use crate::codex_config::{
     get_codex_config_dir, read_codex_config_text, CC_SWITCH_CODEX_MODEL_PROVIDER_ID,
 };
-use crate::codex_state_db::codex_state_db_paths;
+use crate::codex_state_db::{codex_state_db_paths, codex_state_dbs_with_unknown_schema};
 use crate::config::{atomic_write, atomic_write_private, copy_file_private, get_app_config_dir};
 use crate::database::{is_official_seed_id, Database};
 use crate::error::AppError;
@@ -35,6 +35,9 @@ const STATE_DB_ID_CHUNK: usize = 500;
 const DEFERRED_ACTIVE_SESSIONS: &str = "deferred_active_sessions";
 /// `skipped_reason` when some items failed and no completion marker was written.
 const PARTIAL_FAILURE: &str = "partial_failure";
+/// Skip reason when a Codex state DB has a schema this build does not know:
+/// no completion marker, so a later version migrates it (CCS-258).
+const SCHEMA_UNKNOWN: &str = "schema_unknown";
 /// How many failure messages an outcome keeps (the count covers all of them).
 const MAX_REPORTED_FAILURES: usize = 5;
 
@@ -258,9 +261,9 @@ pub fn maybe_migrate_codex_third_party_history_provider_bucket(
     let codex_dir = get_codex_config_dir();
     let mut jsonl = migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root);
     let migrated_jsonl_files = jsonl.migrated;
-    let (migrated_state_rows, state_failures) =
-        migrate_codex_state_dbs(&codex_dir, &source_provider_ids, &backup_root);
-    jsonl.failures.merge(state_failures);
+    let state = migrate_codex_state_dbs(&codex_dir, &source_provider_ids, &backup_root);
+    let migrated_state_rows = state.migrated;
+    jsonl.failures.merge(state.failures);
     record_migration_status(
         MigrationKind::ThirdPartyBucket,
         jsonl.deferred,
@@ -271,7 +274,9 @@ pub fn maybe_migrate_codex_third_party_history_provider_bucket(
     if jsonl.deferred > 0 || jsonl.failures.count > 0 {
         // No completion marker: the next startup retries the deferred / failed
         // items (already migrated ones are left unchanged by the rerun).
-        let reason = if jsonl.failures.count > 0 {
+        let reason = if state.schema_unknown {
+            SCHEMA_UNKNOWN
+        } else if jsonl.failures.count > 0 {
             PARTIAL_FAILURE
         } else {
             DEFERRED_ACTIVE_SESSIONS
@@ -395,9 +400,9 @@ pub fn maybe_migrate_codex_official_history_to_unified_bucket(
     let backup_root = migration_backup_root(OFFICIAL_UNIFY_MIGRATION_NAME);
     let mut jsonl = migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root);
     let migrated_jsonl_files = jsonl.migrated;
-    let (migrated_state_rows, state_failures) =
-        migrate_codex_state_dbs(&codex_dir, &source_provider_ids, &backup_root);
-    jsonl.failures.merge(state_failures);
+    let state = migrate_codex_state_dbs(&codex_dir, &source_provider_ids, &backup_root);
+    let migrated_state_rows = state.migrated;
+    jsonl.failures.merge(state.failures);
     record_migration_status(
         MigrationKind::OfficialUnify,
         jsonl.deferred,
@@ -417,8 +422,13 @@ pub fn maybe_migrate_codex_official_history_to_unified_bucket(
     };
     if outcome.failed_items > 0 {
         // No completion marker: the next startup retries the failed items.
+        let reason = if state.schema_unknown {
+            SCHEMA_UNKNOWN
+        } else {
+            PARTIAL_FAILURE
+        };
         return Ok(CodexHistoryProviderBucketMigrationOutcome {
-            skipped_reason: Some(PARTIAL_FAILURE.to_string()),
+            skipped_reason: Some(reason.to_string()),
             ..outcome
         });
     }
@@ -1489,14 +1499,38 @@ fn session_meta_provider_target(
     Some(CC_SWITCH_CODEX_MODEL_PROVIDER_ID)
 }
 
+struct StateDbMigration {
+    migrated: usize,
+    /// Includes one entry per state DB whose schema is unknown.
+    failures: MigrationFailures,
+    /// A state DB Codex may be using has no `threads.model_provider` (CCS-258).
+    schema_unknown: bool,
+}
+
 fn migrate_codex_state_dbs(
     codex_dir: &Path,
     source_provider_ids: &BTreeSet<String>,
     backup_root: &Path,
-) -> (usize, MigrationFailures) {
+) -> StateDbMigration {
     let config_text = read_codex_config_text().unwrap_or_default();
-    let mut migrated = 0;
-    let mut failures = MigrationFailures::default();
+    let mut result = StateDbMigration {
+        migrated: 0,
+        failures: MigrationFailures::default(),
+        schema_unknown: false,
+    };
+    // Codex probably uses these newer DBs; rewriting only the older one would
+    // leave its threads in the old bucket for good once the marker is written.
+    for db_path in codex_state_dbs_with_unknown_schema(codex_dir, &config_text) {
+        result.schema_unknown = true;
+        result.failures.record(
+            &db_path.display().to_string(),
+            &AppError::Message(
+                "unknown Codex state DB schema (no threads.model_provider); \
+                 a later CC Switch version will migrate it"
+                    .to_string(),
+            ),
+        );
+    }
     for db_path in codex_state_db_paths(codex_dir, &config_text) {
         match migrate_codex_state_db_provider_bucket(
             &db_path,
@@ -1504,11 +1538,11 @@ fn migrate_codex_state_dbs(
             source_provider_ids,
             backup_root,
         ) {
-            Ok(changed) => migrated += changed,
-            Err(err) => failures.record(&db_path.display().to_string(), &err),
+            Ok(changed) => result.migrated += changed,
+            Err(err) => result.failures.record(&db_path.display().to_string(), &err),
         }
     }
-    (migrated, failures)
+    result
 }
 
 fn migrate_codex_state_db_provider_bucket(
@@ -2527,6 +2561,77 @@ base_url = "https://proxy.example/v1"
             outcome.skipped_reason.as_deref(),
             Some(DEFERRED_ACTIVE_SESSIONS)
         );
+        assert!(!crate::settings::is_codex_third_party_history_provider_bucket_migrated());
+    }
+
+    fn kimi_db() -> Database {
+        let db = Database::memory().expect("memory db");
+        db.save_provider(
+            "codex",
+            &crate::provider::Provider::with_id(
+                "kimi".to_string(),
+                "Kimi".to_string(),
+                serde_json::json!({ "auth": {}, "config": "" }),
+                None,
+            ),
+        )
+        .unwrap();
+        db
+    }
+
+    /// CCS-258: a newer state DB is found and migrated.
+    #[test]
+    #[serial_test::serial]
+    fn a_newer_state_db_is_migrated() {
+        let home = crate::test_support::TestHome::new();
+        crate::settings::update_settings(crate::settings::AppSettings::default()).unwrap();
+        let db = kimi_db();
+        let codex_dir = home.path().join(".codex");
+        fs::create_dir_all(&codex_dir).unwrap();
+        let state_db = codex_dir.join("state_6.sqlite");
+        Connection::open(&state_db)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE threads (id TEXT PRIMARY KEY, model_provider TEXT NOT NULL);
+                 INSERT INTO threads VALUES ('t1', 'kimi');",
+            )
+            .unwrap();
+
+        let outcome = maybe_migrate_codex_third_party_history_provider_bucket(&db).unwrap();
+
+        assert_eq!(outcome.migrated_state_rows, 1);
+        assert_eq!(outcome.skipped_reason, None);
+        let provider: String = Connection::open(&state_db)
+            .unwrap()
+            .query_row("SELECT model_provider FROM threads", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(provider, CC_SWITCH_CODEX_MODEL_PROVIDER_ID);
+        assert!(crate::settings::is_codex_third_party_history_provider_bucket_migrated());
+    }
+
+    /// CCS-258: a state DB whose schema changed blocks the completion marker,
+    /// so a later version that knows the schema still migrates it.
+    #[test]
+    #[serial_test::serial]
+    fn an_unknown_state_db_schema_blocks_the_completion_marker() {
+        let home = crate::test_support::TestHome::new();
+        crate::settings::update_settings(crate::settings::AppSettings::default()).unwrap();
+        let db = kimi_db();
+        let codex_dir = home.path().join(".codex");
+        fs::create_dir_all(&codex_dir).unwrap();
+        Connection::open(codex_dir.join("state_6.sqlite"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE threads (id TEXT PRIMARY KEY, provider_id TEXT NOT NULL);
+                 INSERT INTO threads VALUES ('t1', 'kimi');",
+            )
+            .unwrap();
+
+        let outcome = maybe_migrate_codex_third_party_history_provider_bucket(&db).unwrap();
+
+        assert_eq!(outcome.skipped_reason.as_deref(), Some(SCHEMA_UNKNOWN));
+        assert_eq!(outcome.failed_items, 1);
+        assert!(outcome.failures[0].contains("state_6.sqlite"));
         assert!(!crate::settings::is_codex_third_party_history_provider_bucket_migrated());
     }
 
