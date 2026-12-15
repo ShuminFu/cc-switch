@@ -20,25 +20,29 @@ impl ProxyService {
         Ok(())
     }
 
+    /// Rewrite Codex's live config for `provider` behind the proxy, keeping the
+    /// MCP servers of the live config.toml. That file is shared with MCP sync,
+    /// so its lock is held from the read through the write, with no await in
+    /// between: an MCP toggle meanwhile is not undone (CCS-251 follow-up).
     pub async fn sync_codex_live_from_provider_while_proxy_active(
         &self,
         provider: &Provider,
     ) -> Result<(), String> {
-        let existing_live = self.read_codex_live().ok();
+        let (_, proxy_codex_base_url) = self.build_proxy_urls().await?;
         let mut effective_settings = build_effective_settings_with_common_config(
             self.db.as_ref(),
             &AppType::Codex,
             provider,
         )
         .map_err(|e| format!("构建 codex 有效配置失败: {e}"))?;
-        if let Some(existing_live) = existing_live.as_ref() {
+
+        let _guard = crate::config::lock_config_file(&crate::codex_config::get_codex_config_path());
+        if let Ok(existing_live) = self.read_codex_live() {
             Self::preserve_toml_mcp_servers_from_existing_config(
                 &mut effective_settings,
-                existing_live,
+                &existing_live,
             )?;
         }
-        let (_, proxy_codex_base_url) = self.build_proxy_urls().await?;
-
         Self::apply_codex_takeover_fields_for_provider(
             &mut effective_settings,
             &proxy_codex_base_url,
@@ -49,25 +53,28 @@ impl ProxyService {
         Ok(())
     }
 
+    /// [`Self::sync_codex_live_from_provider_while_proxy_active`] for Grok
+    /// Build, whose config.toml MCP sync shares too (CCS-251 follow-up).
     pub async fn sync_grok_live_from_provider_while_proxy_active(
         &self,
         provider: &Provider,
     ) -> Result<(), String> {
-        let existing_live = self.read_grok_live().ok();
+        let (proxy_url, _) = self.build_proxy_urls().await?;
+        let proxy_grok_base_url = format!("{}/grokbuild/v1", proxy_url.trim_end_matches('/'));
         let mut effective_settings = build_effective_settings_with_common_config(
             self.db.as_ref(),
             &AppType::GrokBuild,
             provider,
         )
         .map_err(|e| format!("构建 Grok Build 有效配置失败: {e}"))?;
-        if let Some(existing_live) = existing_live.as_ref() {
+
+        let _guard = crate::config::lock_config_file(&crate::grok_config::get_grok_config_path());
+        if let Ok(existing_live) = self.read_grok_live() {
             Self::preserve_toml_mcp_servers_from_existing_config(
                 &mut effective_settings,
-                existing_live,
+                &existing_live,
             )?;
         }
-        let (proxy_url, _) = self.build_proxy_urls().await?;
-        let proxy_grok_base_url = format!("{}/grokbuild/v1", proxy_url.trim_end_matches('/'));
         Self::apply_grok_takeover_fields(&mut effective_settings, &proxy_grok_base_url)?;
         self.write_grok_live(&effective_settings)
     }

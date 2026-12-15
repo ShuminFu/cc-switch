@@ -1115,3 +1115,125 @@ async fn failover_switch_queued_behind_takeover_teardown_changes_nothing() {
         );
     }
 }
+
+/// CCS-251 follow-up: park a takeover sync of an app's live config.toml where
+/// it awaits the proxy address (a test holding the server lock stops it
+/// there), run `toggle` meanwhile, then let the sync finish.
+async fn sync_with_an_mcp_toggle_while_it_waits<
+    F: std::future::Future<Output = Result<(), String>>,
+>(
+    service: &ProxyService,
+    sync: F,
+    toggle: impl FnOnce(),
+) {
+    let server = service.server.write().await;
+    let mut sync = std::pin::pin!(sync);
+    assert!(
+        futures::poll!(sync.as_mut()).is_pending(),
+        "the sync waits for the proxy address"
+    );
+    toggle();
+    drop(server);
+    sync.await.expect("sync the live config");
+}
+
+#[tokio::test]
+#[serial]
+async fn an_mcp_toggle_while_a_codex_takeover_sync_waits_survives_it() {
+    let (_home, db, service) = takeover_fixture().await;
+    let config = r#"model_provider = "relay"
+model = "gpt-5.4"
+
+[model_providers.relay]
+name = "Relay"
+base_url = "https://relay.example/v1"
+wire_api = "responses"
+"#;
+    let provider = Provider::with_id(
+        "relay".to_string(),
+        "Relay".to_string(),
+        json!({ "auth": { "OPENAI_API_KEY": "sk-relay" }, "config": config }),
+        None,
+    );
+    save_current(&db, AppType::Codex, &provider);
+    crate::codex_config::write_codex_live_atomic(
+        &json!({ "OPENAI_API_KEY": "sk-relay" }),
+        Some(config),
+    )
+    .expect("seed codex live");
+    service
+        .set_takeover_for_app("codex", true)
+        .await
+        .expect("enable codex takeover");
+
+    sync_with_an_mcp_toggle_while_it_waits(
+        &service,
+        service.sync_codex_live_from_provider_while_proxy_active(&provider),
+        || {
+            crate::mcp::sync_single_server_to_codex(
+                &Default::default(),
+                "toggled",
+                &json!({ "type": "stdio", "command": "toggled-cmd" }),
+            )
+            .expect("turn the MCP server on for Codex");
+        },
+    )
+    .await;
+
+    let live = std::fs::read_to_string(crate::codex_config::get_codex_config_path())
+        .expect("read codex live");
+    let doc: toml::Value = toml::from_str(&live).expect("codex toml");
+    assert_eq!(
+        doc.get("mcp_servers")
+            .and_then(|servers| servers.get("toggled"))
+            .and_then(|server| server.get("command"))
+            .and_then(toml::Value::as_str),
+        Some("toggled-cmd"),
+        "the toggled MCP server must survive the sync: {live}"
+    );
+    assert!(service.detect_takeover_in_live_config_for_app(&AppType::Codex));
+    let _ = service.stop().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn an_mcp_toggle_while_a_grok_takeover_sync_waits_survives_it() {
+    let (_home, db, service) = takeover_fixture().await;
+    let settings = grok_provider_config("https://grok.example.com/v1", "grok-real-key");
+    let path = crate::grok_config::get_grok_config_path();
+    std::fs::create_dir_all(path.parent().unwrap()).expect("grok dir");
+    std::fs::write(&path, settings["config"].as_str().unwrap()).expect("seed grok config");
+    let provider = Provider::with_id("grok-a".to_string(), "Grok A".to_string(), settings, None);
+    save_current(&db, AppType::GrokBuild, &provider);
+    service
+        .set_takeover_for_app("grokbuild", true)
+        .await
+        .expect("enable grok takeover");
+
+    sync_with_an_mcp_toggle_while_it_waits(
+        &service,
+        service.sync_grok_live_from_provider_while_proxy_active(&provider),
+        || {
+            crate::mcp::sync_single_server_to_grokbuild(
+                &Default::default(),
+                "toggled",
+                &json!({ "type": "stdio", "command": "toggled-cmd" }),
+            )
+            .expect("turn the MCP server on for Grok Build");
+        },
+    )
+    .await;
+
+    let live = std::fs::read_to_string(&path).expect("read grok live");
+    let doc: toml::Value = toml::from_str(&live).expect("grok toml");
+    assert_eq!(
+        doc.get("mcp_servers")
+            .and_then(|servers| servers.get("toggled"))
+            .and_then(|server| server.get("command"))
+            .and_then(toml::Value::as_str),
+        Some("toggled-cmd"),
+        "the toggled MCP server must survive the sync: {live}"
+    );
+    assert!(service.detect_takeover_in_live_config_for_app(&AppType::GrokBuild));
+    let _ = service.stop().await;
+}
