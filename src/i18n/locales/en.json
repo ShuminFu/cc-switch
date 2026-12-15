@@ -2622,7 +2622,11 @@
       "invalidConfig": "The MCP config in this link cannot be parsed: {{error}}",
       "noServers": "This link contains no MCP servers",
       "liveWriteWarning": "Importing writes these servers to the live MCP config of {{apps}} immediately, and the CLIs will run each command on their next start. Only import links you trust.",
-      "savedDisabledWarning": "These servers will be saved to CC Switch without being enabled. Enabling one later writes it to the CLI config, and the CLI will run its command. Only import links you trust."
+      "savedDisabledWarning": "These servers will be saved to CC Switch without being enabled. Enabling one later writes it to the CLI config, and the CLI will run its command. Only import links you trust.",
+      "localValueRejected": "{{fields}} of MCP server \"{{id}}\" would read a local environment variable, file or command output and send it to the server. A link cannot import this; add the server by hand if you need it.",
+      "commandServersWarning": "{{servers}} run a command on this computer. Check each command and its arguments above: once enabled, it runs with your permissions.",
+      "enableCommandServers": "I trust these commands: enable them now",
+      "commandServersStayDisabled": "Unless you tick this, servers that run a command are saved disabled."
     },
     "prompt": {
       "title": "Import System Prompt",

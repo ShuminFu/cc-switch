@@ -54,7 +54,6 @@ const SYNC_COMMAND_ALLOWLIST: &[&str] = &[
     "list_profiles",
     "merge_deeplink_config",
     "parse_deeplink",
-    "preview_mcp_deeplink",
     "read_live_provider_settings",
     "remove_custom_endpoint",
     "remove_provider_from_live_config",

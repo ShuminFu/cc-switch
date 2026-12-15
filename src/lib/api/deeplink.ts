@@ -115,6 +115,14 @@ export interface McpDeeplinkPreviewServer {
   existing: boolean;
   /** The installed server has a different config: this one will not be imported. */
   conflict?: boolean;
+  /** A stdio server: enabling it runs its command (needs {@link DeepLinkMcpConsent}). */
+  runsCommand?: boolean;
+}
+
+/** What the user confirmed for an MCP link (CCS-201 follow-up). */
+export interface DeepLinkMcpConsent {
+  /** Enable the link's servers that run a command (saved disabled otherwise). */
+  enableCommandServers: boolean;
 }
 
 /** Backend-parsed preview of an MCP deep link (same decoder as the import). */
@@ -204,10 +212,12 @@ export const deeplinkApi = {
   importFromDeeplink: async (
     request: DeepLinkImportRequest,
     consent?: DeepLinkProviderConsent,
+    mcpConsent?: DeepLinkMcpConsent,
   ): Promise<ImportResult> => {
     return invoke("import_from_deeplink_unified", {
       request,
       consent: consent ?? null,
+      mcpConsent: mcpConsent ?? null,
     });
   },
 };

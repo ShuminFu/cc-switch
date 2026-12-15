@@ -73,11 +73,19 @@ const mockPreview = (body: McpDeeplinkPreview | { error: string }) => {
 const renderConfirmation = (
   req: DeepLinkImportRequest,
   onValidityChange = vi.fn(),
+  consent: {
+    enableCommandServers?: boolean;
+    onEnableCommandServersChange?: (enable: boolean) => void;
+  } = {},
 ) => {
   const client = new QueryClient();
   render(
     <QueryClientProvider client={client}>
-      <McpConfirmation request={req} onValidityChange={onValidityChange} />
+      <McpConfirmation
+        request={req}
+        onValidityChange={onValidityChange}
+        {...consent}
+      />
     </QueryClientProvider>,
   );
   return onValidityChange;
@@ -185,6 +193,71 @@ describe("McpConfirmation (CCS-026)", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Invalid JSON in MCP config",
     );
+    expect(onValidity).not.toHaveBeenCalledWith(true);
+  });
+
+  it("asks before enabling the servers that run a command (CCS-201 follow-up)", async () => {
+    const base = preview();
+    mockPreview({
+      ...base,
+      writesLiveConfig: true,
+      servers: [
+        { ...base.servers[0], runsCommand: true },
+        { ...base.servers[1], runsCommand: false },
+      ],
+    });
+    const onEnable = vi.fn();
+    renderConfirmation(request({ enabled: true }), vi.fn(), {
+      onEnableCommandServersChange: onEnable,
+    });
+
+    const consent = await screen.findByTestId("mcp-command-consent");
+    expect(consent).toHaveTextContent(
+      'deeplink.mcp.commandServersWarning:{"servers":"evil"}',
+    );
+    expect(consent).toHaveTextContent(
+      "deeplink.mcp.commandServersStayDisabled",
+    );
+    const checkbox = screen.getByRole("checkbox", {
+      name: "deeplink.mcp.enableCommandServers",
+    });
+    expect(checkbox).not.toBeChecked();
+    fireEvent.click(checkbox);
+    expect(onEnable).toHaveBeenCalledWith(true);
+  });
+
+  it("does not ask when nothing that runs a command would be enabled", async () => {
+    const base = preview();
+    mockPreview({
+      ...base,
+      writesLiveConfig: false,
+      servers: [{ ...base.servers[0], runsCommand: true }],
+    });
+    renderConfirmation(request());
+    await screen.findByTestId("mcp-server-evil");
+    expect(screen.queryByTestId("mcp-command-consent")).toBeNull();
+  });
+
+  it("shows a refused link's reason in the user's language", async () => {
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/preview_mcp_deeplink`, () =>
+        HttpResponse.json(
+          {
+            code: "Localized",
+            key: "deeplink.mcp.localValueRejected",
+            params: { id: "leak", fields: "headers.Authorization" },
+            message: "raw",
+          },
+          { status: 500 },
+        ),
+      ),
+    );
+    const onValidity = renderConfirmation(request());
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("deeplink.mcp.invalidConfig");
+    expect(alert).toHaveTextContent("deeplink.mcp.localValueRejected");
+    expect(alert).toHaveTextContent("headers.Authorization");
+    expect(alert).not.toHaveTextContent("raw");
     expect(onValidity).not.toHaveBeenCalledWith(true);
   });
 

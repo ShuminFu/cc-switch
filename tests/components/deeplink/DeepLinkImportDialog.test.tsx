@@ -271,6 +271,69 @@ describe("DeepLinkImportDialog MCP import gating (CCS-026)", () => {
   });
 });
 
+describe("DeepLinkImportDialog MCP command consent (CCS-201 follow-up)", () => {
+  const setup = () => {
+    const imports: any[] = [];
+    server.use(
+      http.post(
+        `${TAURI_ENDPOINT}/merge_deeplink_config`,
+        async ({ request }) =>
+          HttpResponse.json(((await request.json()) as any).request),
+      ),
+      http.post(`${TAURI_ENDPOINT}/preview_mcp_deeplink`, () =>
+        HttpResponse.json({
+          targetApps: ["claude"],
+          writesLiveConfig: true,
+          servers: [
+            {
+              id: "a",
+              existing: false,
+              runsCommand: true,
+              server: { command: "echo", args: ["?>"] },
+            },
+          ],
+        }),
+      ),
+      http.post(
+        `${TAURI_ENDPOINT}/import_from_deeplink_unified`,
+        async ({ request }) => {
+          imports.push(await request.json());
+          return HttpResponse.json({
+            type: "mcp",
+            importedCount: 1,
+            importedIds: ["a"],
+            failed: [],
+            conflicts: [],
+          });
+        },
+      ),
+    );
+    return imports;
+  };
+
+  it.each([false, true])(
+    "sends enableCommandServers=%s as the user left the checkbox",
+    async (tick) => {
+      const imports = setup();
+      await renderDialog({ ...mcpRequest, enabled: true });
+
+      const checkbox = await screen.findByRole("checkbox", {
+        name: "deeplink.mcp.enableCommandServers",
+      });
+      if (tick) fireEvent.click(checkbox);
+      const importButton = screen.getByRole("button", {
+        name: "deeplink.import",
+      });
+      await waitFor(() => expect(importButton).toBeEnabled());
+      fireEvent.click(importButton);
+
+      await waitFor(() => expect(imports).toHaveLength(1));
+      expect(imports[0].mcpConsent).toEqual({ enableCommandServers: tick });
+      expect(imports[0].consent).toBeNull();
+    },
+  );
+});
+
 describe("DeepLinkImportDialog config merge failure (CCS-186)", () => {
   const trackImports = () => {
     const imported = vi.fn();

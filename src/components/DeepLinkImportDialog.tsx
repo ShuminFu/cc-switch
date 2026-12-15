@@ -64,9 +64,12 @@ export function DeepLinkImportDialog() {
   const [keepExtraEnv, setKeepExtraEnv] = useState(false);
   // Codex entries that read local env, confirmed one by one (CCS-201).
   const [allowedCodexEnvKeys, setAllowedCodexEnvKeys] = useState<string[]>([]);
+  // MCP servers that run a command are enabled only when confirmed (CCS-201).
+  const [enableMcpCommands, setEnableMcpCommands] = useState(false);
   useEffect(() => {
     setEnableUsageScript(false);
     setKeepExtraEnv(false);
+    setEnableMcpCommands(false);
     // Keep the same (empty) array so the preview is not fetched twice.
     setAllowedCodexEnvKeys((keys) => (keys.length > 0 ? [] : keys));
   }, [current?.id]);
@@ -238,6 +241,9 @@ export function DeepLinkImportDialog() {
               allowedEnvKeys: keepExtraEnv ? extraEnvKeys : [],
               allowedCodexEnvKeys,
             }
+          : undefined,
+        request.resource === "mcp"
+          ? { enableCommandServers: enableMcpCommands }
           : undefined,
       );
       const refreshMcp = async (summary: {
@@ -526,6 +532,8 @@ export function DeepLinkImportDialog() {
                 <McpConfirmation
                   request={request}
                   onValidityChange={handleMcpValidity}
+                  enableCommandServers={enableMcpCommands}
+                  onEnableCommandServersChange={setEnableMcpCommands}
                 />
               )}
               {request.resource === "skill" && (

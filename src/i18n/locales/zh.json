@@ -2575,7 +2575,11 @@
       "invalidConfig": "无法解析此链接中的 MCP 配置：{{error}}",
       "noServers": "此链接不包含任何 MCP 服务器",
       "liveWriteWarning": "导入后会立即将这些服务器写入 {{apps}} 的 MCP 配置，对应 CLI 下次启动时会运行其中的命令。请仅导入可信来源的链接。",
-      "savedDisabledWarning": "这些服务器将保存到 CC Switch，但不会启用。之后启用时会写入 CLI 配置，CLI 将运行其中的命令。请仅导入可信来源的链接。"
+      "savedDisabledWarning": "这些服务器将保存到 CC Switch，但不会启用。之后启用时会写入 CLI 配置，CLI 将运行其中的命令。请仅导入可信来源的链接。",
+      "localValueRejected": "MCP 服务器“{{id}}”的 {{fields}} 会读取本机的环境变量、文件或命令输出，并发送给该服务器。链接不能导入这类配置，如需使用请手动添加。",
+      "commandServersWarning": "{{servers}} 会在这台电脑上运行命令。请检查上方的每个命令及其参数：启用后会以你的权限运行。",
+      "enableCommandServers": "我信任这些命令：立即启用",
+      "commandServersStayDisabled": "不勾选时，运行命令的服务器会以禁用状态保存。"
     },
     "prompt": {
       "title": "导入系统提示词",

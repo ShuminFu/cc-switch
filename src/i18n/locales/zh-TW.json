@@ -2575,7 +2575,11 @@
       "invalidConfig": "無法解析此連結中的 MCP 設定：{{error}}",
       "noServers": "此連結不包含任何 MCP 伺服器",
       "liveWriteWarning": "匯入後會立即將這些伺服器寫入 {{apps}} 的 MCP 設定，對應 CLI 下次啟動時會執行其中的指令。請僅匯入可信來源的連結。",
-      "savedDisabledWarning": "這些伺服器將儲存到 CC Switch，但不會啟用。之後啟用時會寫入 CLI 設定，CLI 將執行其中的指令。請僅匯入可信來源的連結。"
+      "savedDisabledWarning": "這些伺服器將儲存到 CC Switch，但不會啟用。之後啟用時會寫入 CLI 設定，CLI 將執行其中的指令。請僅匯入可信來源的連結。",
+      "localValueRejected": "MCP 伺服器「{{id}}」的 {{fields}} 會讀取本機的環境變數、檔案或指令輸出，並傳送給該伺服器。連結無法匯入這類設定，如需使用請手動新增。",
+      "commandServersWarning": "{{servers}} 會在這台電腦上執行指令。請檢查上方的每個指令及其參數：啟用後會以你的權限執行。",
+      "enableCommandServers": "我信任這些指令：立即啟用",
+      "commandServersStayDisabled": "不勾選時，執行指令的伺服器會以停用狀態儲存。"
     },
     "prompt": {
       "title": "匯入系統提示詞",

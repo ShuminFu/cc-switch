@@ -1,9 +1,9 @@
 use crate::deeplink::{
-    import_mcp_from_deeplink, import_prompt_from_deeplink,
+    import_mcp_from_deeplink_with_consent, import_prompt_from_deeplink,
     import_provider_from_deeplink_with_consent, import_skill_from_deeplink, parse_deeplink_url,
     preview_mcp_deeplink as preview_mcp, preview_provider_deeplink as preview_provider,
-    DeepLinkImportRequest, DeepLinkProviderConsent, McpDeeplinkPreview, PendingDeeplink,
-    PendingDeeplinks, ProviderDeeplinkPreview,
+    DeepLinkImportRequest, DeepLinkMcpConsent, DeepLinkProviderConsent, McpDeeplinkPreview,
+    PendingDeeplink, PendingDeeplinks, ProviderDeeplinkPreview,
 };
 use crate::error::CommandError;
 use crate::store::AppState;
@@ -38,11 +38,11 @@ pub fn merge_deeplink_config(
 /// Parse an MCP deep link with the same decoder as the import, for the
 /// confirmation dialog (servers, target apps, whether live configs are written).
 #[tauri::command]
-pub fn preview_mcp_deeplink(
-    state: State<AppState>,
+pub async fn preview_mcp_deeplink(
+    state: State<'_, AppState>,
     request: DeepLinkImportRequest,
-) -> Result<McpDeeplinkPreview, String> {
-    preview_mcp(&state, &request).map_err(|e| e.to_string())
+) -> Result<McpDeeplinkPreview, CommandError> {
+    preview_mcp(&state, &request).map_err(CommandError::from)
 }
 
 /// What a provider deep link writes, built by the import code with the
@@ -62,6 +62,7 @@ pub async fn import_from_deeplink_unified(
     state: State<'_, AppState>,
     request: DeepLinkImportRequest,
     consent: Option<DeepLinkProviderConsent>,
+    mcp_consent: Option<DeepLinkMcpConsent>,
 ) -> Result<serde_json::Value, CommandError> {
     log::info!("Importing {} resource from deep link", request.resource);
 
@@ -87,7 +88,12 @@ pub async fn import_from_deeplink_unified(
             }))
         }
         "mcp" => {
-            let result = import_mcp_from_deeplink(&state, request).map_err(CommandError::from)?;
+            let result = import_mcp_from_deeplink_with_consent(
+                &state,
+                request,
+                &mcp_consent.unwrap_or_default(),
+            )
+            .map_err(CommandError::from)?;
             // Add type field to the result
             Ok(serde_json::json!({
                 "type": "mcp",

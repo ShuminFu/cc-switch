@@ -8,8 +8,10 @@ import {
   deeplinkApi,
 } from "../../lib/api/deeplink";
 import type { McpServerSpec } from "@/types";
+import { Checkbox } from "@/components/ui/checkbox";
 import { cn } from "@/lib/utils";
 import { mcpKeys } from "@/lib/query/keys";
+import { extractErrorMessage, translateCommandError } from "@/utils/errorUtils";
 
 const MASK = "****";
 
@@ -136,10 +138,15 @@ function ServerSpecBlock({ entry }: { entry: McpDeeplinkPreviewServer }) {
 export function McpConfirmation({
   request,
   onValidityChange,
+  enableCommandServers = false,
+  onEnableCommandServersChange,
 }: {
   request: DeepLinkImportRequest;
   /** Called with false while the config is loading, unparseable or empty. */
   onValidityChange?: (valid: boolean) => void;
+  /** The user confirmed enabling the servers that run a command (CCS-201). */
+  enableCommandServers?: boolean;
+  onEnableCommandServersChange?: (enable: boolean) => void;
 }) {
   const { t } = useTranslation();
 
@@ -172,6 +179,9 @@ export function McpConfirmation({
       []);
   const writesLive = preview?.writesLiveConfig ?? request.enabled === true;
   const anyStdio = servers.some((s) => !s.existing && isStdio(s.server ?? {}));
+  // Servers the import would enable by running their command: only with the
+  // user's explicit confirmation.
+  const commandServers = servers.filter((s) => s.runsCommand && !s.conflict);
 
   return (
     <div className="space-y-4">
@@ -206,7 +216,10 @@ export function McpConfirmation({
           {error && (
             <div className="text-xs text-destructive break-all" role="alert">
               {t("deeplink.mcp.invalidConfig", {
-                error: error instanceof Error ? error.message : String(error),
+                error:
+                  translateCommandError(error, t) ||
+                  extractErrorMessage(error) ||
+                  String(error),
               })}
             </div>
           )}
@@ -239,6 +252,34 @@ export function McpConfirmation({
             : t("deeplink.mcp.savedDisabledWarning")}
         </span>
       </div>
+
+      {writesLive && commandServers.length > 0 && (
+        <div
+          data-testid="mcp-command-consent"
+          className="rounded-lg bg-red-50 dark:bg-red-900/20 p-3 text-sm text-red-800 dark:text-red-200 space-y-2"
+        >
+          <div className="font-medium">
+            {t("deeplink.mcp.commandServersWarning", {
+              servers: commandServers.map((s) => s.id).join(", "),
+            })}
+          </div>
+          <label className="flex items-center gap-2 text-xs">
+            <Checkbox
+              checked={enableCommandServers}
+              onCheckedChange={(v) =>
+                onEnableCommandServersChange?.(v === true)
+              }
+              aria-label={t("deeplink.mcp.enableCommandServers")}
+            />
+            {t("deeplink.mcp.enableCommandServers")}
+          </label>
+          {!enableCommandServers && (
+            <div className="text-xs">
+              {t("deeplink.mcp.commandServersStayDisabled")}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
