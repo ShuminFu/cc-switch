@@ -35,13 +35,20 @@ export function describeLiveCleanup(
   return lines;
 }
 
-/** Tell the user which live-config entries were removed, if any. */
+/**
+ * Tell the user which live-config entries were removed, if any. Backups alone
+ * mean every removal failed; that is reported as a warning instead.
+ */
 export function notifyLiveCleanup(
   t: TFunction,
   report: LiveCleanupReport | undefined,
 ): void {
+  const removedAny =
+    !!report &&
+    (report.mcpServers.length > 0 ||
+      Object.values(report.providers).some((ids) => ids.length > 0));
+  if (!removedAny) return;
   const lines = describeLiveCleanup(t, report);
-  if (lines.length === 0) return;
   toast.info(t("settings.liveCleanup.title"), {
     description: lines.join("\n"),
     classNames: { description: "whitespace-pre-line break-all" },

@@ -47,4 +47,15 @@ describe("live cleanup report", () => {
     notifyLiveCleanup(t, { mcpServers: [], providers: {}, backups: [] });
     expect(toastInfo).not.toHaveBeenCalled();
   });
+
+  // CCS-205 follow-up: backups without removals mean every removal failed,
+  // which the caller reports as a warning; no "removed" toast.
+  it("stays quiet when only backups were made", () => {
+    notifyLiveCleanup(t, {
+      mcpServers: [],
+      providers: { opencode: [] },
+      backups: ["/home/u/.cc-switch/backups/opencode/opencode_1.json"],
+    });
+    expect(toastInfo).not.toHaveBeenCalled();
+  });
 });

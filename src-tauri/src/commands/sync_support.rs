@@ -58,6 +58,11 @@ pub(crate) enum LiveCleanup {
     /// snapshot this device last synced had. The others never came from the
     /// remote (e.g. servers this device imported from its own live configs).
     /// `None`, before the first sync with this remote, removes nothing.
+    ///
+    /// Known limit: a snapshot with no MCP servers, or no providers for an
+    /// app, looks like one that does not include that category, so deleting
+    /// the last MCP server (or an app's last provider) on another device is
+    /// not applied to this device's live configs. A warning lists what stays.
     SyncedBefore(Option<SyncedLiveIds>),
 }
 
@@ -184,8 +189,11 @@ pub(crate) fn run_post_restore_sync(
     if let Err(err) = run_post_import_sync(state) {
         failures.push(err.to_string());
     }
-    // Dropped by the restore but left in the live configs by `cleanup`.
-    let mut kept: Vec<String> = Vec::new();
+    // Dropped by the restore but left in the live configs by `cleanup`: their
+    // whole category is missing from the restored data, or (download) they
+    // were not synced from this remote.
+    let mut kept_category_missing: Vec<String> = Vec::new();
+    let mut kept_not_synced: Vec<String> = Vec::new();
 
     let mut dropped_mcp: Vec<McpServer> = Vec::new();
     let mcp = before.mcp_servers.and_then(|mcp_before| {
@@ -199,10 +207,12 @@ pub(crate) fn run_post_restore_sync(
                 if mcp_after.contains_key(&id) {
                     continue;
                 }
-                if category_included && cleanup.allows_mcp(&id) {
+                if !category_included {
+                    kept_category_missing.push(format!("MCP {id}"));
+                } else if cleanup.allows_mcp(&id) {
                     dropped_mcp.push(server);
                 } else {
-                    kept.push(format!("MCP {id}"));
+                    kept_not_synced.push(format!("MCP {id}"));
                 }
             }
         }
@@ -232,19 +242,29 @@ pub(crate) fn run_post_restore_sync(
                         continue;
                     }
                 }
-                if !empty_apps.contains(&app) && cleanup.allows_provider(&app, &id) {
+                if empty_apps.contains(&app) {
+                    kept_category_missing.push(format!("{} {id}", app.as_str()));
+                } else if cleanup.allows_provider(&app, &id) {
                     dropped_providers.push((app, id));
                 } else {
-                    kept.push(format!("{} {id}", app.as_str()));
+                    kept_not_synced.push(format!("{} {id}", app.as_str()));
                 }
             }
         }
         Err(err) => failures.push(err),
     }
-    if !kept.is_empty() {
+    if !kept_category_missing.is_empty() {
+        // See `LiveCleanup::SyncedBefore`: on a download this is how deleting
+        // the last entry of a category on another device shows up.
+        log::warn!(
+            "[Restore] the restored data has no entries of their category, so these stay in the live configs: {}",
+            kept_category_missing.join(", ")
+        );
+    }
+    if !kept_not_synced.is_empty() {
         log::info!(
-            "[Restore] kept in the live configs (category not in the restored data, or not synced from this remote): {}",
-            kept.join(", ")
+            "[Restore] not synced from this remote, so these stay in the live configs: {}",
+            kept_not_synced.join(", ")
         );
     }
 
