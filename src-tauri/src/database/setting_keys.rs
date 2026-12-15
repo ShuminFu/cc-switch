@@ -89,6 +89,12 @@ pub(crate) const SETTING_KEYS: &[SettingKey] = &[
         "Access token of this device's local proxy; written into this device's live configs.",
     ),
     key(
+        super::dao::proxy::LEGACY_PROXY_CLIENT_TOKEN_SETTING_KEY,
+        Device,
+        Scalar,
+        "Legacy proxy client token from the cray branch; adopted once as proxy_access_token (CCS-029).",
+    ),
+    key(
         "global_proxy_url",
         Device,
         Scalar,
@@ -312,6 +318,7 @@ mod tests {
         assert!(is_device_local("prompt_live_written_hash_claude"));
         assert!(is_device_local("current_profile_id_global"));
         assert!(is_device_local("proxy_access_token"));
+        assert!(is_device_local("proxy_client_token"));
         assert!(!is_device_local("stream_check_config"));
     }
 
@@ -321,6 +328,7 @@ mod tests {
             crate::services::budget::BUDGET_ENFORCEMENT_KEY,
             crate::services::project_binding::PROJECT_BINDINGS_KEY,
             super::super::dao::proxy::PROXY_ACCESS_TOKEN_SETTING_KEY,
+            super::super::dao::proxy::LEGACY_PROXY_CLIENT_TOKEN_SETTING_KEY,
             crate::proxy::routing::ROUTING_SETTINGS_KEY,
             "gemini_common_config_credentials_scrubbed_v1",
             "gemini_common_config_scrub_audit_v1",

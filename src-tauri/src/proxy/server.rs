@@ -1615,6 +1615,151 @@ mod tests {
         );
     }
 
+    /// `(method, path)` of every route registered in `build_router`, read from
+    /// this file's source so a new route cannot skip the route-table test.
+    fn registered_routes() -> Vec<(String, String)> {
+        let src = include_str!("server.rs");
+        let start = src.find("fn build_router(").expect("build_router");
+        let end = start + src[start..].find(".with_state(").expect("with_state");
+        let body = &src[start..end];
+        let mut routes = Vec::new();
+        let mut rest = body;
+        while let Some(i) = rest.find(".route(") {
+            rest = &rest[i + ".route(".len()..];
+            let open = rest.find('"').expect("route path");
+            let close = open + 1 + rest[open + 1..].find('"').expect("route path end");
+            let path = rest[open + 1..close].to_string();
+            let after = &rest[close..];
+            let method = [("get(", "GET"), ("post(", "POST"), ("any(", "POST")]
+                .iter()
+                .filter_map(|(needle, m)| after.find(needle).map(|at| (at, *m)))
+                .min_by_key(|(at, _)| *at)
+                .map(|(_, m)| m)
+                .expect("route method");
+            routes.push((method.to_string(), path));
+        }
+        routes
+    }
+
+    async fn call_router(
+        router: &mut Router,
+        method: &str,
+        path: &str,
+        peer: access_guard::PeerInfo,
+        host: &str,
+    ) -> (axum::http::StatusCode, String) {
+        let mut req = axum::extract::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", host)
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from("{}"))
+            .unwrap();
+        req.extensions_mut().insert(peer);
+        let resp = <Router as tower::Service<axum::extract::Request>>::call(router, req)
+            .await
+            .unwrap_or_else(|never| match never {});
+        let status = resp.status();
+        let body = http_body_util::BodyExt::collect(resp.into_body())
+            .await
+            .map(|b| String::from_utf8_lossy(&b.to_bytes()).into_owned())
+            .unwrap_or_default();
+        (status, body)
+    }
+
+    /// CCS-029: the router has exactly one auth middleware layer.
+    #[test]
+    fn router_has_exactly_one_auth_layer() {
+        let src = include_str!("server.rs");
+        let start = src.find("fn build_router(").expect("build_router");
+        let end = start + src[start..].find(".with_state(").expect("with_state");
+        let needle = concat!("from_fn", "_with_state(");
+        assert_eq!(src[start..end].matches(needle).count(), 1);
+        assert_eq!(src[start..end].matches("access_guard::enforce").count(), 1);
+    }
+
+    /// CCS-029: every route except `/health` and `/claude-desktop/*` returns 401
+    /// to a non-local peer without a token, including the image and search routes.
+    #[tokio::test]
+    async fn every_route_requires_the_token_from_a_non_local_peer() {
+        let server = test_server();
+        let mut router = server.build_router(AccessGuard::new(
+            "ccsp-test-token-0123456789abcdef".to_string(),
+        ));
+        let lan = access_guard::PeerInfo {
+            remote: "192.168.1.20:50000".parse().unwrap(),
+            local: "192.168.1.5:15721".parse().unwrap(),
+        };
+        let routes = registered_routes();
+        assert!(routes.len() >= 40, "route parser found only {routes:?}");
+        for required in [
+            "/alpha/search",
+            "/codex/v1/alpha/search",
+            "/images/generations",
+            "/v1/v1/images/generations",
+            "/images/edits",
+            "/codex/v1/images/edits",
+            "/status",
+        ] {
+            assert!(
+                routes.iter().any(|(_, path)| path == required),
+                "{required} must be registered"
+            );
+        }
+        for (method, path) in &routes {
+            let path = path.replace("{*path}", "models/gemini-2.5-pro:generateContent");
+            let (status, body) =
+                call_router(&mut router, method, &path, lan, "192.168.1.5:15721").await;
+            // The guard's own rejection; exempt routes may still answer 401
+            // from their own credential check (the Claude Desktop gateway).
+            let guard_rejected = status == axum::http::StatusCode::UNAUTHORIZED
+                && body.contains("CC Switch proxy access token required");
+            if path == "/health" || path.starts_with("/claude-desktop/") {
+                assert!(
+                    !guard_rejected,
+                    "{method} {path} is exempt from the proxy token: {body}"
+                );
+            } else {
+                assert!(
+                    guard_rejected,
+                    "{method} {path} must require the token, got {status}: {body}"
+                );
+            }
+        }
+    }
+
+    /// CCS-029: on a 0.0.0.0 bind, a DNS-rebinding page (loopback peer, foreign
+    /// Host, no Origin) cannot read `/status`.
+    #[tokio::test]
+    async fn rebinding_host_is_rejected_on_a_wildcard_bind() {
+        let db = Arc::new(Database::memory().expect("memory db"));
+        let server = ProxyServer::new(
+            ProxyConfig {
+                listen_address: "0.0.0.0".into(),
+                listen_port: 0,
+                ..ProxyConfig::default()
+            },
+            db,
+            None,
+        );
+        let mut router = server.build_router(AccessGuard::new(
+            "ccsp-test-token-0123456789abcdef".to_string(),
+        ));
+        let loopback = access_guard::PeerInfo {
+            remote: "127.0.0.1:50000".parse().unwrap(),
+            local: "127.0.0.1:15721".parse().unwrap(),
+        };
+        let (status, _) = call_router(
+            &mut router,
+            "GET",
+            "/status",
+            loopback,
+            "attacker.example:15721",
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::FORBIDDEN);
+    }
+
     #[tokio::test]
     async fn dropping_a_running_server_frees_its_port() {
         let server = test_server();

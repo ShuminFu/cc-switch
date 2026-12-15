@@ -2,7 +2,7 @@
 //!
 //! 提供 SQL 导出/导入和二进制快照备份功能。
 
-use super::dao::proxy::PROXY_ACCESS_TOKEN_SETTING_KEY;
+use super::dao::proxy::{LEGACY_PROXY_CLIENT_TOKEN_SETTING_KEY, PROXY_ACCESS_TOKEN_SETTING_KEY};
 use super::{lock_conn, Database, SCHEMA_VERSION};
 use crate::config::get_app_config_dir;
 use crate::error::AppError;
@@ -187,7 +187,10 @@ const PROXY_CONFIG_TAKEOVER_FLAGS: &[&str] = &["enabled", "proxy_enabled", "live
 /// The proxy listener access token is a LAN credential. The running
 /// `AccessGuard` captured it at proxy start, so taking another device's (or an
 /// older backup's) value would make the UI show a token the guard rejects.
-const DEVICE_SECRET_SETTINGS_KEYS: &[&str] = &[PROXY_ACCESS_TOKEN_SETTING_KEY];
+const DEVICE_SECRET_SETTINGS_KEYS: &[&str] = &[
+    PROXY_ACCESS_TOKEN_SETTING_KEY,
+    LEGACY_PROXY_CLIENT_TOKEN_SETTING_KEY,
+];
 
 /// Origin of a database backup file. The kind is encoded in the file name so
 /// that rotation can treat each kind separately.

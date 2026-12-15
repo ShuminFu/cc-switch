@@ -359,11 +359,15 @@ pub async fn enforce(State(guard): State<AccessGuard>, mut req: Request, next: N
                 peer.map(|p| p.remote.to_string())
                     .unwrap_or_else(|| "unknown".to_string())
             );
-            return reject(
+            let mut resp = reject(
                 StatusCode::UNAUTHORIZED,
                 "authentication_error",
                 "CC Switch proxy access token required (Authorization: Bearer <token>)",
             );
+            // RFC 9110 §11.6.1: a 401 carries a challenge (CCS-029).
+            resp.headers_mut()
+                .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+            return resp;
         }
     }
 
@@ -663,6 +667,27 @@ mod tests {
         ))
         .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn unauthorized_response_carries_a_bearer_challenge() {
+        let resp = call(
+            app(),
+            request(
+                "POST",
+                "/v1/messages",
+                lan(),
+                &[("host", "192.168.1.5:15721")],
+            ),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            resp.headers()
+                .get(header::WWW_AUTHENTICATE)
+                .and_then(|v| v.to_str().ok()),
+            Some("Bearer")
+        );
     }
 
     #[tokio::test]

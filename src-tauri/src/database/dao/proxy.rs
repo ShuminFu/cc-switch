@@ -16,6 +16,11 @@ pub(crate) const PRICING_SOURCE_REQUEST: &str = "request";
 /// Settings key holding the per-install access token for the local proxy listener.
 pub(crate) const PROXY_ACCESS_TOKEN_SETTING_KEY: &str = "proxy_access_token";
 
+/// Settings key the cray branch used for its proxy client token. Read once so a
+/// token a client was already configured with keeps working after the guards
+/// are unified (CCS-029); never written by this tree.
+pub(crate) const LEGACY_PROXY_CLIENT_TOKEN_SETTING_KEY: &str = "proxy_client_token";
+
 /// Generate a fresh random proxy access token (~244 bits of entropy).
 fn generate_proxy_access_token() -> String {
     format!(
@@ -80,7 +85,13 @@ impl Database {
             }
         }
 
-        let candidate = generate_proxy_access_token();
+        // Adopt a token from the legacy cray key before minting a new one, so
+        // clients configured with it keep working (CCS-029).
+        let candidate = self
+            .get_setting(LEGACY_PROXY_CLIENT_TOKEN_SETTING_KEY)?
+            .map(|legacy| legacy.trim().to_string())
+            .filter(|legacy| !legacy.is_empty())
+            .unwrap_or_else(generate_proxy_access_token);
         {
             let conn = lock_conn!(self.conn);
             // Replace an empty/whitespace value, keep any non-empty token written concurrently.
@@ -1086,6 +1097,27 @@ mod tests {
                 .as_deref(),
             Some(first.as_str())
         );
+        Ok(())
+    }
+
+    #[test]
+    fn proxy_access_token_adopts_the_legacy_client_token() -> Result<(), AppError> {
+        // A DB that only has cray's proxy_client_token keeps the same value.
+        let db = Database::memory()?;
+        db.set_setting(
+            super::LEGACY_PROXY_CLIENT_TOKEN_SETTING_KEY,
+            " cray-client-token-0123456789 ",
+        )?;
+        let token = db.get_or_create_proxy_access_token()?;
+        assert_eq!(token, "cray-client-token-0123456789");
+        assert_eq!(
+            db.get_setting(super::PROXY_ACCESS_TOKEN_SETTING_KEY)?
+                .as_deref(),
+            Some("cray-client-token-0123456789")
+        );
+        // An existing proxy_access_token always wins over the legacy key.
+        db.set_setting(super::LEGACY_PROXY_CLIENT_TOKEN_SETTING_KEY, "other")?;
+        assert_eq!(db.get_or_create_proxy_access_token()?, token);
         Ok(())
     }
 
