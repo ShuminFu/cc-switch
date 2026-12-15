@@ -231,40 +231,54 @@ fn load_or_create_file_unlocked() -> Result<ModelPricingFile, AppError> {
 
     // The local file stores user/models.dev overrides only. Exporting the
     // complete seeded table here would turn built-in prices into overrides and
-    // roll back future repair_current_model_pricing corrections on startup.
+    // take every row out of built-in seeding (model_pricing.json, DB-19).
     let file = ModelPricingFile::default();
     write_file_unlocked(&file)?;
     Ok(file)
 }
 
+/// `model_pricing.source` of a row written by the user (pricing editor, manual
+/// edits of the override file). Built-in seeding never touches it (DB-19).
+const SOURCE_USER: &str = "user";
+/// `model_pricing.source` of a row written by the models.dev sync (CCS-031).
+/// Not built-in either, so seeding never overwrites it.
+const SOURCE_MODELS_DEV: &str = "models.dev";
+
+/// Write one override row and take it out of built-in seeding (DB-19,
+/// CCS-031): the row becomes `source`, so a later `seedVersion` bump never
+/// overwrites it. A built-in row whose values already match is re-labelled too.
 fn upsert_pricing(
     transaction: &Transaction<'_>,
     entry: &ModelPricingInfo,
+    source: &str,
 ) -> Result<usize, AppError> {
     transaction
         .execute(
             "INSERT INTO model_pricing (
                 model_id, display_name, input_cost_per_million, output_cost_per_million,
-                cache_read_cost_per_million, cache_creation_cost_per_million
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                cache_read_cost_per_million, cache_creation_cost_per_million, source
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
             ON CONFLICT(model_id) DO UPDATE SET
                 display_name = excluded.display_name,
                 input_cost_per_million = excluded.input_cost_per_million,
                 output_cost_per_million = excluded.output_cost_per_million,
                 cache_read_cost_per_million = excluded.cache_read_cost_per_million,
-                cache_creation_cost_per_million = excluded.cache_creation_cost_per_million
+                cache_creation_cost_per_million = excluded.cache_creation_cost_per_million,
+                source = excluded.source
             WHERE display_name <> excluded.display_name
                OR input_cost_per_million <> excluded.input_cost_per_million
                OR output_cost_per_million <> excluded.output_cost_per_million
                OR cache_read_cost_per_million <> excluded.cache_read_cost_per_million
-               OR cache_creation_cost_per_million <> excluded.cache_creation_cost_per_million",
+               OR cache_creation_cost_per_million <> excluded.cache_creation_cost_per_million
+               OR model_pricing.source = 'builtin'",
             params![
                 entry.model_id,
                 entry.display_name,
                 entry.input_cost_per_million,
                 entry.output_cost_per_million,
                 entry.cache_read_cost_per_million,
-                entry.cache_creation_cost_per_million
+                entry.cache_creation_cost_per_million,
+                source
             ],
         )
         .map_err(|error| AppError::Database(format!("更新模型定价失败: {error}")))
@@ -278,7 +292,7 @@ fn apply_file_to_database(
     let transaction = conn.transaction()?;
     let mut upserted = 0;
     for entry in &file.models {
-        upserted += upsert_pricing(&transaction, entry)?;
+        upserted += upsert_pricing(&transaction, entry, SOURCE_USER)?;
     }
     let mut deleted = 0;
     for model_id in &file.deleted_model_ids {
@@ -404,6 +418,7 @@ fn update_model_pricing_batch_inner(
     db: &Database,
     entries: Vec<ModelPricingInfo>,
     backfill_all: bool,
+    source: &str,
 ) -> Result<usize, AppError> {
     if entries.is_empty() {
         return Ok(0);
@@ -445,7 +460,7 @@ fn update_model_pricing_batch_inner(
         let transaction = conn.transaction()?;
         let mut changed = 0;
         for entry in &entries {
-            changed += upsert_pricing(&transaction, entry)?;
+            changed += upsert_pricing(&transaction, entry, source)?;
         }
         write_file_unlocked(&file)?;
         transaction.commit()?;
@@ -469,14 +484,15 @@ fn update_model_pricing_batch_inner(
 }
 
 pub fn update_model_pricing(db: &Database, entry: ModelPricingInfo) -> Result<usize, AppError> {
-    update_model_pricing_batch_inner(db, vec![entry], false)
+    update_model_pricing_batch_inner(db, vec![entry], false, SOURCE_USER)
 }
 
 pub fn update_model_pricing_batch(
     db: &Database,
     entries: Vec<ModelPricingInfo>,
 ) -> Result<usize, AppError> {
-    update_model_pricing_batch_inner(db, entries, true)
+    // The batch entry point is the models.dev sync (src/lib/modelsDevAutoSync.ts).
+    update_model_pricing_batch_inner(db, entries, true, SOURCE_MODELS_DEV)
 }
 
 pub fn delete_model_pricing(db: &Database, model_id: &str) -> Result<(), AppError> {
@@ -614,6 +630,62 @@ mod tests {
             let content = fs::read_to_string(path).expect("read override file");
             let file: ModelPricingFile = serde_json::from_str(&content).expect("parse file");
             assert!(file.models.is_empty());
+        });
+    }
+
+    fn row_source(db: &Database, model_id: &str) -> (String, String) {
+        let conn = db.conn.lock().expect("lock test database");
+        conn.query_row(
+            "SELECT input_cost_per_million, source FROM model_pricing WHERE model_id = ?1",
+            params![model_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("query pricing source")
+    }
+
+    /// CCS-031/DB-19: rows written through the editor or the models.dev sync
+    /// leave built-in seeding, so a seedVersion bump never overwrites them;
+    /// untouched built-in rows are still refreshed.
+    #[test]
+    #[serial]
+    fn overrides_are_tagged_and_survive_a_seed_bump() {
+        with_test_home(|db, _| {
+            let mut manual = sample_pricing();
+            manual.model_id = "claude-sonnet-5".to_string();
+            manual.input_cost_per_million = "9".to_string();
+            update_model_pricing(db, manual).expect("save manual pricing");
+            let mut synced = sample_pricing();
+            synced.model_id = "glm-5.1".to_string();
+            synced.input_cost_per_million = "8".to_string();
+            update_model_pricing_batch(db, vec![synced]).expect("sync models.dev pricing");
+            assert_eq!(
+                row_source(db, "claude-sonnet-5"),
+                ("9".to_string(), "user".to_string())
+            );
+            assert_eq!(
+                row_source(db, "glm-5.1"),
+                ("8".to_string(), "models.dev".to_string())
+            );
+
+            // Pretend this device last applied an older bundled list.
+            {
+                let conn = db.conn.lock().expect("lock test database");
+                conn.execute_batch(
+                    "UPDATE settings SET value = '0' WHERE key = 'model_pricing_seed_version';
+                     UPDATE model_pricing SET seed_version = 0;
+                     UPDATE model_pricing SET input_cost_per_million = '42'
+                     WHERE model_id = 'claude-opus-4-8';",
+                )
+                .expect("age the seed");
+            }
+            db.ensure_model_pricing_seeded().expect("reseed");
+            assert_eq!(row_source(db, "claude-sonnet-5").0, "9");
+            assert_eq!(row_source(db, "glm-5.1").0, "8");
+            assert_eq!(
+                row_source(db, "claude-opus-4-8"),
+                ("5".to_string(), "builtin".to_string()),
+                "an untouched built-in row follows the bundled list"
+            );
         });
     }
 
@@ -756,6 +828,16 @@ mod tests {
             }
 
             delete_model_pricing(db, "claude-sonnet-5").expect("create tombstone");
+            // Built-in seeding re-inserts a deleted model only for a new
+            // seedVersion (DB-19); simulate one so the tombstone deletes again.
+            {
+                let conn = db.conn.lock().expect("lock test database");
+                conn.execute(
+                    "UPDATE settings SET value = '0' WHERE key = 'model_pricing_seed_version'",
+                    [],
+                )
+                .expect("age the applied seed version");
+            }
             db.ensure_model_pricing_seeded()
                 .expect("reseed built-in pricing");
             assert_eq!(sync_local_model_pricing(db).expect("apply tombstone"), 1);
