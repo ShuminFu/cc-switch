@@ -474,17 +474,25 @@ mod tests {
         let sse = text(&anthropic_message_to_sse_events(&message));
         check(&sse).unwrap();
 
-        let aggregated =
-            crate::proxy::providers::transform_codex_anthropic::anthropic_sse_to_message_value(
+        // The Anthropic stream converter reads every block back.
+        let response =
+            crate::proxy::providers::streaming_codex_anthropic::anthropic_sse_body_to_responses(
                 &sse,
+                Default::default(),
             )
             .unwrap();
-        assert_eq!(aggregated["id"], "msg_1");
-        assert_eq!(aggregated["content"][0]["thinking"], "hmm");
-        assert_eq!(aggregated["content"][1]["text"], "hello");
-        assert_eq!(aggregated["content"][2]["input"], json!({"cmd": "ls"}));
-        assert_eq!(aggregated["stop_reason"], "tool_use");
-        assert_eq!(aggregated["usage"]["output_tokens"], 3);
+        assert_eq!(response["id"], "resp_msg_1");
+        assert_eq!(response["status"], "completed");
+        let output = response["output"].as_array().unwrap();
+        assert_eq!(output[0]["type"], "reasoning");
+        assert_eq!(output[0]["summary"][0]["text"], "hmm");
+        assert_eq!(output[1]["content"][0]["text"], "hello");
+        assert_eq!(output[2]["type"], "function_call");
+        let arguments: serde_json::Value =
+            serde_json::from_str(output[2]["arguments"].as_str().unwrap()).unwrap();
+        assert_eq!(arguments, json!({"cmd": "ls"}));
+        assert_eq!(response["usage"]["input_tokens"], 7);
+        assert_eq!(response["usage"]["output_tokens"], 3);
     }
 
     #[test]

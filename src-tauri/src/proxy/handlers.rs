@@ -23,8 +23,10 @@ use super::{
         get_adapter, get_claude_api_format,
         streaming::create_anthropic_sse_stream,
         streaming_codex_anthropic::{
+            anthropic_sse_body_to_responses,
             create_responses_sse_stream_from_anthropic_with_context,
             responses_sse_events_from_anthropic_message,
+            responses_sse_events_from_anthropic_sse_body,
         },
         streaming_codex_chat::create_responses_sse_stream_from_chat_with_context,
         streaming_gemini::create_anthropic_sse_stream_from_gemini,
@@ -1276,17 +1278,15 @@ async fn handle_codex_anthropic_to_responses_transform(
     let (mut response_headers, status, body_bytes) =
         read_decoded_body(response, ctx.tag, body_timeout).await?;
     let body_str = String::from_utf8_lossy(&body_bytes);
-    let anthropic_response: Value = match serde_json::from_slice(&body_bytes) {
-        Ok(value) => value,
-        // Fallback sniffing symmetric to the chat / claude side (#2234): when the
-        // upstream returns an Anthropic SSE body with an unmarked Content-Type,
-        // aggregate it back into a message before continuing the conversion.
+    // None: an SSE body, converted by the stream state machine below.
+    let anthropic_response = match serde_json::from_slice::<Value>(&body_bytes) {
+        Ok(value) => Some(value),
+        // Fallback sniffing symmetric to the chat / claude side (#2234): an Anthropic
+        // SSE body with an unmarked Content-Type goes through the live stream converter,
+        // so its truncation, usage and tool-call rules match a real stream.
         Err(_) if body_looks_like_sse(&body_str) => {
-            log::warn!("[Codex] Upstream returned an unmarked Anthropic SSE body, falling back to aggregation");
-            transform_codex_anthropic::anthropic_sse_to_message_value(&body_str).map_err(|e| {
-                log::error!("[Codex] Failed to aggregate Anthropic SSE body: {e}");
-                e
-            })?
+            log::warn!("[Codex] Upstream returned an unmarked Anthropic SSE body, converting it as a stream");
+            None
         }
         Err(e) => {
             log::error!(
@@ -1302,8 +1302,12 @@ async fn handle_codex_anthropic_to_responses_transform(
     };
 
     if is_stream {
-        let events =
-            responses_sse_events_from_anthropic_message(&anthropic_response, codex_tool_context);
+        let events = match &anthropic_response {
+            Some(message) => {
+                responses_sse_events_from_anthropic_message(message, codex_tool_context)
+            }
+            None => responses_sse_events_from_anthropic_sse_body(&body_str, codex_tool_context),
+        };
         let sse_stream = futures::stream::iter(events.into_iter().map(Ok::<Bytes, std::io::Error>));
         return build_codex_anthropic_sse_response(
             sse_stream,
@@ -1315,15 +1319,17 @@ async fn handle_codex_anthropic_to_responses_transform(
     }
 
     let _connection_guard = connection_guard;
-    let responses_response =
-        transform_codex_anthropic::anthropic_response_to_responses_with_context(
-            anthropic_response,
+    let responses_response = match anthropic_response {
+        Some(message) => transform_codex_anthropic::anthropic_response_to_responses_with_context(
+            message,
             &codex_tool_context,
-        )
-        .map_err(|e| {
-            log::error!("[Codex] Failed to convert Anthropic response to Responses: {e}");
-            e
-        })?;
+        ),
+        None => anthropic_sse_body_to_responses(&body_str, codex_tool_context),
+    }
+    .map_err(|e| {
+        log::error!("[Codex] Failed to convert Anthropic response to Responses: {e}");
+        e
+    })?;
 
     if let Some(usage) = TokenUsage::from_codex_response_auto(&responses_response)
         .filter(TokenUsage::has_billable_tokens)
@@ -3689,6 +3695,94 @@ mod route_error_tests {
         assert!(body.contains("quota exhausted"), "{body}");
     }
 
+    /// An Anthropic SSE body the gateway labelled as JSON, for a Codex request.
+    async fn codex_anthropic_sse_as_json_request(
+        sse: &str,
+        stream: bool,
+    ) -> (axum::http::StatusCode, String) {
+        let upstream = spawn_canned_upstream(json_200_response(sse)).await;
+        let provider = Provider::with_id(
+            "c1".to_string(),
+            "C1".to_string(),
+            json!({"base_url": upstream.url(), "apiKey": "sk-test", "apiFormat": "anthropic"}),
+            None,
+        );
+        let state = build_state("codex", provider).await;
+        let body = json!({"model": "claude-test", "input": "hi", "stream": stream});
+        let response = handle_responses(
+            State(state),
+            json_request("/v1/responses", body.to_string()),
+        )
+        .await
+        .expect("anthropic transform should succeed");
+        let (parts, body) = response.into_parts();
+        let bytes = body.collect().await.unwrap().to_bytes();
+        (parts.status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// CCS-226: a buffered SSE body goes through the stream state machine, so
+    /// usage that only message_delta carries is counted.
+    #[tokio::test]
+    #[serial]
+    async fn codex_anthropic_sse_body_counts_message_delta_usage() {
+        let _home = temp_home();
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let sse = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_r\",\"model\":\"claude\",\"usage\":{\"input_tokens\":0}}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"input_tokens\":150,\"output_tokens\":75}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        );
+
+        let (status, body) = codex_anthropic_sse_as_json_request(sse, false).await;
+        assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+        let response: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(response["status"], "completed");
+        assert_eq!(response["output"][0]["content"][0]["text"], "hello");
+        assert_eq!(response["usage"]["input_tokens"], 150);
+        assert_eq!(response["usage"]["output_tokens"], 75);
+
+        let (_, body) = codex_anthropic_sse_as_json_request(sse, true).await;
+        let events = crate::proxy::providers::sse_contract::assert_responses_stream_contract(&body);
+        let terminal = &events.last().unwrap().data["response"];
+        assert_eq!(terminal["usage"]["input_tokens"], 150, "{body}");
+    }
+
+    /// CCS-226: a buffered SSE body cut inside a tool input is incomplete, for
+    /// stream and non-stream requests alike.
+    #[tokio::test]
+    #[serial]
+    async fn codex_anthropic_sse_body_truncated_in_tool_input_is_incomplete() {
+        let _home = temp_home();
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let sse = concat!(
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_t\",\"model\":\"claude\",\"usage\":{\"input_tokens\":3}}}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"get_weather\",\"input\":{}}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"city\\\":\\\"To\"}}\n\n",
+        );
+
+        let (status, body) = codex_anthropic_sse_as_json_request(sse, false).await;
+        assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+        let response: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(response["status"], "incomplete", "{body}");
+        assert_eq!(response["output"][0]["type"], "function_call");
+        assert_eq!(response["output"][0]["status"], "incomplete");
+
+        let (_, body) = codex_anthropic_sse_as_json_request(sse, true).await;
+        let events = crate::proxy::providers::sse_contract::assert_responses_stream_contract(&body);
+        let terminal = &events.last().unwrap().data["response"];
+        assert_eq!(terminal["status"], "incomplete", "{body}");
+        assert_eq!(terminal["output"][0]["status"], "incomplete", "{body}");
+    }
+
     async fn claude_openai_chat_stream_request(
         raw_upstream: String,
     ) -> (axum::http::HeaderMap, String) {
@@ -3741,15 +3835,16 @@ mod route_error_tests {
         let mut checker = crate::proxy::providers::anthropic_sse::AnthropicSseInvariants::new();
         checker.push(body.as_bytes()).unwrap();
         checker.finish().unwrap();
-        let message =
-            crate::proxy::providers::transform_codex_anthropic::anthropic_sse_to_message_value(
+        let response =
+            crate::proxy::providers::streaming_codex_anthropic::anthropic_sse_body_to_responses(
                 &body,
+                Default::default(),
             )
             .unwrap();
-        assert_eq!(message["content"][0]["text"], "hello there");
-        assert_eq!(message["stop_reason"], "end_turn");
-        assert_eq!(message["usage"]["input_tokens"], 3);
-        assert_eq!(message["usage"]["output_tokens"], 2);
+        assert_eq!(response["status"], "completed");
+        assert_eq!(response["output"][0]["content"][0]["text"], "hello there");
+        assert_eq!(response["usage"]["input_tokens"], 3);
+        assert_eq!(response["usage"]["output_tokens"], 2);
     }
 
     #[tokio::test]

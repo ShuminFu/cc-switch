@@ -21,6 +21,7 @@ use super::transform_codex_chat::{
     CodexToolContext,
 };
 use super::transform_responses::sanitize_anthropic_tool_use_input_json;
+use crate::proxy::error::ProxyError;
 use crate::proxy::json_canonical::canonicalize_tool_arguments_str;
 use crate::proxy::sse::{SseDecoder, SseEvent};
 use bytes::Bytes;
@@ -64,6 +65,8 @@ struct AnthropicToResponsesState {
     stop_reason: Option<String>,
     stream_truncated: bool,
     tool_context: CodexToolContext,
+    /// The response the terminal event (response.completed / response.failed) carried.
+    terminal_response: Option<Value>,
 }
 
 impl Default for AnthropicToResponsesState {
@@ -80,6 +83,7 @@ impl Default for AnthropicToResponsesState {
             stop_reason: None,
             stream_truncated: false,
             tool_context: CodexToolContext::default(),
+            terminal_response: None,
         }
     }
 }
@@ -485,8 +489,42 @@ impl AnthropicToResponsesState {
         }
 
         events.push(sse::response_completed(&response));
+        self.terminal_response = Some(response);
         self.completed = true;
         events
+    }
+
+    /// The input ended without message_stop or an error event. These are the
+    /// end-of-stream rules of the live stream, shared with buffered bodies.
+    fn finish_at_eof(&mut self) -> Vec<Bytes> {
+        if self.completed {
+            return Vec::new();
+        }
+        if self.stop_reason.is_some() {
+            // message_delta (stop_reason + final usage) arrived but the stream ended
+            // before message_stop; the turn is semantically complete, finalize normally.
+            self.finalize()
+        } else if self.has_substantive_output() {
+            // Upstream truncated mid-stream (e.g. a proxy closed the connection without
+            // an I/O error) after emitting partial output. Report it as incomplete so
+            // Codex does not accept the truncated output as a normal completion.
+            self.stop_reason = Some("max_tokens".to_string());
+            self.stream_truncated = true;
+            self.finalize()
+        } else {
+            // Stream ended before any terminal signal or output: surface a failure.
+            self.failed_event(
+                "Upstream Anthropic stream ended before message_stop".to_string(),
+                Some("stream_truncated".to_string()),
+            )
+            .into_iter()
+            .collect()
+        }
+    }
+
+    /// The response the terminal event carried, once the conversion has ended.
+    fn final_response(&self) -> Option<&Value> {
+        self.terminal_response.as_ref()
     }
 
     fn failed_event(&mut self, message: String, error_type: Option<String>) -> Option<Bytes> {
@@ -503,7 +541,9 @@ impl AnthropicToResponsesState {
         let output: Vec<Value> = output.into_iter().map(|(_, item)| item).collect();
         let mut response = self.base_response("failed", output);
         response["error"] = error;
-        Some(sse::response_failed(&response))
+        let event = sse::response_failed(&response);
+        self.terminal_response = Some(response);
+        Some(event)
     }
 }
 
@@ -732,33 +772,66 @@ pub(crate) fn create_responses_sse_stream_from_anthropic_with_context<
             }
         }
 
-        if !stream_failed && !state.completed {
-            if state.stop_reason.is_some() {
-                // message_delta (stop_reason + final usage) arrived but the stream ended
-                // before message_stop; the turn is semantically complete, finalize normally.
-                for event in state.finalize() {
-                    yield Ok(event);
-                }
-            } else if state.has_substantive_output() {
-                // Upstream truncated mid-stream (e.g. a proxy closed the connection without
-                // an I/O error) after emitting partial output. Report it as incomplete so
-                // Codex does not accept the truncated output as a normal completion.
-                state.stop_reason = Some("max_tokens".to_string());
-                state.stream_truncated = true;
-                for event in state.finalize() {
-                    yield Ok(event);
-                }
-            } else {
-                // Stream ended before any terminal signal or output: surface a failure.
-                if let Some(event) = state.failed_event(
-                    "Upstream Anthropic stream ended before message_stop".to_string(),
-                    Some("stream_truncated".to_string()),
-                ) {
-                    yield Ok(event);
-                }
+        if !stream_failed {
+            for event in state.finish_at_eof() {
+                yield Ok(event);
             }
         }
     }
+}
+
+/// Run a complete Anthropic SSE body that was buffered instead of streamed
+/// through the live converter: the same events, end-of-input and truncation
+/// rules as [`create_responses_sse_stream_from_anthropic_with_context`].
+fn convert_anthropic_sse_body(
+    body: &str,
+    tool_context: CodexToolContext,
+) -> (AnthropicToResponsesState, Vec<Bytes>) {
+    let mut state = AnthropicToResponsesState::with_tool_context(tool_context);
+    let mut decoder = SseDecoder::from_body(body);
+    let mut events = Vec::new();
+    // The unterminated tail is a last event, as at the end of a live stream.
+    while let Some(event) = decoder.next_event().or_else(|| decoder.finish()) {
+        let (produced, failed) = process_anthropic_sse_block(&mut state, event);
+        events.extend(produced);
+        if failed {
+            return (state, events);
+        }
+    }
+    events.extend(state.finish_at_eof());
+    (state, events)
+}
+
+/// The Responses SSE events for a buffered Anthropic SSE body (a stream request
+/// whose upstream labelled its SSE as JSON).
+pub(crate) fn responses_sse_events_from_anthropic_sse_body(
+    body: &str,
+    tool_context: CodexToolContext,
+) -> Vec<Bytes> {
+    convert_anthropic_sse_body(body, tool_context).1
+}
+
+/// The Responses object for a buffered Anthropic SSE body (a non-stream request
+/// answered with SSE). A body that ends in failure is an error, as a JSON error
+/// envelope is.
+pub(crate) fn anthropic_sse_body_to_responses(
+    body: &str,
+    tool_context: CodexToolContext,
+) -> Result<Value, ProxyError> {
+    let (state, _) = convert_anthropic_sse_body(body, tool_context);
+    let response = state.final_response().cloned().ok_or_else(|| {
+        ProxyError::TransformError("Anthropic SSE body produced no response".to_string())
+    })?;
+    if response["status"] == "failed" {
+        let message = response["error"]["message"]
+            .as_str()
+            .unwrap_or("Anthropic upstream stream failed");
+        let error_type = response["error"]["type"].as_str().unwrap_or("error");
+        return Err(ProxyError::TransformError(format!(
+            "Anthropic upstream {error_type}: {message}"
+        )));
+    }
+    Ok(response)
 }
 
 #[cfg(test)]
@@ -1537,5 +1610,221 @@ mod tests {
             .await;
         let events = crate::proxy::providers::sse_contract::parse_events(&output);
         assert_ne!(terminal(&events).name, "response.completed", "{output}");
+    }
+
+    // ==================== buffered SSE bodies (CCS-226) ====================
+    // A buffered body runs through the live state machine; these scenarios came
+    // from the deleted aggregator and keep its observable results.
+
+    fn aggregated(sse: &str) -> Result<Value, ProxyError> {
+        anthropic_sse_body_to_responses(sse, CodexToolContext::default())
+    }
+
+    fn buffered_events(sse: &str) -> Vec<SseContractEvent> {
+        let output: String =
+            responses_sse_events_from_anthropic_sse_body(sse, CodexToolContext::default())
+                .into_iter()
+                .map(|chunk| String::from_utf8_lossy(&chunk).to_string())
+                .collect();
+        crate::proxy::providers::sse_contract::assert_responses_stream_contract(&output)
+    }
+
+    #[test]
+    fn test_anthropic_sse_aggregation_text_and_usage() {
+        let sse = "event: message_start\n\
+data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude\",\"content\":[],\"stop_reason\":null,\"usage\":{\"input_tokens\":10,\"output_tokens\":0}}}\n\n\
+event: content_block_start\n\
+data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n\
+event: content_block_delta\n\
+data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello\"}}\n\n\
+event: content_block_delta\n\
+data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" world\"}}\n\n\
+event: content_block_stop\n\
+data: {\"type\":\"content_block_stop\",\"index\":0}\n\n\
+event: message_delta\n\
+data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":7}}\n\n\
+event: message_stop\n\
+data: {\"type\":\"message_stop\"}\n\n";
+        let resp = aggregated(sse).unwrap();
+        assert_eq!(resp["id"], "resp_msg_1");
+        assert_eq!(resp["status"], "completed");
+        assert_eq!(resp["output"][0]["content"][0]["text"], "Hello world");
+        assert_eq!(resp["usage"]["input_tokens"], 10);
+        assert_eq!(resp["usage"]["output_tokens"], 7);
+    }
+
+    #[test]
+    fn test_anthropic_sse_aggregation_tool_use_partial_json() {
+        let sse = "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"c\",\"content\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n\
+data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"get_weather\",\"input\":{}}}\n\n\
+data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"city\\\":\"}}\n\n\
+data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"\\\"Tokyo\\\"}\"}}\n\n\
+data: {\"type\":\"content_block_stop\",\"index\":0}\n\n\
+data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":3}}\n\n";
+        let resp = aggregated(sse).unwrap();
+        let call = &resp["output"][0];
+        assert_eq!(call["type"], "function_call");
+        assert_eq!(call["name"], "get_weather");
+        assert_eq!(call["status"], "completed");
+        let arguments: Value = serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
+        assert_eq!(arguments, json!({"city": "Tokyo"}));
+        assert_eq!(resp["status"], "completed");
+    }
+
+    #[test]
+    fn test_anthropic_sse_aggregation_tool_use_input_only_in_start() {
+        // A gateway that carries the full tool input on content_block_start and
+        // emits no input_json_delta resolves the same arguments.
+        let sse = "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"c\",\"content\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n\
+data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"get_weather\",\"input\":{\"city\":\"Tokyo\"}}}\n\n\
+data: {\"type\":\"content_block_stop\",\"index\":0}\n\n\
+data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":3}}\n\n";
+        let resp = aggregated(sse).unwrap();
+        let call = &resp["output"][0];
+        assert_eq!(call["name"], "get_weather");
+        let arguments: Value = serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
+        assert_eq!(arguments, json!({"city": "Tokyo"}));
+    }
+
+    #[test]
+    fn test_anthropic_sse_aggregation_missing_message_start_errors() {
+        let sse = "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n";
+        assert!(aggregated(sse).is_err());
+    }
+
+    #[test]
+    fn test_anthropic_sse_aggregation_error_event_errors() {
+        let sse = "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"overloaded\"}}\n\n";
+        let error = aggregated(sse).unwrap_err().to_string();
+        assert!(error.contains("overloaded_error"), "{error}");
+    }
+
+    #[test]
+    fn test_anthropic_sse_aggregation_tolerates_missing_trailing_blank_line() {
+        // The last event missing a trailing blank line (truncated stream) is still processed.
+        let sse = "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"c\",\"content\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n\
+data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"hi\"}}\n\n\
+data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}";
+        let resp = aggregated(sse).unwrap();
+        assert_eq!(resp["status"], "completed");
+        assert_eq!(resp["output"][0]["content"][0]["text"], "hi");
+        assert_eq!(resp["usage"]["output_tokens"], 2);
+    }
+
+    #[test]
+    fn test_anthropic_sse_aggregation_truncated_output_is_incomplete() {
+        let sse = "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"content\":[]}}\n\n\
+data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"partial\"}}\n\n";
+        let response = aggregated(sse).unwrap();
+        assert_eq!(response["status"], "incomplete");
+        assert_eq!(
+            response["incomplete_details"]["reason"],
+            "max_output_tokens"
+        );
+        assert_eq!(response["output"][0]["content"][0]["text"], "partial");
+    }
+
+    #[test]
+    fn test_anthropic_sse_aggregation_truncated_without_output_errors() {
+        let sse =
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"content\":[]}}\n\n";
+        assert!(aggregated(sse).is_err());
+    }
+
+    /// Usage a gateway reports only in message_delta counts on every path.
+    #[tokio::test]
+    async fn fixture_message_delta_usage_counts_on_all_paths() {
+        let mut events = vec![
+            message_start(json!({"input_tokens": 0})),
+            block_start(0, json!({"type": "text", "text": ""})),
+            block_delta(0, json!({"type": "text_delta", "text": "hi"})),
+            block_stop(0),
+        ];
+        events.push(json!({
+            "type": "message_delta",
+            "delta": {"stop_reason": "end_turn"},
+            "usage": {"input_tokens": 150, "output_tokens": 75}
+        }));
+        events.push(json!({"type": "message_stop"}));
+        let sse = anthropic_sse(&events);
+
+        let live = run_events(&events, CodexToolContext::default()).await;
+        let buffered = buffered_events(&sse);
+        let aggregated = aggregated(&sse).unwrap();
+        for usage in [
+            &terminal(&live).data["response"]["usage"],
+            &terminal(&buffered).data["response"]["usage"],
+            &aggregated["usage"],
+        ] {
+            assert_eq!(usage["input_tokens"], 150, "{usage}");
+            assert_eq!(usage["output_tokens"], 75, "{usage}");
+        }
+    }
+
+    /// A body cut inside a tool's input never yields a completed call.
+    #[tokio::test]
+    async fn fixture_truncation_inside_tool_input_is_incomplete_on_all_paths() {
+        let events = [
+            message_start(json!({"input_tokens": 3})),
+            block_start(
+                0,
+                json!({"type": "tool_use", "id": "toolu_1", "name": "get_weather", "input": {}}),
+            ),
+            block_delta(
+                0,
+                json!({"type": "input_json_delta", "partial_json": "{\"city\":\"To"}),
+            ),
+        ];
+        let sse = anthropic_sse(&events);
+
+        let live = run_events(&events, CodexToolContext::default()).await;
+        let buffered = buffered_events(&sse);
+        let aggregated = aggregated(&sse).unwrap();
+        for response in [
+            &terminal(&live).data["response"],
+            &terminal(&buffered).data["response"],
+            &aggregated,
+        ] {
+            assert_eq!(response["status"], "incomplete", "{response}");
+            assert_eq!(response["output"][0]["type"], "function_call");
+            assert_eq!(response["output"][0]["status"], "incomplete", "{response}");
+        }
+    }
+
+    /// A stream request whose SSE was buffered gets exactly the live events.
+    #[tokio::test]
+    async fn buffered_sse_body_yields_the_live_events() {
+        let mut events = vec![
+            message_start(json!({"input_tokens": 9})),
+            block_start(0, json!({"type": "thinking", "thinking": ""})),
+            block_delta(0, json!({"type": "thinking_delta", "thinking": "plan"})),
+            block_delta(0, json!({"type": "signature_delta", "signature": "sig"})),
+            block_stop(0),
+            block_start(1, json!({"type": "text", "text": ""})),
+            block_delta(1, json!({"type": "text_delta", "text": "calling"})),
+            block_stop(1),
+            block_start(
+                2,
+                json!({"type": "tool_use", "id": "toolu_1", "name": "exec", "input": {}}),
+            ),
+            block_delta(
+                2,
+                json!({"type": "input_json_delta", "partial_json": "{\"cmd\":\"ls\"}"}),
+            ),
+            block_stop(2),
+        ];
+        events.extend(message_end("tool_use"));
+        let sse = anthropic_sse(&events);
+
+        let live = run_with_context(&sse, CodexToolContext::default()).await;
+        let buffered: String =
+            responses_sse_events_from_anthropic_sse_body(&sse, CodexToolContext::default())
+                .into_iter()
+                .map(|chunk| String::from_utf8_lossy(&chunk).to_string())
+                .collect();
+        assert_eq!(buffered, live);
+        let buffered_parsed = buffered_events(&sse);
+        let response = &terminal(&buffered_parsed).data["response"];
+        assert_eq!(aggregated(&sse).unwrap(), *response);
     }
 }
