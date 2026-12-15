@@ -43,6 +43,8 @@ fn project_prompt_set_to_path(
         .collect();
 
     if let Some((_, prompt)) = enabled.first() {
+        #[allow(clippy::disallowed_methods)]
+        // CCS-037: prompt text (CLAUDE.md, AGENTS.md), not a provider config
         write_text_file(target_path, &prompt.content)?;
     }
     // With nothing enabled, leave the target file untouched. This projection
@@ -81,6 +83,8 @@ impl PromptService {
     /// Write the live prompt file and remember what was written.
     fn write_live(state: &AppState, app: &AppType, content: &str) -> Result<(), AppError> {
         let target_path = prompt_file_path(app)?;
+        #[allow(clippy::disallowed_methods)]
+        // CCS-037: prompt text (CLAUDE.md, AGENTS.md), not a provider config
         write_text_file(&target_path, content)?;
         if let Err(e) = state
             .db
@@ -672,6 +676,7 @@ mod pi_prompt_tests {
         }
     }
 
+    #[allow(clippy::disallowed_methods)] // CCS-037: test fixture seeds a live file
     #[test]
     #[serial]
     fn pi_active_prompt_is_derived_from_agents_file() {
@@ -710,6 +715,7 @@ mod pi_prompt_tests {
         assert!(!path.exists());
     }
 
+    #[allow(clippy::disallowed_methods)] // CCS-037: test fixture seeds a live file
     #[test]
     #[serial]
     fn generic_prompt_projection_does_not_rewrite_pi_agents_file() {
@@ -733,6 +739,7 @@ mod pi_prompt_tests {
         );
     }
 
+    #[allow(clippy::disallowed_methods)] // CCS-037: test fixture seeds a live file
     #[test]
     #[serial]
     fn editing_an_inactive_duplicate_pi_prompt_preserves_agents_file() {

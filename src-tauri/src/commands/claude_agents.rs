@@ -202,6 +202,8 @@ fn create_in(dir: &Path, agent: &NewClaudeAgent) -> Result<ClaudeAgentInfo, AppE
         ));
     }
     let text = render_agent(agent)?;
+    #[allow(clippy::disallowed_methods)]
+    // CCS-037: a user-authored agent file, not a provider config
     crate::config::write_text_file(&path, &text)?;
     Ok(parse_agent(&path, &text))
 }

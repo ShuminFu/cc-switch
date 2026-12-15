@@ -607,6 +607,7 @@ pub fn codex_managed_oauth_auth_value(
     })
 }
 
+#[allow(clippy::disallowed_methods)] // CCS-037: cc-switch's own ownership marker, no credentials
 pub fn record_codex_managed_oauth_live_auth(
     auth: &Value,
     managed_account_id: &str,
@@ -2204,6 +2205,8 @@ pub fn refresh_codex_cli_template_cache() -> Result<bool, AppError> {
         return Ok(false);
     };
     let path = codex_cli_template_cache_path();
+    #[allow(clippy::disallowed_methods)]
+    // CCS-037: cached CLI template owned by cc-switch, no credentials
     write_json_file(&path, &template)?;
     Ok(true)
 }
@@ -2664,6 +2667,7 @@ pub fn prepare_codex_config_text_with_model_catalog(
             CodexCatalogToolProfile::ProxyChat => false,
         };
         let config_text = set_codex_native_web_search_field(&config_text, disable_web_search)?;
+        #[allow(clippy::disallowed_methods)] // CCS-037: generated model catalog, no credentials
         write_json_file(&catalog_path, &catalog)?;
         Ok(config_text)
     } else {

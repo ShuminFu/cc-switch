@@ -1646,6 +1646,7 @@ async fn codex_restore_from_backup_preserves_model_catalog_pointer() {
 /// `model_catalog_json` pointer. Restoring that backup must project the
 /// inline catalog — (re)generating both the catalog file and the pointer —
 /// or the Codex model mapping vanishes from Live after takeover-off.
+#[allow(clippy::disallowed_methods)] // CCS-037: test fixture seeds a live file
 #[tokio::test]
 #[serial]
 async fn codex_restore_from_backup_projects_inline_model_catalog() {
@@ -1998,6 +1999,7 @@ async fn restore_preserves_missing_codex_auth_when_current_provider_is_unknown()
     );
 }
 
+#[allow(clippy::disallowed_methods)] // CCS-037: test fixture seeds a live file
 #[test]
 #[serial]
 fn guarded_codex_restore_rejects_a_changed_auth_file() {
@@ -2085,6 +2087,7 @@ async fn restore_empty_auth_without_config_keeps_auth_file_absent() {
     );
 }
 
+#[allow(clippy::disallowed_methods)] // CCS-037: test fixture seeds a live file
 #[test]
 #[serial]
 fn changed_auth_after_catalog_prepare_rolls_catalog_back() {
@@ -2130,6 +2133,7 @@ fn changed_auth_after_catalog_prepare_rolls_catalog_back() {
     );
 }
 
+#[allow(clippy::disallowed_methods)] // CCS-037: test fixture seeds a live file
 #[test]
 #[serial]
 fn guarded_restore_delete_preserves_login_created_after_auth_claim() {
@@ -2166,6 +2170,7 @@ fn guarded_restore_delete_preserves_login_created_after_auth_claim() {
     );
 }
 
+#[allow(clippy::disallowed_methods)] // CCS-037: test fixture seeds a live file
 #[test]
 #[serial]
 fn guarded_restore_write_rejects_login_created_after_auth_claim() {
@@ -2203,6 +2208,7 @@ fn guarded_restore_write_rejects_login_created_after_auth_claim() {
     );
 }
 
+#[allow(clippy::disallowed_methods)] // CCS-037: test fixture seeds a live file
 #[test]
 #[serial]
 fn guarded_restore_final_config_failure_rolls_back_auth_and_catalog() {
@@ -2246,6 +2252,7 @@ fn guarded_restore_final_config_failure_rolls_back_auth_and_catalog() {
 /// account switch. That state is newer than the takeover-start snapshot, so
 /// even an official-shape backup must not roll live tokens back. The auth
 /// check must not depend on config.toml parsing.
+#[allow(clippy::disallowed_methods)] // CCS-037: test fixture seeds a live file
 #[tokio::test]
 #[serial]
 async fn restore_prefers_live_codex_oauth_tokens_over_backup_snapshot() {

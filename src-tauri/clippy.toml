@@ -2,4 +2,11 @@
 # so tests (and CC_SWITCH_TEST_HOME) can never touch the real user profile.
 disallowed-methods = [
     { path = "dirs::home_dir", reason = "use crate::config::get_home_dir (honours the test home override)" },
+    # CCS-037: live tool configs are written through the guarded gate
+    # (adapters, `adapters::live_file::write_live_text`, or the `*_secret`
+    # writers that refuse vault placeholders). The unguarded writers are only
+    # for files the app owns; such call sites carry an explicit allow.
+    { path = "cc_switch_lib::config::write_json_file", reason = "live configs: use the adapter gate or write_json_file_secret (CCS-037)" },
+    { path = "cc_switch_lib::config::write_json_file_with_contents", reason = "live configs: use the adapter gate or write_json_file_secret (CCS-037)" },
+    { path = "cc_switch_lib::config::write_text_file", reason = "live configs: use write_live_text or write_text_file_secret (CCS-037)" },
 ]

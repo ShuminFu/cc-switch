@@ -927,6 +927,8 @@ impl OmoService {
             OmoConfigLocation::Legacy(path) => {
                 let _guard = omo_write_lock().lock()?;
                 let previous_contents = Self::snapshot_config_file(path)?;
+                #[allow(clippy::disallowed_methods)]
+                // CCS-037: oh-my-opencode agent settings, no provider credentials
                 let expected_contents = Some(write_json_file_with_contents(path, &merged)?);
                 (previous_contents, expected_contents)
             }

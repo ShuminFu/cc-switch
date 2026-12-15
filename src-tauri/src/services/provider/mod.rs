@@ -1729,6 +1729,7 @@ command = "legacy-cmd"
         );
     }
 
+    #[allow(clippy::disallowed_methods)] // CCS-037: test fixture seeds a live file
     #[tokio::test]
     #[serial]
     async fn update_current_claude_provider_syncs_live_when_proxy_takeover_detected_without_backup()
@@ -2562,6 +2563,7 @@ requires_openai_auth = true
         });
     }
 
+    #[allow(clippy::disallowed_methods)] // CCS-037: test fixture seeds a live file
     #[test]
     #[serial]
     fn switch_from_managed_codex_official_to_unbound_clears_live_without_backfilling_token() {
@@ -2678,6 +2680,7 @@ requires_openai_auth = true
         });
     }
 
+    #[allow(clippy::disallowed_methods)] // CCS-037: test fixture seeds a live file
     #[test]
     #[serial]
     fn managed_codex_switch_adopts_outgoing_cli_rotation_before_account_or_key_overwrite() {
@@ -2792,6 +2795,7 @@ wire_api = "responses"
         });
     }
 
+    #[allow(clippy::disallowed_methods)] // CCS-037: test fixture seeds a live file
     #[test]
     #[serial]
     fn managed_codex_direct_update_adopts_outgoing_cli_rotation_and_commits_target_binding() {
@@ -2894,6 +2898,7 @@ wire_api = "responses"
         });
     }
 
+    #[allow(clippy::disallowed_methods)] // CCS-037: test fixture seeds a live file
     #[test]
     #[serial]
     fn same_account_managed_codex_update_rejects_equal_timestamp_refresh_conflict() {
@@ -2979,6 +2984,7 @@ wire_api = "responses"
         });
     }
 
+    #[allow(clippy::disallowed_methods)] // CCS-037: test fixture seeds a live file
     #[test]
     #[serial]
     fn switch_away_rejects_legacy_refresh_conflict_on_every_retry() {
@@ -4275,6 +4281,7 @@ wire_api = "responses"
         });
     }
 
+    #[allow(clippy::disallowed_methods)] // CCS-037: test fixture seeds a live file
     #[test]
     #[serial]
     fn sync_universal_to_apps_reprojects_current_child_to_live() {

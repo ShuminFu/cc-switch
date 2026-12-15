@@ -424,11 +424,12 @@ impl ProxyService {
         // Clearing the token prevents a stale local route from looking usable.
         let updated = crate::grok_config::update_api_key(config_toml, "")
             .map_err(|e| format!("清理 Grok Build 接管占位符失败: {e}"))?;
-        crate::config::write_text_file(&crate::grok_config::get_grok_config_path(), &updated)
-            .map_err(TakeoverError::with(
-                TakeoverErrorKind::LiveWrite,
-                "写入 Grok Build 配置失败",
-            ))
+        let path = crate::grok_config::get_grok_config_path();
+        crate::config::backup_live_file("grok", &path);
+        crate::config::write_text_file_secret(&path, &updated).map_err(TakeoverError::with(
+            TakeoverErrorKind::LiveWrite,
+            "写入 Grok Build 配置失败",
+        ))
     }
 
     /// 检查是否处于 Live 接管模式

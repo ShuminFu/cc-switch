@@ -310,6 +310,7 @@ fn parse_session(
     })
 }
 
+#[allow(clippy::disallowed_methods)] // CCS-037: OpenClaw session index, not a provider config
 fn prune_sessions_index(
     index_path: &Path,
     session_id: &str,

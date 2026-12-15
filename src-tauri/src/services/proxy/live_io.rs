@@ -50,7 +50,11 @@ impl ProxyService {
         }
         let path = get_claude_settings_path();
         let settings = crate::services::provider::sanitize_claude_settings_for_live(config);
-        write_json_file(&path, &settings).map_err(TakeoverError::with(
+        // CCS-037: same gate as ClaudeAdapter::write_live — refuse vault
+        // placeholders before touching the file, back up, create it 0600.
+        ensure_no_placeholder_in(&path, &settings)?;
+        crate::config::backup_live_file("claude", &path);
+        crate::config::write_json_file_secret(&path, &settings).map_err(TakeoverError::with(
             TakeoverErrorKind::LiveWrite,
             "写入 Claude 配置失败",
         ))
@@ -287,6 +291,21 @@ impl ProxyService {
         let auth = config.get("auth");
         let config_str = config.get("config").and_then(|v| v.as_str());
 
+        // CCS-037: refuse vault placeholders before any file is touched, and
+        // back up both live files before they are replaced.
+        if let Some(auth) = auth {
+            ensure_no_placeholder_in(&get_codex_auth_path(), auth)?;
+        }
+        if let Some(cfg) = config_str {
+            ensure_no_placeholder_in(&get_codex_config_path(), &Value::String(cfg.to_string()))?;
+        }
+        if auth.is_some() {
+            crate::config::backup_live_file("codex", &get_codex_auth_path());
+        }
+        if config_str.is_some() {
+            crate::config::backup_live_file("codex", &get_codex_config_path());
+        }
+
         let catalog_snapshot = if expected_auth.is_some()
             && config_str.is_some()
             && config.get("modelCatalog").is_some()
@@ -361,7 +380,7 @@ impl ProxyService {
                 }
 
                 let config_result = prepared_cfg.as_deref().map_or(Ok(()), |cfg| {
-                    crate::config::write_text_file(&get_codex_config_path(), cfg)
+                    crate::config::write_text_file_secret(&get_codex_config_path(), cfg)
                         .map_err(|error| format!("写入 Codex config 失败: {error}"))
                 });
                 match config_result {
@@ -381,7 +400,7 @@ impl ProxyService {
                         // Unguarded provider writes preserve an existing login;
                         // only restore transactions interpret empty auth as an
                         // exact-generation deletion.
-                        crate::config::write_text_file(&get_codex_config_path(), cfg)
+                        crate::config::write_text_file_secret(&get_codex_config_path(), cfg)
                             .map_err(|e| format!("写入 Codex config 失败: {e}"))
                     } else {
                         crate::codex_config::write_codex_live_atomic(auth, Some(cfg))
@@ -396,8 +415,10 @@ impl ProxyService {
                             .map_err(|e| format!("写入 Codex auth 失败: {e}"))
                     }
                 }
-                (None, Some(cfg)) => crate::config::write_text_file(&get_codex_config_path(), cfg)
-                    .map_err(|e| format!("写入 Codex config 失败: {e}")),
+                (None, Some(cfg)) => {
+                    crate::config::write_text_file_secret(&get_codex_config_path(), cfg)
+                        .map_err(|e| format!("写入 Codex config 失败: {e}"))
+                }
                 (None, None) => Ok(()),
             }
         };
@@ -450,4 +471,20 @@ impl ProxyService {
             "写入 Grok Build 配置失败",
         ))
     }
+}
+
+/// Refuse a live write whose content still carries an unresolved
+/// secrets-vault placeholder (`secrets.placeholderInLiveConfig`), the same
+/// check the adapters' secret writers run (CCS-037).
+pub(super) fn ensure_no_placeholder_in(
+    path: &std::path::Path,
+    value: &Value,
+) -> Result<(), TakeoverError> {
+    let text = match value {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    crate::adapters::live_file::ensure_no_vault_placeholder(path, &text).map_err(
+        TakeoverError::with(TakeoverErrorKind::LiveWrite, "写入配置失败"),
+    )
 }

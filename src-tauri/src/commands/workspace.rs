@@ -138,6 +138,7 @@ pub async fn read_daily_memory_file(filename: String) -> Result<Option<String>, 
 /// Write a daily memory file (atomic write).
 #[tauri::command]
 #[specta::specta]
+#[allow(clippy::disallowed_methods)] // CCS-037: user-authored OpenClaw memory text, not a provider config
 pub async fn write_daily_memory_file(filename: String, content: String) -> Result<(), String> {
     validate_daily_memory_filename(&filename)?;
 
@@ -331,6 +332,7 @@ pub async fn read_workspace_file(filename: String) -> Result<Option<String>, Str
 /// Creates the workspace directory if it does not exist.
 #[tauri::command]
 #[specta::specta]
+#[allow(clippy::disallowed_methods)] // CCS-037: user-authored OpenClaw workspace text, not a provider config
 pub async fn write_workspace_file(filename: String, content: String) -> Result<(), String> {
     validate_filename(&filename)?;
 

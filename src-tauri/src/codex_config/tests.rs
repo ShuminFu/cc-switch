@@ -101,6 +101,7 @@ fn capture_codex_live_test_state() -> CodexLiveTestState {
     }
 }
 
+#[allow(clippy::disallowed_methods)] // CCS-037: test fixture seeds a live file
 fn seed_rotated_managed_codex_live_state() -> CodexLiveTestState {
     let id_token = test_codex_id_token("user-a");
     let auth = codex_managed_oauth_auth_value(
@@ -471,6 +472,7 @@ fn prepare_provider_live_config_rejects_key_without_config() {
     );
 }
 
+#[allow(clippy::disallowed_methods)] // CCS-037: test fixture seeds a live file
 #[test]
 #[serial]
 fn managed_chatgpt_login_matches_local_marker_and_workspace() {
@@ -582,6 +584,7 @@ fn managed_chatgpt_login_matches_local_marker_and_workspace() {
     ));
 }
 
+#[allow(clippy::disallowed_methods)] // CCS-037: test fixture seeds a live file
 #[test]
 #[serial]
 fn legacy_managed_marker_migrates_by_user_without_breaking_refresh_rollback() {
@@ -638,6 +641,7 @@ fn legacy_managed_marker_migrates_by_user_without_breaking_refresh_rollback() {
     ));
 }
 
+#[allow(clippy::disallowed_methods)] // CCS-037: test fixture seeds a live file
 #[test]
 #[serial]
 fn legacy_managed_marker_removal_requires_manager_identity() {

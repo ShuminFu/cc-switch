@@ -52,6 +52,7 @@ fn save_retention_days(days: u32) -> Result<u32, AppError> {
         detail_retention_days: days,
     })
     .map_err(|source| AppError::JsonSerialize { source })?;
+    #[allow(clippy::disallowed_methods)] // CCS-037: cc-switch's own retention setting
     crate::config::write_text_file(&config_path(), &body)?;
     Ok(days)
 }

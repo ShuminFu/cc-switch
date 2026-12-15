@@ -397,6 +397,11 @@ fn write_models_document(
     let mut bytes =
         serde_json::to_vec_pretty(document).map_err(|source| AppError::JsonSerialize { source })?;
     bytes.push(b'\n');
+    // CCS-037: the same placeholder gate as every other live writer.
+    crate::adapters::live_file::ensure_no_vault_placeholder(
+        path,
+        &String::from_utf8_lossy(&bytes),
+    )?;
     ensure_private_models_parent(path)?;
     ensure_models_revision(path, expected_revision)?;
     atomic_write_private(path, &bytes)

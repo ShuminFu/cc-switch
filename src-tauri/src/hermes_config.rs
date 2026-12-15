@@ -745,6 +745,9 @@ fn write_yaml_section_to_config_locked(
         return Ok(HermesWriteOutcome::default());
     }
 
+    // CCS-037: the same placeholder gate as every other live writer.
+    crate::adapters::live_file::ensure_no_vault_placeholder(&config_path, &new_raw)?;
+
     let backup_path = if !raw.is_empty() {
         Some(create_hermes_backup(&raw)?)
     } else {

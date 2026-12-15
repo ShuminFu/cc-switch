@@ -704,6 +704,8 @@ impl MultiAppConfig {
             }
         }
 
+        #[allow(clippy::disallowed_methods)]
+        // CCS-037: the app's own config.json, not a tool config
         write_json_file(&config_path, self)?;
         Ok(())
     }

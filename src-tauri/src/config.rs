@@ -531,6 +531,7 @@ pub fn write_json_file_with_contents<T: Serialize>(
 ///
 /// 已有文件：保留键的插入顺序（读入文件的顺序 / 结构体字段顺序），沿用已有文件的缩进、
 /// 结尾换行、BOM 与换行符风格；新文件按键排序、两空格缩进并以换行结尾（CFG-28）。
+#[allow(clippy::disallowed_methods)] // CCS-037: the generic writer itself
 pub fn write_json_file<T: Serialize>(path: &Path, data: &T) -> Result<(), AppError> {
     write_json_file_with_contents(path, data).map(|_| ())
 }

@@ -2313,6 +2313,7 @@ mod tests {
         assert!(is_claude_safe_model_id("anthropic/claude-opus-4-8"));
     }
 
+    #[allow(clippy::disallowed_methods)] // CCS-037: test fixture seeds a live file
     #[test]
     fn claude_desktop_apply_rolls_back_when_profile_write_fails() {
         let temp = TempDir::new().expect("tempdir");

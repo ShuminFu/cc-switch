@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::write_json_file;
 use crate::provider::{AuthBinding, AuthBindingSource, ProviderMeta};
 use serial_test::serial;
 use std::env;
@@ -131,4 +132,5 @@ mod codex_live;
 mod codex_restore;
 mod codex_takeover;
 mod lifecycle;
+mod live_guard;
 mod other_apps;

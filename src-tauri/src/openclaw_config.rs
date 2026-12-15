@@ -293,6 +293,9 @@ impl OpenClawConfigDocument {
             });
         }
 
+        // CCS-037: the same placeholder gate as every other live writer.
+        crate::adapters::live_file::ensure_no_vault_placeholder(&self.path, &next_source)?;
+
         let backup_path = current_source
             .as_ref()
             .map(|source| create_openclaw_backup(source))

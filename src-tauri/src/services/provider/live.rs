@@ -9,7 +9,6 @@ use toml_edit::{DocumentMut, Item, TableLike};
 
 use crate::adapters::CommonConfigShape;
 use crate::app_config::AppType;
-use crate::config::write_json_file;
 use crate::database::Database;
 use crate::error::AppError;
 use crate::provider::Provider;
@@ -1591,7 +1590,7 @@ pub(crate) fn write_gemini_live(provider: &Provider) -> Result<(), AppError> {
 
     if let Some(config_value) = config_to_write {
         crate::config::backup_live_file("gemini", &settings_path);
-        write_json_file(&settings_path, &config_value)?;
+        crate::config::write_json_file_secret(&settings_path, &config_value)?;
     }
 
     // Set security.auth.selectedType based on auth type

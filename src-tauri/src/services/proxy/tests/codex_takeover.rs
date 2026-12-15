@@ -455,6 +455,7 @@ wire_api = "responses"
     assert_eq!(read_auth(), oauth_auth);
 }
 
+#[allow(clippy::disallowed_methods)] // CCS-037: test fixture seeds a live file
 #[tokio::test]
 #[serial]
 async fn codex_takeover_hot_switch_adopts_and_clears_outgoing_managed_auth() {
@@ -567,6 +568,7 @@ wire_api = "responses"
     );
 }
 
+#[allow(clippy::disallowed_methods)] // CCS-037: test fixture seeds a live file
 #[tokio::test]
 #[serial]
 async fn codex_active_takeover_hot_switches_between_managed_accounts() {

@@ -52,6 +52,7 @@ fn with_extension(path: PathBuf, ext: &str) -> PathBuf {
     }
 }
 
+#[allow(clippy::disallowed_methods)] // CCS-037: a user-chosen export file
 fn write_export(path: &Path, content: &str) -> Result<(), String> {
     crate::config::write_text_file(path, content).map_err(|e| e.to_string())
 }

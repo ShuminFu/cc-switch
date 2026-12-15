@@ -40,6 +40,8 @@ mod hermes;
 mod openclaw;
 mod opencode;
 mod pi;
+#[cfg(test)]
+mod placeholder_gate_tests;
 
 use std::path::PathBuf;
 
