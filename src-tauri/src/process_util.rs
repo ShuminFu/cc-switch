@@ -40,12 +40,12 @@ pub enum DeadlineError {
 
 /// Run `cmd` like `Command::output()`, but give up after `timeout`: the
 /// process and everything it started (on Unix its whole process group, on
-/// Windows its job object or process tree) is killed and
-/// [`DeadlineError::TimedOut`] is returned. When the process exits but
-/// something it left running in the background keeps the pipes open, the
-/// output is read for [`OUTPUT_GRACE_AFTER_EXIT`] more (at most until the
-/// deadline), then what is left is killed and the output read so far is
-/// returned.
+/// Windows its job object, or the process tree `taskkill /T` finds when the
+/// process could not join a job) is killed and [`DeadlineError::TimedOut`] is
+/// returned. When the process exits but something it left running in the
+/// background keeps the pipes open, the output is read for
+/// [`OUTPUT_GRACE_AFTER_EXIT`] more (at most until the deadline), then what is
+/// left is killed and the output read so far is returned.
 ///
 /// stdin is null, so the command never waits for input. This blocks: call it
 /// from `spawn_blocking` in async code.
@@ -183,8 +183,9 @@ impl PipeReader {
 }
 
 /// The child and everything it starts, killable together: on Unix the process
-/// group the child leads (`setsid` above), on Windows a job object and, while
-/// the child runs, the process tree `taskkill /T` finds.
+/// group the child leads (`setsid` above), on Windows a job object or, when the
+/// child could not join one, the process tree `taskkill /T` finds while the
+/// child runs.
 struct ProcessTree {
     /// The child's PID, which is also its process group ID on Unix.
     pid: u32,
@@ -211,12 +212,16 @@ impl ProcessTree {
         }
         #[cfg(windows)]
         {
-            // The tree walk also reaches what the child started before it
-            // joined the job (it runs from `spawn` on); the job reaches what
-            // the walk cannot, such as processes whose parent already exited.
-            taskkill_tree(self.pid);
-            if let Some(job) = &self.job {
-                job.terminate();
+            match &self.job {
+                // Everything the child started after it joined the job. A
+                // process it started in the moment between `spawn` and
+                // `AssignProcessToJobObject` is not in the job and survives;
+                // that gap is accepted. No tree walk on top: `taskkill /T`
+                // finds descendants by their recorded parent PID, which
+                // Windows reuses, so it can kill an unrelated process whose
+                // dead parent had a recycled PID (CCS-299 follow-up).
+                Some(job) => job.terminate(),
+                None => taskkill_tree(self.pid),
             }
         }
         let _ = child.kill();
@@ -253,15 +258,54 @@ impl ProcessTree {
     }
 }
 
+/// How long a timeout waits for `taskkill` before it goes on without it.
+#[cfg(windows)]
+const TASKKILL_WAIT: Duration = Duration::from_secs(3);
+
+/// `taskkill /T /F` on `pid`, for a child that is in no job. The wait for it
+/// is bounded: a slow taskkill on a loaded machine must not hold up the
+/// caller, which may hold the switch or sync lock.
 #[cfg(windows)]
 fn taskkill_tree(pid: u32) {
     let mut taskkill = Command::new("taskkill");
     taskkill.args(["/PID", &pid.to_string(), "/T", "/F"]);
-    let _ = hide_console_window(&mut taskkill)
+    run_with_bounded_wait(hide_console_window(&mut taskkill), TASKKILL_WAIT);
+}
+
+/// Run `cmd` without input or output and wait at most `limit` for it; if it
+/// is still running then, kill it and go on. `true` when it exited in time.
+#[cfg(any(windows, test))]
+fn run_with_bounded_wait(cmd: &mut Command, limit: Duration) -> bool {
+    let spawned = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .spawn();
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(e) => {
+            log::warn!("{:?} could not start: {e}", cmd.get_program());
+            return false;
+        }
+    };
+    let deadline = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(25)),
+            Ok(None) | Err(_) => break,
+        }
+    }
+    log::warn!(
+        "{:?} did not finish within {limit:?}; going on without it",
+        cmd.get_program()
+    );
+    let _ = child.kill();
+    // Reaped on Unix, where only the tests run this; SIGKILL ends it at once.
+    // On Windows nothing waits: the handle is just closed.
+    #[cfg(unix)]
+    let _ = child.wait();
+    false
 }
 
 #[cfg(windows)]
@@ -426,6 +470,34 @@ mod tests {
         assert!(wait_until_gone(&pid), "the background sleep must be killed");
     }
 
+    /// CCS-299 follow-up: the helper that runs `taskkill` on a Windows timeout
+    /// waits for a command that finishes, but kills one that outlasts its
+    /// limit and returns, so a hanging helper cannot hold up the caller.
+    #[test]
+    fn bounded_wait_kills_a_command_that_outlasts_its_limit() {
+        assert!(run_with_bounded_wait(
+            Command::new("sh").args(["-c", "exit 0"]),
+            SHELL_START_DEADLINE
+        ));
+
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let script = format!("echo $$ > '{}'; exec sleep 60", pid_file.display());
+        // Time for a busy machine to start the shell, so the file is written
+        // before the limit kills it.
+        let limit = SHELL_START_DEADLINE;
+        let started = Instant::now();
+        let finished = run_with_bounded_wait(Command::new("sh").arg("-c").arg(script), limit);
+        let elapsed = started.elapsed();
+
+        assert!(!finished, "the sleep cannot finish within {limit:?}");
+        assert!(elapsed < limit + Duration::from_secs(10), "{elapsed:?}");
+        let pid = std::fs::read_to_string(&pid_file).unwrap_or_else(|e| {
+            panic!("the shell did not write its pid within the {limit:?} limit ({e})")
+        });
+        assert!(wait_until_gone(pid.trim()), "the command must be killed");
+    }
+
     #[test]
     fn missing_program_is_an_io_error() {
         let result = output_with_deadline(
@@ -440,19 +512,50 @@ mod tests {
 mod windows_tests {
     use super::*;
     use std::os::windows::process::CommandExt as _;
+    use std::path::Path;
 
     /// Set for the copy of this test binary that [`output_holder`] runs as.
     const HOLDER: &str = "CC_SWITCH_TEST_OUTPUT_HOLDER";
+    /// A file that copy also writes its PID to, when set.
+    const HOLDER_PID_FILE: &str = "CC_SWITCH_TEST_HOLDER_PID_FILE";
 
     /// Not a test of its own: with [`HOLDER`] set, a process that prints its
-    /// PID and keeps the output handles it inherited open. Otherwise it does
-    /// nothing.
+    /// PID (and writes it to [`HOLDER_PID_FILE`]) and keeps the output handles
+    /// it inherited open. Otherwise it does nothing.
     #[test]
     fn output_holder() {
         if std::env::var_os(HOLDER).is_some() {
-            println!("holder-pid={}", std::process::id());
+            let pid = std::process::id();
+            println!("holder-pid={pid}");
+            if let Some(path) = std::env::var_os(HOLDER_PID_FILE) {
+                std::fs::write(path, pid.to_string()).expect("write the holder PID");
+            }
             thread::sleep(Duration::from_secs(60));
         }
+    }
+
+    /// `cmd` running a copy of this binary as [`output_holder`]: with
+    /// `start /B` in the background, so `cmd` exits at once, or else in the
+    /// foreground, so `cmd` waits for it.
+    fn holder_command(background: bool) -> Command {
+        let exe = std::env::current_exe().expect("test binary path");
+        let holder = format!(
+            "\"{}\" --exact process_util::windows_tests::output_holder --nocapture",
+            exe.display()
+        );
+        let line = if background {
+            format!("start \"\" /B {holder} & echo started")
+        } else {
+            holder
+        };
+        let mut cmd = Command::new("cmd");
+        cmd.raw_arg(format!("/D /S /C \"{line}\"")).env(HOLDER, "1");
+        cmd
+    }
+
+    /// The PID the holder wrote to `path`, once it is there in full.
+    fn read_pid(path: &Path) -> Option<u32> {
+        std::fs::read_to_string(path).ok()?.trim().parse().ok()
     }
 
     /// Whether `tasklist` lists a process with this PID.
@@ -464,27 +567,102 @@ mod windows_tests {
         String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
     }
 
-    /// The Windows side of the test above: `start /B` leaves a copy of this
-    /// binary running with the command's output handles after `cmd` exits.
-    /// The call returns after the grace rather than at the deadline, and the
-    /// job object kills that process (CCS-299 follow-up). The grace gives the
-    /// copy time to start and print its PID.
+    /// Waits up to 10 s until `tasklist` no longer lists `pid`.
+    fn wait_until_gone(pid: u32) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while is_running(pid) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        true
+    }
+
+    /// The Windows side of the Unix test of the same name: `cmd` waits for a
+    /// copy of this binary that outlives the deadline. The call returns at the
+    /// deadline, and ending the job kills the copy (CCS-299 follow-up).
+    #[test]
+    fn timed_out_command_kills_its_grandchildren_and_returns_promptly() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("holder-pid");
+        // Time for a busy machine to start `cmd` and the copy, so the PID is
+        // written before the deadline kills them.
+        let timeout = Duration::from_secs(10);
+        let started = Instant::now();
+        let result = output_with_deadline(
+            holder_command(false).env(HOLDER_PID_FILE, &pid_file),
+            timeout,
+        );
+        let elapsed = started.elapsed();
+
+        assert!(matches!(result, Err(DeadlineError::TimedOut)), "{result:?}");
+        // At the deadline, long before the copy's sleep would end.
+        assert!(elapsed < timeout + Duration::from_secs(10), "{elapsed:?}");
+        let pid = read_pid(&pid_file)
+            .unwrap_or_else(|| panic!("the holder wrote no PID within the {timeout:?} deadline"));
+        assert!(wait_until_gone(pid), "the command's child must be killed");
+    }
+
+    /// When the child could not join a job, a timeout falls back to
+    /// `taskkill /T`, whose wait is bounded, and that still kills the tree.
+    #[test]
+    fn without_a_job_a_timeout_kills_the_tree_with_taskkill() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("holder-pid");
+        let mut child = holder_command(false)
+            .env(HOLDER_PID_FILE, &pid_file)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start cmd");
+        let tree = ProcessTree {
+            pid: child.id(),
+            job: None,
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let pid = loop {
+            if let Some(pid) = read_pid(&pid_file) {
+                break pid;
+            }
+            if Instant::now() >= deadline {
+                tree.kill(&mut child);
+                panic!("the holder wrote no PID within 10 s");
+            }
+            thread::sleep(Duration::from_millis(50));
+        };
+
+        let started = Instant::now();
+        tree.kill(&mut child);
+        let _ = child.wait();
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < TASKKILL_WAIT + Duration::from_secs(5),
+            "{elapsed:?}"
+        );
+        assert!(
+            wait_until_gone(pid),
+            "taskkill /T must kill the command's child"
+        );
+    }
+
+    /// `start /B` leaves a copy of this binary running with the command's
+    /// output handles after `cmd` exits. The call returns after the grace
+    /// rather than at the deadline, and the job object kills that process
+    /// (CCS-299 follow-up). The grace gives the copy time to start and print
+    /// its PID.
     #[test]
     fn exited_command_returns_after_a_short_grace_despite_a_long_timeout() {
         assert!(
             is_running(std::process::id()),
             "tasklist must list this test"
         );
-        let exe = std::env::current_exe().expect("test binary path");
         let grace = Duration::from_secs(10);
         let started = Instant::now();
         let output = output_with_deadline_and_grace(
-            Command::new("cmd")
-                .raw_arg(format!(
-                    "/D /S /C \"start \"\" /B \"{}\" --exact process_util::windows_tests::output_holder --nocapture & echo started\"",
-                    exe.display()
-                ))
-                .env(HOLDER, "1"),
+            &mut holder_command(true),
             Duration::from_secs(60),
             grace,
         )
@@ -499,12 +677,8 @@ mod windows_tests {
             .lines()
             .find_map(|line| line.trim().strip_prefix("holder-pid=")?.parse::<u32>().ok())
             .unwrap_or_else(|| panic!("the holder printed no PID: {stdout:?}"));
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while is_running(pid) && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(100));
-        }
         assert!(
-            !is_running(pid),
+            wait_until_gone(pid),
             "the process left holding the output must be killed"
         );
     }
