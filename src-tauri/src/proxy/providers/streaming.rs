@@ -342,6 +342,13 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
 
                                 let payload: Value = match serde_json::from_str(data) {
                                     Ok(value) => value,
+                                    Err(e) if has_emitted_message_delta => {
+                                        // A finish_reason already completed the message
+                                        // (no [DONE] yet): leftover garbage is ignored, as
+                                        // after message_stop (CCS-055).
+                                        log::debug!("[Claude/OpenRouter] ignoring unparsable SSE payload after finish_reason: {e}");
+                                        continue;
+                                    }
                                     Err(e) => {
                                         log::warn!("[Claude/OpenRouter] unparsable upstream SSE payload: {e}");
                                         yield Ok(anthropic_error_event(
@@ -1769,6 +1776,19 @@ mod tests {
             let output = convert_raw(&format!("{clean}{tail}")).await;
             assert_eq!(output, expected, "{tail:?}");
             assert!(!output.contains("\"type\":\"error\""));
+        }
+    }
+
+    #[tokio::test]
+    async fn ccs055_garbage_after_finish_reason_without_done_is_ignored() {
+        // Review B14: the final finish_reason+usage chunk completes the message even
+        // when no [DONE] follows; leftover garbage must not turn it into an error.
+        let expected =
+            convert_raw(&format!("{CCS055_HEAD}{CCS055_FINAL}\n\ndata: [DONE]\n\n")).await;
+        for tail in ["data: {not json", "data: {not json\n\n"] {
+            let output = convert_raw(&format!("{CCS055_HEAD}{CCS055_FINAL}\n\n{tail}")).await;
+            assert_eq!(output, expected, "{tail:?}");
+            assert!(!output.contains("\"type\":\"error\""), "{output}");
         }
     }
 
