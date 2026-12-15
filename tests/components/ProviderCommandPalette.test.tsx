@@ -28,12 +28,16 @@ const providersByApp: Record<
     providers: { x1: { id: "x1", name: "Codex Relay", settingsConfig: {} } },
     currentProviderId: "",
   },
+  pi: {
+    providers: { p1: { id: "p1", name: "Pi Relay", settingsConfig: {} } },
+    currentProviderId: "",
+  },
 };
 
 vi.mock("@/lib/query", () => ({
   useProvidersQuery: (appId: string) => ({ data: providersByApp[appId] }),
   useSettingsQuery: () => ({
-    data: { visibleApps: { claude: true, codex: true } },
+    data: { visibleApps: { claude: true, codex: true, pi: true } },
   }),
 }));
 vi.mock("@/hooks/useProxyStatus", () => ({
@@ -135,5 +139,19 @@ describe("ProviderCommandPalette (FE-PROV-35)", () => {
     });
     fireEvent.click(await screen.findByText("Settings"));
     expect(navigation.openPage).toHaveBeenCalledWith("settings");
+  });
+
+  it("leaves additive apps such as Pi out of the provider entries", async () => {
+    const navigation = {
+      activeApp: "pi" as const,
+      setActiveApp: vi.fn(),
+      openPage: vi.fn(),
+    };
+    render(<ProviderCommandPalette navigation={navigation} />);
+    act(() => {
+      window.dispatchEvent(key({ key: "k", ctrlKey: true }));
+    });
+    expect(await screen.findByText("Codex Relay")).toBeTruthy();
+    expect(screen.queryByText("Pi Relay")).toBeNull();
   });
 });

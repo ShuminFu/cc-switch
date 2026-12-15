@@ -85,15 +85,11 @@ function AppProviderGroup({
   if (providers.length === 0) return null;
   const definition = APP_REGISTRY[appId];
   const appLabel = t(definition.labelKey, { defaultValue: definition.label });
-  // Additive apps (OpenCode / OpenClaw / Hermes) have no single current
-  // provider to switch to; their entries only appear for the active app.
-  const isAdditive = appHas(appId, "additiveLiveConfig");
 
   return (
     <CommandGroup heading={appLabel}>
       {providers.map((provider) => {
-        const isCurrent =
-          !isAdditive && provider.id === data?.currentProviderId;
+        const isCurrent = provider.id === data?.currentProviderId;
         return (
           <CommandItem
             key={`${appId}:${provider.id}`}
@@ -142,13 +138,19 @@ export function ProviderCommandPalette({
   const visibleApps = ALL_APP_IDS.filter((id) =>
     isAppVisible(settings?.visibleApps, id),
   );
-  // The active app first; non-additive apps can be switched from anywhere.
-  const providerApps = [
-    navigation.activeApp,
-    ...visibleApps.filter(
-      (id) => id !== navigation.activeApp && !appHas(id, "additiveLiveConfig"),
-    ),
-  ];
+  // Only switch-mode apps get provider entries (active app first). Additive
+  // apps (OpenCode / OpenClaw / Hermes / Pi) enable providers into a shared
+  // live config with app-specific guards (e.g. Pi's authoritative-state
+  // check), so they are managed from their provider page instead.
+  const switchApps = visibleApps.filter(
+    (id) => !appHas(id, "additiveLiveConfig"),
+  );
+  const providerApps = switchApps.includes(navigation.activeApp)
+    ? [
+        navigation.activeApp,
+        ...switchApps.filter((id) => id !== navigation.activeApp),
+      ]
+    : switchApps;
   const close = () => setOpen(false);
 
   return (
