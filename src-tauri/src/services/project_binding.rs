@@ -394,13 +394,16 @@ fn ensure_git_ignored(root: &Path, relative: &str) -> Result<GitIgnore, AppError
         })
         .ok_or_else(|| refuse("git is not available"))?;
     let mut text = fs::read_to_string(&exclude).unwrap_or_default();
+    let line = format!("/{}", relative.replace('\\', "/"));
+    // Already excluded but git still does not ignore it: the file is tracked.
+    // Do not append the same entry again on every apply.
+    if text.lines().any(|l| l.trim_end() == line) {
+        return Err(refuse("the file is tracked"));
+    }
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }
-    text.push_str(&format!(
-        "# added by cc-switch: holds API keys\n/{}\n",
-        relative.replace('\\', "/")
-    ));
+    text.push_str(&format!("# added by cc-switch: holds API keys\n{line}\n"));
     if let Some(parent) = exclude.parent() {
         fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
     }
@@ -1069,6 +1072,16 @@ mod tests {
             matches!(err, AppError::Localized { key, .. } if key == "projectBinding.notGitIgnored"),
             "{err:?}"
         );
+        // Review B08: a second refused call must not append the entry again.
+        let exclude = repo.join(".git/info/exclude");
+        let before = fs::read_to_string(&exclude).unwrap();
+        assert_eq!(before.matches("/.claude/settings.local.json").count(), 1);
+        let err = ensure_git_ignored(&repo, ".claude/settings.local.json").unwrap_err();
+        assert!(
+            matches!(err, AppError::Localized { key, .. } if key == "projectBinding.notGitIgnored"),
+            "{err:?}"
+        );
+        assert_eq!(fs::read_to_string(&exclude).unwrap(), before);
     }
 
     /// Point the repository's `core.excludesFile` at a file that does not
