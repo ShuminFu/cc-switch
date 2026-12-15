@@ -20,7 +20,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Name fragment of staging directories, so recovery can sweep leftovers.
-pub(crate) const STAGING_MARKER: &str = ".cc-switch-staging-";
+const STAGING_MARKER: &str = ".cc-switch-staging-";
 /// Name fragment of a directory moved aside by [`commit`].
 const ASIDE_MARKER: &str = ".cc-switch-old-";
 /// Markers of the first version (`.<sanitized name>.old-<pid>-<nanos>`), still
@@ -105,15 +105,15 @@ fn sibling(root: &Path, name: Option<&str>, marker: &str) -> PathBuf {
     ))
 }
 
-/// Where a crash would leave `name` set aside under `root`.
-#[cfg(test)]
-pub(crate) fn aside_path_for_test(root: &Path, name: &str) -> PathBuf {
+/// A new name for moving `name` aside under `root`: if a crash strands the
+/// directory there, [`sweep_leftovers`] puts it back under `name`.
+pub(crate) fn aside_path(root: &Path, name: &str) -> PathBuf {
     sibling(root, Some(name), ASIDE_MARKER)
 }
 
-/// Where a crash would leave a staging copy of `name` under `root`.
-#[cfg(test)]
-pub(crate) fn staging_path_for_test(root: &Path, name: &str) -> PathBuf {
+/// A new staging name for `name` under `root`, which [`sweep_leftovers`]
+/// deletes.
+pub(crate) fn staging_path(root: &Path, name: &str) -> PathBuf {
     sibling(root, Some(name), STAGING_MARKER)
 }
 
@@ -447,11 +447,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         // Crash after moving `s` aside but before the new copy was renamed in.
-        write(&aside_path_for_test(root, "s"), "only copy");
-        write(&staging_path_for_test(root, "s"), "half new");
+        write(&aside_path(root, "s"), "only copy");
+        write(&staging_path(root, "s"), "half new");
         // `t` was replaced successfully; its aside is stale.
         write(&root.join("t"), "new");
-        write(&aside_path_for_test(root, "t"), "old");
+        write(&aside_path(root, "t"), "old");
 
         sweep_leftovers(root);
 
@@ -510,7 +510,7 @@ mod tests {
         write(&root.join("My-Skill"), "another skill");
         write(&root.join("skill"), "another skill");
         for name in ["My Skill", "代码审查", "a.b_c-d"] {
-            write(&aside_path_for_test(root, name), name);
+            write(&aside_path(root, name), name);
         }
 
         sweep_leftovers(root);
@@ -575,7 +575,7 @@ mod tests {
         let root = tmp.path().join("root");
         // Too long to keep in the name.
         let long = "s".repeat(MAX_ENCODED_NAME_BYTES + 1);
-        let unknown = aside_path_for_test(&root, &long);
+        let unknown = aside_path(&root, &long);
         write(&unknown, "only copy");
         // Names that would leave the root.
         let unsafe_dirs: Vec<PathBuf> = ["../escaped", "a/b", "..", ""]

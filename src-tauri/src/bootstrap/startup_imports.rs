@@ -351,10 +351,10 @@ mod tests {
         // A crash between the two renames of an update: `foo`'s only copy is
         // set aside in the SSOT, and a copy-mode sync left a staging copy.
         let ssot = SkillService::get_ssot_dir().unwrap();
-        let aside = crate::services::skill::ssot::aside_path_for_test(&ssot, "foo");
+        let aside = crate::services::skill::ssot::aside_path(&ssot, "foo");
         write_skill(&aside, "only copy");
         let app_dir = SkillService::get_app_skills_dir(&AppType::Claude).unwrap();
-        let staging = crate::services::skill::ssot::staging_path_for_test(&app_dir, "bar");
+        let staging = crate::services::skill::ssot::staging_path(&app_dir, "bar");
         write_skill(&staging, "half copied");
         write_skill(&app_dir.join("bar"), "synced");
 

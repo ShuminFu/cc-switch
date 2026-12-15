@@ -14,7 +14,6 @@ use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use tempfile::{tempdir, TempDir};
 use zip::write::SimpleFileOptions;
@@ -30,10 +29,6 @@ use crate::services::sync_protocol::{
 
 /// Maximum number of entries allowed in a zip archive.
 const MAX_EXTRACT_ENTRIES: usize = 10_000;
-
-/// Marker of set-aside directories. It is [`ssot::commit`]'s, so that the
-/// startup sweep puts a stranded copy back.
-const ASIDE_MARKER: &str = ".old-";
 
 /// A snapshot's `skills.zip`, unpacked into a temporary directory.
 pub(crate) struct ExtractedSkills {
@@ -299,7 +294,9 @@ impl SkillSwaps {
         if !exists_or_link(&dest) {
             return Ok(None);
         }
-        let aside = swap_sibling(&self.root, name, ASIDE_MARKER);
+        // Named like `ssot::commit`'s set-aside copies, so that the startup
+        // sweep puts a stranded copy back under its exact name.
+        let aside = ssot::aside_path(&self.root, name);
         #[cfg(test)]
         crash::point();
         fs::rename(&dest, &aside).map_err(|e| AppError::io(&dest, e))?;
@@ -389,21 +386,10 @@ impl SkillSwaps {
     }
 }
 
-/// `<root>/.<name><marker><pid>-<nanos>`, the form of [`ssot`]'s staging and
-/// set-aside names that the startup sweep deletes or puts back. `name` is
-/// kept as is, so a stranded copy goes back under its own name.
-fn swap_sibling(root: &Path, name: &str, marker: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    root.join(format!(".{name}{marker}{}-{nanos}", std::process::id()))
-}
-
 /// Replace `dest` with `previous` (or nothing). `dest` is first renamed to a
 /// staging name, which the startup sweep deletes if removing it here fails.
 fn put_back(root: &Path, name: &str, previous: Option<&Path>, dest: &Path) -> std::io::Result<()> {
-    let discard = swap_sibling(root, name, ssot::STAGING_MARKER);
+    let discard = ssot::staging_path(root, name);
     fs::rename(dest, &discard)?;
     if let Some(previous) = previous {
         if let Err(e) = fs::rename(previous, dest) {
@@ -844,6 +830,31 @@ mod tests {
         let mut names: Vec<&str> = archive.file_names().collect();
         names.sort();
         assert_eq!(names, ["mine/", "mine/SKILL.md", "mine/notes.md"]);
+    }
+
+    /// A skill set aside by a cut-short restore goes back under its exact
+    /// name, hyphens and non-ASCII included: the set-aside name is one the
+    /// startup sweep can read (CCS-246).
+    #[test]
+    #[serial_test::serial]
+    fn set_aside_skills_go_back_under_their_exact_names() {
+        let (_home, root) = unified_home();
+        let swaps = SkillSwaps {
+            root: root.clone(),
+            done: Vec::new(),
+        };
+        for name in ["my-skill", "技能"] {
+            write_skill(&root.join(name), name);
+            assert!(swaps.set_aside(name).unwrap().is_some());
+            assert!(!root.join(name).exists());
+        }
+
+        SkillService::sweep_interrupted_swaps();
+
+        for name in ["my-skill", "技能"] {
+            assert_eq!(read_skill(&root.join(name)).as_deref(), Some(name));
+        }
+        assert_eq!(hidden_entries(&root), Vec::<String>::new());
     }
 
     /// CCS-207: a restore cut short at any step leaves each skill directory
