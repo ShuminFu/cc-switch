@@ -4,6 +4,7 @@ use std::str::FromStr;
 use tauri::State;
 
 use crate::app_config::AppType;
+use crate::error::CommandError;
 use crate::prompt::Prompt;
 use crate::services::PromptService;
 use crate::store::AppState;
@@ -23,9 +24,11 @@ pub async fn upsert_prompt(
     id: String,
     prompt: Prompt,
     state: State<'_, AppState>,
-) -> Result<(), String> {
-    let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    PromptService::upsert_prompt(&state, app_type, &id, prompt).map_err(|e| e.to_string())
+) -> Result<(), CommandError> {
+    // Structured errors: a live file that cannot be read (CCS-228) reaches the
+    // UI with its i18n key and path.
+    let app_type = AppType::from_str(&app).map_err(CommandError::from)?;
+    PromptService::upsert_prompt(&state, app_type, &id, prompt).map_err(CommandError::from)
 }
 
 #[tauri::command]
@@ -43,18 +46,18 @@ pub async fn enable_prompt(
     app: String,
     id: String,
     state: State<'_, AppState>,
-) -> Result<(), String> {
-    let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    PromptService::enable_prompt(&state, app_type, &id).map_err(|e| e.to_string())
+) -> Result<(), CommandError> {
+    let app_type = AppType::from_str(&app).map_err(CommandError::from)?;
+    PromptService::enable_prompt(&state, app_type, &id).map_err(CommandError::from)
 }
 
 #[tauri::command]
 pub async fn import_prompt_from_file(
     app: String,
     state: State<'_, AppState>,
-) -> Result<String, String> {
-    let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    PromptService::import_from_file(&state, app_type).map_err(|e| e.to_string())
+) -> Result<String, CommandError> {
+    let app_type = AppType::from_str(&app).map_err(CommandError::from)?;
+    PromptService::import_from_file(&state, app_type).map_err(CommandError::from)
 }
 
 #[tauri::command]

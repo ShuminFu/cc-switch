@@ -76,7 +76,15 @@ pub fn import_prompt_from_deeplink(
 
     // If enabled flag is set, enable this prompt (which will disable others)
     if should_enable {
-        PromptService::enable_prompt(state, app_type, &id)?;
+        if let Err(err) = PromptService::enable_prompt(state, app_type.clone(), &id) {
+            // E.g. the live file is not UTF-8 and was left alone (CCS-228):
+            // report the failure and keep nothing half-imported, so the link
+            // can simply be opened again once the file is fixed.
+            if let Err(cleanup) = PromptService::delete_prompt(state, app_type, &id) {
+                log::warn!("Failed to remove prompt '{id}' after enabling it failed: {cleanup}");
+            }
+            return Err(err);
+        }
         log::info!("Successfully imported and enabled prompt '{name}' for {app_str}");
     } else {
         log::info!("Successfully imported prompt '{name}' for {app_str} (disabled)");

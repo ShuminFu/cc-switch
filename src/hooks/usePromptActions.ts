@@ -1,7 +1,19 @@
 import { useState, useCallback } from "react";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import { toast } from "sonner";
 import { promptsApi, type Prompt, type AppId } from "@/lib/api";
+import { extractErrorMessage, translateCommandError } from "@/utils/errorUtils";
+
+/**
+ * Why a prompt action failed, e.g. a live CLAUDE.md that is not UTF-8 and was
+ * left untouched (CCS-228); translated when the backend sent an i18n key.
+ */
+const failureToast = (error: unknown, t: TFunction) => {
+  const description =
+    translateCommandError(error, t) || extractErrorMessage(error);
+  return description ? { description } : undefined;
+};
 
 export function usePromptActions(appId: AppId) {
   const { t } = useTranslation();
@@ -38,7 +50,7 @@ export function usePromptActions(appId: AppId) {
         await reload();
         toast.success(t("prompts.saveSuccess"), { closeButton: true });
       } catch (error) {
-        toast.error(t("prompts.saveFailed"));
+        toast.error(t("prompts.saveFailed"), failureToast(error, t));
         throw error;
       }
     },
@@ -66,7 +78,7 @@ export function usePromptActions(appId: AppId) {
         await reload();
         toast.success(t("prompts.enableSuccess"), { closeButton: true });
       } catch (error) {
-        toast.error(t("prompts.enableFailed"));
+        toast.error(t("prompts.enableFailed"), failureToast(error, t));
         throw error;
       }
     },
@@ -119,6 +131,7 @@ export function usePromptActions(appId: AppId) {
         setPrompts(previousPrompts);
         toast.error(
           enabled ? t("prompts.enableFailed") : t("prompts.disableFailed"),
+          failureToast(error, t),
         );
         throw error;
       }
@@ -133,7 +146,7 @@ export function usePromptActions(appId: AppId) {
       toast.success(t("prompts.importSuccess"), { closeButton: true });
       return id;
     } catch (error) {
-      toast.error(t("prompts.importFailed"));
+      toast.error(t("prompts.importFailed"), failureToast(error, t));
       throw error;
     }
   }, [appId, reload, t]);

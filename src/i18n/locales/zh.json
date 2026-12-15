@@ -1994,6 +1994,8 @@
     "disableFailed": "禁用失败",
     "importSuccess": "导入成功",
     "importFailed": "导入失败",
+    "liveFileNotUtf8": "提示词文件 {{path}} 不是 UTF-8 文本，CC Switch 不会覆盖它。请将其另存为 UTF-8 后重试。",
+    "liveFileUnreadable": "无法读取提示词文件 {{path}}（{{error}}），CC Switch 不会覆盖它。",
     "confirm": {
       "deleteTitle": "确认删除",
       "deleteMessage": "确定要删除提示词 \"{{name}}\" 吗？"

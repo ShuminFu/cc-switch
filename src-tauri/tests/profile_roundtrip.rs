@@ -864,6 +864,51 @@ fn profile_captured_without_active_prompt_disables_prompt_on_apply() {
     );
 }
 
+/// CCS-228: applying a project that enables a prompt over a CLAUDE.md that is
+/// not UTF-8 reports a warning and leaves the file's bytes alone.
+#[test]
+fn profile_apply_warns_instead_of_overwriting_a_non_utf8_prompt_file() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+    let state = create_test_state().expect("create test state");
+
+    state
+        .db
+        .save_prompt(AppType::Claude.as_str(), &prompt("pr1", false))
+        .expect("save prompt pr1");
+    let profile = cc_switch_lib::Profile {
+        id: "gbk-test".to_string(),
+        name: "GBK".to_string(),
+        payload: json!({ "prompts": { "claude": "pr1" } }).to_string(),
+        sort_order: None,
+        created_at: Some(1_000),
+        updated_at: Some(1_000),
+    };
+    state.db.save_profile(&profile).expect("save profile");
+
+    // "中文提示" saved as GBK by a Windows editor.
+    let gbk: &[u8] = &[0xD6, 0xD0, 0xCE, 0xC4, 0xCC, 0xE1, 0xCA, 0xBE];
+    let live_path = home.join(".claude").join("CLAUDE.md");
+    fs::create_dir_all(live_path.parent().unwrap()).expect("create .claude");
+    fs::write(&live_path, gbk).expect("write GBK CLAUDE.md");
+
+    let (warnings, _) =
+        ProfileService::apply(&state, "gbk-test", ProfileScope::Claude).expect("apply");
+
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains("pr1") && warnings[0].contains("CLAUDE.md"),
+        "{warnings:?}"
+    );
+    assert_eq!(fs::read(&live_path).expect("read CLAUDE.md"), gbk);
+    let prompts = state
+        .db
+        .get_prompts(AppType::Claude.as_str())
+        .expect("get prompts");
+    assert!(!prompts["pr1"].enabled);
+}
+
 #[test]
 fn legacy_payload_without_prompt_slot_leaves_prompt_untouched() {
     let _guard = lock_test_mutex();

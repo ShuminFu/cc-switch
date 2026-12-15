@@ -1994,6 +1994,8 @@
     "disableFailed": "Failed to disable",
     "importSuccess": "Imported successfully",
     "importFailed": "Failed to import",
+    "liveFileNotUtf8": "The prompt file {{path}} is not UTF-8 text, so CC Switch will not replace it. Save it as UTF-8 and try again.",
+    "liveFileUnreadable": "Cannot read the prompt file {{path}} ({{error}}), so CC Switch will not replace it.",
     "confirm": {
       "deleteTitle": "Confirm Delete",
       "deleteMessage": "Are you sure you want to delete prompt \"{{name}}\"?"

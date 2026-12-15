@@ -1994,6 +1994,8 @@
     "disableFailed": "無効化に失敗しました",
     "importSuccess": "インポートしました",
     "importFailed": "インポートに失敗しました",
+    "liveFileNotUtf8": "プロンプトファイル {{path}} は UTF-8 テキストではないため、CC Switch は上書きしません。UTF-8 で保存し直してから再試行してください。",
+    "liveFileUnreadable": "プロンプトファイル {{path}} を読み取れないため（{{error}}）、CC Switch は上書きしません。",
     "confirm": {
       "deleteTitle": "削除の確認",
       "deleteMessage": "プロンプト「{{name}}」を削除してもよろしいですか？"

@@ -16,13 +16,62 @@ fn get_unix_timestamp() -> Result<i64, AppError> {
 }
 
 /// Read the live prompt file; `None` when it does not exist.
+///
+/// UTF-8 is read as is and a UTF-16 file with a byte-order mark (PowerShell 5
+/// `>` redirection, Notepad "Unicode") is decoded. Any other encoding (GBK,
+/// ANSI...) or a file that cannot be read is an error that names the file:
+/// callers back the live text up before replacing the file, so they must not
+/// replace what they could not read (CCS-228).
 fn read_live_prompt(path: &std::path::Path) -> Result<Option<String>, AppError> {
-    if !path.exists() {
-        return Ok(None);
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            let path = path.display().to_string();
+            return Err(AppError::localized_with_params(
+                "prompts.liveFileUnreadable",
+                format!("无法读取提示词文件 {path}（{e}），CC Switch 不会覆盖它。"),
+                format!(
+                    "Cannot read the prompt file {path} ({e}), so CC Switch will not replace it."
+                ),
+                vec![("path", path.clone()), ("error", e.to_string())],
+            ));
+        }
+    };
+    decode_prompt_text(&bytes).map(Some).ok_or_else(|| {
+        let path = path.display().to_string();
+        AppError::localized_with_params(
+            "prompts.liveFileNotUtf8",
+            format!("提示词文件 {path} 不是 UTF-8 文本，CC Switch 不会覆盖它。请将其另存为 UTF-8 后重试。"),
+            format!("The prompt file {path} is not UTF-8 text, so CC Switch will not replace it. Save it as UTF-8 and try again."),
+            vec![("path", path.clone())],
+        )
+    })
+}
+
+/// Text of a prompt file: UTF-8, or UTF-16 LE/BE with a byte-order mark.
+fn decode_prompt_text(bytes: &[u8]) -> Option<String> {
+    fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> Option<String> {
+        if !bytes.len().is_multiple_of(2) {
+            return None;
+        }
+        let units: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|pair| unit([pair[0], pair[1]]))
+            .collect();
+        String::from_utf16(&units).ok()
     }
-    std::fs::read_to_string(path)
-        .map(Some)
-        .map_err(|e| AppError::io(path, e))
+    if bytes.starts_with(&[0xFF, 0xFE, 0x00, 0x00]) {
+        // UTF-32 LE: not decoded (it would pass as UTF-16 full of NULs).
+        return None;
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        return utf16(rest, u16::from_le_bytes);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        return utf16(rest, u16::from_be_bytes);
+    }
+    String::from_utf8(bytes.to_vec()).ok()
 }
 
 /// Save `live_content` as a new disabled `backup-<ts>` prompt, unless some
@@ -162,28 +211,27 @@ impl PromptService {
     }
 
     pub fn enable_prompt(state: &AppState, app: AppType, id: &str) -> Result<(), AppError> {
-        // 回填当前 live 文件内容到已启用的提示词，或创建备份
+        // 回填当前 live 文件内容到已启用的提示词，或创建备份。读不出的文件
+        // （非 UTF-8、无权限）直接报错：未备份的内容不能被覆盖（CCS-228）。
         let target_path = prompt_file_path(&app)?;
-        if target_path.exists() {
-            if let Ok(live_content) = std::fs::read_to_string(&target_path) {
-                if !live_content.trim().is_empty() {
-                    let mut prompts = state.db.get_prompts(app.as_str())?;
+        if let Some(live_content) = read_live_prompt(&target_path)? {
+            if !live_content.trim().is_empty() {
+                let mut prompts = state.db.get_prompts(app.as_str())?;
 
-                    // 尝试回填到当前已启用的提示词
-                    if let Some((enabled_id, enabled_prompt)) = prompts
-                        .iter_mut()
-                        .find(|(_, p)| p.enabled)
-                        .map(|(id, p)| (id.clone(), p))
-                    {
-                        let timestamp = get_unix_timestamp()?;
-                        enabled_prompt.content = live_content.clone();
-                        enabled_prompt.updated_at = Some(timestamp);
-                        log::info!("回填 live 提示词内容到已启用项: {enabled_id}");
-                        state.db.save_prompt(app.as_str(), enabled_prompt)?;
-                    } else {
-                        // 没有已启用的提示词，则创建一次备份（避免重复备份）
-                        backup_live_prompt(state, &app, &prompts, live_content)?;
-                    }
+                // 尝试回填到当前已启用的提示词
+                if let Some((enabled_id, enabled_prompt)) = prompts
+                    .iter_mut()
+                    .find(|(_, p)| p.enabled)
+                    .map(|(id, p)| (id.clone(), p))
+                {
+                    let timestamp = get_unix_timestamp()?;
+                    enabled_prompt.content = live_content.clone();
+                    enabled_prompt.updated_at = Some(timestamp);
+                    log::info!("回填 live 提示词内容到已启用项: {enabled_id}");
+                    state.db.save_prompt(app.as_str(), enabled_prompt)?;
+                } else {
+                    // 没有已启用的提示词，则创建一次备份（避免重复备份）
+                    backup_live_prompt(state, &app, &prompts, live_content)?;
                 }
             }
         }
@@ -230,13 +278,8 @@ impl PromptService {
 
     pub fn import_from_file(state: &AppState, app: AppType) -> Result<String, AppError> {
         let file_path = prompt_file_path(&app)?;
-
-        if !file_path.exists() {
-            return Err(AppError::Message("提示词文件不存在".to_string()));
-        }
-
-        let content =
-            std::fs::read_to_string(&file_path).map_err(|e| AppError::io(&file_path, e))?;
+        let content = read_live_prompt(&file_path)?
+            .ok_or_else(|| AppError::Message("提示词文件不存在".to_string()))?;
         let timestamp = get_unix_timestamp()?;
 
         let id = format!("imported-{timestamp}");
@@ -258,13 +301,7 @@ impl PromptService {
     }
 
     pub fn get_current_file_content(app: AppType) -> Result<Option<String>, AppError> {
-        let file_path = prompt_file_path(&app)?;
-        if !file_path.exists() {
-            return Ok(None);
-        }
-        let content =
-            std::fs::read_to_string(&file_path).map_err(|e| AppError::io(&file_path, e))?;
-        Ok(Some(content))
+        read_live_prompt(&prompt_file_path(&app)?)
     }
 
     /// 首次启动时从现有提示词文件自动导入（如果存在）
@@ -281,18 +318,10 @@ impl PromptService {
 
         let file_path = prompt_file_path(&app)?;
 
-        // 检查文件是否存在
-        if !file_path.exists() {
+        // 读取文件内容：不存在则跳过；读不出（非 UTF-8、无权限）则报错，
+        // 由调用方记录，而不是当作“没有文件”静默跳过（CCS-228）
+        let Some(content) = read_live_prompt(&file_path)? else {
             return Ok(0);
-        }
-
-        // 读取文件内容
-        let content = match std::fs::read_to_string(&file_path) {
-            Ok(c) => c,
-            Err(e) => {
-                log::warn!("读取提示词文件失败: {file_path:?}, 错误: {e}");
-                return Ok(0);
-            }
         };
 
         // 检查内容是否为空
@@ -454,6 +483,168 @@ mod tests {
         assert!(stored(&f, &AppType::Codex)
             .values()
             .any(|p| p.content == "from link" && !p.enabled));
+    }
+
+    fn utf16le_with_bom(text: &str) -> Vec<u8> {
+        let mut bytes = vec![0xFF, 0xFE];
+        bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        bytes
+    }
+
+    /// "中文提示" in GBK: not valid UTF-8.
+    const GBK_BYTES: &[u8] = &[0xD6, 0xD0, 0xCE, 0xC4, 0xCC, 0xE1, 0xCA, 0xBE];
+
+    fn error_key(err: &AppError) -> Option<&'static str> {
+        match err {
+            AppError::LocalizedWithParams { key, .. } => Some(key),
+            _ => None,
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn enabling_over_a_utf16_live_file_backs_up_the_decoded_text() {
+        let f = fixture(AppType::Claude);
+        let original = "# 我的 CLAUDE.md\n\nwritten by PowerShell 5\n";
+        std::fs::write(&f.live, utf16le_with_bom(original)).unwrap();
+        PromptService::upsert_prompt(&f.state, AppType::Claude, "p", prompt("p", "new", false))
+            .unwrap();
+
+        PromptService::enable_prompt(&f.state, AppType::Claude, "p").unwrap();
+
+        let prompts = stored(&f, &AppType::Claude);
+        let backup = prompts
+            .values()
+            .find(|p| p.id.starts_with("backup-"))
+            .expect("the UTF-16 file is kept as a backup prompt");
+        assert_eq!(backup.content, original);
+        assert!(prompts["p"].enabled);
+        assert_eq!(std::fs::read_to_string(&f.live).unwrap(), "new");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn enabling_over_a_non_utf8_live_file_fails_and_keeps_it() {
+        let f = fixture(AppType::Codex);
+        std::fs::write(&f.live, GBK_BYTES).unwrap();
+        PromptService::upsert_prompt(&f.state, AppType::Codex, "p", prompt("p", "new", false))
+            .unwrap();
+
+        let err = PromptService::enable_prompt(&f.state, AppType::Codex, "p").unwrap_err();
+
+        assert_eq!(error_key(&err), Some("prompts.liveFileNotUtf8"));
+        assert!(
+            err.to_string().contains(&f.live.display().to_string()),
+            "{err}"
+        );
+        assert_eq!(std::fs::read(&f.live).unwrap(), GBK_BYTES);
+        let prompts = stored(&f, &AppType::Codex);
+        assert!(!prompts["p"].enabled);
+        assert_eq!(prompts.len(), 1, "no backup of undecodable text");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn enabling_over_an_unreadable_live_path_fails_and_keeps_it() {
+        // A directory cannot be read as a file, even by root.
+        let f = fixture(AppType::Claude);
+        std::fs::create_dir_all(f.live.join("keep")).unwrap();
+        PromptService::upsert_prompt(&f.state, AppType::Claude, "p", prompt("p", "new", false))
+            .unwrap();
+
+        let err = PromptService::enable_prompt(&f.state, AppType::Claude, "p").unwrap_err();
+
+        assert_eq!(error_key(&err), Some("prompts.liveFileUnreadable"));
+        assert!(f.live.join("keep").is_dir());
+        assert!(!stored(&f, &AppType::Claude)["p"].enabled);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn enabling_over_a_chmod_000_live_file_fails_and_keeps_it() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let f = fixture(AppType::Claude);
+        std::fs::write(&f.live, "private notes").unwrap();
+        std::fs::set_permissions(&f.live, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&f.live).is_ok() {
+            // Root ignores permission bits; the directory test covers the path.
+            eprintln!("skipped: running with privileges that bypass chmod 000");
+            return;
+        }
+        PromptService::upsert_prompt(&f.state, AppType::Claude, "p", prompt("p", "new", false))
+            .unwrap();
+
+        let err = PromptService::enable_prompt(&f.state, AppType::Claude, "p").unwrap_err();
+
+        assert_eq!(error_key(&err), Some("prompts.liveFileUnreadable"));
+        std::fs::set_permissions(&f.live, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(std::fs::read_to_string(&f.live).unwrap(), "private notes");
+        assert!(!stored(&f, &AppType::Claude)["p"].enabled);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn deep_link_enable_over_a_non_utf8_live_file_reports_and_keeps_it() {
+        use base64::Engine;
+
+        let f = fixture(AppType::Claude);
+        std::fs::write(&f.live, GBK_BYTES).unwrap();
+        let request = crate::deeplink::DeepLinkImportRequest {
+            version: "v1".to_string(),
+            resource: "prompt".to_string(),
+            app: Some("claude".to_string()),
+            name: Some("Linked".to_string()),
+            content: Some(base64::engine::general_purpose::STANDARD.encode("from link")),
+            enabled: Some(true),
+            ..Default::default()
+        };
+
+        let err = crate::deeplink::import_prompt_from_deeplink(&f.state, request).unwrap_err();
+
+        assert_eq!(error_key(&err), Some("prompts.liveFileNotUtf8"));
+        assert_eq!(std::fs::read(&f.live).unwrap(), GBK_BYTES);
+        assert!(
+            stored(&f, &AppType::Claude).is_empty(),
+            "nothing half-imported, the link can be opened again"
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn first_launch_import_decodes_utf16_and_reports_other_encodings() {
+        let f = fixture(AppType::Claude);
+        std::fs::write(&f.live, utf16le_with_bom("from notepad")).unwrap();
+        assert_eq!(
+            PromptService::import_from_file_on_first_launch(&f.state, AppType::Claude).unwrap(),
+            1
+        );
+        let prompts = stored(&f, &AppType::Claude);
+        assert_eq!(prompts.values().next().unwrap().content, "from notepad");
+
+        // Same home (one TestHome per test): Codex's AGENTS.md is GBK.
+        let agents = prompt_file_path(&AppType::Codex).unwrap();
+        std::fs::create_dir_all(agents.parent().unwrap()).unwrap();
+        std::fs::write(&agents, GBK_BYTES).unwrap();
+        let err = PromptService::import_from_file_on_first_launch(&f.state, AppType::Codex)
+            .expect_err("an undecodable file is reported, not skipped as missing");
+        assert_eq!(error_key(&err), Some("prompts.liveFileNotUtf8"));
+    }
+
+    #[test]
+    fn decodes_utf8_and_utf16_with_bom_only() {
+        assert_eq!(decode_prompt_text(b"plain").as_deref(), Some("plain"));
+        assert_eq!(
+            decode_prompt_text(&utf16le_with_bom("é😀")).as_deref(),
+            Some("é😀")
+        );
+        let mut be = vec![0xFE, 0xFF];
+        be.extend("hi".encode_utf16().flat_map(u16::to_be_bytes));
+        assert_eq!(decode_prompt_text(&be).as_deref(), Some("hi"));
+        assert_eq!(decode_prompt_text(GBK_BYTES), None);
+        assert_eq!(decode_prompt_text(&[0xFF, 0xFE, 0x41]), None, "odd length");
+        assert_eq!(decode_prompt_text(&[0xFF, 0xFE, 0, 0, 0x41, 0, 0, 0]), None);
     }
 
     #[test]
