@@ -68,7 +68,10 @@ jobs:
     needs: deb
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-48
+      # Pinned by digest (tags are mutable; CCS-025). Must match runtime-version in
+      # flatpak/com.ccswitch.desktop.yml. --privileged is required by
+      # flatpak-builder's bubblewrap sandbox.
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-50@sha256:78d76be2bc92dec9f793c5183e3a0fe0b6b04c2827d8ed2c5425d9643b5eab98
       options: --privileged
     steps:
       - name: Checkout

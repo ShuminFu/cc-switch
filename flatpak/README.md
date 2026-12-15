@@ -16,6 +16,10 @@ Known limitations inside the sandbox:
   runtime). The manifest already grants `--talk-name=org.freedesktop.Flatpak`
   so the app can switch to `flatpak-spawn --host`, but the app does not do that
   yet (CI-44), so those two features report "not installed" / "no terminal".
+- **Keychain.** The manifest grants `--talk-name=org.freedesktop.secrets`, so
+  WebDAV/sync passwords and the vault key are stored in the host's Secret
+  Service (gnome-keyring, KWallet). Without a running Secret Service the app
+  falls back to keeping the secret in `settings.json` and shows a warning.
 - **Deep links** (`ccswitch://`) work: the desktop file declares
   `MimeType=x-scheme-handler/ccswitch;` and passes the URL with `%U`.
 
@@ -23,14 +27,14 @@ Known limitations inside the sandbox:
 
 - `flatpak`
 - `flatpak-builder`
-- Flathub remote (for installing `org.gnome.Platform//48` runtime)
+- Flathub remote (for installing `org.gnome.Platform//50` runtime)
 
 For Ubuntu/Debian:
 
 ```bash
 sudo apt install flatpak flatpak-builder
 flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-flatpak install -y --user flathub org.gnome.Platform//48 org.gnome.Sdk//48
+flatpak install -y --user flathub org.gnome.Platform//50 org.gnome.Sdk//50
 ```
 
 ## Local Build (Generate .flatpak from .deb)
