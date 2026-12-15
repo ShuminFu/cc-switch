@@ -120,6 +120,10 @@ export interface GlobalProxyConfig {
   listenAddress: string;
   listenPort: number;
   enableLogging: boolean;
+  /** Read-only: the listener's access token. */
+  accessToken?: string;
+  /** Read-only here (set with setProxyRequireLocalToken): strict mode, CCS-048. */
+  requireLocalToken?: boolean;
 }
 
 // 应用级代理配置（每个 app 独立）

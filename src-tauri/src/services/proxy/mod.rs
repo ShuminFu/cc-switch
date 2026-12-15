@@ -888,6 +888,34 @@ impl ProxyService {
         self.server.read().await.is_some()
     }
 
+    /// Replace the proxy access token (P2-03 / CCS-048): persisted first,
+    /// then swapped into the running listener, so the old token is refused
+    /// from the next request on without a restart. Returns the new token.
+    pub async fn regenerate_access_token(&self) -> Result<String, TakeoverError> {
+        let token = self
+            .db
+            .regenerate_proxy_access_token()
+            .map_err(|e| format!("重新生成代理访问令牌失败: {e}"))?;
+        if let Some(server) = self.server.read().await.as_ref() {
+            server.access_guard().set_token(token.clone());
+        }
+        log::info!("代理访问令牌已重新生成");
+        Ok(token)
+    }
+
+    /// Turn strict mode on or off (CCS-048): local clients need the access
+    /// token too. Persisted, then applied to the running listener.
+    pub async fn set_require_local_token(&self, required: bool) -> Result<(), TakeoverError> {
+        self.db
+            .set_proxy_require_local_token(required)
+            .map_err(|e| format!("保存代理严格模式失败: {e}"))?;
+        if let Some(server) = self.server.read().await.as_ref() {
+            server.access_guard().set_require_local_token(required);
+        }
+        log::info!("代理严格模式已{}", if required { "开启" } else { "关闭" });
+        Ok(())
+    }
+
     /// 热更新熔断器配置
     ///
     /// 如果代理服务器正在运行，将新配置应用到所有已创建的熔断器实例

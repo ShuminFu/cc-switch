@@ -23,6 +23,15 @@
 //!    header and a matching `?key=` parameter are stripped before forwarding so the
 //!    token never reaches an upstream provider through them.
 //! 6. Request bodies are capped at [`MAX_REQUEST_BODY_BYTES`].
+//! 7. Strict mode (`proxy_require_local_token`, off by default, CCS-048): local
+//!    requests need the token too; only `/health` and `/claude-desktop/*` stay
+//!    exempt. Strict mode and the token are hot-updatable
+//!    ([`AccessGuard::set_require_local_token`], [`AccessGuard::set_token`]), so
+//!    a regenerated token takes effect without restarting the proxy.
+//! 8. Once validated, the token is scrubbed: an `Authorization` / `x-api-key` /
+//!    `x-goog-api-key` value that carried it is replaced with the
+//!    `PROXY_MANAGED` placeholder, so handlers see exactly what a takeover
+//!    config sends and the token never reaches an upstream.
 
 use axum::{
     body::Body,
@@ -34,6 +43,7 @@ use axum::{
 };
 use serde_json::json;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 /// Maximum accepted request body size.
@@ -66,9 +76,14 @@ pub struct AccessGuard {
 }
 
 struct Inner {
-    token: String,
+    token: std::sync::RwLock<String>,
+    require_local_token: AtomicBool,
     max_body_bytes: usize,
 }
+
+/// Placeholder the scrubbed credential headers carry (the value takeover
+/// writes into client configs).
+const SCRUBBED_TOKEN_PLACEHOLDER: &str = "PROXY_MANAGED";
 
 impl AccessGuard {
     pub fn new(token: String) -> Self {
@@ -78,15 +93,38 @@ impl AccessGuard {
     pub fn with_body_limit(token: String, max_body_bytes: usize) -> Self {
         Self {
             inner: Arc::new(Inner {
-                token,
+                token: std::sync::RwLock::new(token),
+                require_local_token: AtomicBool::new(false),
                 max_body_bytes,
             }),
         }
     }
 
+    /// Replace the access token; the next request is checked against it.
+    pub fn set_token(&self, token: String) {
+        match self.inner.token.write() {
+            Ok(mut current) => *current = token,
+            Err(poisoned) => *poisoned.into_inner() = token,
+        }
+    }
+
+    /// Turn strict mode (token required from local clients too) on or off.
+    pub fn set_require_local_token(&self, required: bool) {
+        self.inner
+            .require_local_token
+            .store(required, Ordering::SeqCst);
+    }
+
+    pub fn require_local_token(&self) -> bool {
+        self.inner.require_local_token.load(Ordering::SeqCst)
+    }
+
     fn token_matches(&self, candidate: &str) -> bool {
-        !self.inner.token.is_empty()
-            && constant_time_eq(candidate.trim().as_bytes(), self.inner.token.as_bytes())
+        let token = match self.inner.token.read() {
+            Ok(token) => token,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        !token.is_empty() && constant_time_eq(candidate.trim().as_bytes(), token.as_bytes())
     }
 }
 
@@ -223,6 +261,44 @@ fn bearer_token(value: &str) -> &str {
     }
 }
 
+/// Credential headers a client may carry the access token in.
+const TOKEN_HEADERS: &[&str] = &["authorization", "x-api-key", "x-goog-api-key"];
+
+/// Replace every credential header value that carries the access token with
+/// the `PROXY_MANAGED` placeholder (P2-04).
+fn scrub_token_headers(guard: &AccessGuard, headers: &mut HeaderMap) {
+    for name in TOKEN_HEADERS {
+        let matched = headers.get_all(*name).iter().any(|value| {
+            value
+                .to_str()
+                .is_ok_and(|value| guard.token_matches(bearer_token(value)))
+        });
+        if !matched {
+            continue;
+        }
+        let values: Vec<HeaderValue> = headers
+            .get_all(*name)
+            .iter()
+            .map(|value| {
+                let carries_token = value
+                    .to_str()
+                    .is_ok_and(|value| guard.token_matches(bearer_token(value)));
+                if !carries_token {
+                    value.clone()
+                } else if *name == "authorization" {
+                    HeaderValue::from_static("Bearer PROXY_MANAGED")
+                } else {
+                    HeaderValue::from_static(SCRUBBED_TOKEN_PLACEHOLDER)
+                }
+            })
+            .collect();
+        headers.remove(*name);
+        for value in values {
+            headers.append(*name, value);
+        }
+    }
+}
+
 /// Look for a token in the headers / query string. Returns whether it matched and
 /// whether the `?key=` query parameter carried it (so it can be stripped).
 fn find_token(guard: &AccessGuard, headers: &HeaderMap, uri: &Uri) -> (bool, bool) {
@@ -343,8 +419,10 @@ pub async fn enforce(State(guard): State<AccessGuard>, mut req: Request, next: N
         let peer = req.extensions().get::<PeerInfo>().copied();
         let local_peer = peer_is_local(peer.as_ref());
         let host_ok = host_is_safe(req.headers().get(header::HOST));
-        if !(local_peer && host_ok) {
-            if local_peer {
+        // Strict mode: being local is not enough (CCS-048).
+        let strict = guard.require_local_token();
+        if strict || !(local_peer && host_ok) {
+            if local_peer && !strict {
                 log::warn!("[ProxyAccess] rejected request to {path}: Host header is not local");
                 return reject(
                     StatusCode::FORBIDDEN,
@@ -373,6 +451,7 @@ pub async fn enforce(State(guard): State<AccessGuard>, mut req: Request, next: N
 
     if token_ok {
         req.headers_mut().remove(ACCESS_TOKEN_HEADER);
+        scrub_token_headers(&guard, req.headers_mut());
         if token_in_query {
             if let Some(uri) = strip_key_query(req.uri()) {
                 *req.uri_mut() = uri;
@@ -470,6 +549,207 @@ mod tests {
         let status = resp.status();
         let body = resp.into_body().collect().await.unwrap().to_bytes();
         (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    /// A router whose handlers count calls and echo the credential headers
+    /// they see, behind `guard`.
+    fn counting_app(guard: AccessGuard, hits: Arc<std::sync::atomic::AtomicUsize>) -> Router {
+        let echo = move |req: Request| {
+            let hits = hits.clone();
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                let h = |name: &str| {
+                    req.headers()
+                        .get(name)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("-")
+                        .to_string()
+                };
+                format!(
+                    "authorization={} x-api-key={} x-goog-api-key={}",
+                    h("authorization"),
+                    h("x-api-key"),
+                    h("x-goog-api-key")
+                )
+            }
+        };
+        Router::new()
+            .route("/health", get(|| async { "ok" }))
+            .fallback(echo)
+            .layer(axum::middleware::from_fn_with_state(guard, enforce))
+    }
+
+    async fn send_to(router: Router, req: Request) -> (StatusCode, String) {
+        let resp = call(router, req).await;
+        let status = resp.status();
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    /// CCS-048: in strict mode a loopback request without the token gets 401
+    /// on every API route and never reaches a handler; /health stays open.
+    #[tokio::test]
+    async fn strict_mode_requires_the_token_from_loopback_on_every_route() {
+        let guard = AccessGuard::new(TOKEN.to_string());
+        guard.set_require_local_token(true);
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let app = counting_app(guard, hits.clone());
+        for path in [
+            "/v1/messages",
+            "/v1/chat/completions",
+            "/v1/responses",
+            "/v1beta/models/gemini-2.5-pro:generateContent",
+        ] {
+            let (status, _) = send_to(
+                app.clone(),
+                request(
+                    "POST",
+                    path,
+                    loopback(),
+                    &[("host", "127.0.0.1:15721"), ("x-api-key", "PROXY_MANAGED")],
+                ),
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "no handler may run");
+
+        let (status, _) = send_to(
+            app.clone(),
+            request("GET", "/health", loopback(), &[("host", "127.0.0.1:15721")]),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let auth = format!("Bearer {TOKEN}");
+        let (status, _) = send_to(
+            app.clone(),
+            request(
+                "POST",
+                "/v1/messages",
+                loopback(),
+                &[("host", "127.0.0.1:15721"), ("authorization", &auth)],
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    /// CCS-048: turning strict mode off again restores the local bypass
+    /// without rebuilding the router.
+    #[tokio::test]
+    async fn strict_mode_is_hot_updatable() {
+        let guard = AccessGuard::new(TOKEN.to_string());
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let app = counting_app(guard.clone(), hits);
+        let req = || {
+            request(
+                "POST",
+                "/v1/messages",
+                loopback(),
+                &[("host", "127.0.0.1:15721")],
+            )
+        };
+        assert_eq!(send_to(app.clone(), req()).await.0, StatusCode::OK);
+        guard.set_require_local_token(true);
+        assert_eq!(
+            send_to(app.clone(), req()).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        guard.set_require_local_token(false);
+        assert_eq!(send_to(app.clone(), req()).await.0, StatusCode::OK);
+    }
+
+    /// CCS-048 / P2-03: after the token is replaced the old one gets 401 and
+    /// the new one works, with the same router (no restart).
+    #[tokio::test]
+    async fn regenerated_token_replaces_the_old_one_without_restart() {
+        let guard = AccessGuard::new(TOKEN.to_string());
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let app = counting_app(guard.clone(), hits);
+        let with = |token: &str| {
+            let auth = format!("Bearer {token}");
+            request(
+                "POST",
+                "/v1/messages",
+                lan(),
+                &[("host", "192.168.1.5:15721"), ("authorization", &auth)],
+            )
+        };
+        assert_eq!(send_to(app.clone(), with(TOKEN)).await.0, StatusCode::OK);
+        let fresh = "ccsp-regenerated-token-fedcba9876543210";
+        guard.set_token(fresh.to_string());
+        assert_eq!(
+            send_to(app.clone(), with(TOKEN)).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(send_to(app.clone(), with(fresh)).await.0, StatusCode::OK);
+    }
+
+    /// CCS-048 / P2-04: a validated token is scrubbed from the credential
+    /// headers; the handler sees the PROXY_MANAGED placeholder.
+    #[tokio::test]
+    async fn validated_token_is_scrubbed_to_the_placeholder() {
+        let guard = AccessGuard::new(TOKEN.to_string());
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let app = counting_app(guard, hits);
+        let auth = format!("Bearer {TOKEN}");
+        let (status, body) = send_to(
+            app.clone(),
+            request(
+                "POST",
+                "/v1/messages",
+                lan(),
+                &[("host", "192.168.1.5:15721"), ("authorization", &auth)],
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            body.contains("authorization=Bearer PROXY_MANAGED"),
+            "{body}"
+        );
+        assert!(!body.contains(TOKEN), "{body}");
+
+        let (status, body) = send_to(
+            app.clone(),
+            request(
+                "POST",
+                "/v1beta/models/m:generateContent",
+                lan(),
+                &[
+                    ("host", "192.168.1.5:15721"),
+                    ("x-goog-api-key", TOKEN),
+                    ("x-api-key", TOKEN),
+                ],
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("x-api-key=PROXY_MANAGED"), "{body}");
+        assert!(body.contains("x-goog-api-key=PROXY_MANAGED"), "{body}");
+        assert!(!body.contains(TOKEN), "{body}");
+
+        // A header that does not carry the token is left alone.
+        let (_, body) = send_to(
+            app,
+            request(
+                "POST",
+                "/v1/responses",
+                lan(),
+                &[
+                    ("host", "192.168.1.5:15721"),
+                    ("x-cc-switch-token", TOKEN),
+                    ("authorization", "Bearer chatgpt-login"),
+                ],
+            ),
+        )
+        .await;
+        assert!(
+            body.contains("authorization=Bearer chatgpt-login"),
+            "{body}"
+        );
     }
 
     #[test]

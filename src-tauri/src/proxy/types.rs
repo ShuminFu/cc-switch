@@ -158,6 +158,10 @@ pub struct GlobalProxyConfig {
     /// ignored on update). Generated and persisted on first read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_token: Option<String>,
+    /// Strict mode: local clients need the access token too (read-only here;
+    /// set with `set_proxy_require_local_token`, CCS-048).
+    #[serde(default)]
+    pub require_local_token: bool,
 }
 
 /// 应用级代理配置（每个 app 独立）

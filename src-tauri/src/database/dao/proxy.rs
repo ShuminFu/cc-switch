@@ -18,6 +18,10 @@ pub(crate) const PRICING_SOURCE_REQUEST: &str = "request";
 /// Settings key holding the per-install access token for the local proxy listener.
 pub(crate) const PROXY_ACCESS_TOKEN_SETTING_KEY: &str = "proxy_access_token";
 
+/// Device-local switch: local (loopback) clients need the access token too
+/// (CCS-048). Off by default.
+pub(crate) const PROXY_REQUIRE_LOCAL_TOKEN_SETTING_KEY: &str = "proxy_require_local_token";
+
 /// Settings key the cray branch used for its proxy client token. Read once so a
 /// token a client was already configured with keeps working after the guards
 /// are unified (CCS-029); never written by this tree.
@@ -114,6 +118,29 @@ impl Database {
         }
     }
 
+    /// Replace the proxy access token with a fresh random one and return it
+    /// (P2-03). The running listener must be told separately
+    /// (`ProxyService::regenerate_access_token` does both).
+    pub fn regenerate_proxy_access_token(&self) -> Result<String, AppError> {
+        let token = generate_proxy_access_token();
+        self.set_setting(PROXY_ACCESS_TOKEN_SETTING_KEY, &token)?;
+        Ok(token)
+    }
+
+    /// Strict mode: local clients need the access token too (CCS-048).
+    pub fn get_proxy_require_local_token(&self) -> Result<bool, AppError> {
+        Ok(self
+            .get_setting(PROXY_REQUIRE_LOCAL_TOKEN_SETTING_KEY)?
+            .is_some_and(|value| value.trim() == "true"))
+    }
+
+    pub fn set_proxy_require_local_token(&self, required: bool) -> Result<(), AppError> {
+        self.set_setting(
+            PROXY_REQUIRE_LOCAL_TOKEN_SETTING_KEY,
+            if required { "true" } else { "false" },
+        )
+    }
+
     // ==================== Global Proxy Config ====================
 
     /// 获取全局代理配置（统一字段）
@@ -134,6 +161,7 @@ impl Database {
                         listen_port: row.get::<_, i32>(2)? as u16,
                         enable_logging: row.get::<_, i32>(3)? != 0,
                         access_token: None,
+                        require_local_token: false,
                     })
                 },
             )
@@ -151,6 +179,7 @@ impl Database {
                     listen_port: 15721,
                     enable_logging: true,
                     access_token: None,
+                    require_local_token: false,
                 }
             }
             Err(e) => return Err(AppError::Database(e.to_string())),
@@ -162,6 +191,7 @@ impl Database {
             Ok(token) => config.access_token = Some(token),
             Err(e) => log::warn!("failed to load proxy access token: {e}"),
         }
+        config.require_local_token = self.get_proxy_require_local_token()?;
         Ok(config)
     }
 
@@ -1321,6 +1351,31 @@ mod tests {
         db.set_setting(super::PROXY_ACCESS_TOKEN_SETTING_KEY, "   ")?;
         let token = db.get_or_create_proxy_access_token()?;
         assert!(token.starts_with("ccsp-"));
+        Ok(())
+    }
+
+    /// CCS-048 / P2-03: regenerate replaces the persisted token.
+    #[test]
+    fn proxy_access_token_can_be_regenerated() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let first = db.get_or_create_proxy_access_token()?;
+        let fresh = db.regenerate_proxy_access_token()?;
+        assert_ne!(first, fresh);
+        assert!(fresh.starts_with("ccsp-"));
+        assert_eq!(db.get_or_create_proxy_access_token()?, fresh);
+        Ok(())
+    }
+
+    /// CCS-048: strict mode is off by default and round-trips.
+    #[tokio::test]
+    async fn require_local_token_defaults_off_and_round_trips() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        assert!(!db.get_proxy_require_local_token()?);
+        assert!(!db.get_global_proxy_config().await?.require_local_token);
+        db.set_proxy_require_local_token(true)?;
+        assert!(db.get_global_proxy_config().await?.require_local_token);
+        db.set_proxy_require_local_token(false)?;
+        assert!(!db.get_proxy_require_local_token()?);
         Ok(())
     }
 

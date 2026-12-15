@@ -39,6 +39,7 @@ import {
 import { copyText } from "@/lib/clipboard";
 import { formatUptime } from "./formatUptime";
 import { RecentRequestsPanel } from "./RecentRequestsPanel";
+import { ProxyAccessSection } from "./ProxyAccessSection";
 import { isLoopbackListenAddress } from "./listenAddress";
 
 interface LanExposureNoticeProps {
@@ -590,6 +591,11 @@ export function ProxyPanel({
                     disabled={updateGlobalConfig.isPending}
                   />
                 </div>
+              </div>
+
+              {/* [5b] Access token and strict mode (CCS-048) */}
+              <div className="pt-3 border-t border-border">
+                <ProxyAccessSection />
               </div>
 
               {/* [6] Provider queues */}

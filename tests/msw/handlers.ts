@@ -671,6 +671,24 @@ export const handlers = [
 
   http.post(`${TAURI_ENDPOINT}/is_live_takeover_active`, () => success(false)),
 
+  // Proxy access token and strict mode (CCS-048).
+  http.post(`${TAURI_ENDPOINT}/get_global_proxy_config`, () =>
+    success({
+      proxyEnabled: false,
+      listenAddress: "127.0.0.1",
+      listenPort: 15721,
+      enableLogging: true,
+      accessToken: "ccsp-test-token",
+      requireLocalToken: false,
+    }),
+  ),
+  http.post(`${TAURI_ENDPOINT}/regenerate_proxy_access_token`, () =>
+    success("ccsp-regenerated-token"),
+  ),
+  http.post(`${TAURI_ENDPOINT}/set_proxy_require_local_token`, () =>
+    success(null),
+  ),
+
   // Proxy flight recorder (PROXY-21).
   http.post(`${TAURI_ENDPOINT}/list_recent_proxy_requests`, () => success([])),
   http.post(`${TAURI_ENDPOINT}/export_recent_proxy_requests`, () =>

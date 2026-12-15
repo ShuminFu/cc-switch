@@ -3319,6 +3319,17 @@
         "title": "This address exposes the proxy to other devices",
         "description": "Anyone who can reach this address could spend your provider credits. Requests from other devices must send the access token below as \"Authorization: Bearer <token>\" (or x-api-key / x-goog-api-key). Apps on this computer keep working without it. Only use this on networks you trust.",
         "tokenLabel": "Access token"
+      },
+      "access": {
+        "title": "Access token",
+        "strictLabel": "Require the access token from apps on this computer",
+        "strictDescription": "Off by default. When on, local clients must also send the token below (Authorization: Bearer <token>, x-api-key or x-goog-api-key); only /health stays open. Configs written by takeover still contain the PROXY_MANAGED placeholder, so set the token in those apps yourself before turning this on.",
+        "show": "Show token",
+        "hide": "Hide token",
+        "regenerate": "Regenerate",
+        "regenerateConfirmTitle": "Regenerate the access token?",
+        "regenerateConfirmMessage": "The current token stops working immediately. Every client that uses it must be updated with the new token.",
+        "regenerated": "Access token regenerated"
       }
     },
     "switchFailed": "Switch failed: {{error}}",

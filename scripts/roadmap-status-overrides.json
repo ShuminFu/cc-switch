@@ -1,4 +1,8 @@
 {
+  "SEC-01": {
+    "status": "PARTIAL",
+    "note": "Loopback clients are exempt from the token unless strict mode (proxy_require_local_token, off by default, CCS-048) is on; takeover still writes PROXY_MANAGED, not the token, into live configs"
+  },
   "SEC-15": {
     "status": "PARTIAL",
     "note": "Cookie, X-Forwarded-For, X-Real-IP and Via are stripped and the mock-upstream test exists (CCS-049); the per-adapter header allow-list and one access policy for /status are still open"

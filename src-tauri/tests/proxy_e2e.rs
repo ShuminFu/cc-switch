@@ -1180,3 +1180,66 @@ async fn client_cookies_and_ip_headers_do_not_reach_the_upstream() {
     assert!(!raw_headers.contains("10.0.0.7"));
     harness.stop().await;
 }
+
+/// CCS-048: strict mode and token regeneration on a running proxy. Without the
+/// token a loopback request gets 401 and the upstream is never called; after
+/// Regenerate the old token gets 401 and the new one works, with no restart;
+/// the token itself never reaches the upstream.
+#[tokio::test]
+async fn strict_mode_and_regenerated_token_apply_without_restart() {
+    let _guard = serial().lock().await;
+    let upstream = MockUpstream::start(Reply::Json(200, anthropic_message("Hello!"))).await;
+    let harness = start_proxy(&[claude_provider("a", &upstream.base_url(), None)], 3).await;
+
+    harness
+        .service
+        .set_require_local_token(true)
+        .await
+        .expect("strict mode on");
+    let response = harness.post("/v1/messages", &simple_request(false)).await;
+    assert_eq!(response.status(), 401);
+    assert_eq!(
+        upstream.hits(),
+        0,
+        "a refused request must not reach the upstream"
+    );
+
+    let send_with = |token: String| {
+        let request = harness
+            .client
+            .post(harness.url("/v1/messages"))
+            .header("content-type", "application/json")
+            .header("anthropic-version", "2023-06-01")
+            .header("authorization", format!("Bearer {token}"))
+            .json(&simple_request(false));
+        async move { request.send().await.expect("send").status() }
+    };
+
+    let first = harness
+        .service
+        .regenerate_access_token()
+        .await
+        .expect("regenerate");
+    assert_eq!(send_with(first.clone()).await, 200);
+    let recorded = upstream.last_request();
+    assert_eq!(bearer(&recorded).as_deref(), Some("Bearer sk-test-a"));
+    assert!(!format!("{:?}", recorded.headers).contains(&first));
+
+    let second = harness
+        .service
+        .regenerate_access_token()
+        .await
+        .expect("regenerate again");
+    assert_ne!(first, second);
+    assert_eq!(send_with(first).await, 401, "the old token must be refused");
+    assert_eq!(send_with(second).await, 200);
+
+    harness
+        .service
+        .set_require_local_token(false)
+        .await
+        .expect("strict mode off");
+    let response = harness.post("/v1/messages", &simple_request(false)).await;
+    assert_eq!(response.status(), 200);
+    harness.stop().await;
+}

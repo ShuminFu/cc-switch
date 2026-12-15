@@ -68,6 +68,16 @@ export const proxyApi = {
     return invoke("update_global_proxy_config", { config });
   },
 
+  /** Replace the access token; the running proxy refuses the old one at once. */
+  async regenerateProxyAccessToken(): Promise<string> {
+    return invoke("regenerate_proxy_access_token");
+  },
+
+  /** Strict mode: local clients need the access token too (CCS-048). */
+  async setProxyRequireLocalToken(enabled: boolean): Promise<void> {
+    return invoke("set_proxy_require_local_token", { enabled });
+  },
+
   // 获取指定应用的代理配置
   async getProxyConfigForApp(appType: string): Promise<AppProxyConfig> {
     return invoke("get_proxy_config_for_app", { appType });

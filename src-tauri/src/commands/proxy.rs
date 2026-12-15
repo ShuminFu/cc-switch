@@ -160,6 +160,32 @@ pub async fn update_global_proxy_config(
         .map_err(|e| e.to_string())
 }
 
+/// Replace the proxy access token; the running listener refuses the old one
+/// from the next request on (P2-03 / CCS-048). Returns the new token.
+#[tauri::command]
+pub async fn regenerate_proxy_access_token(
+    state: tauri::State<'_, AppState>,
+) -> Result<String, String> {
+    state
+        .proxy_service
+        .regenerate_access_token()
+        .await
+        .map_err(String::from)
+}
+
+/// Strict mode: local clients need the access token too (CCS-048).
+#[tauri::command]
+pub async fn set_proxy_require_local_token(
+    state: tauri::State<'_, AppState>,
+    enabled: bool,
+) -> Result<(), String> {
+    state
+        .proxy_service
+        .set_require_local_token(enabled)
+        .await
+        .map_err(String::from)
+}
+
 /// 获取指定应用的代理配置
 ///
 /// 返回应用级配置（enabled、auto_failover、超时、熔断器等）

@@ -3319,6 +3319,17 @@
         "title": "此地址会将路由服务暴露给其他设备",
         "description": "任何能访问此地址的人都可能消耗你的供应商额度。来自其他设备的请求必须以 \"Authorization: Bearer <token>\"（或 x-api-key / x-goog-api-key）携带下方的访问令牌；本机上的应用无需令牌即可继续使用。请仅在可信网络中使用。",
         "tokenLabel": "访问令牌"
+      },
+      "access": {
+        "title": "访问令牌",
+        "strictLabel": "本机应用也必须提供访问令牌",
+        "strictDescription": "默认关闭。开启后，本机客户端也必须发送下方令牌（Authorization: Bearer <令牌>、x-api-key 或 x-goog-api-key），仅 /health 不受限。接管写入的配置仍为 PROXY_MANAGED 占位符，请先在这些应用中自行填入令牌再开启。",
+        "show": "显示令牌",
+        "hide": "隐藏令牌",
+        "regenerate": "重新生成",
+        "regenerateConfirmTitle": "重新生成访问令牌？",
+        "regenerateConfirmMessage": "当前令牌将立即失效，所有使用它的客户端都需要更新为新令牌。",
+        "regenerated": "访问令牌已重新生成"
       }
     },
     "switchFailed": "切换失败: {{error}}",

@@ -176,6 +176,51 @@ export function useUpdateGlobalProxyConfig() {
   });
 }
 
+/** Regenerate the proxy access token (P2-03 / CCS-048). */
+export function useRegenerateProxyAccessToken() {
+  const queryClient = useQueryClient();
+  const { t } = useTranslation();
+
+  return useMutation({
+    mutationFn: () => proxyApi.regenerateProxyAccessToken(),
+    onSuccess: () => {
+      toast.success(t("proxy.settings.access.regenerated"), {
+        closeButton: true,
+      });
+      queryClient.invalidateQueries({ queryKey: proxyKeys.globalConfig });
+    },
+    onError: (error: unknown) => {
+      toast.error(
+        t("proxy.settings.toast.saveFailed", {
+          error: extractErrorMessage(error),
+        }),
+      );
+    },
+  });
+}
+
+/** Turn proxy strict mode on or off (CCS-048). */
+export function useSetProxyRequireLocalToken() {
+  const queryClient = useQueryClient();
+  const { t } = useTranslation();
+
+  return useMutation({
+    mutationFn: (enabled: boolean) =>
+      proxyApi.setProxyRequireLocalToken(enabled),
+    onSuccess: () => {
+      toast.success(t("proxy.settings.toast.saved"), { closeButton: true });
+      queryClient.invalidateQueries({ queryKey: proxyKeys.globalConfig });
+    },
+    onError: (error: unknown) => {
+      toast.error(
+        t("proxy.settings.toast.saveFailed", {
+          error: extractErrorMessage(error),
+        }),
+      );
+    },
+  });
+}
+
 /**
  * 获取指定应用的代理配置
  */

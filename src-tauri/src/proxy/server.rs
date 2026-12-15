@@ -94,6 +94,9 @@ pub struct ProxyServer {
     shutdown_tx: Arc<RwLock<Option<oneshot::Sender<()>>>>,
     /// 服务器任务句柄，用于等待服务器实际关闭
     server_handle: Arc<RwLock<Option<JoinHandle<()>>>>,
+    /// Access policy of the listener; token and strict mode are hot-updatable
+    /// (CCS-048).
+    access_guard: AccessGuard,
 }
 
 impl ProxyServer {
@@ -128,7 +131,14 @@ impl ProxyServer {
             state,
             shutdown_tx: Arc::new(RwLock::new(None)),
             server_handle: Arc::new(RwLock::new(None)),
+            access_guard: AccessGuard::new(String::new()),
         }
+    }
+
+    /// The listener's access guard, to swap the token or toggle strict mode
+    /// without a restart.
+    pub fn access_guard(&self) -> &AccessGuard {
+        &self.access_guard
     }
 
     /// Account managers for managed-auth providers when the AppHandle does not
@@ -165,8 +175,17 @@ impl ProxyServer {
             );
         }
 
+        let require_local_token = self
+            .state
+            .db
+            .get_proxy_require_local_token()
+            .map_err(|e| ProxyError::BindFailed(format!("无法加载访问令牌设置: {e}")))?;
+        self.access_guard.set_token(access_token);
+        self.access_guard
+            .set_require_local_token(require_local_token);
+
         // 构建路由
-        let app = self.build_router(AccessGuard::new(access_token));
+        let app = self.build_router(self.access_guard.clone());
 
         // 绑定监听器
         let listener = tokio::net::TcpListener::bind(&addr)

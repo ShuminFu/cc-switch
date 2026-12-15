@@ -3319,6 +3319,17 @@
         "title": "此位址會將路由服務暴露給其他裝置",
         "description": "任何能存取此位址的人都可能消耗你的供應商額度。來自其他裝置的請求必須以 \"Authorization: Bearer <token>\"（或 x-api-key / x-goog-api-key）攜帶下方的存取權杖；本機上的應用程式無需權杖即可繼續使用。請僅在可信網路中使用。",
         "tokenLabel": "存取權杖"
+      },
+      "access": {
+        "title": "存取權杖",
+        "strictLabel": "本機應用程式也必須提供存取權杖",
+        "strictDescription": "預設關閉。開啟後，本機用戶端也必須傳送下方權杖（Authorization: Bearer <權杖>、x-api-key 或 x-goog-api-key），僅 /health 不受限。接管寫入的設定仍為 PROXY_MANAGED 佔位符，請先在這些應用程式中自行填入權杖再開啟。",
+        "show": "顯示權杖",
+        "hide": "隱藏權杖",
+        "regenerate": "重新產生",
+        "regenerateConfirmTitle": "重新產生存取權杖？",
+        "regenerateConfirmMessage": "目前的權杖會立即失效，所有使用它的用戶端都需要更新為新權杖。",
+        "regenerated": "存取權杖已重新產生"
       }
     },
     "switchFailed": "切換失敗：{{error}}",

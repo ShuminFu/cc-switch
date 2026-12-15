@@ -86,7 +86,15 @@ pub(crate) const SETTING_KEYS: &[SettingKey] = &[
         super::dao::proxy::PROXY_ACCESS_TOKEN_SETTING_KEY,
         Device,
         Scalar,
-        "Access token of this device's local proxy; written into this device's live configs.",
+        "Access token of this device's local proxy. Required from non-local clients, and from \
+         local ones too in strict mode; takeover still writes the PROXY_MANAGED placeholder \
+         into live configs, not this token.",
+    ),
+    key(
+        super::dao::proxy::PROXY_REQUIRE_LOCAL_TOKEN_SETTING_KEY,
+        Device,
+        Scalar,
+        "Strict mode of this device's local proxy: local clients need the access token too (CCS-048).",
     ),
     key(
         super::dao::proxy::LEGACY_PROXY_CLIENT_TOKEN_SETTING_KEY,

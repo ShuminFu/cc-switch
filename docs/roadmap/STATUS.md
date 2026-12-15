@@ -11,7 +11,7 @@ merging; do not edit this table by hand.
 - **SKIPPED**: deliberately not done; the note says why.
 - **OPEN**: no commit cites it yet.
 
-774 findings · DONE: 610 · ALREADY-DONE: 2 · PARTIAL: 11 · SKIPPED: 6 · OPEN: 145
+774 findings · DONE: 609 · ALREADY-DONE: 2 · PARTIAL: 12 · SKIPPED: 6 · OPEN: 145
 
 | ID | Priority | Area | Finding | Status | Commits | Note |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -663,7 +663,7 @@ merging; do not edit this table by hand.
 | PROV-41 | P3 | proxy-providers | Copilot `/models` list is cached for the process lifetime (documented as a 5-minute TTL), so live-model resolution keeps silently rewriting models | DONE | 60f02e1 |  |
 | PROV-42 | P3 | proxy-providers | Copilot detection inside `transform_claude_request_for_api_format` reads a `baseUrl` key no other code path writes or reads | DONE | 60f02e1 |  |
 | PROV-43 | P3 | proxy-providers | Codex OAuth `originator`/`version` headers are compile-time constants with no override, so a raised `minimal_client_version` breaks every ChatGPT-backed request until a release | DONE | 60f02e1 |  |
-| SEC-01 | P1 | security | Local proxy injects stored API keys for any unauthenticated client (local process, CSRF from web pages, LAN when bound to 0.0.0.0) | DONE | fbffce0, 08bd524 |  |
+| SEC-01 | P1 | security | Local proxy injects stored API keys for any unauthenticated client (local process, CSRF from web pages, LAN when bound to 0.0.0.0) | PARTIAL | fbffce0, 08bd524 | Loopback clients are exempt from the token unless strict mode (proxy_require_local_token, off by default, CCS-048) is on; takeover still writes PROXY_MANAGED, not the token, into live configs |
 | SEC-02 | P1 | security | Deep link `enabled=true` makes an attacker-supplied endpoint the *current* provider after one click; the flag is not shown in the confirmation dialog | DONE | e1409e8, 3bfdeb7 |  |
 | SEC-03 | P1 | security | MCP deep link writes arbitrary stdio servers (command + args + env) into live tool configs; the dialog hides args/env and the "written immediately" warning is shown only when a parameter the backend ignores is set | DONE | 3bfdeb7 |  |
 | SEC-04 | P1 | security | Raw deep-link URLs (including `apiKey`, `usageAccessToken`, `usageApiKey`) are written to the plaintext log file | DONE | 3a7b3c3 |  |
