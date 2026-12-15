@@ -160,22 +160,28 @@ pub fn clear_current_profile(state: State<'_, AppState>, scope: String) -> Resul
 
 /// 应用项目快照（只作用于发起页所属分组内的应用）。
 ///
-/// 注意：必须保持同步命令（跑在 Tauri 线程池）——`ProviderService::switch`
-/// 内部使用 block_on 获取切换锁，放进 async 命令会在运行时线程上 panic。
+/// 快照在阻塞线程池上应用（CCS-230 follow-up）：同步命令跑在主线程上，而
+/// 应用过程会等待技能变更锁、`ProviderService::switch` 内部还用 block_on
+/// 获取切换锁，既不能卡住界面，也不能放在 async 运行时线程上直接执行。
 #[tauri::command]
-pub fn apply_profile(
+pub async fn apply_profile(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     id: String,
     scope: String,
 ) -> Result<Vec<String>, String> {
     let scope = ProfileScope::parse(&scope).map_err(|e| e.to_string())?;
-    let (warnings, should_stop_proxy) =
-        ProfileService::apply(&state, &id, scope).map_err(|e| e.to_string())?;
+    let (warnings, should_stop_proxy) = {
+        let state = state.inner().clone();
+        let id = id.clone();
+        tauri::async_runtime::spawn_blocking(move || ProfileService::apply(&state, &id, scope))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?
+    };
 
     if should_stop_proxy {
-        // sync 命令线程没有 Tokio runtime，无法直接 await stop()；
-        // 把停止服务放到 Tauri async runtime，停止后再补发事件刷新 UI。
+        // 停止服务放到后台任务，停止后再补发事件刷新 UI。
         let app_handle = app.clone();
         let profile_id = id.clone();
         let proxy_service = state.proxy_service.clone();

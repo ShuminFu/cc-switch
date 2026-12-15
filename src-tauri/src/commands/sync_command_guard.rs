@@ -13,7 +13,6 @@ const SYNC_COMMAND_ALLOWLIST: &[&str] = &[
     "add_custom_endpoint",
     "add_provider",
     "add_skill_repo",
-    "apply_profile",
     "check_env_conflicts",
     "clear_current_profile",
     "create_profile",
@@ -227,6 +226,8 @@ fn heavy_commands_are_async() {
         "switch_provider",
         "get_usage_summary",
         "get_request_logs",
+        // Waits on the skill mutation lock (CCS-230).
+        "apply_profile",
     ] {
         let command = commands
             .iter()
