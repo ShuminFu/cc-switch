@@ -3766,7 +3766,7 @@ fn codex_bundled_models_command_uses_expected_program_and_args() {
 fn successful_model_catalog_template_load_is_cached() {
     use std::cell::Cell;
 
-    let cache = OnceCell::new();
+    let cache = std::sync::OnceLock::new();
     let calls = Cell::new(0);
     let first = get_or_load_codex_model_catalog_template(&cache, || {
         calls.set(calls.get() + 1);
@@ -3788,7 +3788,7 @@ fn successful_model_catalog_template_load_is_cached() {
 fn failed_model_catalog_template_load_can_retry() {
     use std::cell::Cell;
 
-    let cache = OnceCell::new();
+    let cache = std::sync::OnceLock::new();
     let calls = Cell::new(0);
     let first = get_or_load_codex_model_catalog_template(&cache, || {
         calls.set(calls.get() + 1);
