@@ -2914,6 +2914,16 @@ fn old_fork_database() -> Connection {
 #[test]
 fn old_fork_database_is_repaired_by_name() {
     let conn = old_fork_database();
+    // PR #1's v24 seeded these as text-only; deepseek-v4-pro/-flash have since
+    // left the confirmed list (upstream 7726c8347 and the v4-pro fail-open note).
+    conn.execute_batch(
+        r#"INSERT INTO model_pricing (model_id, display_name, input_cost_per_million,
+               output_cost_per_million, source, seed_version, input_modalities) VALUES
+               ('deepseek-v4-pro', 'DeepSeek V4 Pro', '1', '2', 'builtin', 1, '["text"]'),
+               ('glm-5.1', 'GLM 5.1', '1', '2', 'builtin', 1, '["text"]'),
+               ('deepseek-v4-flash', 'Mine', '1', '2', 'user', 0, '["text"]');"#,
+    )
+    .expect("seed old fork modalities");
     // The old fork's user_version 27 has a different meaning here (its ledger shows an
     // old fork build): it must be accepted and repaired by name, never trusted by number.
     assert_eq!(
@@ -2982,6 +2992,34 @@ fn old_fork_database_is_repaired_by_name() {
         ),
         1
     );
+
+    // The startup pricing pass realigns built-in modalities even though the ledger
+    // already holds `model_pricing_input_modalities` (so fork v26 never re-runs).
+    Database::ensure_model_pricing_seeded_on_conn(&conn).expect("startup pricing pass");
+    let modalities = |model: &str| -> Option<String> {
+        conn.query_row(
+            "SELECT input_modalities FROM model_pricing WHERE model_id = ?1",
+            [model],
+            |row| row.get(0),
+        )
+        .expect("modalities")
+    };
+    assert_eq!(modalities("deepseek-v4-pro"), None);
+    assert_eq!(modalities("glm-5.1").as_deref(), Some(r#"["text"]"#));
+    // A user's own declaration is never changed.
+    assert_eq!(
+        modalities("deepseek-v4-flash").as_deref(),
+        Some(r#"["text"]"#)
+    );
+    // What the app database would publish no longer declares deepseek-v4-pro, and
+    // the fallback list fails open for it. (Asserted on the loaded map rather than by
+    // publishing this database into the process-wide snapshot other tests read.)
+    let declared =
+        crate::database::model_catalog::load_declared_modalities(&conn).expect("load modalities");
+    assert!(!declared.contains_key("deepseek-v4-pro"));
+    assert!(!crate::model_capabilities::is_confirmed_text_only_model(
+        "deepseek-v4-pro"
+    ));
 
     // Usage queries work: the proxy row and the unrelated session row.
     let db = assert_usage_queries_work(conn, 2);

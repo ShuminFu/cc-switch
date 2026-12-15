@@ -83,16 +83,33 @@ fn db_err(context: &'static str) -> impl Fn(rusqlite::Error) -> AppError {
 }
 
 /// Set `input_modalities = ["text"]` on the confirmed text-only rows that do
-/// not declare modalities yet. Built-in rows only, so a user's own row is
-/// never changed behind their back.
+/// not declare modalities yet, and clear the `["text"]` declaration from
+/// built-in rows whose model is no longer on [`CONFIRMED_TEXT_ONLY_TAILS`]
+/// (for example `deepseek-v4-flash`/`deepseek-v4-pro`, which an older fork
+/// build seeded as text-only before the vendor routed them to a vision model).
+/// Built-in rows only, so a user's own row is never changed behind their back.
+/// Idempotent: an aligned table matches no rows.
 pub(crate) fn seed_text_only_modalities(conn: &Connection) -> Result<usize, AppError> {
+    let placeholders = vec!["?"; CONFIRMED_TEXT_ONLY_TAILS.len()].join(", ");
+    let mut changed = conn
+        .execute(
+            &format!(
+                "UPDATE model_pricing SET input_modalities = NULL
+                 WHERE source = 'builtin' AND input_modalities = ?
+                   AND model_id NOT IN ({placeholders})"
+            ),
+            rusqlite::params_from_iter(
+                std::iter::once(TEXT_ONLY_MODALITIES_JSON)
+                    .chain(CONFIRMED_TEXT_ONLY_TAILS.iter().copied()),
+            ),
+        )
+        .map_err(db_err("清理过期的模型输入模态失败"))?;
     let mut stmt = conn
         .prepare(
             "UPDATE model_pricing SET input_modalities = ?1
              WHERE model_id = ?2 AND input_modalities IS NULL AND source = 'builtin'",
         )
         .map_err(db_err("准备模型输入模态语句失败"))?;
-    let mut changed = 0;
     for tail in CONFIRMED_TEXT_ONLY_TAILS {
         changed += stmt
             .execute(params![TEXT_ONLY_MODALITIES_JSON, tail])

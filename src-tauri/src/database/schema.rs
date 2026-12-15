@@ -2684,11 +2684,23 @@ impl Database {
     }
 
     pub(crate) fn ensure_model_pricing_seeded_on_conn(conn: &Connection) -> Result<(), AppError> {
+        if !Self::has_column(conn, "model_pricing", "source")? {
+            return Ok(());
+        }
+        // PROV-33: realign built-in modality declarations with the confirmed
+        // text-only list on every start, not only when the seed version moves:
+        // a database whose ledger already holds the modalities migration (an
+        // older fork build) never re-runs it, so a model removed from the list
+        // would otherwise stay text-only forever. Matches no rows when aligned.
+        if super::schema_has_input_modalities(conn)? {
+            let changed = super::model_catalog::seed_text_only_modalities(conn)?;
+            if changed > 0 {
+                log::info!("已对齐内置模型输入模态（{changed} 行）");
+            }
+        }
         // DB-19/DB-34: gated on the bundled seed version, so an up-to-date
         // database issues no writes (startup and every pricing-page open).
-        if !Self::has_column(conn, "model_pricing", "source")?
-            || !super::pricing_seed::needs_seeding(conn)?
-        {
+        if !super::pricing_seed::needs_seeding(conn)? {
             return Ok(());
         }
         // All rows in one SAVEPOINT: one commit, never a half-seeded table.
