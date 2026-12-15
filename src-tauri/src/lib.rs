@@ -87,6 +87,8 @@ pub use bootstrap::exit::{
 pub fn run() {
     // 设置 panic hook，在应用崩溃时记录日志到 <app_config_dir>/crash.log（默认 ~/.cc-switch/crash.log）
     panic_hook::setup_panic_hook();
+    #[cfg(feature = "test-hooks")]
+    panic_hook::panic_if_requested();
 
     let mut builder = tauri::Builder::default();
 

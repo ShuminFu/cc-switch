@@ -172,6 +172,12 @@ jobs:
         shell: pwsh
         env:
           WINDOWS_RELEASE_ARCH: ${{ matrix.arch || 'x86_64' }}
+          # CCS-300: MSVC links without a PDB when anything is stripped. Link
+          # with one (names and line tables) so crash.log frame addresses can
+          # be resolved; the PDB is published as a debug-symbols zip below,
+          # not installed. Code generation does not change.
+          CARGO_PROFILE_RELEASE_STRIP: none
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:WINDOWS_RELEASE_ARCH -eq 'arm64') {
@@ -329,6 +335,9 @@ jobs:
         env:
           WINDOWS_RELEASE_ARCH: ${{ matrix.arch || 'x86_64' }}
           SIGNING_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Same profile as the compile step, should bundling build anything.
+          CARGO_PROFILE_RELEASE_STRIP: none
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
         run: |
           $ErrorActionPreference = 'Stop'
           $env:TAURI_SIGNING_PRIVATE_KEY = (Get-Content -Raw -Path (Join-Path $env:RUNNER_TEMP 'tauri_signing.key')).Trim()
@@ -601,6 +610,19 @@ jobs:
             Write-Warning 'Portable exe not found'
           }
 
+          # CCS-300: the exe and its PDB from this build, to resolve the frame
+          # addresses in a crash.log of this release (not needed to run it).
+          if ($null -eq $exePath) { throw 'No exe for the debug-symbols zip' }
+          $exeDir = Split-Path $exePath -Parent
+          $pdb = @('cc_switch.pdb', 'cc-switch.pdb') |
+            ForEach-Object { Join-Path $exeDir $_ } |
+            Where-Object { Test-Path $_ } |
+            Select-Object -First 1
+          if ($null -eq $pdb) { throw "No PDB next to $exePath" }
+          $symbolsZip = "release-assets/CC-Switch-$VERSION-Windows$assetSuffix-debug-symbols.zip"
+          Compress-Archive -Path $exePath, $pdb -DestinationPath $symbolsZip -Force
+          Write-Host "Windows debug symbols zip created: CC-Switch-$VERSION-Windows$assetSuffix-debug-symbols.zip"
+
       - name: Prepare Linux Assets
         if: runner.os == 'Linux'
         shell: bash
@@ -719,6 +741,7 @@ jobs:
             - **Linux (ARM64)**: `CC-Switch-${{ github.ref_name }}-Linux-arm64.AppImage` / `.deb` / `.rpm`
 
             > `.tar.gz` 为 Tauri updater 自动更新专用，无需手动下载。
+            > `*-debug-symbols.zip` 为 Windows 崩溃日志的符号文件，供排查问题使用，无需下载。
 
             ---
             macOS 版本已通过 Apple 代码签名和公证，可直接安装使用。

@@ -2,6 +2,12 @@
 //!
 //! 在应用崩溃时捕获 panic 信息并记录到 `<app_config_dir>/crash.log` 文件中（默认 `~/.cc-switch/crash.log`）。
 //! 便于用户和开发者诊断闪退问题。
+//!
+//! Symbols (CCS-300): Linux and macOS release builds keep their symbol table
+//! (`strip = "debuginfo"`), so the backtrace names every frame. Windows
+//! release builds ship without their PDB; each release publishes the exe and
+//! `cc_switch.pdb` as a debug-symbols zip, and the log prints every frame's
+//! address plus the image base so the frames can be resolved offline.
 
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -66,6 +72,49 @@ fn get_system_info() -> String {
     )
 }
 
+/// The backtrace as the crash log shows it: the full format, so that every
+/// frame carries its address, also where no symbol name is available.
+fn format_backtrace(backtrace: &std::backtrace::Backtrace) -> String {
+    format!("{}{backtrace:#}", image_base_line())
+}
+
+/// Where the executable is loaded: `frame address - image base` is the RVA
+/// to look up in the release's `cc_switch.pdb` (CCS-300).
+#[cfg(windows)]
+fn image_base_line() -> String {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    // SAFETY: a null name asks for the module of the running executable.
+    let base = unsafe { GetModuleHandleW(std::ptr::null()) };
+    if base.is_null() {
+        return String::new();
+    }
+    format!(
+        "Image base: {:#x} (frame address - image base = RVA in cc_switch.pdb)\n",
+        base as usize
+    )
+}
+
+#[cfg(not(windows))]
+fn image_base_line() -> String {
+    String::new()
+}
+
+/// Panic right away when `CC_SWITCH_TEST_PANIC` is set, so a release build
+/// can be checked for a symbolized crash.log (CCS-300). Only builds with the
+/// `test-hooks` feature have this.
+#[cfg(feature = "test-hooks")]
+pub fn panic_if_requested() {
+    if std::env::var_os("CC_SWITCH_TEST_PANIC").is_some() {
+        deliberate_panic();
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+#[inline(never)]
+fn deliberate_panic() -> ! {
+    panic!("deliberate panic requested by CC_SWITCH_TEST_PANIC");
+}
+
 /// 设置 panic hook，捕获崩溃信息并写入日志文件
 ///
 /// 在应用启动时调用此函数，确保任何 panic 都会被记录。
@@ -74,7 +123,7 @@ fn get_system_info() -> String {
 /// - 应用版本和系统信息
 /// - Panic 信息
 /// - 发生位置（文件:行号）
-/// - Backtrace（完整调用栈）
+/// - Backtrace（完整调用栈，每帧带地址；Windows 另附 image base）
 pub fn setup_panic_hook() {
     // 启用 backtrace（确保 release 模式也能捕获）
     if std::env::var("RUST_BACKTRACE").is_err() {
@@ -133,7 +182,7 @@ pub fn setup_panic_hook() {
 
         // 捕获 backtrace（完整调用栈）
         let backtrace = std::backtrace::Backtrace::force_capture();
-        let backtrace_str = format!("{backtrace}");
+        let backtrace_str = format_backtrace(&backtrace);
 
         // 格式化日志条目
         let separator = "=".repeat(80);
@@ -191,6 +240,35 @@ mod tests {
         let path = get_crash_log_path();
         assert!(path.ends_with("crash.log"));
         assert!(path.to_string_lossy().contains(".cc-switch"));
+    }
+
+    /// CCS-300: every frame line carries its address (the full format), so
+    /// frames without a symbol name can still be resolved offline; names
+    /// show where symbols are available.
+    #[test]
+    fn backtrace_frames_carry_addresses_and_names() {
+        let text = format_backtrace(&std::backtrace::Backtrace::force_capture());
+        // A frame line is `<index>: <address> - <name>`.
+        let frames: Vec<&str> = text
+            .lines()
+            .filter_map(|line| {
+                let (index, rest) = line.trim_start().split_once(':')?;
+                index.parse::<usize>().ok().map(|_| rest)
+            })
+            .collect();
+        assert!(!frames.is_empty(), "{text}");
+        for frame in &frames {
+            assert!(
+                frame.trim_start().starts_with("0x"),
+                "frame without an address: {frame}"
+            );
+        }
+        assert!(
+            frames
+                .iter()
+                .any(|frame| frame.contains("cc_switch_lib::panic_hook::tests::")),
+            "{text}"
+        );
     }
 
     #[test]
