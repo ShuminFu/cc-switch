@@ -360,7 +360,10 @@ pub fn write_grok_live_settings(settings: &Value) -> Result<(), AppError> {
             )
         })?;
     validate_config_toml(config)?;
-    write_secret_text_file(&get_grok_config_path(), config)
+    let path = get_grok_config_path();
+    // config.toml is shared with MCP sync (CCS-251).
+    let _guard = crate::config::lock_config_file(&path);
+    write_secret_text_file(&path, config)
 }
 
 #[cfg(test)]

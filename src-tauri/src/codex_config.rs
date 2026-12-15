@@ -213,6 +213,8 @@ pub fn write_codex_live_atomic(
 ) -> Result<(), AppError> {
     let auth_path = get_codex_auth_path();
     let config_path = get_codex_config_path();
+    // config.toml is shared with MCP sync (CCS-251).
+    let _guard = crate::config::lock_config_file(&config_path);
 
     if let Some(parent) = auth_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
@@ -315,6 +317,8 @@ pub fn write_codex_live_config_atomic(config_text_opt: Option<&str>) -> Result<(
         toml::from_str::<toml::Table>(&cfg_text).map_err(|e| AppError::toml(&config_path, e))?;
     }
 
+    // config.toml is shared with MCP sync (CCS-251).
+    let _guard = crate::config::lock_config_file(&config_path);
     write_secret_text_file(&config_path, &cfg_text)
 }
 

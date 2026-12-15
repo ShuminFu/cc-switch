@@ -220,6 +220,10 @@ impl McpTarget for HermesTarget {
         true
     }
 
+    fn config_path(&self) -> std::path::PathBuf {
+        hermes_config::get_hermes_config_path()
+    }
+
     fn load(&self) -> Result<Box<dyn McpLiveDoc>, AppError> {
         let original = hermes_config::get_mcp_servers_yaml()?;
         Ok(Box::new(HermesDoc {

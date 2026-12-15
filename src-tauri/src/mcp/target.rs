@@ -10,6 +10,8 @@
 //! Adding a target means one `impl McpTarget` (next to the app's converters)
 //! plus one line in [`TARGETS`].
 
+use std::path::PathBuf;
+
 use serde_json::Value;
 
 use crate::app_config::{AppType, McpServer, MultiAppConfig};
@@ -25,6 +27,11 @@ pub(crate) trait McpTarget: Sync {
     /// Whether the app is set up locally. When `false`, writes are skipped
     /// entirely (no file or directory is created); reading still works.
     fn should_sync(&self) -> bool;
+
+    /// The live file this target edits. [`edit_target`] holds its
+    /// [`crate::config::lock_config_file`] lock from load through save, the
+    /// same lock the app's provider writers take (CCS-251).
+    fn config_path(&self) -> PathBuf;
 
     /// Whether [`McpLiveDoc::disable`] keeps the entry (native `enabled: false`)
     /// instead of removing it. Such entries are also cleaned up on delete even
@@ -84,6 +91,10 @@ pub(crate) fn target(app: &AppType) -> Option<&'static dyn McpTarget> {
 
 /// Load `target` once, apply `ops`, and save once. Does nothing (and creates
 /// nothing) when the app is not set up locally.
+///
+/// The file's lock is held from load through save, so concurrent edits of the
+/// same file (two toggles, or a toggle and a provider write) run one after the
+/// other instead of both starting from the same content (CCS-251).
 pub(crate) fn edit_target(
     target: &dyn McpTarget,
     ops: impl FnOnce(&mut dyn McpLiveDoc) -> Result<(), AppError>,
@@ -91,6 +102,7 @@ pub(crate) fn edit_target(
     if !target.should_sync() {
         return Ok(false);
     }
+    let _guard = crate::config::lock_config_file(&target.config_path());
     let mut doc = target.load()?;
     ops(doc.as_mut())?;
     doc.save()
@@ -115,6 +127,88 @@ pub(crate) fn servers_from_import(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    /// A target that only logs `<name> load` / `<name> save`.
+    struct LoggingTarget {
+        name: &'static str,
+        path: PathBuf,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+
+    struct LoggingDoc {
+        name: &'static str,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl McpTarget for LoggingTarget {
+        fn app(&self) -> AppType {
+            AppType::Claude
+        }
+        fn should_sync(&self) -> bool {
+            true
+        }
+        fn config_path(&self) -> PathBuf {
+            self.path.clone()
+        }
+        fn load(&self) -> Result<Box<dyn McpLiveDoc>, AppError> {
+            self.log.lock().unwrap().push(format!("{} load", self.name));
+            Ok(Box::new(LoggingDoc {
+                name: self.name,
+                log: Arc::clone(&self.log),
+            }))
+        }
+    }
+
+    impl McpLiveDoc for LoggingDoc {
+        fn read_servers(&self, _skips: &mut ImportSkips) -> Result<Vec<McpServer>, AppError> {
+            Ok(Vec::new())
+        }
+        fn upsert(&mut self, _id: &str, _spec: &Value) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn remove(&mut self, _id: &str) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn save(self: Box<Self>) -> Result<bool, AppError> {
+            self.log.lock().unwrap().push(format!("{} save", self.name));
+            Ok(true)
+        }
+    }
+
+    #[test]
+    fn edits_of_one_file_do_not_overlap() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let target = |name| LoggingTarget {
+            name,
+            path: dir.path().join("live.json"),
+            log: Arc::clone(&log),
+        };
+        let (first, second) = (target("first"), target("second"));
+        let (loaded_tx, loaded_rx) = std::sync::mpsc::channel();
+
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                edit_target(&first, |_doc| {
+                    loaded_tx.send(()).unwrap();
+                    std::thread::sleep(Duration::from_millis(150));
+                    Ok(())
+                })
+                .unwrap();
+            });
+            loaded_rx.recv().unwrap();
+            edit_target(&second, |_doc| Ok(())).unwrap();
+        });
+
+        // The second edit loads only after the first one saved, so it starts
+        // from the first one's result instead of overwriting it.
+        assert_eq!(
+            *log.lock().unwrap(),
+            ["first load", "first save", "second load", "second save"]
+        );
+    }
 
     #[test]
     fn registry_has_one_target_per_mcp_app_in_import_order() {

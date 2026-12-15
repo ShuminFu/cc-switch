@@ -226,6 +226,10 @@ impl McpTarget for OpenCodeTarget {
         true
     }
 
+    fn config_path(&self) -> std::path::PathBuf {
+        opencode_config::get_opencode_config_path()
+    }
+
     fn load(&self) -> Result<Box<dyn McpLiveDoc>, AppError> {
         let raw = opencode_config::read_opencode_config_text()?;
         let config = opencode_config::parse_opencode_config(raw.as_deref())?;

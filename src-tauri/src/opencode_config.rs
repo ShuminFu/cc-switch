@@ -118,7 +118,14 @@ pub(crate) fn parse_opencode_config(text: Option<&str>) -> Result<Value, AppErro
 /// Write opencode.json as a JSONC document: only top-level keys whose value
 /// changed are rewritten, so comments and key order elsewhere are preserved.
 pub fn write_opencode_config(config: &Value) -> Result<(), AppError> {
+    let _guard = lock_opencode_config();
     write_opencode_config_over(read_opencode_config_text()?, config).map(|_| ())
+}
+
+/// The opencode.json lock shared with MCP sync (CCS-251). Every
+/// read-modify-write below holds it from the read through the write.
+fn lock_opencode_config() -> crate::config::ConfigFileGuard {
+    crate::config::lock_config_file(&get_opencode_config_path())
 }
 
 /// Like [`write_opencode_config`], editing `original` (the text read earlier,
@@ -129,6 +136,7 @@ pub(crate) fn write_opencode_config_over(
     config: &Value,
 ) -> Result<bool, AppError> {
     let path = get_opencode_config_path();
+    let _guard = crate::config::lock_config_file(&path);
     let Some(root) = config.as_object() else {
         return Err(AppError::Config(
             "OpenCode config root must be a JSON object".to_string(),
@@ -152,6 +160,7 @@ pub fn get_providers() -> Result<Map<String, Value>, AppError> {
 }
 
 pub fn set_provider(id: &str, config: Value) -> Result<(), AppError> {
+    let _guard = lock_opencode_config();
     let mut full_config = read_opencode_config()?;
 
     if full_config.get("provider").is_none() {
@@ -169,6 +178,7 @@ pub fn set_provider(id: &str, config: Value) -> Result<(), AppError> {
 }
 
 pub fn remove_provider(id: &str) -> Result<(), AppError> {
+    let _guard = lock_opencode_config();
     let mut config = read_opencode_config()?;
 
     if let Some(providers) = config.get_mut("provider").and_then(|v| v.as_object_mut()) {
@@ -213,6 +223,7 @@ pub(crate) fn get_mcp_servers() -> Result<Map<String, Value>, AppError> {
 
 #[cfg(test)]
 pub(crate) fn set_mcp_server(id: &str, config: Value) -> Result<(), AppError> {
+    let _guard = lock_opencode_config();
     let mut full_config = read_opencode_config()?;
 
     if full_config.get("mcp").is_none() {
@@ -228,6 +239,7 @@ pub(crate) fn set_mcp_server(id: &str, config: Value) -> Result<(), AppError> {
 
 #[cfg(test)]
 pub(crate) fn remove_mcp_server(id: &str) -> Result<(), AppError> {
+    let _guard = lock_opencode_config();
     let mut config = read_opencode_config()?;
 
     if let Some(mcp) = config.get_mut("mcp").and_then(|v| v.as_object_mut()) {
@@ -238,6 +250,7 @@ pub(crate) fn remove_mcp_server(id: &str) -> Result<(), AppError> {
 }
 
 pub fn add_plugin(plugin_name: &str) -> Result<(), AppError> {
+    let _guard = lock_opencode_config();
     let mut config = read_opencode_config()?;
     let normalized_plugin_name = canonicalize_plugin_name(plugin_name);
 
@@ -283,6 +296,7 @@ pub fn add_plugin(plugin_name: &str) -> Result<(), AppError> {
 }
 
 pub fn remove_plugins_by_prefixes(prefixes: &[&str]) -> Result<(), AppError> {
+    let _guard = lock_opencode_config();
     let mut config = read_opencode_config()?;
 
     if let Some(arr) = config.get_mut("plugin").and_then(|v| v.as_array_mut()) {

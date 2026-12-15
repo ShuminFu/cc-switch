@@ -649,6 +649,9 @@ mod tests {
         fn should_sync(&self) -> bool {
             true
         }
+        fn config_path(&self) -> std::path::PathBuf {
+            std::env::temp_dir().join("cc-switch-counting-target.json")
+        }
         fn load(&self) -> Result<Box<dyn McpLiveDoc>, AppError> {
             self.0.loads.fetch_add(1, Ordering::SeqCst);
             let original = self.0.live.lock().unwrap().clone();

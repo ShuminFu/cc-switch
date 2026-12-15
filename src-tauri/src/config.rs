@@ -697,9 +697,215 @@ pub fn delete_file(path: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
+// ============================================================================
+// Per-file lock for live config read-modify-write (CCS-251)
+// ============================================================================
+
+type FileLock = std::sync::Mutex<()>;
+
+/// One lock per live config file, keyed by [`config_lock_key`]. Entries are
+/// never removed: there is one per file CC Switch edits.
+static CONFIG_FILE_LOCKS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<PathBuf, &'static FileLock>>,
+> = std::sync::LazyLock::new(Default::default);
+
+thread_local! {
+    /// Keys of the file locks this thread holds, so that a locked
+    /// read-modify-write calling a writer that locks the same file again does
+    /// not deadlock.
+    static HELD_CONFIG_LOCKS: std::cell::RefCell<Vec<PathBuf>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Holds the lock of one live config file; see [`lock_config_file`].
+#[must_use = "the file lock is released when the guard is dropped"]
+pub(crate) struct ConfigFileGuard {
+    key: PathBuf,
+    /// `None` for a nested acquisition by the thread that already holds it.
+    guard: Option<std::sync::MutexGuard<'static, ()>>,
+}
+
+impl Drop for ConfigFileGuard {
+    fn drop(&mut self) {
+        if self.guard.is_some() {
+            HELD_CONFIG_LOCKS.with(|held| held.borrow_mut().retain(|key| key != &self.key));
+        }
+    }
+}
+
+/// Serialize read-modify-writes of one live config file (~/.claude.json,
+/// Gemini settings.json, Codex and Grok config.toml, opencode.json, Hermes
+/// config.yaml, openclaw.json) across threads: hold the guard from the read
+/// through the write, so two writers never both start from the same content
+/// and drop each other's change (CCS-251).
+///
+/// - Keyed by canonical path, so two spellings of one file share the lock.
+/// - Re-entrant: a nested call for the same file on the same thread returns
+///   at once.
+/// - A lock poisoned by a panicking holder is recovered. It guards no data,
+///   only the order of file I/O, so later writes go ahead.
+///
+/// Lock order: the per-app switch lock (`ProxyService::lock_switch_for_app`)
+/// is taken before a file lock, never while one is held, and a thread holds
+/// one file's lock at a time. Keep the guarded section to the file I/O.
+pub(crate) fn lock_config_file(path: &Path) -> ConfigFileGuard {
+    let key = config_lock_key(path);
+    let nested = HELD_CONFIG_LOCKS.with(|held| {
+        let held = held.borrow();
+        debug_assert!(
+            held.iter().all(|other| other == &key),
+            "config file lock for {} taken while holding {held:?}",
+            key.display(),
+        );
+        held.contains(&key)
+    });
+    if nested {
+        return ConfigFileGuard { key, guard: None };
+    }
+    let lock = {
+        let mut locks = CONFIG_FILE_LOCKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = locks
+            .entry(key.clone())
+            .or_insert_with(|| Box::leak(Box::<FileLock>::default()));
+        *entry
+    };
+    let guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    HELD_CONFIG_LOCKS.with(|held| held.borrow_mut().push(key.clone()));
+    ConfigFileGuard {
+        key,
+        guard: Some(guard),
+    }
+}
+
+/// The lock key of `path`: its canonical form or, while the file (or its
+/// directory) does not exist yet, the canonical form of the deepest existing
+/// ancestor plus the rest, so the key stays the same once it is created.
+fn config_lock_key(path: &Path) -> PathBuf {
+    let absolute =
+        normalize_path_lexically(&std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()));
+    let mut missing = Vec::new();
+    let mut current = absolute.as_path();
+    loop {
+        if let Ok(canonical) = current.canonicalize() {
+            return missing
+                .iter()
+                .rev()
+                .fold(canonical, |key, part| key.join(part));
+        }
+        match (current.parent(), current.file_name()) {
+            (Some(parent), Some(name)) => {
+                missing.push(name);
+                current = parent;
+            }
+            _ => return absolute,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod config_file_lock {
+        use super::*;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        /// Whether another thread can take the lock for `path` within `wait`.
+        fn taken_by_another_thread_within(path: &Path, wait: Duration) -> bool {
+            let acquired = Arc::new(AtomicBool::new(false));
+            let flag = Arc::clone(&acquired);
+            let path = path.to_path_buf();
+            let handle = std::thread::spawn(move || {
+                let _guard = lock_config_file(&path);
+                flag.store(true, Ordering::SeqCst);
+            });
+            std::thread::sleep(wait);
+            let result = acquired.load(Ordering::SeqCst);
+            if result {
+                handle.join().unwrap();
+            } else {
+                // Let the waiter finish once the caller releases the lock.
+                std::mem::forget(handle);
+            }
+            result
+        }
+
+        #[test]
+        fn a_held_lock_blocks_other_threads_until_dropped() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("settings.json");
+
+            let guard = lock_config_file(&path);
+            assert!(!taken_by_another_thread_within(
+                &path,
+                Duration::from_millis(150)
+            ));
+            drop(guard);
+            assert!(taken_by_another_thread_within(
+                &path,
+                Duration::from_millis(500)
+            ));
+        }
+
+        #[test]
+        fn a_nested_lock_on_the_same_thread_does_not_deadlock() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.toml");
+
+            let outer = lock_config_file(&path);
+            let inner = lock_config_file(&dir.path().join("./config.toml"));
+            drop(inner);
+            // Dropping the nested guard keeps the outer one's lock.
+            assert!(!taken_by_another_thread_within(
+                &path,
+                Duration::from_millis(150)
+            ));
+            drop(outer);
+            assert!(taken_by_another_thread_within(
+                &path,
+                Duration::from_millis(500)
+            ));
+        }
+
+        #[test]
+        fn a_poisoned_lock_is_recovered() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("opencode.json");
+
+            let panicking = path.clone();
+            let result = std::thread::spawn(move || {
+                let _guard = lock_config_file(&panicking);
+                panic!("writer panicked while holding the lock");
+            })
+            .join();
+            assert!(result.is_err());
+
+            let _guard = lock_config_file(&path);
+            write_text_file(&path, "{}").expect("later writes still work");
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn the_key_is_the_canonical_path_even_before_the_file_exists() {
+            let dir = tempfile::tempdir().unwrap();
+            let real = dir.path().join("real");
+            std::fs::create_dir(&real).unwrap();
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+
+            let via_link = config_lock_key(&link.join(".codex/config.toml"));
+            assert_eq!(via_link, config_lock_key(&real.join(".codex/config.toml")));
+            std::fs::create_dir(real.join(".codex")).unwrap();
+            std::fs::write(real.join(".codex/config.toml"), "").unwrap();
+            assert_eq!(config_lock_key(&link.join(".codex/config.toml")), via_link);
+        }
+    }
 
     #[test]
     fn derive_mcp_path_from_override_uses_config_dir_for_custom_path() {

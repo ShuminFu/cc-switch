@@ -151,6 +151,10 @@ impl McpTarget for GrokBuildTarget {
         should_sync_grokbuild_mcp()
     }
 
+    fn config_path(&self) -> std::path::PathBuf {
+        crate::grok_config::get_grok_config_path()
+    }
+
     fn load(&self) -> Result<Box<dyn McpLiveDoc>, AppError> {
         Ok(Box::new(GrokBuildDoc(TomlConfigDoc::load(
             crate::grok_config::get_grok_config_path(),

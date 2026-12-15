@@ -106,6 +106,10 @@ impl McpTarget for GeminiTarget {
         should_sync_gemini_mcp()
     }
 
+    fn config_path(&self) -> std::path::PathBuf {
+        crate::gemini_mcp::user_config_path()
+    }
+
     fn load(&self) -> Result<Box<dyn McpLiveDoc>, AppError> {
         // JSONC-aware: comments and unrelated keys in settings.json survive the
         // sync, and an unparsable file is reported instead of being overwritten.

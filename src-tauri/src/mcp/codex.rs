@@ -378,6 +378,10 @@ impl McpTarget for CodexTarget {
         should_sync_codex_mcp()
     }
 
+    fn config_path(&self) -> std::path::PathBuf {
+        crate::codex_config::get_codex_config_path()
+    }
+
     fn load(&self) -> Result<Box<dyn McpLiveDoc>, AppError> {
         Ok(Box::new(CodexDoc(TomlConfigDoc::load(
             crate::codex_config::get_codex_config_path(),

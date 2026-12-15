@@ -36,7 +36,6 @@ use crate::settings::get_hermes_override_dir;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
 
 // ============================================================================
 // Path Functions
@@ -103,9 +102,10 @@ pub fn get_hermes_config_path() -> PathBuf {
     get_hermes_dir().join("config.yaml")
 }
 
-fn hermes_write_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
+/// config.yaml's lock, shared with MCP sync (CCS-251). Every read-modify-write
+/// below holds it from the read through the write.
+fn lock_hermes_config() -> crate::config::ConfigFileGuard {
+    crate::config::lock_config_file(&get_hermes_config_path())
 }
 
 // ============================================================================
@@ -399,7 +399,7 @@ fn write_yaml_section_to_config(
     section_key: &str,
     value: &serde_yaml::Value,
 ) -> Result<HermesWriteOutcome, AppError> {
-    let _guard = hermes_write_lock().lock()?;
+    let _guard = lock_hermes_config();
     write_yaml_section_to_config_locked(section_key, value)
 }
 
@@ -777,7 +777,7 @@ pub fn set_provider(
     name: &str,
     provider_config: serde_json::Value,
 ) -> Result<HermesWriteOutcome, AppError> {
-    let _guard = hermes_write_lock().lock()?;
+    let _guard = lock_hermes_config();
 
     let config = read_hermes_config()?;
     ensure_provider_writable(&config, name, "edit")?;
@@ -850,7 +850,7 @@ pub fn set_provider(
 /// No-op if the section is missing or no entry matches. The entire
 /// read-modify-write is done under the write lock to prevent TOCTOU races.
 pub fn remove_provider(name: &str) -> Result<HermesWriteOutcome, AppError> {
-    let _guard = hermes_write_lock().lock()?;
+    let _guard = lock_hermes_config();
     let config = read_hermes_config()?;
 
     ensure_provider_writable(&config, name, "remove")?;
@@ -951,7 +951,7 @@ pub fn update_mcp_servers_yaml<F>(updater: F) -> Result<(), AppError>
 where
     F: FnOnce(&mut serde_yaml::Mapping) -> Result<(), AppError>,
 {
-    let _guard = hermes_write_lock().lock()?;
+    let _guard = lock_hermes_config();
     let config = read_hermes_config()?;
     let mut servers = config
         .get("mcp_servers")
@@ -1071,7 +1071,7 @@ impl Default for HermesMemoryLimits {
 /// `user_profile_enabled` (not `user_enabled`), so the mapping to on-disk keys
 /// lives here rather than leaking to callers.
 pub fn set_memory_enabled(kind: MemoryKind, enabled: bool) -> Result<HermesWriteOutcome, AppError> {
-    let _guard = hermes_write_lock().lock()?;
+    let _guard = lock_hermes_config();
     let config = read_hermes_config()?;
 
     let mut memory = match config.get("memory") {

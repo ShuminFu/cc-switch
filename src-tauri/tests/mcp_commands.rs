@@ -1716,3 +1716,49 @@ fn sync_all_enabled_skips_invalid_stored_spec_and_projects_the_rest() {
     assert!(claude.pointer("/mcpServers/b-good").is_some(), "{claude}");
     assert!(claude.pointer("/mcpServers/a-broken").is_none(), "{claude}");
 }
+
+#[test]
+fn concurrent_toggles_for_one_app_keep_every_server_in_the_live_file() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let home = ensure_test_home();
+    fs::create_dir_all(home.join(".claude")).expect("create ~/.claude dir");
+
+    let state = create_test_state().expect("create test state");
+    let ids: Vec<String> = (0..20).map(|i| format!("srv-{i:02}")).collect();
+    for id in &ids {
+        McpService::upsert_server(
+            &state,
+            McpServer {
+                id: id.clone(),
+                name: id.clone(),
+                server: json!({ "type": "stdio", "command": "echo" }),
+                apps: McpApps::default(),
+                description: None,
+                homepage: None,
+                docs: None,
+                tags: Vec::new(),
+            },
+        )
+        .expect("insert server without syncing");
+    }
+
+    // Every toggle reads ~/.claude.json, adds its own id and writes it back.
+    let start = std::sync::Barrier::new(ids.len());
+    std::thread::scope(|scope| {
+        for id in &ids {
+            let (state, start) = (&state, &start);
+            scope.spawn(move || {
+                start.wait();
+                McpService::toggle_app(state, id, AppType::Claude, true)
+                    .expect("toggle_app should succeed");
+            });
+        }
+    });
+
+    let text = fs::read_to_string(get_claude_mcp_path()).expect("read ~/.claude.json");
+    let live: serde_json::Value = serde_json::from_str(&text).expect("parse ~/.claude.json");
+    let servers = live["mcpServers"].as_object().expect("mcpServers object");
+    let missing: Vec<&String> = ids.iter().filter(|id| !servers.contains_key(*id)).collect();
+    assert!(missing.is_empty(), "lost updates for {missing:?}");
+}

@@ -590,6 +590,8 @@ impl ProxyService {
     }
 
     pub(super) fn cleanup_grok_takeover_placeholders_in_live(&self) -> Result<(), String> {
+        // Read-modify-write of config.toml, shared with MCP sync (CCS-251).
+        let _guard = crate::config::lock_config_file(&crate::grok_config::get_grok_config_path());
         let config = self.read_grok_live()?;
         let Some(config_toml) = config.get("config").and_then(Value::as_str) else {
             return Ok(());

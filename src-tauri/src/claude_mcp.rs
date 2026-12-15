@@ -122,6 +122,8 @@ pub fn read_mcp_json() -> Result<Option<String>, AppError> {
 /// 仅增量写入该字段，其他字段保持不变
 pub fn set_has_completed_onboarding() -> Result<bool, AppError> {
     let path = user_config_path();
+    // ~/.claude.json is shared with MCP sync (CCS-251).
+    let _guard = crate::config::lock_config_file(&path);
     let mut root = if path.exists() {
         read_json_value(&path)?
     } else {
@@ -149,6 +151,8 @@ pub fn set_has_completed_onboarding() -> Result<bool, AppError> {
 /// 仅增量删除该字段，其他字段保持不变
 pub fn clear_has_completed_onboarding() -> Result<bool, AppError> {
     let path = user_config_path();
+    // ~/.claude.json is shared with MCP sync (CCS-251).
+    let _guard = crate::config::lock_config_file(&path);
     if !path.exists() {
         return Ok(false);
     }

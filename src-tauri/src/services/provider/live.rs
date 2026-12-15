@@ -1683,6 +1683,9 @@ pub(crate) fn write_gemini_live(provider: &Provider) -> Result<(), AppError> {
         }
     };
 
+    // settings.json is shared with MCP sync: hold its lock from the read
+    // (prepare) through the write (CCS-251).
+    let _guard = crate::config::lock_config_file(&crate::gemini_config::get_gemini_settings_path());
     let settings_doc = prepare_gemini_settings(provider_config, selected_type)?;
     write_gemini_env_atomic(&env_map)?;
     settings_doc.save()?;

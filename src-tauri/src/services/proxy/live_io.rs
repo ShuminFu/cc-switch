@@ -296,6 +296,7 @@ impl ProxyService {
                     // switches from an API-key-backed official session to the
                     // built-in empty `codex-official` seed.
                     let config_path = get_codex_config_path();
+                    let _guard = crate::config::lock_config_file(&config_path);
                     crate::config::write_secret_text_file(&config_path, cfg)
                         .map_err(|e| format!("写入 Codex config 失败: {e}"))?;
                 } else {
@@ -310,6 +311,7 @@ impl ProxyService {
             }
             (None, Some(cfg)) => {
                 let config_path = get_codex_config_path();
+                let _guard = crate::config::lock_config_file(&config_path);
                 crate::config::write_secret_text_file(&config_path, cfg)
                     .map_err(|e| format!("写入 Codex config 失败: {e}"))?;
             }
