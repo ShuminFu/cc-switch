@@ -37,6 +37,7 @@ import { isInsecureHttpEndpoint } from "@/lib/utils/syncEndpoint";
 import {
   SYNC_DB_COMPAT_VERSION,
   SYNC_PROTOCOL_VERSION,
+  SYNC_REMOTE_VERSION_PATH,
 } from "@/lib/utils/syncProtocol";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import type { SettingsFormState } from "@/hooks/useSettings";
@@ -1180,8 +1181,8 @@ export function WebdavSyncSection({
     !remoteConflict &&
     !!lastError &&
     config?.status?.lastErrorSource === "auto";
-  const currentRemotePath = `/${form.remoteRoot.trim() || "cc-switch-sync"}/v2/db-v6/${form.profile.trim() || "default"}`;
-  const currentS3RemotePath = `${s3Bucket.trim() || "bucket"}/${s3RemoteRoot.trim() || "cc-switch-sync"}/v2/db-v6/${s3Profile.trim() || "default"}`;
+  const currentRemotePath = `/${form.remoteRoot.trim() || "cc-switch-sync"}/${SYNC_REMOTE_VERSION_PATH}/${form.profile.trim() || "default"}`;
+  const currentS3RemotePath = `${s3Bucket.trim() || "bucket"}/${s3RemoteRoot.trim() || "cc-switch-sync"}/${SYNC_REMOTE_VERSION_PATH}/${s3Profile.trim() || "default"}`;
   const remoteDbCompatDisplay = formatDbCompatVersion(
     remoteInfo?.dbCompatVersion,
   );
@@ -1910,7 +1911,9 @@ export function WebdavSyncSection({
                 )}
                 {remoteInfo && remoteIsLegacy && (
                   <p className="font-medium text-amber-600 dark:text-amber-400">
-                    {t("settings.webdavSync.confirmUpload.legacyNotice")}
+                    {t("settings.webdavSync.confirmUpload.legacyNotice", {
+                      path: SYNC_REMOTE_VERSION_PATH,
+                    })}
                   </p>
                 )}
                 {!remoteInfo && remoteUnreadable && (
@@ -1985,7 +1988,9 @@ export function WebdavSyncSection({
                 )}
                 {remoteInfo?.layout === "legacy" && (
                   <p className="font-medium text-amber-600 dark:text-amber-400">
-                    {t("settings.webdavSync.confirmDownload.legacyNotice")}
+                    {t("settings.webdavSync.confirmDownload.legacyNotice", {
+                      path: SYNC_REMOTE_VERSION_PATH,
+                    })}
                   </p>
                 )}
                 <p className="text-destructive font-medium">

@@ -20,6 +20,7 @@ import zhTW from "@/i18n/locales/zh-TW.json";
 import {
   SYNC_DB_COMPAT_VERSION,
   SYNC_PROTOCOL_VERSION,
+  SYNC_REMOTE_LAYOUT_VERSION,
 } from "@/lib/utils/syncProtocol";
 import type {
   RemoteSnapshotInfo,
@@ -891,7 +892,7 @@ describe("WebdavSyncSection", () => {
   });
 });
 
-describe("WebdavSyncSection incompatible remote message (CCS-283)", () => {
+describe("WebdavSyncSection sync version strings (CCS-283)", () => {
   const LOCALES = { en, zh, "zh-TW": zhTW, ja };
   const NEWER_REMOTE: RemoteSnapshotInfo = {
     deviceName: "Newer Machine",
@@ -961,6 +962,55 @@ describe("WebdavSyncSection incompatible remote message (CCS-283)", () => {
         expect(message).toContain(supported);
         expect(message).not.toContain("{{");
       }
+    },
+  );
+
+  it.each([
+    {
+      action: "upload",
+      key: "settings.webdavSync.confirmUpload.legacyNotice",
+      showsTargetPath: true,
+    },
+    {
+      action: "download",
+      key: "settings.webdavSync.confirmDownload.legacyNotice",
+      showsTargetPath: false,
+    },
+  ])(
+    "the $action legacy notice names the current remote layout from the constants",
+    async ({ action, key, showsTargetPath }) => {
+      settingsApiMock.webdavSyncFetchRemoteInfo.mockResolvedValueOnce({
+        ...NEWER_REMOTE,
+        version: SYNC_PROTOCOL_VERSION,
+        protocolVersion: SYNC_PROTOCOL_VERSION,
+        dbCompatVersion: SYNC_DB_COMPAT_VERSION - 1,
+        compatible: true,
+        layout: "legacy",
+        remotePath: "/cc-switch-sync/default",
+      });
+      renderSection(baseConfig);
+
+      fireEvent.click(
+        screen.getByRole("button", { name: `settings.webdavSync.${action}` }),
+      );
+
+      expect(await screen.findByText(key)).toBeInTheDocument();
+      const params = translateCalls.find(([called]) => called === key)?.[1];
+      const layout = `v${SYNC_REMOTE_LAYOUT_VERSION}/db-v${SYNC_DB_COMPAT_VERSION}`;
+      expect(params).toEqual({ path: layout });
+      for (const lng of Object.keys(LOCALES)) {
+        const message = i18n.t(key, { lng, ...params });
+        expect(message).toContain(layout);
+        expect(message).not.toContain("{{");
+        // The version path comes from the param, not from the template.
+        const other = i18n.t(key, { lng, path: "v9/db-v9" });
+        expect(other).toContain("v9/db-v9");
+        expect(other).not.toContain(layout);
+      }
+      // The upload dialog also shows where this upload goes.
+      expect(
+        screen.queryAllByText(`/cc-switch-sync/${layout}/default`).length > 0,
+      ).toBe(showsTargetPath);
     },
   );
 });
