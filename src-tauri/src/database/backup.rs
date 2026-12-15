@@ -829,19 +829,15 @@ impl Database {
 
     /// Restore database from a backup file. Returns the safety backup ID.
     pub fn restore_from_backup(&self, filename: &str) -> Result<String, AppError> {
-        // Security: validate filename to prevent path traversal
-        if filename.contains("..")
-            || filename.contains('/')
-            || filename.contains('\\')
-            || !filename.ends_with(".db")
-        {
+        if !filename.ends_with(".db") {
             return Err(AppError::InvalidInput(
                 "Invalid backup filename".to_string(),
             ));
         }
 
         let backup_dir = get_app_config_dir().join("backups");
-        let backup_path = backup_dir.join(filename);
+        // Security: the name must stay inside the backups directory (CCS-210)
+        let backup_path = backup_file_path(&backup_dir, filename)?;
 
         match fs::metadata(&backup_path) {
             Ok(meta) if meta.is_file() => {
@@ -962,16 +958,13 @@ impl Database {
 
     /// Rename a backup file. Returns the new filename.
     pub fn rename_backup(old_filename: &str, new_name: &str) -> Result<String, AppError> {
-        // Validate old filename (path traversal + .db suffix)
-        if old_filename.contains("..")
-            || old_filename.contains('/')
-            || old_filename.contains('\\')
-            || !old_filename.ends_with(".db")
-        {
+        if !old_filename.ends_with(".db") {
             return Err(AppError::InvalidInput(
                 "Invalid backup filename".to_string(),
             ));
         }
+        let backup_dir = get_app_config_dir().join("backups");
+        let old_path = backup_file_path(&backup_dir, old_filename)?;
 
         // Clean new name
         let trimmed = new_name.trim();
@@ -989,15 +982,10 @@ impl Database {
             ));
         }
 
-        // Prevent path traversal in new name
-        if name_part.contains("..")
-            || name_part.contains('/')
-            || name_part.contains('\\')
-            || name_part.contains('\0')
-        {
-            return Err(AppError::InvalidInput(
-                "Invalid characters in new name".to_string(),
-            ));
+        // The typed name must be a valid file name on every platform, so that a
+        // trailing dot or space is refused too, not only path separators (CCS-210)
+        if !is_portable_backup_file_name(name_part) {
+            return Err(invalid_backup_file_name());
         }
 
         let new_filename = format!("{name_part}.db");
@@ -1010,9 +998,7 @@ impl Database {
             ));
         }
 
-        let backup_dir = get_app_config_dir().join("backups");
-        let old_path = backup_dir.join(old_filename);
-        let new_path = backup_dir.join(&new_filename);
+        let new_path = backup_file_path(&backup_dir, &new_filename)?;
 
         if !old_path.exists() {
             return Err(AppError::InvalidInput(format!(
@@ -1033,18 +1019,13 @@ impl Database {
 
     /// Delete a backup file permanently.
     pub fn delete_backup(filename: &str) -> Result<(), AppError> {
-        // Validate filename (path traversal + .db suffix)
-        if filename.contains("..")
-            || filename.contains('/')
-            || filename.contains('\\')
-            || !filename.ends_with(".db")
-        {
+        if !filename.ends_with(".db") {
             return Err(AppError::InvalidInput(
                 "Invalid backup filename".to_string(),
             ));
         }
 
-        let backup_path = get_app_config_dir().join("backups").join(filename);
+        let backup_path = backup_file_path(&get_app_config_dir().join("backups"), filename)?;
         if !backup_path.exists() {
             return Err(AppError::InvalidInput(format!(
                 "Backup file not found: {filename}"
@@ -1055,6 +1036,114 @@ impl Database {
         log::info!("Deleted backup: {filename}");
         Ok(())
     }
+}
+
+/// Characters refused in new backup names on every platform. Windows does not
+/// allow them in file names, and `:` also selects a drive (`C:old` escapes the
+/// backups directory) or an NTFS alternate data stream (CCS-210).
+const BACKUP_NAME_FORBIDDEN_CHARS: [char; 9] = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
+
+/// Device names that Windows reserves in every directory, with or without an
+/// extension: `CON`, `nul.db`, `COM1.backup.db`.
+fn is_windows_reserved_name(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return true;
+    }
+    // COM0-COM9 and LPT0-LPT9, plus the superscript digits ¹ ² ³
+    ["COM", "LPT"].iter().any(|device| {
+        stem.strip_prefix(device).is_some_and(|number| {
+            let mut digit = number.chars();
+            matches!(
+                (digit.next(), digit.next()),
+                (Some('0'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'), None)
+            )
+        })
+    })
+}
+
+/// Whether `name` names a file directly inside a directory: a single normal
+/// path component without `/`, `\`, `..` or control characters, and without a
+/// drive prefix such as `C:` (drive-relative on Windows, so refused everywhere).
+fn is_single_file_name(name: &str) -> bool {
+    let mut components = Path::new(name).components();
+    let single_normal_component = matches!(
+        (components.next(), components.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    );
+    let mut chars = name.chars();
+    let drive_prefix = matches!(
+        (chars.next(), chars.next()),
+        (Some(letter), Some(':')) if letter.is_ascii_alphabetic()
+    );
+    single_normal_component
+        && !drive_prefix
+        && !name.contains("..")
+        && !name
+            .chars()
+            .any(|c| c.is_control() || c == '/' || c == '\\')
+}
+
+/// Whether `name` is a valid backup file name on every platform: a single file
+/// name (see [`is_single_file_name`]) without [`BACKUP_NAME_FORBIDDEN_CHARS`],
+/// without a trailing dot or space (Windows drops them) and not a reserved
+/// Windows device name. New names must pass this everywhere, so a backup keeps
+/// working when the data moves to another platform.
+fn is_portable_backup_file_name(name: &str) -> bool {
+    is_single_file_name(name)
+        && !name.contains(BACKUP_NAME_FORBIDDEN_CHARS)
+        && !name.ends_with(['.', ' '])
+        && !is_windows_reserved_name(name)
+}
+
+/// Localized error for a refused backup name; it lists the characters that are
+/// not allowed.
+fn invalid_backup_file_name() -> AppError {
+    let chars = BACKUP_NAME_FORBIDDEN_CHARS
+        .iter()
+        .map(char::to_string)
+        .collect::<Vec<_>>()
+        .join(" ");
+    AppError::localized_with_params(
+        "settings.backupManager.invalidFileName",
+        format!(
+            "备份名称无效：不能包含 {chars}、控制字符或“..”，不能以点或空格结尾，也不能是 CON、NUL、COM1 等 Windows 保留名称。"
+        ),
+        format!(
+            "Invalid backup name: it must not contain {chars}, control characters or \"..\", end with a dot or space, or be a name Windows reserves such as CON, NUL or COM1."
+        ),
+        vec![("chars", chars)],
+    )
+}
+
+/// Path of the existing backup `filename` inside `backup_dir`, refusing names
+/// that could point anywhere else (CCS-210). Windows applies the full
+/// [`is_portable_backup_file_name`] rules; elsewhere a backup renamed before
+/// those rules existed (`before 12:30.db`) can still be restored or deleted.
+fn backup_file_path(backup_dir: &Path, filename: &str) -> Result<PathBuf, AppError> {
+    let valid = if cfg!(windows) {
+        is_portable_backup_file_name(filename)
+    } else {
+        is_single_file_name(filename)
+    };
+    if !valid {
+        return Err(invalid_backup_file_name());
+    }
+    let path = backup_dir.join(filename);
+    // `join` replaces the whole path for an absolute or drive-relative name;
+    // the checks above already refuse those, this keeps it that way.
+    if path.parent() != Some(backup_dir) {
+        return Err(invalid_backup_file_name());
+    }
+    Ok(path)
 }
 
 #[cfg(test)]
@@ -1640,6 +1729,115 @@ mod tests {
 
         let renamed = Database::rename_backup(&filename, "db_backup_mine").expect("rename");
         assert_eq!(renamed, "db_backup_mine.db");
+    }
+
+    fn assert_invalid_backup_name(err: &AppError, name: &str) {
+        assert!(
+            matches!(
+                err,
+                AppError::LocalizedWithParams {
+                    key: "settings.backupManager.invalidFileName",
+                    ..
+                }
+            ),
+            "{name:?}: unexpected error {err:?}"
+        );
+    }
+
+    /// CCS-210: names that are invalid on Windows, or that would leave the
+    /// backups directory there, are refused on every platform.
+    #[test]
+    #[serial]
+    fn rename_backup_refuses_names_windows_cannot_use() {
+        let _home = TestHome::new();
+        update_settings(AppSettings::default()).expect("reset settings");
+        let db = Database::init().expect("init file db");
+        let backup = make_backups(&db, 1).remove(0);
+        let filename = backup.file_name().unwrap().to_string_lossy().to_string();
+        let before = list_backup_files();
+
+        for bad in [
+            "C:old",
+            "a:b",
+            "CON",
+            "x?y",
+            "name.",
+            "name .db",
+            "con.db",
+            "Nul",
+            "aux.old",
+            "COM1",
+            "lpt9",
+            "COM\u{b9}",
+            "a<b",
+            "a>b",
+            "a\"b",
+            "a|b",
+            "a*b",
+            "tab\tname",
+            "a..b",
+        ] {
+            let err = Database::rename_backup(&filename, bad).expect_err(bad);
+            assert_invalid_backup_name(&err, bad);
+            assert_eq!(list_backup_files(), before, "{bad:?}: nothing renamed");
+        }
+
+        // Spaces, CJK and names that only start like a device name stay valid.
+        let renamed = Database::rename_backup(&filename, "升级前 备份 v2").expect("CJK name");
+        assert_eq!(renamed, "升级前 备份 v2.db");
+        let renamed = Database::rename_backup(&renamed, " バックアップ console ").expect("rename");
+        assert_eq!(renamed, "バックアップ console.db");
+        let renamed = Database::rename_backup(&renamed, "COM10 notes").expect("rename");
+        assert!(backups_dir().join(&renamed).is_file());
+        Database::delete_backup(&renamed).expect("delete");
+        assert!(!backups_dir().join(&renamed).exists());
+    }
+
+    /// CCS-210: `C:x.db` is relative to drive C's current directory on Windows,
+    /// so delete and restore refuse it even where it is an ordinary file name.
+    #[test]
+    #[serial]
+    fn delete_and_restore_refuse_drive_relative_backup_names() {
+        let _home = TestHome::new();
+        update_settings(AppSettings::default()).expect("reset settings");
+        let db = Database::init().expect("init file db");
+        save_provider(&db, "keep");
+        let backup = make_backups(&db, 1).remove(0);
+        #[cfg(unix)]
+        fs::copy(&backup, backups_dir().join("C:x.db")).expect("copy");
+        let before = list_backup_files();
+
+        for name in ["C:x.db", "d:backup.db", "C:..\\x.db"] {
+            let err = Database::delete_backup(name).expect_err(name);
+            assert_invalid_backup_name(&err, name);
+            let err = db.restore_from_backup(name).expect_err(name);
+            assert_invalid_backup_name(&err, name);
+            assert_eq!(list_backup_files(), before, "{name}: no file touched");
+            assert_eq!(provider_ids(&db), vec!["keep".to_string()], "{name}");
+        }
+    }
+
+    /// Backups renamed before CCS-210 may contain ':' on Unix (`before 12:30`);
+    /// they can still be restored, renamed to a valid name and deleted.
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn existing_unix_backup_names_with_colons_stay_usable() {
+        let _home = TestHome::new();
+        update_settings(AppSettings::default()).expect("reset settings");
+        let db = Database::init().expect("init file db");
+        let backup = make_backups(&db, 1).remove(0);
+        fs::copy(&backup, backups_dir().join("before 12:30.db")).expect("copy");
+
+        db.restore_from_backup("before 12:30.db")
+            .expect("restore legacy name");
+        let err = Database::rename_backup("before 12:30.db", "after 12:30").expect_err("new name");
+        assert_invalid_backup_name(&err, "after 12:30");
+        let renamed =
+            Database::rename_backup("before 12:30.db", "before 12-30").expect("rename legacy name");
+        Database::delete_backup(&renamed).expect("delete");
+        assert!(!backups_dir().join("before 12:30.db").exists());
+        assert!(!backups_dir().join(&renamed).exists());
     }
 
     #[test]

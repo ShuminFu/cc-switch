@@ -482,6 +482,7 @@
       "rename": "名前変更",
       "renameSuccess": "バックアップの名前を変更しました",
       "renameFailed": "名前変更に失敗しました",
+      "invalidFileName": "バックアップ名が無効です：{{chars}}、制御文字、「..」は使用できません。末尾にドットやスペースを付けることや、CON・NUL・COM1 など Windows の予約名も使用できません。",
       "namePlaceholder": "新しい名前を入力",
       "createBackup": "今すぐバックアップ",
       "creating": "バックアップ中...",

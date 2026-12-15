@@ -21,7 +21,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useBackupManager } from "@/hooks/useBackupManager";
-import { extractErrorMessage } from "@/utils/errorUtils";
+import { extractErrorMessage, translateCommandError } from "@/utils/errorUtils";
 
 interface BackupListSectionProps {
   backupIntervalHours?: number;
@@ -114,6 +114,7 @@ export function BackupListSection({
       );
     } catch (error) {
       const detail =
+        translateCommandError(error, t) ||
         extractErrorMessage(error) ||
         t("settings.backupManager.restoreFailed", {
           defaultValue: "Restore failed",
@@ -144,6 +145,7 @@ export function BackupListSection({
       );
     } catch (error) {
       const detail =
+        translateCommandError(error, t) ||
         extractErrorMessage(error) ||
         t("settings.backupManager.deleteFailed", {
           defaultValue: "Delete failed",
@@ -165,6 +167,7 @@ export function BackupListSection({
       );
     } catch (error) {
       const detail =
+        translateCommandError(error, t) ||
         extractErrorMessage(error) ||
         t("settings.backupManager.renameFailed", {
           defaultValue: "Rename failed",

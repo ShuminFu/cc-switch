@@ -1,8 +1,12 @@
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import i18n from "i18next";
+import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { BackupListSection } from "@/components/settings/BackupListSection";
+import { CommandError } from "@/lib/api/invoke";
+import en from "@/i18n/locales/en.json";
 
 const restoreMock = vi.fn();
+const renameMock = vi.fn();
 const toastSuccessMock = vi.fn();
 const toastWarningMock = vi.fn();
 const toastErrorMock = vi.fn();
@@ -29,7 +33,7 @@ vi.mock("@/hooks/useBackupManager", () => ({
     isCreating: false,
     restore: restoreMock,
     isRestoring: false,
-    rename: vi.fn(),
+    rename: renameMock,
     isRenaming: false,
     remove: vi.fn(),
     isDeleting: false,
@@ -79,5 +83,46 @@ describe("BackupListSection restore toasts", () => {
       description: expect.stringContaining("db_backup_x"),
     });
     expect(toastWarningMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("BackupListSection rename errors (CCS-210)", () => {
+  beforeEach(async () => {
+    renameMock.mockReset();
+    toastErrorMock.mockReset();
+    i18n.addResourceBundle("en", "translation", en, true, true);
+    await i18n.changeLanguage("en");
+  });
+
+  afterEach(async () => {
+    await i18n.changeLanguage("zh");
+  });
+
+  it("translates the invalid-name error and lists the refused characters", async () => {
+    const chars = '< > : " / \\ | ? *';
+    renameMock.mockRejectedValue(
+      new CommandError("rename_db_backup", "Invalid backup name", {
+        cause: {
+          code: "localized",
+          key: "settings.backupManager.invalidFileName",
+          params: { chars },
+          message: "Invalid backup name",
+        },
+      }),
+    );
+    render(<BackupListSection onSettingsChange={() => {}} />);
+    fireEvent.click(screen.getByTitle("Rename"));
+    const input = screen.getByPlaceholderText("Enter new name");
+    fireEvent.change(input, { target: { value: "C:old" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledTimes(1));
+    expect(renameMock).toHaveBeenCalledWith({
+      oldFilename: "db_backup_20250101_120000.db",
+      newName: "C:old",
+    });
+    const message = toastErrorMock.mock.calls[0][0] as string;
+    expect(message).toContain("Invalid backup name: it must not contain");
+    expect(message).toContain(chars);
   });
 });

@@ -11,7 +11,7 @@ use crate::commands::sync_support::{
 };
 use crate::database::backup::BackupEntry;
 use crate::database::Database;
-use crate::error::AppError;
+use crate::error::{AppError, CommandError};
 use crate::services::provider::ProviderService;
 use crate::store::AppState;
 
@@ -163,14 +163,14 @@ pub fn list_db_backups() -> Result<Vec<BackupEntry>, String> {
 pub async fn restore_db_backup(
     state: State<'_, AppState>,
     filename: String,
-) -> Result<Value, String> {
+) -> Result<Value, CommandError> {
     let app_state = (*state).clone();
     tauri::async_runtime::spawn_blocking(move || {
         restore_db_backup_and_resync(&app_state, &filename)
     })
     .await
-    .map_err(|e| format!("Restore failed: {e}"))?
-    .map_err(|e: AppError| e.to_string())
+    .map_err(|e| CommandError::from(format!("Restore failed: {e}")))?
+    .map_err(CommandError::from)
 }
 
 /// 恢复备份并立即把恢复后的数据库投影到 live 配置，避免 live 文件仍停留在恢复前的
@@ -198,15 +198,21 @@ pub fn restore_db_backup_and_resync(state: &AppState, filename: &str) -> Result<
 
 /// Rename a database backup file
 #[tauri::command]
-pub fn rename_db_backup(
+pub async fn rename_db_backup(
     #[allow(non_snake_case)] oldFilename: String,
     #[allow(non_snake_case)] newName: String,
-) -> Result<String, String> {
-    Database::rename_backup(&oldFilename, &newName).map_err(|e| e.to_string())
+) -> Result<String, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || Database::rename_backup(&oldFilename, &newName))
+        .await
+        .map_err(|e| CommandError::from(format!("Rename failed: {e}")))?
+        .map_err(CommandError::from)
 }
 
 /// Delete a database backup file
 #[tauri::command]
-pub fn delete_db_backup(filename: String) -> Result<(), String> {
-    Database::delete_backup(&filename).map_err(|e| e.to_string())
+pub async fn delete_db_backup(filename: String) -> Result<(), CommandError> {
+    tauri::async_runtime::spawn_blocking(move || Database::delete_backup(&filename))
+        .await
+        .map_err(|e| CommandError::from(format!("Delete failed: {e}")))?
+        .map_err(CommandError::from)
 }

@@ -482,6 +482,7 @@
       "rename": "Rename",
       "renameSuccess": "Backup renamed",
       "renameFailed": "Rename failed",
+      "invalidFileName": "Invalid backup name: it must not contain {{chars}}, control characters or \"..\", end with a dot or space, or be a name Windows reserves such as CON, NUL or COM1.",
       "namePlaceholder": "Enter new name",
       "createBackup": "Backup Now",
       "creating": "Backing up...",

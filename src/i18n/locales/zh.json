@@ -482,6 +482,7 @@
       "rename": "重命名",
       "renameSuccess": "备份重命名成功",
       "renameFailed": "重命名失败",
+      "invalidFileName": "备份名称无效：不能包含 {{chars}}、控制字符或“..”，不能以点或空格结尾，也不能是 CON、NUL、COM1 等 Windows 保留名称。",
       "namePlaceholder": "输入新名称",
       "createBackup": "立即备份",
       "creating": "备份中...",
