@@ -51,6 +51,103 @@ function unlockBodyScroll() {
 }
 const HEADER_HEIGHT = 64; // px - match App.tsx
 
+function isHidden(element: HTMLElement, container: HTMLElement): boolean {
+  if (getComputedStyle(element).visibility === "hidden") return true;
+  for (
+    let node: HTMLElement | null = element;
+    node && node !== container;
+    node = node.parentElement
+  ) {
+    if (getComputedStyle(node).display === "none") return true;
+  }
+  return false;
+}
+
+/** First and last element that Tab can reach inside `container`. */
+function getTabbableEdges(
+  container: HTMLElement,
+): [HTMLElement, HTMLElement] | null {
+  const candidates: HTMLElement[] = [];
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_ELEMENT, {
+    acceptNode: (node) => {
+      const element = node as HTMLElement & { disabled?: boolean };
+      const isHiddenInput =
+        element.tagName === "INPUT" &&
+        (element as HTMLInputElement).type === "hidden";
+      if (element.disabled || element.hidden || isHiddenInput) {
+        return NodeFilter.FILTER_SKIP;
+      }
+      return element.tabIndex >= 0
+        ? NodeFilter.FILTER_ACCEPT
+        : NodeFilter.FILTER_SKIP;
+    },
+  });
+  while (walker.nextNode()) candidates.push(walker.currentNode as HTMLElement);
+  const first = candidates.find((element) => !isHidden(element, container));
+  const last = candidates
+    .reverse()
+    .find((element) => !isHidden(element, container));
+  return first && last ? [first, last] : null;
+}
+
+/**
+ * True for an element in a layer opened over the panel, such as a Radix
+ * dialog or menu portaled to <body> after it; those keep their own focus.
+ */
+function isInLayerAbove(element: Element, container: HTMLElement): boolean {
+  let layer: Element | null = element;
+  while (layer && layer.parentElement !== document.body) {
+    layer = layer.parentElement;
+  }
+  return (
+    layer !== null &&
+    layer !== container &&
+    Boolean(
+      container.compareDocumentPosition(layer) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    )
+  );
+}
+
+/**
+ * Keeps Tab and Shift+Tab inside the panel, wrapping at either end, so
+ * keyboard users cannot reach the app underneath (CCS-294).
+ */
+function trapTabKey(event: KeyboardEvent, container: HTMLElement) {
+  const active = document.activeElement;
+  const inside = active !== null && container.contains(active);
+  if (active && !inside && isInLayerAbove(active, container)) return;
+
+  const edges = getTabbableEdges(container);
+  if (!edges) {
+    event.preventDefault();
+    container.focus({ preventScroll: true });
+    return;
+  }
+  const [first, last] = edges;
+  if (!inside) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+    return;
+  }
+  if (event.shiftKey) {
+    // On the first element, or before it (the panel itself).
+    if (
+      active === first ||
+      first.compareDocumentPosition(active) & Node.DOCUMENT_POSITION_PRECEDING
+    ) {
+      event.preventDefault();
+      last.focus();
+    }
+  } else if (
+    active === last ||
+    last.compareDocumentPosition(active) & Node.DOCUMENT_POSITION_FOLLOWING
+  ) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
 /**
  * Reusable full-screen panel component
  * Handles portal rendering, header with back button, and footer
@@ -95,7 +192,7 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
     };
   }, [isOpen, panelId]);
 
-  // ESC 键关闭面板
+  // ESC 键关闭面板；Tab 不离开最上层面板
   const onCloseRef = React.useRef(onClose);
 
   React.useEffect(() => {
@@ -106,6 +203,14 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
     if (!isOpen) return;
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Tab") {
+        // A layer inside the panel may already have moved focus.
+        if (event.defaultPrevented) return;
+        if (openPanelStack[openPanelStack.length - 1] !== panelId) return;
+        if (containerRef.current) trapTabKey(event, containerRef.current);
+        return;
+      }
+
       if (event.key === "Escape") {
         // 子组件（例如 Radix 的 Select/Dialog/Dropdown）如果已经消费了 ESC，就不要再关闭整个面板
         if (event.defaultPrevented) {
