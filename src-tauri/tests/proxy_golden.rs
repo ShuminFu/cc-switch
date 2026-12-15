@@ -131,6 +131,14 @@ fn corpus_keeps_minimum_coverage() {
         "codex_chat/stream/tool_calls_without_index",
         "codex_anthropic/stream/error_event",
         // CCS-059: lossy IR edges and quirks without another fixture.
+        //
+        // The C1-C18 numbering comes from the review of upstream #2234 (the
+        // non-stream SSE aggregator in proxy/handlers.rs). Its code comments
+        // name C1-C4, C7-C9 and C12-C18 only. C5, C6, C10, C11 and C13 are
+        // defined nowhere in this tree or in the source finding (B3-17), so
+        // they cannot be required here yet: CCS-059 criterion 7 stays open
+        // for them. C7 and C8 are aggregator diagnostics, covered by unit
+        // tests in handlers.rs rather than converter goldens.
         "anthropic_chat/response/content_filter",
         "anthropic_chat/stream/content_filter",
         "anthropic_chat/stream/done_only_termination",
