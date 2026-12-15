@@ -39,6 +39,17 @@ use crate::settings::{self, WebDavSyncStatus};
 
 const AUTO_SYNC_DEBOUNCE_MS: u64 = 1000;
 pub(crate) const MAX_AUTO_SYNC_WAIT_MS: u64 = 10_000;
+/// Delays before each retry of a failed auto-sync upload (B10-12). The
+/// upload is rebuilt from the current data every time, and skipped when it
+/// no longer differs from the last sync.
+const AUTO_SYNC_RETRY_DELAYS: [Duration; 4] = [
+    Duration::from_secs(30),
+    Duration::from_secs(2 * 60),
+    Duration::from_secs(10 * 60),
+    Duration::from_secs(30 * 60),
+];
+/// Delay before the startup check for changes made while no upload ran.
+const AUTO_SYNC_STARTUP_DELAY: Duration = Duration::from_secs(15);
 
 /// A change signal: the table that changed and the suppression epoch at the
 /// time it was enqueued.
@@ -181,6 +192,43 @@ pub(crate) trait AutoSyncTarget: Send + Sync {
     ) -> UploadFuture<'a>;
     /// Record an auto-sync failure in the transport's status.
     fn persist_error(&self, error: &AppError);
+    /// The transport has synced before (a local baseline exists), so an
+    /// upload is protected by the remote-changed precondition.
+    fn has_baseline(&self) -> bool;
+}
+
+/// Whether a failed upload is worth retrying: conflicts and encryption
+/// errors need the user, everything else (network, server) may recover.
+pub(crate) fn is_retryable(error: &AppError) -> bool {
+    if is_sync_conflict(error) {
+        return false;
+    }
+    !matches!(error, AppError::Localized { key, .. } if key.starts_with("sync.encryption."))
+}
+
+/// Run `attempt`, retrying a retryable failure after each of `delays`
+/// (increasing) until it succeeds or the delays run out (B10-12).
+pub(crate) async fn retry_with_backoff<A, AFut, S, SFut>(
+    mut attempt: A,
+    delays: &[Duration],
+    mut sleep: S,
+) -> Result<(), AppError>
+where
+    A: FnMut() -> AFut,
+    AFut: Future<Output = Result<(), AppError>>,
+    S: FnMut(Duration) -> SFut,
+    SFut: Future<Output = ()>,
+{
+    let mut result = attempt().await;
+    for delay in delays {
+        match &result {
+            Err(e) if is_retryable(e) => {}
+            _ => break,
+        }
+        sleep(*delay).await;
+        result = attempt().await;
+    }
+    result
 }
 
 pub(crate) fn record_auto_sync_error(status: &mut WebDavSyncStatus, error: &AppError) {
@@ -234,6 +282,10 @@ impl AutoSyncTarget for WebDavTarget {
             let _ = settings::update_webdav_sync_status(status);
         }
     }
+    fn has_baseline(&self) -> bool {
+        settings::get_webdav_sync_settings()
+            .is_some_and(|s| s.status.last_local_manifest_hash.is_some())
+    }
 }
 
 struct S3Target;
@@ -280,6 +332,10 @@ impl AutoSyncTarget for S3Target {
             let _ = settings::update_s3_sync_status(status);
         }
     }
+    fn has_baseline(&self) -> bool {
+        settings::get_s3_sync_settings()
+            .is_some_and(|s| s.status.last_local_manifest_hash.is_some())
+    }
 }
 
 fn targets() -> [&'static dyn AutoSyncTarget; 2] {
@@ -325,11 +381,27 @@ pub fn start_worker(db: Arc<crate::database::Database>, app: tauri::AppHandle) {
         return;
     }
 
+    // B10-12: changes made while no upload could run (the app quit before
+    // the debounce, or every retry failed) are uploaded at the next start.
+    // Only for transports that synced before: a first upload from a fresh
+    // device must not overwrite the remote without the user asking.
+    {
+        let db = db.clone();
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(AUTO_SYNC_STARTUP_DELAY).await;
+            let epoch = current_epoch();
+            if batch_still_valid(epoch) {
+                upload_to_active_targets(db, app, epoch, true).await;
+            }
+        });
+    }
+
     tauri::async_runtime::spawn(async move {
         run_worker_loop(rx, |epoch| {
             let db = db.clone();
             let app = app.clone();
-            async move { upload_to_active_targets(&db, &app, epoch).await }
+            async move { upload_to_active_targets(db, app, epoch, false).await }
         })
         .await;
     });
@@ -367,26 +439,86 @@ where
     }
 }
 
-async fn upload_to_active_targets(db: &crate::database::Database, app: &AppHandle, epoch: usize) {
+async fn upload_to_active_targets(
+    db: Arc<crate::database::Database>,
+    app: AppHandle,
+    epoch: usize,
+    only_with_baseline: bool,
+) {
     let still_valid = move || batch_still_valid(epoch);
     for target in targets() {
-        if !target.is_active() {
+        if !target.is_active() || (only_with_baseline && !target.has_baseline()) {
             continue;
         }
-        match target.upload(db, &still_valid).await {
-            Ok(()) => emit_auto_sync_status_updated(app, target.status_event(), "success", None),
+        match target.upload(&db, &still_valid).await {
+            Ok(()) => emit_auto_sync_status_updated(&app, target.status_event(), "success", None),
             Err(err) => {
                 log::warn!("[{}][AutoSync] Upload failed: {err}", target.label());
                 target.persist_error(&err);
-                emit_auto_sync_status_updated(app, target.status_event(), "error", Some(&err));
+                emit_auto_sync_status_updated(&app, target.status_event(), "error", Some(&err));
                 crate::services::notifications::notify_sync_error(
-                    app,
+                    &app,
                     target.label(),
                     &err.to_string(),
                 );
+                if is_retryable(&err) {
+                    spawn_retry(target, db.clone(), app.clone(), epoch);
+                }
             }
         }
     }
+}
+
+/// Retry a failed upload in the background with increasing delays, without
+/// holding up the worker or the other transport (B10-12). One retry loop per
+/// transport at a time; a newer batch's upload runs meanwhile as usual.
+fn spawn_retry(
+    target: &'static dyn AutoSyncTarget,
+    db: Arc<crate::database::Database>,
+    app: AppHandle,
+    epoch: usize,
+) {
+    static RETRYING: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    {
+        let mut retrying = RETRYING.lock().unwrap_or_else(|e| e.into_inner());
+        if retrying.contains(&target.label()) {
+            return;
+        }
+        retrying.push(target.label());
+    }
+    tauri::async_runtime::spawn(async move {
+        // A download since the failure changes the epoch: nothing to retry.
+        let still_valid = move || batch_still_valid(epoch);
+        let result = retry_with_backoff(
+            || async {
+                if !target.is_active() {
+                    return Ok(());
+                }
+                target.upload(&db, &still_valid).await
+            },
+            &AUTO_SYNC_RETRY_DELAYS,
+            tokio::time::sleep,
+        )
+        .await;
+        RETRYING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|l| *l != target.label());
+        match result {
+            Ok(()) => {
+                log::info!("[{}][AutoSync] Upload succeeded on retry", target.label());
+                emit_auto_sync_status_updated(&app, target.status_event(), "success", None);
+            }
+            Err(err) => {
+                log::warn!(
+                    "[{}][AutoSync] Upload retries exhausted: {err}",
+                    target.label()
+                );
+                target.persist_error(&err);
+                emit_auto_sync_status_updated(&app, target.status_event(), "error", Some(&err));
+            }
+        }
+    });
 }
 
 #[cfg(test)]
@@ -506,6 +638,71 @@ mod tests {
 
         drop(tx);
         worker.await.unwrap();
+    }
+
+    /// B10-12: a failing upload is retried with increasing delays until it
+    /// succeeds; conflicts and encryption errors are not retried.
+    #[tokio::test]
+    async fn failed_uploads_are_retried_with_increasing_delays() {
+        let attempts = AtomicUsize::new(0);
+        let slept = std::sync::Mutex::new(Vec::new());
+        let result = retry_with_backoff(
+            || async {
+                if attempts.fetch_add(1, Ordering::SeqCst) < 2 {
+                    Err(AppError::Message("connection refused".into()))
+                } else {
+                    Ok(())
+                }
+            },
+            &AUTO_SYNC_RETRY_DELAYS,
+            |d| {
+                slept.lock().unwrap().push(d);
+                async {}
+            },
+        )
+        .await;
+        assert!(result.is_ok());
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+        let slept = slept.into_inner().unwrap();
+        assert_eq!(slept, AUTO_SYNC_RETRY_DELAYS[..2].to_vec());
+        assert!(slept.windows(2).all(|w| w[0] < w[1]), "delays increase");
+
+        for error in [
+            crate::services::sync_protocol::remote_changed_error(None),
+            AppError::localized("sync.encryption.passphrase_unavailable", "x", "x"),
+        ] {
+            let attempts = AtomicUsize::new(0);
+            let mut error = Some(error);
+            let result = retry_with_backoff(
+                || {
+                    attempts.fetch_add(1, Ordering::SeqCst);
+                    let e = error.take();
+                    async move { e.map_or(Ok(()), Err) }
+                },
+                &AUTO_SYNC_RETRY_DELAYS,
+                |_| async {},
+            )
+            .await;
+            assert!(result.is_err());
+            assert_eq!(attempts.load(Ordering::SeqCst), 1, "not retried");
+        }
+
+        // Gives up after the last delay.
+        let attempts = AtomicUsize::new(0);
+        let result = retry_with_backoff(
+            || async {
+                attempts.fetch_add(1, Ordering::SeqCst);
+                Err(AppError::Message("still down".into()))
+            },
+            &AUTO_SYNC_RETRY_DELAYS,
+            |_| async {},
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            AUTO_SYNC_RETRY_DELAYS.len() + 1
+        );
     }
 
     #[test]

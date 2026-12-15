@@ -193,6 +193,12 @@ impl SyncTransport for S3Transport<'_> {
     async fn head(&self, name: &str) -> Result<Option<String>, AppError> {
         s3::head_object(&self.creds, &s3_key(self.settings, name)).await
     }
+    async fn exists(&self, name: &str) -> Result<bool, AppError> {
+        s3::object_exists(&self.creds, &s3_key(self.settings, name)).await
+    }
+    async fn delete(&self, name: &str) -> Result<(), AppError> {
+        s3::delete_object(&self.creds, &s3_key(self.settings, name)).await
+    }
     fn supports_conditional_put(&self) -> bool {
         s3::supports_conditional_put(&self.creds)
     }

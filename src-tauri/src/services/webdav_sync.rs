@@ -164,6 +164,12 @@ impl SyncTransport for WebDavTransport<'_> {
     async fn head(&self, name: &str) -> Result<Option<String>, AppError> {
         head_etag(&self.url(name)?, &self.auth).await
     }
+    async fn exists(&self, name: &str) -> Result<bool, AppError> {
+        crate::services::webdav::head_exists(&self.url(name)?, &self.auth).await
+    }
+    async fn delete(&self, name: &str) -> Result<(), AppError> {
+        crate::services::webdav::delete_resource(&self.url(name)?, &self.auth).await
+    }
     fn layout(&self) -> RemoteLayout {
         self.layout
     }
@@ -578,12 +584,16 @@ mod tests {
         .expect("set sync encryption");
     }
 
+    /// The object the remote manifest lists for artifact `name` (CCS-067).
     fn remote_file(store: &fake_server::Store, name: &str) -> Vec<u8> {
+        let manifest: SyncManifest =
+            serde_json::from_slice(&remote_manifest(store)).expect("manifest");
+        let key = manifest.artifacts[name].key.clone().expect("blob key");
         store
             .lock()
             .unwrap()
             .get(&format!(
-                "/dav/cc-switch-sync/v2/db-v{}/default/{name}",
+                "/dav/cc-switch-sync/v2/db-v{}/default/{key}",
                 super::super::sync_protocol::DB_COMPAT_VERSION
             ))
             .map(|(bytes, _)| bytes.clone())
@@ -601,8 +611,8 @@ mod tests {
     #[serial_test::serial]
     async fn encrypted_snapshot_round_trip_and_passphrase_errors() {
         use super::super::sync_protocol::{
-            AUTHENTICATED_PROTOCOL_VERSION, ENCRYPTION_DOWNGRADE_KEY,
-            ENCRYPTION_PASSPHRASE_REQUIRED_KEY, ENCRYPTION_WRONG_PASSPHRASE_KEY,
+            CURRENT_PROTOCOL_VERSION, ENCRYPTION_DOWNGRADE_KEY, ENCRYPTION_PASSPHRASE_REQUIRED_KEY,
+            ENCRYPTION_WRONG_PASSPHRASE_KEY,
         };
         isolate_test_home("cc-switch-webdav-encrypted-test");
         let (base_url, store) = fake_server::start().await;
@@ -628,7 +638,7 @@ mod tests {
         assert!(!db_sql.windows(18).any(|w| w == b"sk-very-secret-key"));
         let manifest: SyncManifest =
             serde_json::from_slice(&remote_manifest(&store)).expect("manifest");
-        assert_eq!(manifest.version, AUTHENTICATED_PROTOCOL_VERSION);
+        assert_eq!(manifest.version, CURRENT_PROTOCOL_VERSION);
         assert!(manifest.encryption.is_some());
         assert!(
             manifest.manifest_mac.is_some(),

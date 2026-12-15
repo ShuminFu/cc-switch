@@ -19,6 +19,7 @@ draft, then move it under the new version heading when releasing (see
 
 ### Changed
 
+- **Cloud sync snapshots use manifest version 4** (CCS-036, CCS-067): artifacts are uploaded under content-addressed names and the manifest is written last, so an interrupted or concurrent upload no longer breaks the remote; an unchanged `skills.zip` is not uploaded again, and failed auto-sync uploads are retried with increasing delays. Encrypted manifests are authenticated and carry an upload sequence: with encryption on, a plaintext, unauthenticated or older remote snapshot is only downloaded after you confirm. Earlier fork builds stop with "protocol version is incompatible" on these snapshots; upgrade every device. See [docs/secrets-vault.md](docs/secrets-vault.md).
 - **Fork release channel**: fork builds update only from the fork's own releases (its own updater key and `latest.json`) and fetch the remote preset catalog only from the fork, verified with a separate catalog key. In-app updates and the remote catalog stay off until those keys are set. See [docs/release/behaviour-changes.md](docs/release/behaviour-changes.md#switching-between-fork-and-upstream-builds-ccs-013).
 
 ### Fixed

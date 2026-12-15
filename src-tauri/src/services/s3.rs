@@ -534,6 +534,58 @@ pub(crate) async fn head_object(
     creds: &S3Credentials,
     key: &str,
 ) -> Result<Option<String>, AppError> {
+    Ok(head_headers(creds, key).await?.and_then(|headers| {
+        headers
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string())
+    }))
+}
+
+/// Whether an S3 object exists (HEAD; 404 means no).
+pub(crate) async fn object_exists(creds: &S3Credentials, key: &str) -> Result<bool, AppError> {
+    Ok(head_headers(creds, key).await?.is_some())
+}
+
+/// DELETE an S3 object; 404 counts as deleted. Used only to remove sync
+/// blobs no manifest references any more (CCS-067).
+pub(crate) async fn delete_object(creds: &S3Credentials, key: &str) -> Result<(), AppError> {
+    let url_str = build_object_url(creds, key);
+    let url = Url::parse(&url_str).map_err(|e| {
+        AppError::localized(
+            "s3.url.invalid",
+            format!("S3 URL 无效: {e}"),
+            format!("Invalid S3 URL: {e}"),
+        )
+    })?;
+    let client = http_client::get();
+    let body_hash = sha256_hex(b"");
+    let mut headers = reqwest::header::HeaderMap::new();
+    sign_request(
+        "DELETE",
+        &url,
+        &mut headers,
+        &body_hash,
+        creds,
+        chrono::Utc::now(),
+    )?;
+    let resp = client
+        .delete(url.as_str())
+        .headers(headers)
+        .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
+        .send()
+        .await
+        .map_err(|e| s3_transport_error("s3.delete_failed", "DELETE 请求", "DELETE request", &e))?;
+    if resp.status().is_success() || resp.status() == StatusCode::NOT_FOUND {
+        return Ok(());
+    }
+    Err(s3_status_error("DELETE", resp.status(), &url_str))
+}
+
+async fn head_headers(
+    creds: &S3Credentials,
+    key: &str,
+) -> Result<Option<reqwest::header::HeaderMap>, AppError> {
     let url_str = build_object_url(creds, key);
     let url = Url::parse(&url_str).map_err(|e| {
         AppError::localized(
@@ -569,11 +621,7 @@ pub(crate) async fn head_object(
     if !resp.status().is_success() {
         return Err(s3_status_error("HEAD", resp.status(), &url_str));
     }
-    Ok(resp
-        .headers()
-        .get("etag")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string()))
+    Ok(Some(resp.headers().clone()))
 }
 
 // ─── Tests ───────────────────────────────────────────────────

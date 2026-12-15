@@ -314,6 +314,50 @@ pub async fn get_bytes(
 
 /// HEAD request to retrieve the ETag. Returns `None` on 404.
 pub async fn head_etag(url: &str, auth: &WebDavAuth) -> Result<Option<String>, AppError> {
+    Ok(head_headers(url, auth).await?.and_then(|headers| {
+        headers
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string())
+    }))
+}
+
+/// Whether a remote resource exists (HEAD; 404 means no).
+pub async fn head_exists(url: &str, auth: &WebDavAuth) -> Result<bool, AppError> {
+    Ok(head_headers(url, auth).await?.is_some())
+}
+
+/// DELETE a remote resource; 404 counts as deleted. Used only to remove sync
+/// blobs no manifest references any more (CCS-067).
+pub async fn delete_resource(url: &str, auth: &WebDavAuth) -> Result<(), AppError> {
+    let client = http_client::get();
+    let resp = apply_auth(
+        client
+            .delete(url)
+            .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS)),
+        auth,
+    )
+    .send()
+    .await
+    .map_err(|e| {
+        webdav_transport_error(
+            "webdav.delete_failed",
+            "DELETE 请求",
+            "DELETE request",
+            url,
+            &e,
+        )
+    })?;
+    if resp.status().is_success() || resp.status() == StatusCode::NOT_FOUND {
+        return Ok(());
+    }
+    Err(webdav_status_error("DELETE", resp.status(), url))
+}
+
+async fn head_headers(
+    url: &str,
+    auth: &WebDavAuth,
+) -> Result<Option<reqwest::header::HeaderMap>, AppError> {
     let client = http_client::get();
     let resp = apply_auth(
         client
@@ -333,11 +377,7 @@ pub async fn head_etag(url: &str, auth: &WebDavAuth) -> Result<Option<String>, A
     if !resp.status().is_success() {
         return Err(webdav_status_error("HEAD", resp.status(), url));
     }
-    Ok(resp
-        .headers()
-        .get("etag")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string()))
+    Ok(Some(resp.headers().clone()))
 }
 
 // ─── Internal helpers ────────────────────────────────────────

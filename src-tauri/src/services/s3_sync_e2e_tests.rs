@@ -82,6 +82,21 @@ fn object_path(settings: &S3SyncSettings, artifact: &str) -> String {
     format!("/{BUCKET}/{}", s3_key(settings, artifact))
 }
 
+/// Path of the object the remote manifest lists for `artifact` (its
+/// content-addressed key, CCS-067).
+fn artifact_path(store: &fake_s3::Store, settings: &S3SyncSettings, artifact: &str) -> String {
+    let objects = store.lock().unwrap();
+    let manifest: crate::services::sync_protocol::SyncManifest = serde_json::from_slice(
+        &objects
+            .get(&object_path(settings, REMOTE_MANIFEST))
+            .expect("manifest uploaded")
+            .0,
+    )
+    .expect("manifest parses");
+    let key = manifest.artifacts[artifact].key.clone().expect("blob key");
+    object_path(settings, &key)
+}
+
 /// Per-test isolated home so `persist_sync_success` writes settings there.
 struct TestHome {
     _dir: tempfile::TempDir,
@@ -152,11 +167,16 @@ async fn upload_then_download_round_trips_providers_to_a_fresh_device() {
     );
     assert!(device_a.status.last_remote_manifest_hash.is_some());
 
+    let paths: Vec<String> = [REMOTE_DB_SQL, REMOTE_SKILLS_ZIP]
+        .iter()
+        .map(|a| artifact_path(&store, &device_a, a))
+        .chain([object_path(&device_a, REMOTE_MANIFEST)])
+        .collect();
     {
         let objects = store.lock().unwrap();
-        for artifact in [REMOTE_MANIFEST, REMOTE_DB_SQL, REMOTE_SKILLS_ZIP] {
+        for artifact in paths {
             assert!(
-                objects.contains_key(&object_path(&device_a, artifact)),
+                objects.contains_key(&artifact),
                 "missing remote {artifact}: {:?}",
                 objects.keys().collect::<Vec<_>>()
             );
@@ -194,11 +214,10 @@ async fn tampered_artifact_is_rejected_before_the_local_db_is_touched() {
         .expect("upload");
 
     // Corrupt the uploaded SQL dump (hash no longer matches the manifest).
+    let db_path = artifact_path(&store, &uploader, REMOTE_DB_SQL);
     {
         let mut objects = store.lock().unwrap();
-        let entry = objects
-            .get_mut(&object_path(&uploader, REMOTE_DB_SQL))
-            .expect("db.sql uploaded");
+        let entry = objects.get_mut(&db_path).expect("db.sql uploaded");
         entry.0.extend_from_slice(b"\n-- tampered\n");
     }
 

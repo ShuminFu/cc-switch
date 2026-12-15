@@ -16,12 +16,13 @@ use crate::services::operation_log::{Operation, StepOutcome};
 use crate::settings::WebDavSyncStatus;
 
 use super::sync_protocol::{
-    apply_snapshot, authenticate_remote, build_snapshot, capture_local_fingerprint,
-    effective_db_compat_version, ensure_local_unchanged, ensure_no_encryption_downgrade,
-    evaluate_upload_precondition, local_unchanged_since_sync, next_sequence, open_artifact,
-    remote_changed_error, remote_encryption_info, seal_manifest, sha256_hex, upload_key,
-    upload_passphrase, validate_artifact_size_limit, validate_manifest_compat, verify_artifact,
-    ArtifactMeta, RemoteLayout, RemoteManifestView, SyncBaseline, SyncManifest, MAX_MANIFEST_BYTES,
+    apply_snapshot, artifact_object_name, authenticate_remote, build_snapshot,
+    capture_local_fingerprint, effective_db_compat_version, ensure_local_unchanged,
+    ensure_no_encryption_downgrade, evaluate_upload_precondition, is_blob_key,
+    local_unchanged_since_sync, next_sequence, open_artifact, remote_changed_error,
+    remote_encryption_info, seal_manifest, sha256_hex, upload_key, upload_passphrase,
+    validate_artifact_size_limit, validate_manifest_compat, verify_artifact, ArtifactMeta,
+    RemoteLayout, RemoteManifestView, SyncBaseline, SyncManifest, MAX_MANIFEST_BYTES,
     MAX_SYNC_ARTIFACT_BYTES, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
 };
 
@@ -69,6 +70,12 @@ pub(crate) trait SyncTransport: Sync {
     ) -> impl Future<Output = Result<PutResult, AppError>> + Send;
     /// Current ETag of an object.
     fn head(&self, name: &str) -> impl Future<Output = Result<Option<String>, AppError>> + Send;
+    /// Whether an object exists (a content-addressed blob need not be
+    /// uploaded again).
+    fn exists(&self, name: &str) -> impl Future<Output = Result<bool, AppError>> + Send;
+    /// Delete an object; a missing object is not an error. Only used to
+    /// garbage-collect blobs no manifest references any more.
+    fn delete(&self, name: &str) -> impl Future<Output = Result<(), AppError>> + Send;
     /// Whether `put` honours `if_match` (some S3-compatible stores do not).
     fn supports_conditional_put(&self) -> bool {
         true
@@ -144,7 +151,7 @@ pub(crate) fn remote_info<T: SyncTransport>(
         // encrypted one without an authenticated manifest, needs confirmation.
         "encryptionRequired": super::sync_protocol::encryption_required(),
         "authenticated": encryption.encrypted
-            && manifest.version >= super::sync_protocol::AUTHENTICATED_PROTOCOL_VERSION,
+            && manifest.version >= super::sync_protocol::CURRENT_PROTOCOL_VERSION,
         "sequence": manifest.sequence,
         "deviceName": manifest.device_name,
         "createdAt": manifest.created_at,
@@ -206,8 +213,6 @@ async fn upload_inner<T: SyncTransport>(
     skip_if_unchanged: bool,
     op: &Operation,
 ) -> Result<UploadOutcome, AppError> {
-    transport.ensure_root().await?;
-
     // SEC-06 / SVC-04: encrypt the artifacts when sync encryption is enabled.
     let encryption = upload_passphrase()?
         .map(|passphrase| upload_key(&passphrase))
@@ -227,14 +232,15 @@ async fn upload_inner<T: SyncTransport>(
         );
         return Ok(UploadOutcome::Unchanged);
     }
+    // B10-18: only an upload that will happen creates the remote directory.
+    transport.ensure_root().await?;
 
     // Precondition: the remote must still be what this device last synced.
-    let sequence;
     let remote = transport.get(REMOTE_MANIFEST, MAX_MANIFEST_BYTES).await?;
+    let parsed = remote
+        .as_ref()
+        .and_then(|(bytes, _)| serde_json::from_slice::<SyncManifest>(bytes).ok());
     let if_match = {
-        let parsed = remote
-            .as_ref()
-            .and_then(|(bytes, _)| serde_json::from_slice::<SyncManifest>(bytes).ok());
         let view = remote.as_ref().map(|(bytes, etag)| RemoteManifestView {
             bytes,
             etag: etag.as_deref(),
@@ -243,30 +249,44 @@ async fn upload_inner<T: SyncTransport>(
         ensure_no_encryption_downgrade(parsed.as_ref(), encryption.is_some(), force)?;
         let precondition = evaluate_upload_precondition(status, view.as_ref(), force);
         op.step_result("remote_precondition", &precondition);
-        let if_match = precondition?;
-        sequence = next_sequence(parsed.as_ref(), status);
-        if_match
+        precondition?
     };
+    let if_match = if_match.filter(|_| transport.supports_conditional_put());
+    let sequence = next_sequence(parsed.as_ref(), status);
+    // Readers mid-download of the snapshot being replaced keep its blobs:
+    // the next upload collects them (CCS-067).
+    snapshot.manifest.previous_keys = parsed
+        .as_ref()
+        .map(SyncManifest::blob_keys)
+        .unwrap_or_default();
     let (manifest_bytes, manifest_hash) =
         seal_manifest(&mut snapshot.manifest, sequence, encryption.as_ref())?;
-    let if_match = if_match.filter(|_| transport.supports_conditional_put());
 
-    // Upload order: artifacts first, manifest last (best-effort consistency)
-    expect_stored(
-        transport
-            .put(REMOTE_DB_SQL, snapshot.db_sql, "application/sql", None)
-            .await?,
-    )?;
-    expect_stored(
-        transport
-            .put(
-                REMOTE_SKILLS_ZIP,
-                snapshot.skills_zip,
-                "application/zip",
-                None,
-            )
-            .await?,
-    )?;
+    // CCS-067: artifacts go to content-addressed keys that no manifest
+    // references yet, so an interrupted or losing upload never changes what
+    // the current manifest points at. Blobs already on the remote (an
+    // unchanged skills.zip) are not uploaded again. The manifest PUT is the
+    // single commit point.
+    for (name, bytes, content_type) in [
+        (REMOTE_DB_SQL, snapshot.db_sql, "application/sql"),
+        (REMOTE_SKILLS_ZIP, snapshot.skills_zip, "application/zip"),
+    ] {
+        let key = snapshot
+            .manifest
+            .artifacts
+            .get(name)
+            .and_then(|m| m.key.clone())
+            .ok_or_else(|| AppError::Message(format!("artifact {name} has no key")))?;
+        if transport.exists(&key).await? {
+            op.step(
+                "artifact_put",
+                StepOutcome::Skipped,
+                Some("already on the remote"),
+            );
+            continue;
+        }
+        expect_stored(transport.put(&key, bytes, content_type, None).await?)?;
+    }
     let outcome = transport
         .put(
             REMOTE_MANIFEST,
@@ -290,6 +310,27 @@ async fn upload_inner<T: SyncTransport>(
             transport.label()
         );
         return Err(remote_changed_error(None));
+    }
+
+    // Best-effort GC: blobs of the snapshot before the one just replaced
+    // that neither it nor the new one references.
+    if let Some(replaced) = parsed.as_ref() {
+        let keep: Vec<String> = replaced
+            .blob_keys()
+            .into_iter()
+            .chain(snapshot.manifest.blob_keys())
+            .collect();
+        for key in &replaced.previous_keys {
+            if !is_blob_key(key) || keep.contains(key) {
+                continue;
+            }
+            if let Err(e) = transport.delete(key).await {
+                log::debug!(
+                    "[{}] Failed to delete unreferenced blob {key}: {e}",
+                    transport.label()
+                );
+            }
+        }
     }
 
     // Fetch etag (best-effort, don't fail the upload)
@@ -505,9 +546,11 @@ async fn download_and_verify<T: SyncTransport>(
         )
     })?;
     validate_artifact_size_limit(artifact_name, meta.size)?;
+    // CCS-067: the content-addressed key, or the fixed name of older clients.
+    let object = artifact_object_name(artifact_name, meta)?;
 
     let (bytes, _) = transport
-        .get(artifact_name, MAX_SYNC_ARTIFACT_BYTES as usize)
+        .get(&object, MAX_SYNC_ARTIFACT_BYTES as usize)
         .await?
         .ok_or_else(|| {
             AppError::localized(
@@ -529,6 +572,8 @@ async fn download_and_verify<T: SyncTransport>(
 pub(crate) struct InMemoryTransport {
     objects: std::sync::Mutex<BTreeMap<String, (Vec<u8>, u64)>>,
     next_etag: std::sync::atomic::AtomicU64,
+    /// Names of every stored PUT, in order (tests count requests).
+    puts: std::sync::Mutex<Vec<String>>,
 }
 
 #[cfg(test)]
@@ -546,6 +591,35 @@ impl InMemoryTransport {
             .unwrap()
             .get(name)
             .map(|(b, _)| b.clone())
+    }
+
+    /// Bytes of the object the current manifest lists for `artifact`.
+    pub(crate) fn artifact(&self, artifact: &str) -> Option<Vec<u8>> {
+        self.object(&self.artifact_key(artifact)?)
+    }
+
+    /// Replace the object the current manifest lists for `artifact`.
+    pub(crate) fn replace_artifact(&self, artifact: &str, bytes: Vec<u8>) {
+        let key = self.artifact_key(artifact).expect("artifact listed");
+        self.replace(&key, bytes);
+    }
+
+    fn artifact_key(&self, artifact: &str) -> Option<String> {
+        let manifest: SyncManifest = serde_json::from_slice(&self.object(REMOTE_MANIFEST)?).ok()?;
+        let meta = manifest.artifacts.get(artifact)?;
+        Some(meta.key.clone().unwrap_or_else(|| artifact.to_string()))
+    }
+
+    pub(crate) fn delete_now(&self, name: &str) {
+        self.objects.lock().unwrap().remove(name);
+    }
+
+    pub(crate) fn names(&self) -> Vec<String> {
+        self.objects.lock().unwrap().keys().cloned().collect()
+    }
+
+    pub(crate) fn take_puts(&self) -> Vec<String> {
+        std::mem::take(&mut *self.puts.lock().unwrap())
     }
 
     pub(crate) fn replace(&self, name: &str, bytes: Vec<u8>) {
@@ -596,7 +670,15 @@ impl SyncTransport for InMemoryTransport {
             .next_etag
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         objects.insert(name.to_string(), (bytes, etag + 1));
+        self.puts.lock().unwrap().push(name.to_string());
         Ok(PutResult::Stored)
+    }
+    async fn exists(&self, name: &str) -> Result<bool, AppError> {
+        Ok(self.objects.lock().unwrap().contains_key(name))
+    }
+    async fn delete(&self, name: &str) -> Result<(), AppError> {
+        self.objects.lock().unwrap().remove(name);
+        Ok(())
     }
     async fn head(&self, name: &str) -> Result<Option<String>, AppError> {
         Ok(self
@@ -618,6 +700,7 @@ impl SyncTransport for InMemoryTransport {
 mod tests {
     use super::*;
     use crate::services::sync_protocol::{is_sync_conflict, sync_status_from_baseline};
+    use std::sync::atomic::Ordering;
 
     /// Points the app config dir (skills SSOT) at a temp dir for the test.
     struct TestHome {
@@ -666,8 +749,8 @@ mod tests {
             other => panic!("expected an upload, got {other:?}"),
         };
         assert!(remote.object(REMOTE_MANIFEST).is_some());
-        assert!(remote.object(REMOTE_DB_SQL).is_some());
-        assert!(remote.object(REMOTE_SKILLS_ZIP).is_some());
+        assert!(remote.artifact(REMOTE_DB_SQL).is_some());
+        assert!(remote.artifact(REMOTE_SKILLS_ZIP).is_some());
         let status = sync_status_from_baseline(baseline);
 
         // Nothing changed locally: an auto-sync upload is skipped.
@@ -699,9 +782,9 @@ mod tests {
         ))
         .unwrap();
 
-        let mut sql = remote.object(REMOTE_DB_SQL).unwrap();
+        let mut sql = remote.artifact(REMOTE_DB_SQL).unwrap();
         sql.extend_from_slice(b"\n-- tampered");
-        remote.replace(REMOTE_DB_SQL, sql);
+        remote.replace_artifact(REMOTE_DB_SQL, sql);
 
         let err = block(download(
             &remote,
@@ -899,7 +982,7 @@ mod tests {
             ))
             .unwrap(),
         );
-        let old_sql = remote.object(REMOTE_DB_SQL).unwrap();
+        let old_sql = remote.artifact(REMOTE_DB_SQL).unwrap();
         assert!(crate::secrets::envelope::is_sealed(&old_sql));
         assert!(
             std::str::from_utf8(&old_sql).is_err()
@@ -922,7 +1005,7 @@ mod tests {
         let new_manifest = remote.object(REMOTE_MANIFEST).unwrap();
 
         // Swap only db.sql: the authenticated hash no longer matches.
-        remote.replace(REMOTE_DB_SQL, old_sql.clone());
+        remote.replace_artifact(REMOTE_DB_SQL, old_sql.clone());
         let err = block(download(&remote, &db, &status, true, true)).unwrap_err();
         assert!(!is_sync_conflict(&err));
         assert_eq!(
@@ -972,8 +1055,8 @@ mod tests {
         );
         assert_eq!(first.sequence, Some(1));
         let old_manifest = remote.object(REMOTE_MANIFEST).unwrap();
-        let old_sql = remote.object(REMOTE_DB_SQL).unwrap();
-        let old_zip = remote.object(REMOTE_SKILLS_ZIP).unwrap();
+        let old_sql = remote.artifact(REMOTE_DB_SQL).unwrap();
+        let old_zip = remote.artifact(REMOTE_SKILLS_ZIP).unwrap();
 
         save_provider(&db, "https://current.example");
         let second = uploaded(
@@ -992,8 +1075,8 @@ mod tests {
 
         // The attacker restores the first snapshot as a whole.
         remote.replace(REMOTE_MANIFEST, old_manifest);
-        remote.replace(REMOTE_DB_SQL, old_sql);
-        remote.replace(REMOTE_SKILLS_ZIP, old_zip);
+        remote.replace_artifact(REMOTE_DB_SQL, old_sql);
+        remote.replace_artifact(REMOTE_SKILLS_ZIP, old_zip);
         let err = block(download(&remote, &db, &status, true, false)).unwrap_err();
         assert_eq!(error_key(&err), Some(SNAPSHOT_ROLLBACK_KEY), "{err}");
         let local = db.get_provider_by_id("p1", "claude").unwrap().unwrap();
@@ -1005,6 +1088,326 @@ mod tests {
         let baseline =
             block(download(&remote, &db, &status, true, true)).expect("confirmed rollback");
         assert_eq!(baseline.sequence, Some(1));
+        set_encryption(None);
+    }
+
+    /// Delegates to an [`InMemoryTransport`] and runs `before_put` before
+    /// every PUT (to fail it, or to let another device commit first).
+    type PutHook<'a> = Box<dyn Fn(&str) -> Result<(), AppError> + Send + Sync + 'a>;
+
+    struct Hooked<'a> {
+        inner: &'a InMemoryTransport,
+        before_put: PutHook<'a>,
+    }
+
+    impl SyncTransport for Hooked<'_> {
+        fn label(&self) -> &'static str {
+            self.inner.label()
+        }
+        fn keys(&self) -> &'static TransportKeys {
+            self.inner.keys()
+        }
+        async fn ensure_root(&self) -> Result<(), AppError> {
+            Ok(())
+        }
+        async fn get(&self, name: &str, max_bytes: usize) -> Result<Fetched, AppError> {
+            self.inner.get(name, max_bytes).await
+        }
+        async fn put(
+            &self,
+            name: &str,
+            bytes: Vec<u8>,
+            content_type: &str,
+            if_match: Option<&str>,
+        ) -> Result<PutResult, AppError> {
+            (self.before_put)(name)?;
+            self.inner.put(name, bytes, content_type, if_match).await
+        }
+        async fn head(&self, name: &str) -> Result<Option<String>, AppError> {
+            self.inner.head(name).await
+        }
+        async fn exists(&self, name: &str) -> Result<bool, AppError> {
+            self.inner.exists(name).await
+        }
+        async fn delete(&self, name: &str) -> Result<(), AppError> {
+            self.inner.delete(name).await
+        }
+        fn remote_path(&self) -> String {
+            self.inner.remote_path()
+        }
+        fn insecure(&self) -> bool {
+            false
+        }
+    }
+
+    fn provider_url(db: &crate::database::Database) -> String {
+        db.get_provider_by_id("p1", "claude")
+            .unwrap()
+            .unwrap()
+            .settings_config["env"]["ANTHROPIC_BASE_URL"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    /// Every artifact the remote manifest lists is present and verifies.
+    fn assert_remote_consistent(remote: &InMemoryTransport) {
+        let manifest: SyncManifest =
+            serde_json::from_slice(&remote.object(REMOTE_MANIFEST).unwrap()).unwrap();
+        for (name, meta) in &manifest.artifacts {
+            let object = artifact_object_name(name, meta).unwrap();
+            let bytes = remote
+                .object(&object)
+                .unwrap_or_else(|| panic!("{object} present"));
+            verify_artifact(&bytes, name, meta).unwrap();
+        }
+    }
+
+    /// CCS-067: an upload that dies after the db.sql PUT (before the manifest
+    /// commit) leaves the previous snapshot fully downloadable.
+    #[test]
+    #[serial_test::serial]
+    fn interrupted_upload_leaves_the_previous_snapshot_downloadable() {
+        let _home = TestHome::new();
+        let db = crate::database::Database::memory().expect("memory db");
+        let remote = InMemoryTransport::default();
+        save_provider(&db, "https://first.example");
+        let status = sync_status_from_baseline(uploaded(
+            block(upload(
+                &remote,
+                &db,
+                &WebDavSyncStatus::default(),
+                false,
+                false,
+            ))
+            .unwrap(),
+        ));
+
+        save_provider(&db, "https://second.example");
+        let failing = Hooked {
+            inner: &remote,
+            before_put: Box::new(|name| {
+                if name == REMOTE_MANIFEST {
+                    Err(AppError::Message("connection reset".into()))
+                } else {
+                    Ok(())
+                }
+            }),
+        };
+        block(upload(&failing, &db, &status, false, false)).expect_err("upload aborted");
+        let committed: SyncManifest =
+            serde_json::from_slice(&remote.object(REMOTE_MANIFEST).unwrap()).unwrap();
+        let last_put = remote.take_puts().pop().expect("puts");
+        assert!(
+            last_put.starts_with("db-")
+                && Some(last_put.as_str()) != committed.artifacts[REMOTE_DB_SQL].key.as_deref(),
+            "the new db.sql blob was uploaded before the failure: {last_put}"
+        );
+        assert_remote_consistent(&remote);
+
+        let fresh = crate::database::Database::memory().expect("memory db");
+        block(download(
+            &remote,
+            &fresh,
+            &WebDavSyncStatus::default(),
+            true,
+            false,
+        ))
+        .expect("previous snapshot still downloads");
+        assert_eq!(provider_url(&fresh), "https://first.example");
+    }
+
+    /// B10-12: the auto-sync retry loop over a transport that fails twice
+    /// and then recovers: the upload succeeds and the remote verifies.
+    #[test]
+    #[serial_test::serial]
+    fn auto_sync_retry_succeeds_when_the_transport_recovers() {
+        let _home = TestHome::new();
+        let db = crate::database::Database::memory().expect("memory db");
+        let remote = InMemoryTransport::default();
+        save_provider(&db, "https://retry.example");
+        let failures = std::sync::atomic::AtomicUsize::new(0);
+        let flaky = Hooked {
+            inner: &remote,
+            before_put: Box::new(|name| {
+                if name == REMOTE_MANIFEST && failures.fetch_add(1, Ordering::SeqCst) < 2 {
+                    Err(AppError::Message("503 Service Unavailable".into()))
+                } else {
+                    Ok(())
+                }
+            }),
+        };
+        let delays = [
+            std::time::Duration::from_millis(1),
+            std::time::Duration::from_millis(2),
+            std::time::Duration::from_millis(4),
+        ];
+        let slept = std::sync::Mutex::new(Vec::new());
+        let status = WebDavSyncStatus::default();
+        block(crate::services::auto_sync::retry_with_backoff(
+            || async { upload(&flaky, &db, &status, false, true).await.map(|_| ()) },
+            &delays,
+            |d| {
+                slept.lock().unwrap().push(d);
+                async {}
+            },
+        ))
+        .expect("succeeds once the transport recovers");
+        assert_eq!(slept.into_inner().unwrap(), delays[..2].to_vec());
+        assert_remote_consistent(&remote);
+    }
+
+    /// CCS-067: two devices upload at the same time. The one that commits
+    /// second gets a conflict, and every artifact the remote manifest lists
+    /// still verifies (its blobs were never overwritten).
+    #[test]
+    #[serial_test::serial]
+    fn interleaved_uploads_leave_a_consistent_remote_and_one_conflict() {
+        let _home = TestHome::new();
+        let remote = InMemoryTransport::default();
+        let device_a = crate::database::Database::memory().expect("memory db");
+        let device_b = crate::database::Database::memory().expect("memory db");
+        save_provider(&device_a, "https://base.example");
+        let base = sync_status_from_baseline(uploaded(
+            block(upload(
+                &remote,
+                &device_a,
+                &WebDavSyncStatus::default(),
+                false,
+                false,
+            ))
+            .unwrap(),
+        ));
+        save_provider(&device_a, "https://from-a.example");
+        save_provider(&device_b, "https://from-b.example");
+
+        // B's artifacts are on the remote; right before B commits its
+        // manifest, A completes a whole upload.
+        let a_committed = std::sync::atomic::AtomicBool::new(false);
+        let interleaved = Hooked {
+            inner: &remote,
+            before_put: Box::new(|name| {
+                if name == REMOTE_MANIFEST && !a_committed.swap(true, Ordering::SeqCst) {
+                    std::thread::scope(|scope| {
+                        scope
+                            .spawn(|| block(upload(&remote, &device_a, &base, false, false)))
+                            .join()
+                            .expect("device A thread")
+                    })?;
+                }
+                Ok(())
+            }),
+        };
+        let err = block(upload(&interleaved, &device_b, &base, false, false)).unwrap_err();
+        assert!(is_sync_conflict(&err), "the loser gets a conflict: {err}");
+        assert_remote_consistent(&remote);
+
+        let fresh = crate::database::Database::memory().expect("memory db");
+        block(download(
+            &remote,
+            &fresh,
+            &WebDavSyncStatus::default(),
+            true,
+            false,
+        ))
+        .expect("the winner's snapshot downloads");
+        assert_eq!(provider_url(&fresh), "https://from-a.example");
+    }
+
+    /// CCS-067: a snapshot written by an older client (fixed artifact names,
+    /// manifest version 2 without keys) still downloads.
+    #[test]
+    #[serial_test::serial]
+    fn snapshot_of_an_older_client_still_downloads() {
+        let _home = TestHome::new();
+        let db = crate::database::Database::memory().expect("memory db");
+        let remote = InMemoryTransport::default();
+        save_provider(&db, "https://legacy.example");
+        block(upload(
+            &remote,
+            &db,
+            &WebDavSyncStatus::default(),
+            false,
+            false,
+        ))
+        .unwrap();
+
+        // Rewrite it the way an older client stored it.
+        let mut manifest: SyncManifest =
+            serde_json::from_slice(&remote.object(REMOTE_MANIFEST).unwrap()).unwrap();
+        for (name, meta) in manifest.artifacts.iter_mut() {
+            let key = meta.key.take().unwrap();
+            remote.replace(name, remote.object(&key).unwrap());
+            remote.delete_now(&key);
+        }
+        manifest.version = crate::services::sync_protocol::PROTOCOL_VERSION;
+        manifest.sequence = None;
+        manifest.previous_keys.clear();
+        remote.replace(REMOTE_MANIFEST, serde_json::to_vec(&manifest).unwrap());
+
+        let fresh = crate::database::Database::memory().expect("memory db");
+        block(download(
+            &remote,
+            &fresh,
+            &WebDavSyncStatus::default(),
+            true,
+            false,
+        ))
+        .expect("legacy layout downloads");
+        assert_eq!(provider_url(&fresh), "https://legacy.example");
+    }
+
+    /// CCS-067 / B10-18: changing only a provider uploads the db blob and the
+    /// manifest, not skills.zip (also with encryption on); blobs of the
+    /// snapshot before the one replaced are collected.
+    #[test]
+    #[serial_test::serial]
+    fn unchanged_skills_are_not_uploaded_again_and_old_blobs_are_collected() {
+        let _home = TestHome::new();
+        for passphrase in [None, Some("blob reuse passphrase")] {
+            set_encryption(passphrase);
+            let db = crate::database::Database::memory().expect("memory db");
+            let remote = InMemoryTransport::default();
+            save_provider(&db, "https://one.example");
+            let mut status = sync_status_from_baseline(uploaded(
+                block(upload(
+                    &remote,
+                    &db,
+                    &WebDavSyncStatus::default(),
+                    false,
+                    false,
+                ))
+                .unwrap(),
+            ));
+            let first = remote.take_puts();
+            assert_eq!(first.len(), 3, "{first:?}");
+            let first_db = first[0].clone();
+            assert!(first_db.starts_with("db-"), "{first:?}");
+
+            for (round, url) in ["https://two.example", "https://three.example"]
+                .iter()
+                .enumerate()
+            {
+                save_provider(&db, url);
+                status = sync_status_from_baseline(uploaded(
+                    block(upload(&remote, &db, &status, false, false)).unwrap(),
+                ));
+                let puts = remote.take_puts();
+                assert_eq!(puts.len(), 2, "{passphrase:?} round {round}: {puts:?}");
+                assert!(puts[0].starts_with("db-"), "{puts:?}");
+                assert_eq!(puts[1], REMOTE_MANIFEST);
+            }
+            // Three snapshots: the first one's db blob is gone, the second's
+            // (still the previous snapshot) and the third's remain.
+            let db_blobs: Vec<String> = remote
+                .names()
+                .into_iter()
+                .filter(|n| n.starts_with("db-"))
+                .collect();
+            assert_eq!(db_blobs.len(), 2, "{db_blobs:?}");
+            assert!(!db_blobs.contains(&first_db));
+            assert_remote_consistent(&remote);
+        }
         set_encryption(None);
     }
 

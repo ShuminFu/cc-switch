@@ -43,12 +43,16 @@ pub(crate) const DB_COMPAT_VERSION: u32 = crate::database::SYNC_DB_COMPAT_VERSIO
 /// is incompatible" instead of trying to import ciphertext. Plaintext
 /// snapshots keep `version: 2` and stay readable by every client.
 pub(crate) const ENCRYPTED_PROTOCOL_VERSION: u32 = 3;
-/// Manifest `version` written by this build for encrypted snapshots
-/// (CCS-036): the manifest carries a `sequence` and a `manifestMac` over the
-/// rest of the manifest, so the artifact hashes it lists are authenticated.
-/// Version 3 manifests are still read, but only after the user confirms,
-/// because nothing authenticates them.
-pub(crate) const AUTHENTICATED_PROTOCOL_VERSION: u32 = 4;
+/// Manifest `version` written by this build, encrypted or not:
+/// - artifacts live under content-addressed keys (`db-<sha256>.sql`,
+///   `skills-<sha256>.zip`) and the manifest PUT is the single commit point
+///   (CCS-067), so older clients that read the fixed names stop with
+///   "protocol version is incompatible" instead of a hash mismatch;
+/// - the manifest carries a `sequence`, and an encrypted one a `manifestMac`
+///   over the rest of the manifest, so the artifact hashes it lists are
+///   authenticated (CCS-036). Version 3 (encrypted, unauthenticated)
+///   manifests are still read, but only after the user confirms.
+pub(crate) const CURRENT_PROTOCOL_VERSION: u32 = 4;
 pub(crate) const LEGACY_DB_COMPAT_VERSION: u32 = 5;
 /// The first database generation written with the current remote layout.
 pub(crate) const MIN_CURRENT_LAYOUT_DB_COMPAT_VERSION: u32 = 6;
@@ -150,12 +154,81 @@ pub(crate) struct SyncManifest {
     /// version 4 and later; see [`seal_manifest`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manifest_mac: Option<String>,
+    /// Blob keys of the manifest this one replaced (CCS-067). The next
+    /// upload deletes those no longer referenced, so readers that are still
+    /// downloading the previous snapshot keep its blobs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous_keys: Vec<String>,
+}
+
+impl SyncManifest {
+    /// Content-addressed keys this manifest references.
+    pub(crate) fn blob_keys(&self) -> Vec<String> {
+        self.artifacts
+            .values()
+            .filter_map(|m| m.key.clone())
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct ArtifactMeta {
     pub sha256: String,
     pub size: u64,
+    /// Content-addressed object name (CCS-067, see [`blob_key`]). Absent in
+    /// manifests of older clients, whose artifacts use the fixed names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
+
+/// Content-addressed object name of an artifact: `db.sql` with hash `h`
+/// becomes `db-h.sql`. Flat (no sub-directory), so WebDAV needs no new
+/// collection.
+pub(crate) fn blob_key(artifact_name: &str, sha256: &str) -> String {
+    match artifact_name.rsplit_once('.') {
+        Some((stem, ext)) => format!("{stem}-{sha256}.{ext}"),
+        None => format!("{artifact_name}-{sha256}"),
+    }
+}
+
+/// Whether `key` has the shape of a [`blob_key`] of one of the artifacts
+/// (never the manifest or a fixed legacy name). Only such keys are read from
+/// a manifest or garbage-collected.
+pub(crate) fn is_blob_key(key: &str) -> bool {
+    [REMOTE_DB_SQL, REMOTE_SKILLS_ZIP].iter().any(|name| {
+        let Some((stem, ext)) = name.rsplit_once('.') else {
+            return false;
+        };
+        key.strip_prefix(stem)
+            .and_then(|rest| rest.strip_prefix('-'))
+            .and_then(|rest| rest.strip_suffix(ext))
+            .and_then(|rest| rest.strip_suffix('.'))
+            .is_some_and(|hash| {
+                hash.len() == 64
+                    && hash
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+    })
+}
+
+/// The object to fetch for an artifact: its content-addressed key, or the
+/// fixed name for manifests of older clients. A key that is not exactly the
+/// blob key of the listed hash is refused, so a manifest cannot point a
+/// download at another object.
+pub(crate) fn artifact_object_name(
+    artifact_name: &str,
+    meta: &ArtifactMeta,
+) -> Result<String, AppError> {
+    match &meta.key {
+        None => Ok(artifact_name.to_string()),
+        Some(key) if *key == blob_key(artifact_name, &meta.sha256) => Ok(key.clone()),
+        Some(key) => Err(localized(
+            "sync.artifact_key_invalid",
+            format!("远端 manifest 中 {artifact_name} 的对象名无效: {key}"),
+            format!("The remote manifest lists an invalid object name for {artifact_name}: {key}"),
+        )),
+    }
 }
 
 pub(crate) struct LocalSnapshot {
@@ -230,36 +303,29 @@ pub(crate) fn build_snapshot(
     let (db_sql, skills_zip) = match encryption {
         Some(enc) => (
             seal_artifact(enc, REMOTE_DB_SQL, &db_sql)?,
-            seal_artifact(enc, REMOTE_SKILLS_ZIP, &skills_zip)?,
+            seal_skills_reusing_unchanged(enc, &skills_zip)?,
         ),
         None => (db_sql, skills_zip),
     };
 
     // Build artifact map and compute hashes
     let mut artifacts = BTreeMap::new();
-    artifacts.insert(
-        REMOTE_DB_SQL.to_string(),
-        ArtifactMeta {
-            sha256: sha256_hex(&db_sql),
-            size: db_sql.len() as u64,
-        },
-    );
-    artifacts.insert(
-        REMOTE_SKILLS_ZIP.to_string(),
-        ArtifactMeta {
-            sha256: sha256_hex(&skills_zip),
-            size: skills_zip.len() as u64,
-        },
-    );
+    for (name, bytes) in [(REMOTE_DB_SQL, &db_sql), (REMOTE_SKILLS_ZIP, &skills_zip)] {
+        let sha256 = sha256_hex(bytes);
+        artifacts.insert(
+            name.to_string(),
+            ArtifactMeta {
+                key: Some(blob_key(name, &sha256)),
+                sha256,
+                size: bytes.len() as u64,
+            },
+        );
+    }
 
     let snapshot_id = compute_snapshot_id(&artifacts);
     let manifest = SyncManifest {
         format: PROTOCOL_FORMAT.to_string(),
-        version: if encryption.is_some() {
-            AUTHENTICATED_PROTOCOL_VERSION
-        } else {
-            PROTOCOL_VERSION
-        },
+        version: CURRENT_PROTOCOL_VERSION,
         db_compat_version: Some(DB_COMPAT_VERSION),
         device_name: detect_system_device_name().unwrap_or_else(|| "Unknown Device".to_string()),
         created_at: Utc::now().to_rfc3339(),
@@ -268,6 +334,7 @@ pub(crate) fn build_snapshot(
         encryption: encryption.map(|enc| enc.header.clone()),
         sequence: None,
         manifest_mac: None,
+        previous_keys: Vec::new(),
     };
 
     Ok(LocalSnapshot {
@@ -379,9 +446,9 @@ pub(crate) fn validate_manifest_compat(
         ));
     }
     let accepted: &[u32] = if manifest.encryption.is_some() {
-        &[ENCRYPTED_PROTOCOL_VERSION, AUTHENTICATED_PROTOCOL_VERSION]
+        &[ENCRYPTED_PROTOCOL_VERSION, CURRENT_PROTOCOL_VERSION]
     } else {
-        &[PROTOCOL_VERSION]
+        &[PROTOCOL_VERSION, CURRENT_PROTOCOL_VERSION]
     };
     if !accepted.contains(&manifest.version) {
         return Err(localized(
@@ -931,7 +998,7 @@ pub(crate) fn authenticate_remote_with(
         }
         Some(_) => {
             let key = unlock_remote(manifest, passphrase)?.ok_or_else(passphrase_required_error)?;
-            if manifest.version >= AUTHENTICATED_PROTOCOL_VERSION {
+            if manifest.version >= CURRENT_PROTOCOL_VERSION {
                 verify_manifest_mac(manifest, &key)?;
             } else if !allow_unverified {
                 return Err(localized(
@@ -1029,6 +1096,39 @@ pub(crate) fn unlock_remote(
 
 fn seal_artifact(enc: &SnapshotKey, name: &str, plain: &[u8]) -> Result<Vec<u8>, AppError> {
     envelope::seal(&enc.key, name.as_bytes(), plain).map_err(encryption_error)
+}
+
+/// The last sealed `skills.zip`, kept so an unchanged archive gets the same
+/// ciphertext, hence the same blob key, and is not uploaded again (CCS-067).
+struct SealedSkills {
+    plain_sha256: String,
+    header: EncryptionHeader,
+    sealed: Vec<u8>,
+}
+
+fn sealed_skills_cache() -> &'static std::sync::Mutex<Option<SealedSkills>> {
+    static CACHE: OnceLock<std::sync::Mutex<Option<SealedSkills>>> = OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn seal_skills_reusing_unchanged(enc: &SnapshotKey, plain: &[u8]) -> Result<Vec<u8>, AppError> {
+    let plain_sha256 = sha256_hex(plain);
+    let mut cache = sealed_skills_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(hit) = cache
+        .as_ref()
+        .filter(|c| c.plain_sha256 == plain_sha256 && c.header == enc.header)
+    {
+        return Ok(hit.sealed.clone());
+    }
+    let sealed = seal_artifact(enc, REMOTE_SKILLS_ZIP, plain)?;
+    *cache = Some(SealedSkills {
+        plain_sha256,
+        header: enc.header.clone(),
+        sealed: sealed.clone(),
+    });
+    Ok(sealed)
 }
 
 /// Decrypt a downloaded (and hash-verified) artifact. Plaintext artifacts of
@@ -1213,6 +1313,7 @@ mod tests {
 
     fn artifact(sha256: &str, size: u64) -> ArtifactMeta {
         ArtifactMeta {
+            key: None,
             sha256: sha256.to_string(),
             size,
         }
@@ -1538,6 +1639,7 @@ mod tests {
             encryption: None,
             sequence: None,
             manifest_mac: None,
+            previous_keys: Vec::new(),
         }
     }
 
@@ -1650,7 +1752,7 @@ mod tests {
     fn remote_authentication_rules() {
         let pass = "authentication passphrase";
         let (mut m, key) = encrypted_manifest(pass);
-        m.version = AUTHENTICATED_PROTOCOL_VERSION;
+        m.version = CURRENT_PROTOCOL_VERSION;
         let fresh = WebDavSyncStatus::default();
         let (bytes, _) = seal_manifest(&mut m, 5, Some(&key)).unwrap();
         let parsed: SyncManifest = serde_json::from_slice(&bytes).unwrap();
@@ -1711,6 +1813,48 @@ mod tests {
         assert_eq!(next_sequence(Some(&parsed), &synced), 7);
         assert_eq!(next_sequence(None, &fresh), 1);
         assert_eq!(next_sequence(Some(&plain), &same), 6);
+    }
+
+    /// CCS-067: content-addressed keys, and a manifest cannot point a
+    /// download at any other object.
+    #[test]
+    fn artifact_keys_are_content_addressed_and_checked() {
+        let sha = "ab".repeat(32);
+        assert_eq!(blob_key(REMOTE_DB_SQL, &sha), format!("db-{sha}.sql"));
+        assert_eq!(
+            blob_key(REMOTE_SKILLS_ZIP, &sha),
+            format!("skills-{sha}.zip")
+        );
+        assert!(is_blob_key(&format!("db-{sha}.sql")));
+        assert!(is_blob_key(&format!("skills-{sha}.zip")));
+        for bad in [
+            REMOTE_MANIFEST.to_string(),
+            REMOTE_DB_SQL.to_string(),
+            format!("db-{sha}.zip"),
+            format!("db-{}.sql", "AB".repeat(32)),
+            format!("../db-{sha}.sql"),
+            "db-abc.sql".to_string(),
+        ] {
+            assert!(!is_blob_key(&bad), "{bad}");
+        }
+
+        let mut meta = artifact(&sha, 1);
+        assert_eq!(
+            artifact_object_name(REMOTE_DB_SQL, &meta).unwrap(),
+            "db.sql"
+        );
+        meta.key = Some(blob_key(REMOTE_DB_SQL, &sha));
+        assert_eq!(
+            artifact_object_name(REMOTE_DB_SQL, &meta).unwrap(),
+            format!("db-{sha}.sql")
+        );
+        for other in [
+            REMOTE_MANIFEST.to_string(),
+            format!("db-{}.sql", "cd".repeat(32)),
+        ] {
+            meta.key = Some(other);
+            assert!(artifact_object_name(REMOTE_DB_SQL, &meta).is_err());
+        }
     }
 
     #[test]
@@ -1847,6 +1991,7 @@ mod tests {
     #[test]
     fn verify_artifact_rejects_hash_mismatch() {
         let meta = ArtifactMeta {
+            key: None,
             sha256: "0000000000000000000000000000000000000000000000000000000000000000".to_string(),
             size: 5,
         };
@@ -1863,6 +2008,7 @@ mod tests {
     fn verify_artifact_accepts_matching_data() {
         let data = b"hello";
         let meta = ArtifactMeta {
+            key: None,
             sha256: sha256_hex(data),
             size: data.len() as u64,
         };
