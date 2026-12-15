@@ -7,9 +7,10 @@
 //! this set of events.
 
 use super::codex_responses_sse as sse;
+use super::reasoning_bridge::bridge_reasoning_item_id;
 use super::transform_codex_anthropic::{
     build_responses_usage_from_anthropic, map_anthropic_stop_reason_to_status,
-    responses_reasoning_item_from_anthropic_block,
+    responses_reasoning_item_for_anthropic_block,
 };
 #[cfg(test)]
 use super::transform_codex_anthropic::{
@@ -240,7 +241,7 @@ impl AnthropicToResponsesState {
             }
             "thinking" | "redacted_thinking" => {
                 let output_index = self.next_output_index();
-                let item_id = format!("rs_{}_{output_index}", self.response_id);
+                let item_id = bridge_reasoning_item_id(&self.response_id, output_index as usize);
                 events.push(sse::reasoning_item_added(output_index, &item_id));
                 let has_visible_summary = block_type == "thinking";
                 if has_visible_summary {
@@ -416,17 +417,9 @@ impl AnthropicToResponsesState {
                     source_block["thinking"] = json!(text);
                 }
                 // An unsigned (or truncated) thinking block cannot be replayed to
-                // Anthropic, but its item must still be closed: keep the summary
-                // and leave out encrypted_content.
-                let item = responses_reasoning_item_from_anthropic_block(&item_id, &source_block)
-                    .unwrap_or_else(|| {
-                        let summary: Vec<Value> = Some(text.as_str())
-                            .filter(|text| !text.is_empty())
-                            .map(|text| json!({ "type": "summary_text", "text": text }))
-                            .into_iter()
-                            .collect();
-                        json!({ "id": item_id, "type": "reasoning", "summary": summary })
-                    });
+                // Anthropic, but its item must still be closed: it keeps the
+                // summary and leaves out encrypted_content.
+                let item = responses_reasoning_item_for_anthropic_block(&item_id, &source_block);
                 let events = sse::reasoning_close_with_item(
                     output_index,
                     &item_id,
@@ -1290,6 +1283,87 @@ mod tests {
         assert_eq!(items[0]["summary"][0]["text"], "plan");
         assert!(items[0].get("encrypted_content").is_none(), "{items:?}");
         assert_eq!(items[1]["type"], "message");
+    }
+
+    /// CCS-219: an unsigned thinking block becomes one reasoning item, added and
+    /// done once, listed in response.completed, and the same item the
+    /// non-streaming conversion builds for the same message.
+    #[tokio::test]
+    async fn fixture_unsigned_thinking_matches_the_non_streaming_item() {
+        let mut events = vec![
+            message_start(json!({})),
+            block_start(0, json!({"type": "thinking", "thinking": ""})),
+            block_delta(0, json!({"type": "thinking_delta", "thinking": "plan"})),
+            block_stop(0),
+            block_start(1, json!({"type": "text", "text": ""})),
+            block_delta(1, json!({"type": "text_delta", "text": "done"})),
+            block_stop(1),
+        ];
+        events.extend(message_end("end_turn"));
+        let events = run_events(&events, CodexToolContext::default()).await;
+
+        let at_index_0 = |name: &str| {
+            events
+                .iter()
+                .filter(|event| event.name == name && event.data["output_index"] == 0)
+                .count()
+        };
+        assert_eq!(at_index_0("response.output_item.added"), 1);
+        assert_eq!(at_index_0("response.output_item.done"), 1);
+        let streamed = done_items(&events)[0].clone();
+        let completed = terminal(&events);
+        assert_eq!(completed.name, "response.completed");
+        assert_eq!(completed.data["response"]["output"][0], streamed);
+
+        let message = json!({
+            "id": "msg_fx",
+            "model": "claude",
+            "content": [
+                {"type": "thinking", "thinking": "plan"},
+                {"type": "text", "text": "done"}
+            ],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1, "output_tokens": 5}
+        });
+        let non_streamed =
+            crate::proxy::providers::transform_codex_anthropic::anthropic_response_to_responses(
+                message,
+            )
+            .unwrap();
+        assert_eq!(non_streamed["output"][0], streamed);
+        assert!(streamed["id"]
+            .as_str()
+            .unwrap()
+            .starts_with(crate::proxy::providers::reasoning_bridge::BRIDGE_REASONING_ID_PREFIX));
+    }
+
+    /// CCS-219: a stream cut inside a thinking block closes the reasoning item
+    /// before the terminal event.
+    #[tokio::test]
+    async fn fixture_truncation_mid_thinking_closes_the_reasoning_item() {
+        let events = [
+            message_start(json!({})),
+            block_start(0, json!({"type": "thinking", "thinking": ""})),
+            block_delta(
+                0,
+                json!({"type": "thinking_delta", "thinking": "half a tho"}),
+            ),
+        ];
+        let events = run_events(&events, CodexToolContext::default()).await;
+        let done = events
+            .iter()
+            .position(|event| event.name == "response.output_item.done")
+            .expect("the reasoning item is closed");
+        assert_eq!(events[done].data["item"]["type"], "reasoning");
+        assert_eq!(
+            events[done].data["item"]["summary"][0]["text"],
+            "half a tho"
+        );
+        assert_eq!(
+            done + 1,
+            events.len() - 1,
+            "closed right before the terminal event"
+        );
     }
 
     #[tokio::test]

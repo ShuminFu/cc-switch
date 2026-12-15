@@ -10,6 +10,7 @@
 //! - `transform_responses.rs`: Anthropic request → Responses request, Responses response → Anthropic response
 //! - this module:               Responses request → Anthropic request, Anthropic response → Responses response
 
+use super::reasoning_bridge::bridge_reasoning_item_id;
 use super::transform_codex_chat::{
     build_codex_tool_context_from_request, response_tool_call_item_from_chat_name,
     response_tool_call_item_id_from_chat_name, CodexToolContext,
@@ -111,6 +112,23 @@ pub(crate) fn responses_reasoning_item_from_anthropic_block(
         "summary": summary,
         "encrypted_content": encrypted_content
     }))
+}
+
+/// The Responses reasoning item for an Anthropic thinking or redacted_thinking
+/// block, the same in stream and non-stream conversion (CCS-219). A signed
+/// block travels in `encrypted_content` so Codex can replay it; an unsigned or
+/// truncated one cannot be replayed, so it keeps only its summary.
+pub(crate) fn responses_reasoning_item_for_anthropic_block(item_id: &str, block: &Value) -> Value {
+    responses_reasoning_item_from_anthropic_block(item_id, block).unwrap_or_else(|| {
+        let summary: Vec<Value> = block
+            .get("thinking")
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .map(|text| json!({ "type": "summary_text", "text": text }))
+            .into_iter()
+            .collect();
+        json!({ "id": item_id, "type": "reasoning", "summary": summary })
+    })
 }
 
 /// Anthropic's stop_reason → Responses' (status, incomplete_details.reason)
@@ -1233,13 +1251,10 @@ pub(crate) fn anthropic_response_to_responses_with_context(
                 }
                 "thinking" | "redacted_thinking" => {
                     flush_text(&mut output, &mut text_parts);
-                    let idx = output.len();
-                    if let Some(item) = responses_reasoning_item_from_anthropic_block(
-                        &format!("rs_{response_id}_{idx}"),
-                        block,
-                    ) {
-                        output.push(item);
-                    }
+                    let item_id = bridge_reasoning_item_id(&response_id, output.len());
+                    output.push(responses_reasoning_item_for_anthropic_block(
+                        &item_id, block,
+                    ));
                 }
                 _ => {}
             }
@@ -2359,9 +2374,44 @@ mod tests {
             "stop_reason":"end_turn"
         });
 
+        // CCS-219: the thinking stays visible as a summary-only reasoning item
+        // with a bridge id, as in streaming, but without encrypted_content.
         let result = anthropic_response_to_responses(input).unwrap();
-        assert_eq!(result["output"].as_array().unwrap().len(), 1);
-        assert_eq!(result["output"][0]["type"], "message");
+        let output = result["output"].as_array().unwrap();
+        assert_eq!(output.len(), 2);
+        assert_eq!(
+            output[0],
+            json!({
+                "id": "rs_ccswitch_resp_msg_unsigned_0",
+                "type": "reasoning",
+                "summary": [{"type": "summary_text", "text": "unsigned"}]
+            })
+        );
+        assert_eq!(output[1]["type"], "message");
+
+        // Replayed on the next request, it does not become a thinking block.
+        let request = json!({
+            "model": "claude-sonnet-4-5",
+            "input": [
+                {"type": "message", "role": "user", "content": "q"},
+                output[0].clone(),
+                {"type": "message", "role": "assistant", "content": [
+                    {"type": "output_text", "text": "answer"}
+                ]},
+                {"type": "message", "role": "user", "content": "next"}
+            ]
+        });
+        let converted = responses_request_to_anthropic(request, 4096).unwrap();
+        let blocks: Vec<&Value> = converted["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|message| message["content"].as_array().into_iter().flatten())
+            .collect();
+        assert!(
+            blocks.iter().all(|block| block["type"] != "thinking"),
+            "{converted}"
+        );
     }
 
     #[test]

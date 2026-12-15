@@ -10,6 +10,16 @@ use serde_json::{json, Value};
 
 pub(crate) const OPENAI_REASONING_ITEM_PREFIX: &str = "ccswitch-openai-reasoning-v1:";
 
+/// Id prefix of the reasoning items the Messages → Responses bridge builds from
+/// Anthropic thinking. An item made from unsigned thinking carries no
+/// `encrypted_content`, so its id is what marks it as bridge-owned (CCS-219).
+pub(crate) const BRIDGE_REASONING_ID_PREFIX: &str = "rs_ccswitch_";
+
+/// The id of the bridge-built reasoning item at `output_index` of a response.
+pub(crate) fn bridge_reasoning_item_id(response_id: &str, output_index: usize) -> String {
+    format!("{BRIDGE_REASONING_ID_PREFIX}{response_id}_{output_index}")
+}
+
 /// True for a reasoning payload that CC Switch wrapped itself (either bridge
 /// direction). Such payloads only make sense to the bridge that wrote them; a
 /// native upstream cannot verify them and rejects the request.
@@ -18,20 +28,25 @@ pub(crate) fn is_bridge_envelope(value: &str) -> bool {
         || value.starts_with(super::transform_codex_anthropic::ANTHROPIC_THINKING_ENCRYPTED_PREFIX)
 }
 
-/// Remove Responses `input[]` reasoning items whose `encrypted_content` is a
-/// bridge envelope (written while the session ran on an Anthropic-format
-/// provider) before the request goes to a native Responses upstream. The other
-/// items keep their order; a request without such items is left untouched.
+/// Remove Responses `input[]` reasoning items the bridge built while the
+/// session ran on an Anthropic-format provider (a bridge envelope in
+/// `encrypted_content`, or a bridge id on a summary-only item) before the
+/// request goes to a native Responses upstream, which cannot resolve them. The
+/// other items keep their order; a request without such items is left untouched.
 pub(crate) fn strip_bridge_reasoning_items(body: &mut Value) -> usize {
     let Some(input) = body.get_mut("input").and_then(Value::as_array_mut) else {
         return 0;
     };
     let is_bridge_item = |item: &Value| {
         item.get("type").and_then(Value::as_str) == Some("reasoning")
-            && item
+            && (item
                 .get("encrypted_content")
                 .and_then(Value::as_str)
                 .is_some_and(is_bridge_envelope)
+                || item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id.starts_with(BRIDGE_REASONING_ID_PREFIX)))
     };
     let removed = input.iter().filter(|item| is_bridge_item(item)).count();
     if removed > 0 {
@@ -227,6 +242,23 @@ mod tests {
             ]
         );
         assert_eq!(body["input"][2]["id"], "rs_real");
+    }
+
+    /// CCS-219: summary-only items built from unsigned thinking have no
+    /// envelope; their bridge id marks them.
+    #[test]
+    fn strips_summary_only_bridge_reasoning_items() {
+        let mut body = json!({
+            "input": [
+                {"type": "reasoning", "id": bridge_reasoning_item_id("resp_msg_1", 0),
+                 "summary": [{"type": "summary_text", "text": "plan"}]},
+                {"type": "message", "role": "assistant", "content": "done"},
+                {"type": "reasoning", "id": "rs_native", "summary": []}
+            ]
+        });
+        assert_eq!(strip_bridge_reasoning_items(&mut body), 1);
+        assert_eq!(body["input"][0]["type"], "message");
+        assert_eq!(body["input"][1]["id"], "rs_native");
     }
 
     #[test]
