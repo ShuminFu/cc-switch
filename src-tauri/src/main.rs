@@ -43,8 +43,10 @@ fn main() {
     }
 
     // Hold the database writer lock while the app runs so `ccs` write
-    // commands refuse to modify live files underneath it (PRODUCT-11).
-    cc_switch_lib::cli::acquire_gui_writer_lock();
+    // commands refuse to modify live files underneath it (PRODUCT-11). When
+    // another process holds it, startup asks before running without it and
+    // never repairs live configs that process owns (CCS-066).
+    let _ = cc_switch_lib::cli::acquire_gui_writer_lock();
 
     cc_switch_lib::run();
 }

@@ -8,7 +8,8 @@
 //!    then re-enable takeover for every app whose `proxy_config.enabled` flag is
 //!    set (same as `restore_proxy_state_on_startup` in lib.rs), and make sure the
 //!    listener is running;
-//! 2. shutdown (Ctrl-C, SIGTERM, SIGHUP or `ccs proxy stop`): restore live
+//! 2. shutdown (Ctrl-C, SIGTERM, SIGHUP, on Windows also Ctrl-Break, closing
+//!    the console, logoff and shutdown, or `ccs proxy stop`): restore live
 //!    configs while keeping the per-app takeover flags
 //!    (`stop_with_restore_keep_state`, same as `cleanup_before_exit`), and flush
 //!    queued usage logs.
@@ -216,7 +217,58 @@ async fn shutdown_signal() {
     }
 }
 
-#[cfg(not(unix))]
+/// Windows console events that stop the headless proxy and restore the live
+/// configs (CCS-066). Closing the console window, logging off and shutting
+/// down send their own events, not Ctrl-C; tokio keeps the process alive in
+/// the handler for those, so the restore below gets the time Windows allows
+/// (about 5 s for a closed console).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) enum ConsoleEvent {
+    CtrlC,
+    CtrlBreak,
+    Close,
+    Logoff,
+    Shutdown,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const WINDOWS_SHUTDOWN_EVENTS: &[ConsoleEvent] = &[
+    ConsoleEvent::CtrlC,
+    ConsoleEvent::CtrlBreak,
+    ConsoleEvent::Close,
+    ConsoleEvent::Logoff,
+    ConsoleEvent::Shutdown,
+];
+
+#[cfg(windows)]
+async fn wait_console_event(event: ConsoleEvent) -> std::io::Result<()> {
+    use tokio::signal::windows;
+    match event {
+        ConsoleEvent::CtrlC => windows::ctrl_c()?.recv().await,
+        ConsoleEvent::CtrlBreak => windows::ctrl_break()?.recv().await,
+        ConsoleEvent::Close => windows::ctrl_close()?.recv().await,
+        ConsoleEvent::Logoff => windows::ctrl_logoff()?.recv().await,
+        ConsoleEvent::Shutdown => windows::ctrl_shutdown()?.recv().await,
+    };
+    Ok(())
+}
+
+#[cfg(windows)]
+async fn shutdown_signal() {
+    let waits = WINDOWS_SHUTDOWN_EVENTS.iter().map(|&event| {
+        Box::pin(async move {
+            if let Err(e) = wait_console_event(event).await {
+                log::warn!("cannot listen for console event {event:?}: {e}");
+                // Never resolve: the other events still stop the proxy.
+                std::future::pending::<()>().await;
+            }
+        })
+    });
+    futures::future::select_all(waits).await;
+}
+
+#[cfg(not(any(unix, windows)))]
 async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
 }
@@ -240,5 +292,25 @@ async fn shutdown(state: &AppState) -> Result<(), String> {
 fn flush_usage(db: &Arc<Database>) {
     if let Err(e) = db.flush_usage_writes() {
         log::warn!("flushing usage logs on exit failed: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CCS-066: on Windows, closing the console, logging off and shutting
+    /// down stop the proxy (and restore live configs) like Ctrl-C.
+    #[test]
+    fn windows_shutdown_events_cover_console_close_logoff_and_shutdown() {
+        for event in [
+            ConsoleEvent::CtrlC,
+            ConsoleEvent::CtrlBreak,
+            ConsoleEvent::Close,
+            ConsoleEvent::Logoff,
+            ConsoleEvent::Shutdown,
+        ] {
+            assert!(WINDOWS_SHUTDOWN_EVENTS.contains(&event), "{event:?}");
+        }
     }
 }

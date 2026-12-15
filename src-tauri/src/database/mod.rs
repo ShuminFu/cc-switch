@@ -340,6 +340,35 @@ impl Database {
         Ok(())
     }
 
+    /// Open `db_path` read-only for the `ccs` read commands (CCS-066): no
+    /// DDL, no migration, no pre-migration backup, no auto-vacuum and no
+    /// pricing seed, so the file (and its `user_version`) stays as it is. A
+    /// database whose schema is not exactly this build's is refused, since the
+    /// queries expect the current schema.
+    pub fn open_read_only(db_path: &Path) -> Result<Self, AppError> {
+        use rusqlite::OpenFlags;
+        let conn = Connection::open_with_flags(
+            db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_URI
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+        conn.busy_timeout(DB_BUSY_TIMEOUT)
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        conn.set_prepared_statement_cache_capacity(DB_STATEMENT_CACHE_CAPACITY);
+        conn.execute_batch("PRAGMA query_only = ON; PRAGMA foreign_keys = ON;")
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Self::reject_newer_schema(&conn)?;
+        let version = Self::get_user_version(&conn)?;
+        if version != SCHEMA_VERSION {
+            return Err(AppError::Database(format!(
+                "the database is schema v{version} and needs an upgrade to v{SCHEMA_VERSION}; open the CC Switch desktop app once (or run a write command such as `ccs switch`) to upgrade it"
+            )));
+        }
+        Ok(Self::from_connection_with_hook(conn, false))
+    }
+
     /// 创建内存数据库（用于测试）
     pub fn memory() -> Result<Self, AppError> {
         let conn = Connection::open_in_memory().map_err(|e| AppError::Database(e.to_string()))?;

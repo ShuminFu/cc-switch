@@ -1047,3 +1047,58 @@ async fn vaulted_live_backup_restores_the_real_token() {
     assert_eq!(service.read_claude_live().expect("read live"), original);
     crate::secrets::provider_vault::set_enabled_for_test(None);
 }
+
+/// CCS-066: a GUI started while a headless proxy holds the writer lock (and
+/// has Claude taken over) leaves the live file and the takeover backup
+/// alone; once the lock is free, the same path repairs the residue.
+#[tokio::test]
+#[serial]
+async fn gui_startup_under_a_headless_lock_leaves_takeover_alone() {
+    use crate::cli::lock::{LockOwner, WriterLock};
+    use crate::cli::GuiLockOutcome;
+
+    let _home = TempHome::new();
+    crate::settings::reload_settings().expect("reload settings");
+    let db = Arc::new(Database::memory().expect("init db"));
+    let service = ProxyService::new(db.clone());
+    let original = json!({
+        "env": {
+            "ANTHROPIC_AUTH_TOKEN": "sk-direct",
+            "ANTHROPIC_BASE_URL": "https://real.example"
+        }
+    });
+    service.write_claude_live(&original).expect("seed live");
+    service
+        .backup_live_config_strict(&AppType::Claude)
+        .await
+        .expect("backup live");
+    let taken_over = json!({
+        "env": {
+            "ANTHROPIC_AUTH_TOKEN": PROXY_TOKEN_PLACEHOLDER,
+            "ANTHROPIC_BASE_URL": "http://127.0.0.1:15721"
+        }
+    });
+    service
+        .write_claude_live(&taken_over)
+        .expect("taken-over live");
+
+    let dir = crate::config::get_app_config_dir();
+    let headless = WriterLock::try_acquire(&dir, LockOwner::HeadlessProxy).expect("headless lock");
+    let outcome = crate::cli::try_acquire_gui_writer_lock(&dir);
+    match &outcome {
+        GuiLockOutcome::Held(held) => assert_eq!(held.owner(), Some(LockOwner::HeadlessProxy)),
+        other => panic!("expected Held, got {other:?}"),
+    }
+    let holds = matches!(outcome, GuiLockOutcome::Acquired);
+    assert!(!crate::startup_takeover_recovery(&db, &service, holds).await);
+    assert_eq!(service.read_claude_live().expect("read live"), taken_over);
+    assert!(db.get_live_backup("claude").await.unwrap().is_some());
+
+    // The headless proxy stopped: the GUI takes the lock and repairs.
+    drop(headless);
+    let outcome = crate::cli::try_acquire_gui_writer_lock(&dir);
+    assert!(matches!(outcome, GuiLockOutcome::Acquired), "{outcome:?}");
+    assert!(crate::startup_takeover_recovery(&db, &service, true).await);
+    assert_eq!(service.read_claude_live().expect("read live"), original);
+    assert!(db.get_live_backup("claude").await.unwrap().is_none());
+}

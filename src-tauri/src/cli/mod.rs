@@ -13,6 +13,7 @@ pub mod ops;
 
 use std::ffi::OsString;
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use clap::Parser;
@@ -325,45 +326,136 @@ where
     finish(result, cli.json, &mut out, &mut err)
 }
 
+/// Outcome of the desktop app's attempt to take the writer lock (CCS-066).
+#[derive(Debug, Clone)]
+pub enum GuiLockOutcome {
+    /// The GUI holds the lock until it exits.
+    Acquired,
+    /// Another process holds it.
+    Held(LockHeld),
+    /// The lock file could not be created or locked.
+    Io(String),
+}
+
+/// Whether this GUI process holds the writer lock. Startup recovery,
+/// takeover restore and the exit-time live restore only run while it does
+/// (CCS-066); otherwise another process (a headless proxy) owns the live
+/// files.
+static GUI_HOLDS_WRITER_LOCK: AtomicBool = AtomicBool::new(false);
+/// Set while the short background retry (another GUI instance still
+/// exiting) may still take the lock.
+static GUI_LOCK_RETRY_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// Number of 500 ms retries while another GUI instance (or a short `ccs`
+/// command) holds the lock: 20 s.
+const GUI_LOCK_SHORT_RETRIES: u32 = 40;
+/// Retry interval while a headless proxy holds the lock: the GUI takes the
+/// lock as soon as the proxy stops.
+const GUI_LOCK_HEADLESS_RETRY: Duration = Duration::from_secs(2);
+
+/// True once this GUI process holds the writer lock.
+pub fn gui_holds_writer_lock() -> bool {
+    GUI_HOLDS_WRITER_LOCK.load(Ordering::SeqCst)
+}
+
+/// Mark the lock as held (also used by tests of the startup path).
+pub fn set_gui_holds_writer_lock(held: bool) {
+    GUI_HOLDS_WRITER_LOCK.store(held, Ordering::SeqCst);
+}
+
+/// Wait while the short retry may still take the lock (at most `timeout`).
+/// Returns whether the GUI holds it.
+pub fn wait_for_gui_writer_lock(timeout: Duration) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    while GUI_LOCK_RETRY_PENDING.load(Ordering::SeqCst)
+        && !gui_holds_writer_lock()
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    gui_holds_writer_lock()
+}
+
+/// The directory whose lock the GUI takes: its store override (if any) or
+/// the default. Env/flag overrides are CLI-only and deliberately ignored.
+pub fn gui_lock_dir() -> std::path::PathBuf {
+    config_dir::gui_store_path()
+        .as_deref()
+        .and_then(config_dir::read_store_override)
+        .unwrap_or_else(crate::config::get_app_config_dir)
+}
+
+/// One attempt to take the GUI's writer lock in `dir`; on success it is
+/// held until the process exits.
+pub fn try_acquire_gui_writer_lock(dir: &std::path::Path) -> GuiLockOutcome {
+    match WriterLock::try_acquire(dir, LockOwner::Gui) {
+        Ok(lock) => {
+            lock.hold_until_exit();
+            GuiLockOutcome::Acquired
+        }
+        Err(lock::AcquireError::Held(held)) => GuiLockOutcome::Held(held),
+        Err(lock::AcquireError::Io(e)) => GuiLockOutcome::Io(e),
+    }
+}
+
 /// Called by the desktop app at launch: take the writer lock for the GUI's
 /// lifetime so `ccs` write commands refuse to run while the app is open.
 ///
-/// Never blocks or fails the launch. If the lock is busy (a second instance
-/// that the single-instance plugin is about to hand off, an app restart where
-/// the old process is still exiting, or a headless proxy), it keeps retrying
-/// in the background for a short while.
-pub fn acquire_gui_writer_lock() {
-    // Resolve the directory the GUI will use: its store override (if any) or
-    // the default. Env/flag overrides are CLI-only and deliberately ignored.
-    let dir = config_dir::gui_store_path()
-        .as_deref()
-        .and_then(config_dir::read_store_override)
-        .unwrap_or_else(crate::config::get_app_config_dir);
-
-    match WriterLock::try_acquire(&dir, LockOwner::Gui) {
-        Ok(lock) => lock.hold_until_exit(),
-        Err(lock::AcquireError::Held(held)) => {
-            if held.owner() == Some(LockOwner::HeadlessProxy) {
+/// Never blocks the launch. When the lock is busy, a background thread keeps
+/// trying: for 20 s when another GUI instance (an app restart whose old
+/// process is still exiting) or a `ccs` command holds it, and for as long as
+/// the app runs when a headless proxy holds it. Until the lock is held the
+/// app runs attached: it does not recover or take over live configs, and
+/// startup asks the user whether to continue that way (CCS-066).
+pub fn acquire_gui_writer_lock() -> GuiLockOutcome {
+    let dir = gui_lock_dir();
+    let outcome = try_acquire_gui_writer_lock(&dir);
+    match &outcome {
+        GuiLockOutcome::Acquired => set_gui_holds_writer_lock(true),
+        GuiLockOutcome::Held(held) => {
+            let headless = held.owner() == Some(LockOwner::HeadlessProxy);
+            if headless {
                 eprintln!(
                     "cc-switch: {} Stop it with `ccs proxy stop` before using the desktop app's proxy.",
                     held.message()
                 );
             }
-            std::thread::Builder::new()
+            GUI_LOCK_RETRY_PENDING.store(!headless, Ordering::SeqCst);
+            let spawned = std::thread::Builder::new()
                 .name("gui-writer-lock".into())
                 .spawn(move || {
-                    for _ in 0..40 {
-                        std::thread::sleep(Duration::from_millis(500));
-                        if let Ok(lock) = WriterLock::try_acquire(&dir, LockOwner::Gui) {
-                            lock.hold_until_exit();
+                    let mut attempt = 0u32;
+                    loop {
+                        let wait = if headless {
+                            GUI_LOCK_HEADLESS_RETRY
+                        } else {
+                            Duration::from_millis(500)
+                        };
+                        std::thread::sleep(wait);
+                        if let GuiLockOutcome::Acquired = try_acquire_gui_writer_lock(&dir) {
+                            set_gui_holds_writer_lock(true);
+                            GUI_LOCK_RETRY_PENDING.store(false, Ordering::SeqCst);
+                            log::info!("Took the CC Switch writer lock");
+                            return;
+                        }
+                        attempt += 1;
+                        if !headless && attempt >= GUI_LOCK_SHORT_RETRIES {
+                            GUI_LOCK_RETRY_PENDING.store(false, Ordering::SeqCst);
+                            log::warn!(
+                                "Gave up waiting for the CC Switch writer lock in {}; running without it",
+                                dir.display()
+                            );
                             return;
                         }
                     }
-                })
-                .ok();
+                });
+            if spawned.is_err() {
+                GUI_LOCK_RETRY_PENDING.store(false, Ordering::SeqCst);
+            }
         }
-        Err(lock::AcquireError::Io(e)) => eprintln!("cc-switch: writer lock unavailable: {e}"),
+        GuiLockOutcome::Io(e) => eprintln!("cc-switch: writer lock unavailable: {e}"),
     }
+    outcome
 }
 
 #[cfg(test)]

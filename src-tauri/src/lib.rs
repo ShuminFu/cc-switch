@@ -1595,7 +1595,9 @@ async fn cleanup_before_exit_inner(app_handle: &tauri::AppHandle) {
             }
         };
         let live_taken_over = proxy_service.detect_takeover_in_live_configs();
-        let needs_restore = has_backups || live_taken_over;
+        // CCS-066: without the writer lock the takeover belongs to another
+        // process (a headless proxy); its backups are not ours to restore.
+        let needs_restore = (has_backups || live_taken_over) && crate::cli::gui_holds_writer_lock();
 
         if needs_restore {
             log::info!("检测到接管残留，开始恢复 Live 配置（保留代理状态）...");
@@ -2129,28 +2131,13 @@ async fn run_background_startup(app_handle: tauri::AppHandle) {
     let state = app_handle.state::<AppState>();
 
     // 4. 异常退出恢复 + 代理状态自动恢复
+    // CCS-066: only the writer-lock holder repairs or takes over live configs.
+    let holds_writer_lock = confirm_writer_lock_on_startup(&app_handle).await;
     {
         let phase = init_status::StartupPhase::start("proxy_recovery");
 
-        // 检查是否有 Live 备份（表示上次异常退出时可能处于接管状态）
-        let has_backups = match state.db.has_any_live_backup().await {
-            Ok(v) => v,
-            Err(e) => {
-                log::error!("检查 Live 备份失败: {e}");
-                false
-            }
-        };
-        // 检查 Live 配置是否仍处于被接管状态（包含占位符）
-        let live_taken_over = state.proxy_service.detect_takeover_in_live_configs();
-
-        if has_backups || live_taken_over {
-            log::warn!("检测到上次异常退出（存在接管残留），正在恢复 Live 配置...");
-            if let Err(e) = state.proxy_service.recover_from_crash().await {
-                log::error!("恢复 Live 配置失败: {e}");
-            } else {
-                log::info!("Live 配置已恢复");
-            }
-        }
+        let may_take_over =
+            startup_takeover_recovery(&state.db, &state.proxy_service, holds_writer_lock).await;
 
         // 必须排在 auto-extract 之前：先把历史泄漏进 Gemini 共享片段的凭据
         // 清干净，否则紧接着的提取会基于被污染的 live 再写一遍。
@@ -2161,10 +2148,12 @@ async fn run_background_startup(app_handle: tauri::AppHandle) {
             log::warn!("清理 Gemini 通用配置泄漏凭据失败: {e}");
         }
 
-        initialize_common_config_snippets(&state);
+        if may_take_over {
+            initialize_common_config_snippets(&state);
 
-        // 检查 settings 表中的代理状态，自动恢复代理服务
-        restore_proxy_state_on_startup(&app_handle, &state).await;
+            // 检查 settings 表中的代理状态，自动恢复代理服务
+            restore_proxy_state_on_startup(&app_handle, &state).await;
+        }
         timings.push(emit_startup_progress(&app_handle, phase.finish()));
     }
 
@@ -2304,6 +2293,154 @@ async fn enabled_proxy_apps_on_startup(db: &database::Database) -> Vec<String> {
         }
     }
     apps
+}
+
+/// Startup repair of takeover residue (CCS-066). Without the writer lock
+/// (`holds_writer_lock == false`) another process, typically a running
+/// headless proxy, owns the takeover: its live files and backups are left
+/// untouched and `false` is returned, so the caller also skips restoring
+/// takeover. Otherwise a crash leftover (backups or placeholders in the live
+/// files) is restored and `true` is returned.
+pub(crate) async fn startup_takeover_recovery(
+    db: &database::Database,
+    proxy_service: &services::ProxyService,
+    holds_writer_lock: bool,
+) -> bool {
+    if !holds_writer_lock {
+        log::warn!(
+            "CC Switch runs without the writer lock: skipping live-config recovery and takeover restore"
+        );
+        return false;
+    }
+    // 检查是否有 Live 备份（表示上次异常退出时可能处于接管状态）
+    let has_backups = match db.has_any_live_backup().await {
+        Ok(v) => v,
+        Err(e) => {
+            log::error!("检查 Live 备份失败: {e}");
+            false
+        }
+    };
+    // 检查 Live 配置是否仍处于被接管状态（包含占位符）
+    let live_taken_over = proxy_service.detect_takeover_in_live_configs();
+
+    if has_backups || live_taken_over {
+        log::warn!("检测到上次异常退出（存在接管残留），正在恢复 Live 配置...");
+        if let Err(e) = proxy_service.recover_from_crash().await {
+            log::error!("恢复 Live 配置失败: {e}");
+        } else {
+            log::info!("Live 配置已恢复");
+        }
+    }
+    true
+}
+
+/// Make sure the GUI holds the writer lock before it touches live configs
+/// (CCS-066). Waits for the short retry (an old instance still exiting);
+/// if the lock is still held elsewhere, asks the user to quit or continue
+/// without it. Returns whether the GUI holds the lock.
+async fn confirm_writer_lock_on_startup(app: &tauri::AppHandle) -> bool {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if crate::cli::wait_for_gui_writer_lock(std::time::Duration::from_secs(25)) {
+            return true;
+        }
+        let dir = crate::cli::gui_lock_dir();
+        let holder = crate::cli::lock::current_holder(&dir);
+        if holder.is_none() {
+            // Released in the meantime: take it now.
+            if let crate::cli::GuiLockOutcome::Acquired =
+                crate::cli::try_acquire_gui_writer_lock(&dir)
+            {
+                crate::cli::set_gui_holds_writer_lock(true);
+                return true;
+            }
+        }
+        let texts = writer_lock_dialog_texts(&startup_dialog_language(), holder.as_ref());
+        let continue_anyway = app
+            .dialog()
+            .message(&texts.message)
+            .title(texts.title)
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                texts.retry.to_string(),
+                texts.exit.to_string(),
+            ))
+            .blocking_show();
+        if continue_anyway {
+            // Raced with the holder exiting while the dialog was open.
+            return crate::cli::gui_holds_writer_lock();
+        }
+        log::info!("User chose to quit: the CC Switch database is in use by another process");
+        app.exit(0);
+        false
+    })
+    .await
+    .unwrap_or(false)
+}
+
+/// Texts of the "database in use" startup dialog (CCS-066). `retry` is the
+/// continue button, `exit` quits.
+fn writer_lock_dialog_texts(
+    language: &str,
+    holder: Option<&crate::cli::lock::LockHeld>,
+) -> StartupDialogTexts {
+    use crate::cli::lock::LockOwner;
+    let owner = holder.and_then(|h| h.owner());
+    let pid = holder
+        .and_then(|h| h.holder.as_ref())
+        .map(|h| h.pid.to_string())
+        .unwrap_or_else(|| "?".to_string());
+    let headless = owner == Some(LockOwner::HeadlessProxy);
+    match language {
+        "zh" => StartupDialogTexts {
+            title: "CC Switch 数据正在被使用",
+            message: format!(
+                "{}（pid {pid}）正在使用 CC Switch 数据库。\n\n\
+                继续使用时，桌面应用不会恢复或接管 CLI 配置，退出时也不会还原它们。{}\n\n\
+                点击「继续」以此模式打开，点击「退出」关闭程序。",
+                if headless { "无界面代理（ccs proxy start）" } else { "另一个 CC Switch 进程" },
+                if headless { "\n可先运行 `ccs proxy stop` 停止它；停止后桌面应用会自动接手。" } else { "" }
+            ),
+            retry: "继续",
+            exit: "退出",
+        },
+        "zh-TW" => StartupDialogTexts {
+            title: "CC Switch 資料正在被使用",
+            message: format!(
+                "{}（pid {pid}）正在使用 CC Switch 資料庫。\n\n\
+                繼續使用時，桌面應用不會還原或接管 CLI 設定，結束時也不會還原它們。{}\n\n\
+                點擊「繼續」以此模式開啟，點擊「退出」關閉程式。",
+                if headless { "無介面代理（ccs proxy start）" } else { "另一個 CC Switch 程序" },
+                if headless { "\n可先執行 `ccs proxy stop` 停止它；停止後桌面應用會自動接手。" } else { "" }
+            ),
+            retry: "繼續",
+            exit: "退出",
+        },
+        "ja" => StartupDialogTexts {
+            title: "CC Switch のデータは使用中です",
+            message: format!(
+                "{}（pid {pid}）が CC Switch のデータベースを使用しています。\n\n\
+                続行すると、デスクトップアプリは CLI 設定の復元や引き継ぎを行わず、終了時にも元に戻しません。{}\n\n\
+                「続行」でこのモードのまま開き、「終了」でプログラムを閉じます。",
+                if headless { "ヘッドレスプロキシ（ccs proxy start）" } else { "別の CC Switch プロセス" },
+                if headless { "\n`ccs proxy stop` で停止すると、デスクトップアプリが自動的に引き継ぎます。" } else { "" }
+            ),
+            retry: "続行",
+            exit: "終了",
+        },
+        _ => StartupDialogTexts {
+            title: "CC Switch data is in use",
+            message: format!(
+                "{} (pid {pid}) is using the CC Switch database.\n\n\
+                If you continue, the desktop app will not restore or take over CLI configs, and will not restore them when it exits.{}\n\n\
+                Click 'Continue' to open it this way, or 'Exit' to close the program.",
+                if headless { "A headless proxy (ccs proxy start)" } else { "Another CC Switch process" },
+                if headless { "\nRun `ccs proxy stop` to stop it; the desktop app then takes over automatically." } else { "" }
+            ),
+            retry: "Continue",
+            exit: "Exit",
+        },
+    }
 }
 
 /// Delay before the single retry of a failed startup takeover restore.
@@ -2770,6 +2907,7 @@ pub fn restart_process(app_handle: &tauri::AppHandle) -> ! {
 
 #[cfg(test)]
 mod tests {
+    use super::writer_lock_dialog_texts;
     use super::{
         classify_exit_request, discard_unmigrated_database, enabled_proxy_apps_on_startup,
         maintenance_due, redact_url_for_log, redact_url_for_log_with_secrets,
@@ -2780,6 +2918,30 @@ mod tests {
     use super::{register_logger_with_fallback, LoggerOutcome};
     use crate::database::Database;
     use std::time::{Duration, SystemTime};
+
+    /// CCS-066: the "database in use" dialog names a headless proxy and how
+    /// to stop it, in every startup-dialog language.
+    #[test]
+    fn writer_lock_dialog_names_the_headless_proxy() {
+        use crate::cli::lock::{LockHeld, LockHolder, LockOwner};
+        let held = LockHeld {
+            lock_path: std::path::PathBuf::from("/x/cc-switch.lock"),
+            holder: Some(LockHolder {
+                owner: LockOwner::HeadlessProxy,
+                pid: 4242,
+                started_at: String::new(),
+            }),
+        };
+        for language in ["en", "zh", "zh-TW", "ja"] {
+            let texts = writer_lock_dialog_texts(language, Some(&held));
+            assert!(texts.message.contains("4242"), "{language}");
+            assert!(texts.message.contains("ccs proxy stop"), "{language}");
+            assert_ne!(texts.retry, texts.exit);
+        }
+        let unknown = writer_lock_dialog_texts("en", None);
+        assert!(unknown.message.contains("Another CC Switch process"));
+        assert!(!unknown.message.contains("ccs proxy stop"));
+    }
 
     /// CCS-011: a logger that cannot start must not abort app setup. The file
     /// target is tried first, then stdout only, then no logger at all.

@@ -24,6 +24,9 @@ draft, then move it under the new version heading when releasing (see
 
 ### Fixed
 
+- **Desktop app and headless proxy no longer fight over live configs** (CCS-066): opening the app while `ccs proxy start` runs asks whether to quit or continue, and a continued app never restores the proxy's takeover at startup or exit. `ccs list` and the other read-only commands open the database read-only and never migrate it. Closing the console of a headless proxy on Windows restores the live configs.
+- **Terminal launchers clean up after themselves** (CCS-043, CCS-096): the provider config holding the API key is deleted when `claude` exits, every launch uses its own file names, Windows batch files handle `&`, `(`, `)` and CJK characters in paths, and Linux autostart points at the AppImage file instead of its temporary mount.
+
 - **Project bindings keep API keys out of git** (CCS-050): backups of `.claude/settings.local.json` and `.gemini/.env` are now stored under `~/.cc-switch/backups/project-bindings/` (5 per file) instead of next to the file in the repository, and older `*.ccswitch-backup-*` files are moved out of the project. Inside a git repository the project file must be git-ignored: cc-switch adds it to the repository's local `.git/info/exclude` when needed and refuses to write a file git tracks.
 - **Proxy restore no longer writes vault placeholders** (CCS-037): stopping the proxy refuses to restore a backup that still holds a locked-vault placeholder instead of writing it into `~/.claude/settings.json` or Codex's files, backs up the file it replaces, and recreates a deleted settings file owner-only.
 - **settings.json keeps keys this build does not know**, so switching between fork, upstream and newer builds no longer drops settings.

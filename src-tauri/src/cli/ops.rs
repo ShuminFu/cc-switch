@@ -66,6 +66,30 @@ pub fn open_db(ctx: &Context) -> Result<Arc<Database>, CliError> {
         .map_err(|e| CliError::Failed(format!("Failed to open {}: {e}", db_path.display())))
 }
 
+/// Open the database for a read-only command (CCS-066): never creates
+/// tables, migrates, seeds or vacuums, so `ccs list` on a database the GUI
+/// has not upgraded yet leaves it untouched. A missing database is created
+/// like before (there is nothing to preserve).
+pub fn open_db_read_only(ctx: &Context) -> Result<Arc<Database>, CliError> {
+    let db_path = ctx.db_path();
+    if !db_path.exists() {
+        return open_db(ctx);
+    }
+    match Database::stored_user_version_exceeds_supported(&db_path) {
+        Ok(Some(version)) => {
+            return Err(CliError::Failed(format!(
+                "The database at {} is schema v{version}, newer than this ccs supports (v{SCHEMA_VERSION}). Update CC Switch.",
+                db_path.display()
+            )))
+        }
+        Ok(None) => {}
+        Err(e) => log::warn!("database version precheck failed: {e}"),
+    }
+    Database::open_read_only(&db_path)
+        .map(Arc::new)
+        .map_err(|e| CliError::Failed(format!("Failed to open {}: {e}", db_path.display())))
+}
+
 fn lock_hint(held: &LockHeld) -> &'static str {
     match held.owner() {
         Some(LockOwner::Gui) => {
@@ -123,7 +147,7 @@ fn provider_json(provider: &Provider, current: bool) -> Value {
 }
 
 pub fn list(ctx: &Context, app: Option<AppType>) -> Result<Output, CliError> {
-    let state = AppState::new(open_db(ctx)?);
+    let state = AppState::new(open_db_read_only(ctx)?);
     let single = app.is_some();
     let mut apps_json = Vec::new();
     let mut text = String::new();
@@ -165,7 +189,7 @@ pub fn list(ctx: &Context, app: Option<AppType>) -> Result<Output, CliError> {
 }
 
 pub fn current(ctx: &Context, app: Option<AppType>) -> Result<Output, CliError> {
-    let state = AppState::new(open_db(ctx)?);
+    let state = AppState::new(open_db_read_only(ctx)?);
     let single = app.is_some();
     let mut entries = Vec::new();
     let mut text = String::new();
@@ -315,7 +339,7 @@ pub fn resolve_profile_id(
 
 pub fn profile_list(ctx: &Context) -> Result<Output, CliError> {
     use crate::services::profile::{ProfileScope, ProfileService};
-    let state = AppState::new(open_db(ctx)?);
+    let state = AppState::new(open_db_read_only(ctx)?);
     let profiles = ProfileService::list(&state).map_err(app_err)?;
     let mut current = serde_json::Map::new();
     for scope in ProfileScope::ALL {
@@ -444,7 +468,7 @@ pub fn doctor(ctx: &Context) -> Result<Output, CliError> {
         checks.push(check("database", "warn", detail));
         None
     } else {
-        match open_db(ctx) {
+        match open_db_read_only(ctx) {
             Ok(db) => {
                 checks.push(check(
                     "database",
@@ -532,7 +556,7 @@ pub fn doctor(ctx: &Context) -> Result<Output, CliError> {
 // ─── usage ──────────────────────────────────────────────────
 
 pub fn usage_summary(ctx: &Context, days: u32, app: Option<AppType>) -> Result<Output, CliError> {
-    let db = open_db(ctx)?;
+    let db = open_db_read_only(ctx)?;
     let now = chrono::Utc::now().timestamp();
     let start = now - i64::from(days) * 86_400;
     let app_str = app.as_ref().map(|a| a.as_str().to_string());
@@ -563,7 +587,7 @@ pub fn usage_summary(ctx: &Context, days: u32, app: Option<AppType>) -> Result<O
 // ─── export / import ────────────────────────────────────────
 
 pub fn export(ctx: &Context, file: &Path) -> Result<Output, CliError> {
-    let db = open_db(ctx)?;
+    let db = open_db_read_only(ctx)?;
     db.export_sql(file).map_err(app_err)?;
     Ok(Output {
         text: format!("Exported to {}\n", file.display()),
@@ -650,7 +674,7 @@ fn owner_label(owner: Option<LockOwner>) -> Option<&'static str> {
 }
 
 pub fn proxy_status(ctx: &Context) -> Result<Output, CliError> {
-    let db = open_db(ctx)?;
+    let db = open_db_read_only(ctx)?;
     let state = AppState::new(db.clone());
     let rt = current_thread_runtime()?;
     let (config, takeover) = rt.block_on(async {

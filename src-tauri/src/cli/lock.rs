@@ -4,17 +4,26 @@
 //! provider switch or a proxy takeover is a multi-step operation that also
 //! rewrites live CLI config files and the takeover backups. Two processes doing
 //! that at once (GUI + `ccs`, or two `ccs` runs) can interleave and leave the
-//! live files out of sync with the database. The writer lock makes that
-//! impossible: whoever writes holds an OS advisory lock on
-//! `<config dir>/cc-switch.lock` for as long as it runs.
+//! live files out of sync with the database. The writer lock is advisory: it
+//! prevents that among processes that take it, as below, and guarantees
+//! nothing for code paths that do not check it.
 //!
-//! * The GUI takes it at launch (`main.rs`) and keeps it until exit.
-//! * The headless proxy (`ccs proxy start` / `cc-switch --headless`) holds it
-//!   while it runs.
-//! * `ccs switch` / `ccs import` hold it for the duration of the command.
+//! * `ccs switch` / `ccs import` / `ccs profile apply` take it for the
+//!   duration of the command and refuse to run while anyone else holds it.
+//! * The headless proxy (`ccs proxy start` / `cc-switch --headless`) takes it
+//!   for as long as it runs and refuses to start without it.
+//! * The GUI tries to take it at launch (`main.rs`) and keeps it until exit.
+//!   If another process holds it, the GUI keeps retrying in the background
+//!   (20 s for another GUI instance or a `ccs` command, as long as it runs for
+//!   a headless proxy) and, until it holds the lock, skips crash recovery,
+//!   takeover restore and the exit-time live restore (CCS-066). Startup asks
+//!   the user whether to continue that way; actions the user then starts in
+//!   the window (switching providers, starting the proxy) are not blocked by
+//!   the lock.
 //!
-//! Read-only commands (`list`, `current`, `usage`, `export`, `proxy status`)
-//! never take it, so they work while the GUI is open.
+//! Read-only commands (`list`, `current`, `usage`, `export`, `proxy status`,
+//! `profile list`) never take it and open the database read-only, so they work
+//! while the GUI is open and never migrate or otherwise change the file.
 //!
 //! The lock is released by the OS when the holder exits, even after a crash, so
 //! a stale lock file never blocks anyone. Holder details (pid, owner) are kept

@@ -99,7 +99,14 @@ one process may do it at a time. That is enforced with an OS advisory lock on
 - the desktop app takes the lock at launch and holds it until it exits
   (including while it sits in the tray);
 - `ccs proxy start` / `cc-switch --headless` hold it while the proxy runs;
-- `ccs switch` and `ccs import` hold it for the duration of the command.
+- `ccs switch`, `ccs import` and `ccs profile apply` hold it for the duration
+  of the command.
+
+Read-only commands (`list`, `current`, `usage summary`, `proxy status`,
+`profile list`, `export`, `doctor`) open the database read-only: they never
+create tables, migrate, seed or vacuum it. On a database the desktop app has
+not upgraded yet they stop with a hint to open the app once (or run a write
+command such as `ccs switch`) instead of changing the file.
 
 When the lock is busy, write commands exit with code 3 and say who holds it,
 for example:
@@ -172,8 +179,16 @@ WantedBy=default.target
 ```
 
 Do not run the headless proxy and the desktop app at the same time: they
-would both try to bind the proxy port. The app prints a warning on stderr when
-it starts while a headless proxy holds the lock.
+would both try to bind the proxy port. When the desktop app starts while a
+headless proxy (or, for more than 20 seconds, another process) holds the lock,
+it asks whether to quit or continue. If you continue, the app leaves the live
+configs and takeover backups to the proxy: it does not repair or take over
+live configs at startup and does not restore them when it exits. It takes the
+lock as soon as the headless proxy stops.
+
+On Windows, closing the console window that runs `ccs proxy start`, logging
+off or shutting down stops the proxy and restores the live configs like
+Ctrl-C does.
 
 ## Implementation notes
 

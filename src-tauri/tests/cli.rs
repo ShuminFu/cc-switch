@@ -228,3 +228,48 @@ fn legacy_unmigrated_config_is_left_for_the_gui() {
     assert!(run.stderr.contains("legacy config.json"), "{}", run.stderr);
     assert!(!dir.join("cc-switch.db").exists());
 }
+
+/// CCS-066: read-only commands open the database read-only; on a database
+/// the desktop app has not upgraded yet they fail with a hint and leave the
+/// file (user_version, mtime) untouched.
+#[test]
+fn read_only_commands_never_migrate_an_outdated_database() {
+    let env = TestEnv::new();
+    seed_claude();
+    let db_path = env.home().join(".cc-switch").join("cc-switch.db");
+    let outdated = {
+        let conn = rusqlite::Connection::open(&db_path).expect("open db");
+        let current: i32 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        conn.execute_batch(&format!(
+            "PRAGMA user_version = {}; PRAGMA wal_checkpoint(TRUNCATE);",
+            current - 1
+        ))
+        .unwrap();
+        current - 1
+    };
+    let mtime = || std::fs::metadata(&db_path).unwrap().modified().unwrap();
+    let before = mtime();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+
+    for args in [
+        &["list"][..],
+        &["current", "claude"][..],
+        &["usage", "summary"][..],
+        &["proxy", "status"][..],
+    ] {
+        let run = ccs(args);
+        assert_ne!(run.code, 0, "{args:?} should refuse the outdated schema");
+        assert!(run.stderr.contains("upgrade"), "{args:?}: {}", run.stderr);
+    }
+
+    let conn =
+        rusqlite::Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let version: i32 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, outdated);
+    assert_eq!(mtime(), before, "the database file was modified");
+}
