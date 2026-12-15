@@ -109,7 +109,7 @@ export const providersApi = {
   },
 
   async ensureGrokBuildOfficialProvider(): Promise<boolean> {
-    return await invoke("ensure_grokbuild_official_provider");
+    return await call(commands.ensureGrokbuildOfficialProvider());
   },
 
   async getClaudeDesktopStatus(): Promise<ClaudeDesktopStatus> {

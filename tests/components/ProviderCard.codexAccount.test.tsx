@@ -72,6 +72,7 @@ const authStatus = (login: string): ManagedAuthStatus => ({
   provider: "codex_oauth",
   authenticated: true,
   default_account_id: "account-long",
+  migration_error: null,
   accounts: [
     {
       id: "account-long",

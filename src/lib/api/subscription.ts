@@ -1,4 +1,5 @@
-import { invoke } from "./invoke";
+import { invoke, call } from "./invoke";
+import { commands } from "@/lib/bindings";
 import type { SubscriptionQuota } from "@/types/subscription";
 
 export const subscriptionApi = {
@@ -6,8 +7,10 @@ export const subscriptionApi = {
     invoke("get_subscription_quota", { tool }),
   getCodexOauthQuota: (accountId: string | null): Promise<SubscriptionQuota> =>
     invoke("get_codex_oauth_quota", { accountId }),
-  getXaiOauthQuota: (accountId: string | null): Promise<SubscriptionQuota> =>
-    invoke("get_xai_oauth_quota", { accountId }),
+  getXaiOauthQuota: async (
+    accountId: string | null,
+  ): Promise<SubscriptionQuota> =>
+    (await call(commands.getXaiOauthQuota(accountId))) as SubscriptionQuota,
   getCodingPlanQuota: (
     baseUrl: string,
     apiKey: string,

@@ -43,6 +43,7 @@ function isChineseLanguage(language: string | undefined): boolean {
 export const APP_ERROR_DEFAULTS: Record<string, string> = {
   "errors.config": "Configuration error: {{detail}}",
   "errors.invalidInput": "Invalid input: {{detail}}",
+  "errors.conflict": "Concurrent change detected: {{detail}}",
   "errors.io": "I/O error: {{path}}: {{detail}}",
   "errors.ioContext": "{{context}}: {{detail}}",
   "errors.json": "JSON parse error: {{path}}: {{detail}}",

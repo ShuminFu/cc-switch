@@ -28,7 +28,7 @@ use std::time::SystemTime;
 pub(crate) mod ingest;
 
 /// 同步结果
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSyncResult {
     pub imported: u32,

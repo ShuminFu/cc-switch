@@ -137,6 +137,7 @@ impl AppError {
         match self {
             Self::Config(_) => "errors.config",
             Self::InvalidInput(_) => "errors.invalidInput",
+            Self::Conflict(_) => "errors.conflict",
             Self::Io { .. } => "errors.io",
             Self::IoContext { .. } => "errors.ioContext",
             Self::Json { .. } => "errors.json",
@@ -159,6 +160,7 @@ impl AppError {
         let pairs: Vec<(&str, String)> = match self {
             Self::Config(detail)
             | Self::InvalidInput(detail)
+            | Self::Conflict(detail)
             | Self::Lock(detail)
             | Self::McpValidation(detail)
             | Self::Message(detail)

@@ -170,24 +170,26 @@ export const usageApi = {
   },
 
   updateModelPricingBatch: async (entries: ModelPricing[]): Promise<number> => {
-    return invoke("update_model_pricing_batch", { entries });
+    return call(commands.updateModelPricingBatch(entries));
   },
 
   getModelsDevSyncConfig: async (): Promise<ModelsDevSyncState> => {
-    return invoke("get_models_dev_sync_config");
+    return (await call(
+      commands.getModelsDevSyncConfig(),
+    )) as ModelsDevSyncState;
   },
 
   saveModelsDevSyncConfig: async (
     config: ModelsDevSyncConfig,
   ): Promise<void> => {
-    return invoke("save_models_dev_sync_config", { config });
+    return call(commands.saveModelsDevSyncConfig(config));
   },
 
   recordModelsDevSyncResult: async (
     syncedAt: number | null,
     error: string | null,
   ): Promise<void> => {
-    return invoke("record_models_dev_sync_result", { syncedAt, error });
+    return call(commands.recordModelsDevSyncResult(syncedAt, error));
   },
 
   deleteModelPricing: async (modelId: string): Promise<void> => {
@@ -207,7 +209,7 @@ export const usageApi = {
   },
 
   rebuildCodexUsage: async (): Promise<SessionSyncResult> => {
-    return invoke("rebuild_codex_usage");
+    return call(commands.rebuildCodexUsage());
   },
 
   getDataSourceBreakdown: async (): Promise<DataSourceSummary[]> => {

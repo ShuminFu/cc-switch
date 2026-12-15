@@ -8,9 +8,9 @@
 
 
 export const commands = {
-async authStartLogin(authProvider: string, githubDomain: string | null) : Promise<Result<ManagedAuthDeviceCodeResponse, string>> {
+async authStartLogin(authProvider: string, githubDomain: string | null, targetAccountId: string | null) : Promise<Result<ManagedAuthDeviceCodeResponse, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("auth_start_login", { authProvider, githubDomain }) };
+    return { status: "ok", data: await TAURI_INVOKE("auth_start_login", { authProvider, githubDomain, targetAccountId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -19,6 +19,14 @@ async authStartLogin(authProvider: string, githubDomain: string | null) : Promis
 async authPollForAccount(authProvider: string, deviceCode: string, githubDomain: string | null) : Promise<Result<ManagedAuthAccount | null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("auth_poll_for_account", { authProvider, deviceCode, githubDomain }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async authCancelLogin(authProvider: string, deviceCode: string) : Promise<Result<boolean, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("auth_cancel_login", { authProvider, deviceCode }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -926,6 +934,54 @@ async getCurrentPromptFileContent(app: string) : Promise<Result<string | null, s
     else return { status: "error", error: e  as any };
 }
 },
+async getPiPromptFile(kind: PiPromptFileKind) : Promise<Result<PiPromptFileSnapshot, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_pi_prompt_file", { kind }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async replacePiPromptFile(kind: PiPromptFileKind, expectedRevision: string, content: string) : Promise<Result<PiPromptFileSnapshot, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("replace_pi_prompt_file", { kind, expectedRevision, content }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async deletePiPromptFile(kind: PiPromptFileKind, expectedRevision: string) : Promise<Result<boolean, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("delete_pi_prompt_file", { kind, expectedRevision }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async listPiPromptTemplates() : Promise<Result<PiPromptTemplate[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_pi_prompt_templates") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async upsertPiPromptTemplate(slug: string, originalSlug: string | null, expectedRevision: string, content: string) : Promise<Result<PiPromptTemplate, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("upsert_pi_prompt_template", { slug, originalSlug, expectedRevision, content }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async deletePiPromptTemplate(slug: string, expectedRevision: string) : Promise<Result<boolean, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("delete_pi_prompt_template", { slug, expectedRevision }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async getCurrentProvider(app: string) : Promise<Result<string, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_current_provider", { app }) };
@@ -977,6 +1033,14 @@ async ensureClaudeDesktopOfficialProvider() : Promise<Result<boolean, string>> {
 async ensureCodexOfficialProvider() : Promise<Result<boolean, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("ensure_codex_official_provider") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async ensureGrokbuildOfficialProvider() : Promise<Result<boolean, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("ensure_grokbuild_official_provider") };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1041,6 +1105,20 @@ async importOpencodeProvidersFromLive() : Promise<Result<number, string>> {
 async getOpencodeLiveProviderIds() : Promise<Result<string[], string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_opencode_live_provider_ids") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 获取 OpenCode 当前运行时可用的模型。
+ * 
+ * 复用工具更新页的 CLI 定位逻辑执行 `opencode models`，因此会包含 OpenCode
+ * 已加载的 OAuth 模型与 Zen 免费模型，而不是只读取 opencode.json。
+ */
+async getOpencodeModels() : Promise<Result<OpenCodeModelRef[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_opencode_models") };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1199,6 +1277,12 @@ async s3SyncFetchRemoteInfo() : Promise<Result<JsonValue, AppErrorPayload>> {
  * Open a terminal that resumes a session. The resume command is rebuilt in
  * Rust from the provider/session identifiers; the webview never supplies a
  * command string.
+ * 
+ * This replaces the earlier "renderer is trusted, accept any command" design:
+ * the session id is validated against a strict pattern, the program and
+ * arguments are fixed per provider, and `cwd` must be an existing directory
+ * that is single-quoted before it reaches the shell
+ * (`session_manager::resume::quote_posix`).
  */
 async launchSessionTerminal(providerId: string, sessionId: string, cwd: string | null) : Promise<Result<boolean, string>> {
     try {
@@ -1413,7 +1497,7 @@ async syncEncryptionDisable() : Promise<Result<JsonValue, string>> {
 }
 },
 /**
- * 更新模型定价
+ * 更新模型定价（校验与规范化由 services::model_pricing 负责）
  */
 async updateModelPricing(modelId: string, displayName: string, inputCost: string, outputCost: string, cacheReadCost: string, cacheCreationCost: string) : Promise<Result<null, AppErrorPayload>> {
     try {
@@ -1429,6 +1513,53 @@ async updateModelPricing(modelId: string, displayName: string, inputCost: string
 async deleteModelPricing(modelId: string) : Promise<Result<null, AppErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("delete_model_pricing", { modelId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 批量更新模型定价（models.dev 自动同步仅触发一次历史成本回填）
+ */
+async updateModelPricingBatch(entries: ModelPricingInfo[]) : Promise<Result<number, AppErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_model_pricing_batch", { entries }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getModelsDevSyncConfig() : Promise<Result<ModelsDevSyncState, AppErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_models_dev_sync_config") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async saveModelsDevSyncConfig(config: ModelsDevSyncConfig) : Promise<Result<null, AppErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("save_models_dev_sync_config", { config }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async recordModelsDevSyncResult(syncedAt: number | null, error: string | null) : Promise<Result<null, AppErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("record_models_dev_sync_result", { syncedAt, error }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 备份数据库后，仅重建 Codex session 用量。锁覆盖 backup → reset → import
+ * 整个序列，避免后台同步在清理和重导之间插入数据。
+ */
+async rebuildCodexUsage() : Promise<Result<SessionSyncResult, AppErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("rebuild_codex_usage") };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1453,6 +1584,25 @@ async webdavSyncDownload(force: boolean | null) : Promise<Result<JsonValue, AppE
 async webdavSyncFetchRemoteInfo() : Promise<Result<JsonValue, AppErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("webdav_sync_fetch_remote_info") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 查询 xAI OAuth (SuperGrok 反代) 订阅额度
+ */
+async getXaiOauthQuota(accountId: string | null) : Promise<Result<SubscriptionQuota, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_xai_oauth_quota", { accountId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getXaiOauthModels(accountId: string | null) : Promise<Result<FetchedModel[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_xai_oauth_models", { accountId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1583,6 +1733,10 @@ export type CodexUnifyHistoryRestoreResult = { restoredJsonlFiles: number; resto
  */
 skippedReason?: string | null }
 /**
+ * 凭据状态
+ */
+export type CredentialStatus = "valid" | "expired" | "not_found" | "parse_error"
+/**
  * 每个分组当前激活的项目 id（未使用项目时为 null）
  */
 export type CurrentProfileIds = { claude: string | null; claudeDesktop: string | null; codex: string | null; gemini: string | null; grokbuild: string | null; opencode: string | null; openclaw: string | null; hermes: string | null }
@@ -1607,10 +1761,33 @@ proxyType: string;
  * 端口
  */
 port: number }
+/**
+ * 超额使用信息
+ */
+export type ExtraUsage = { isEnabled: boolean; monthlyLimit: number | null; usedCredits: number | null; utilization: number | null; currency: string | null }
+/**
+ * 获取到的模型信息
+ */
+export type FetchedModel = { id: string; ownedBy: string | null }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
-export type ManagedAuthAccount = { id: string; provider: string; login: string; avatar_url: string | null; authenticated_at: number; is_default: boolean; github_domain: string }
+export type ManagedAuthAccount = { id: string; provider: string; login: string; avatar_url: string | null; authenticated_at: number; is_default: boolean; github_domain: string; 
+/**
+ * Codex 专用：旧账号缺少写入原生 Codex auth.json 所需的 id_token。
+ */
+reauth_required: boolean; 
+/**
+ * xAI 专用：refresh token 已失效，账号不可再用于请求。
+ */
+requires_reauth: boolean }
 export type ManagedAuthDeviceCodeResponse = { provider: string; device_code: string; user_code: string; verification_uri: string; expires_in: number; interval: number }
 export type ManagedAuthStatus = { provider: string; authenticated: boolean; default_account_id: string | null; migration_error: string | null; accounts: ManagedAuthAccount[] }
+export type ModelPricingInfo = { modelId: string; displayName: string; inputCostPerMillion: string; outputCostPerMillion: string; cacheReadCostPerMillion: string; cacheCreationCostPerMillion: string }
+export type ModelsDevSyncConfig = { autoSyncEnabled?: boolean; includeCommonModels?: boolean; selectedModelKeys?: string[]; excludedCommonModelKeys?: string[]; lastSyncAt?: number | null; lastSyncError?: string | null }
+export type ModelsDevSyncState = { config: ModelsDevSyncConfig; configPath: string }
+export type OpenCodeModelRef = { providerId: string; modelId: string }
+export type PiPromptFileKind = "system_override" | "system_append"
+export type PiPromptFileSnapshot = { exists: boolean; revision: string; content: string }
+export type PiPromptTemplate = { slug: string; content: string; revision: string }
 export type ProfileDto = { id: string; name: string; payload: JsonValue; createdAt?: number | null; updatedAt?: number | null }
 export type ProfilesResponse = { profiles: ProfileDto[]; currentIds: CurrentProfileIds }
 /**
@@ -1629,6 +1806,38 @@ latencyMs: number;
  * 错误信息
  */
 error: string | null }
+/**
+ * 单个限速窗口（如 5小时会话、7天周期）
+ */
+export type QuotaTier = { 
+/**
+ * 窗口标识：five_hour, seven_day, seven_day_fable, seven_day_opus 等
+ */
+name: string; 
+/**
+ * 使用百分比 0–100
+ */
+utilization: number; 
+/**
+ * ISO 8601 重置时间
+ */
+resetsAt: string | null; 
+/**
+ * ZenMux: 已用额度（USD）
+ */
+usedValueUsd?: number | null; 
+/**
+ * ZenMux: 窗口上限（USD）
+ */
+maxValueUsd?: number | null }
+/**
+ * 同步结果
+ */
+export type SessionSyncResult = { imported: number; skipped: number; filesScanned: number; suspectedDuplicates: number; deferredFiles: number; errors: string[] }
+/**
+ * 订阅额度查询结果
+ */
+export type SubscriptionQuota = { tool: string; credentialStatus: CredentialStatus; credentialMessage: string | null; success: boolean; tiers: QuotaTier[]; extraUsage: ExtraUsage | null; error: string | null; queriedAt: number | null }
 /**
  * 出站代理状态信息
  */
