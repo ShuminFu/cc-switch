@@ -145,6 +145,28 @@ pub(crate) fn remote_snapshot_dir_segments(
 
 // ─── Snapshot building ───────────────────────────────────────
 
+/// The MCP server and additive-app provider ids now in `db`, recorded with a
+/// successful upload or download as what this device last synced (CCS-205
+/// follow-up). `None` when the database cannot be read.
+pub(crate) fn synced_live_ids(
+    db: &crate::database::Database,
+) -> Option<crate::settings::SyncedLiveIds> {
+    let mcp_servers = db.get_all_mcp_servers().ok()?.into_keys().collect();
+    let mut providers = BTreeMap::new();
+    for app in crate::app_config::AppType::all().filter(|app| app.is_additive_mode()) {
+        let ids = db
+            .get_all_providers(app.as_str())
+            .ok()?
+            .into_keys()
+            .collect();
+        providers.insert(app.as_str().to_string(), ids);
+    }
+    Some(crate::settings::SyncedLiveIds {
+        mcp_servers,
+        providers,
+    })
+}
+
 pub(crate) fn build_local_snapshot(
     db: &crate::database::Database,
 ) -> Result<LocalSnapshot, AppError> {

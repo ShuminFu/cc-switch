@@ -11,14 +11,14 @@ use serde_json::Value;
 
 use crate::error::AppError;
 use crate::services::s3::{self, S3Credentials};
-use crate::settings::{update_s3_sync_status, S3SyncSettings, WebDavSyncStatus};
+use crate::settings::{update_s3_sync_status, S3SyncSettings, SyncedLiveIds, WebDavSyncStatus};
 
 use super::sync_artifacts::{
     commit_snapshot, download_artifact, CommitOutcome, ObjectHead, SnapshotStore,
 };
 use super::sync_protocol::{
     apply_snapshot, build_local_snapshot, localized, persist_sync_success_best_effort,
-    remote_snapshot_dir_segments, sha256_hex, upload_unless_remote_diverged,
+    remote_snapshot_dir_segments, sha256_hex, synced_live_ids, upload_unless_remote_diverged,
     validate_manifest_compat, AutoUploadOutcome, ConditionalPut, GuardedUpload, PutPrecondition,
     RemoteLayout, RemoteManifest, SyncManifest, MAX_MANIFEST_BYTES, REMOTE_DB_SQL, REMOTE_MANIFEST,
     REMOTE_SKILLS_ZIP,
@@ -71,6 +71,7 @@ async fn upload_snapshot(
     settings.validate()?;
     let creds = creds_for(settings);
 
+    let synced_ids = synced_live_ids(db);
     let snapshot = build_local_snapshot(db)?;
     let store = S3Store {
         settings,
@@ -85,7 +86,9 @@ async fn upload_snapshot(
     };
 
     let _persisted =
-        persist_sync_success_best_effort(settings, manifest_hash, etag, persist_sync_success);
+        persist_sync_success_best_effort(settings, manifest_hash, etag, |s, hash, etag| {
+            persist_sync_success(s, hash, etag, synced_ids)
+        });
     Ok(GuardedUpload::Uploaded)
 }
 
@@ -202,10 +205,13 @@ pub async fn download(
 
     // Apply snapshot
     apply_snapshot(db, &db_sql, &skills_zip)?;
+    let synced_ids = synced_live_ids(db);
 
     let manifest_hash = sha256_hex(&manifest_bytes);
     let _persisted =
-        persist_sync_success_best_effort(settings, manifest_hash, etag, persist_sync_success);
+        persist_sync_success_best_effort(settings, manifest_hash, etag, |s, hash, etag| {
+            persist_sync_success(s, hash, etag, synced_ids)
+        });
     Ok(serde_json::json!({ "status": "downloaded" }))
 }
 
@@ -259,6 +265,7 @@ fn persist_sync_success(
     settings: &mut S3SyncSettings,
     manifest_hash: String,
     etag: Option<String>,
+    synced_live_ids: Option<SyncedLiveIds>,
 ) -> Result<(), AppError> {
     let status = WebDavSyncStatus {
         last_sync_at: Some(Utc::now().timestamp()),
@@ -268,6 +275,7 @@ fn persist_sync_success(
         last_remote_manifest_hash: Some(manifest_hash),
         last_remote_etag: etag,
         remote_conflict: false,
+        synced_live_ids,
     };
     settings.status = status.clone();
     update_s3_sync_status(status)

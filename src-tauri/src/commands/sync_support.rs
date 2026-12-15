@@ -1,11 +1,15 @@
-use indexmap::IndexMap;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use indexmap::{IndexMap, IndexSet};
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::app_config::{AppType, McpServer};
 use crate::error::AppError;
 use crate::services::provider::ProviderService;
 use crate::services::McpService;
-use crate::settings;
+use crate::settings::{self, SyncedLiveIds};
 use crate::store::AppState;
 
 /// 导入 / 云同步下载 / 备份恢复之后，把数据库状态重新投影到各应用的 live 配置。
@@ -40,50 +44,281 @@ impl PreRestoreState {
     }
 }
 
+/// Which of the entries a restore dropped [`run_post_restore_sync`] removes
+/// from the live configs (CCS-205 follow-up).
+pub(crate) enum LiveCleanup {
+    /// `.db` backup restore: the user picked a complete earlier state, so
+    /// every entry the restored database no longer has goes.
+    AllDropped,
+    /// SQL import: a category the imported data has no rows for (no MCP
+    /// servers, or no providers for an app) counts as not included and is
+    /// left alone.
+    IncludedCategories,
+    /// Cloud download: as [`Self::IncludedCategories`], and only entries the
+    /// snapshot this device last synced had. The others never came from the
+    /// remote (e.g. servers this device imported from its own live configs).
+    /// `None`, before the first sync with this remote, removes nothing.
+    SyncedBefore(Option<SyncedLiveIds>),
+}
+
+impl LiveCleanup {
+    fn skips_empty_categories(&self) -> bool {
+        !matches!(self, Self::AllDropped)
+    }
+
+    fn allows_mcp(&self, id: &str) -> bool {
+        match self {
+            Self::AllDropped | Self::IncludedCategories => true,
+            Self::SyncedBefore(synced) => synced
+                .as_ref()
+                .is_some_and(|synced| synced.mcp_servers.iter().any(|s| s == id)),
+        }
+    }
+
+    fn allows_provider(&self, app: &AppType, id: &str) -> bool {
+        match self {
+            Self::AllDropped | Self::IncludedCategories => true,
+            Self::SyncedBefore(synced) => synced.as_ref().is_some_and(|synced| {
+                synced
+                    .providers
+                    .get(app.as_str())
+                    .is_some_and(|ids| ids.iter().any(|s| s == id))
+            }),
+        }
+    }
+}
+
+/// What the cleanup after a restore removed from the live configs, returned
+/// to the UI as `liveCleanup` (CCS-205 follow-up).
+#[derive(Debug, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LiveCleanupReport {
+    /// Removed MCP server ids.
+    pub mcp_servers: Vec<String>,
+    /// Removed provider ids per additive app (`opencode`, `openclaw`, `hermes`).
+    pub providers: BTreeMap<String, Vec<String>>,
+    /// Backups of the live files, taken before anything was removed.
+    pub backups: Vec<String>,
+}
+
+impl LiveCleanupReport {
+    fn is_empty(&self) -> bool {
+        self.mcp_servers.is_empty() && self.providers.is_empty() && self.backups.is_empty()
+    }
+}
+
+/// The live file the cleanup edits for `app`: path, backup extension and the
+/// extensions pruned with it (see [`crate::config::create_live_config_backup`]).
+fn live_config_file(app: &AppType) -> Option<(PathBuf, &'static str, &'static [&'static str])> {
+    Some(match app {
+        AppType::Claude => (crate::config::get_claude_mcp_path(), "json", &["json"]),
+        AppType::Codex => (
+            crate::codex_config::get_codex_config_path(),
+            "toml",
+            &["toml"],
+        ),
+        AppType::Gemini => (
+            crate::gemini_config::get_gemini_settings_path(),
+            "json",
+            &["json"],
+        ),
+        AppType::GrokBuild => (
+            crate::grok_config::get_grok_config_path(),
+            "toml",
+            &["toml"],
+        ),
+        AppType::OpenCode => (
+            crate::opencode_config::get_opencode_config_path(),
+            "json",
+            &["json"],
+        ),
+        AppType::OpenClaw => (
+            crate::openclaw_config::get_openclaw_config_path(),
+            "json5",
+            &["json5", "json"],
+        ),
+        AppType::Hermes => (
+            crate::hermes_config::get_hermes_config_path(),
+            "yaml",
+            &["yaml", "yml"],
+        ),
+        AppType::ClaudeDesktop => return None,
+    })
+}
+
+/// Back up the existing live files of `apps` under
+/// `<app config dir>/backups/<app>/`. Returns the backup paths.
+fn back_up_live_files(apps: &IndexSet<AppType>) -> Result<Vec<String>, String> {
+    let mut backups = Vec::new();
+    for app in apps {
+        let Some((path, ext, prune_exts)) = live_config_file(app) else {
+            continue;
+        };
+        if !path.exists() {
+            continue;
+        }
+        let backup = std::fs::read_to_string(&path)
+            .map_err(|e| AppError::io(&path, e))
+            .and_then(|source| {
+                crate::config::create_live_config_backup(app.as_str(), ext, prune_exts, &source)
+            })
+            .map_err(|err| format!("{}: {err}", path.display()))?;
+        backups.push(backup.display().to_string());
+    }
+    Ok(backups)
+}
+
 /// Shared tail of every restore path (backup restore, SQL import, WebDAV and
 /// S3 download): project the new database into the live configs, then remove
-/// the MCP servers and additive-app providers that `before` had and the
-/// database no longer has. Best-effort: every failure, including one to read
-/// the state before the restore, ends up in the returned error, which callers
-/// report as a warning because the restore itself already succeeded.
+/// the MCP servers and additive-app providers that `before` had, the database
+/// no longer has and `cleanup` allows, after backing up the live files they
+/// are in. Best-effort: every failure, including one to read the state before
+/// the restore, ends up in the returned error, which callers report as a
+/// warning because the restore itself already succeeded.
 pub(crate) fn run_post_restore_sync(
     state: &AppState,
     before: PreRestoreState,
-) -> Result<(), AppError> {
+    cleanup: LiveCleanup,
+) -> (LiveCleanupReport, Result<(), AppError>) {
     let mut failures: Vec<String> = Vec::new();
     if let Err(err) = run_post_import_sync(state) {
         failures.push(err.to_string());
     }
+    // Dropped by the restore but left in the live configs by `cleanup`.
+    let mut kept: Vec<String> = Vec::new();
 
+    let mut dropped_mcp: Vec<McpServer> = Vec::new();
     let mcp = before.mcp_servers.and_then(|mcp_before| {
         let mcp_after = McpService::get_all_servers(state).map_err(|e| e.to_string())?;
         Ok((mcp_before, mcp_after))
     });
     match mcp {
         Ok((mcp_before, mcp_after)) => {
-            for (id, server) in &mcp_before {
-                if mcp_after.contains_key(id) {
+            let category_included = !mcp_after.is_empty() || !cleanup.skips_empty_categories();
+            for (id, server) in mcp_before {
+                if mcp_after.contains_key(&id) {
                     continue;
                 }
-                if let Err(err) = McpService::remove_server_from_live(state, server) {
-                    failures.push(format!("MCP {id}: {err}"));
+                if category_included && cleanup.allows_mcp(&id) {
+                    dropped_mcp.push(server);
+                } else {
+                    kept.push(format!("MCP {id}"));
                 }
             }
         }
         Err(err) => failures.push(format!("MCP: {err}")),
     }
 
+    let mut dropped_providers: Vec<(AppType, String)> = Vec::new();
     match before.additive_providers {
-        Ok(ids) => failures
-            .extend(ProviderService::remove_dropped_additive_providers_from_live(state, &ids)),
+        Ok(ids) => {
+            // Additive apps the restored data has no providers for.
+            let empty_apps: Vec<AppType> = AppType::all()
+                .filter(AppType::is_additive_mode)
+                .filter(|app| {
+                    cleanup.skips_empty_categories()
+                        && !matches!(
+                            state.db.get_all_providers(app.as_str()),
+                            Ok(rows) if !rows.is_empty()
+                        )
+                })
+                .collect();
+            for (app, id) in ids {
+                match state.db.get_provider_by_id(&id, app.as_str()) {
+                    Ok(Some(_)) => continue,
+                    Ok(None) => {}
+                    Err(err) => {
+                        failures.push(format!("{} {id}: {err}", app.as_str()));
+                        continue;
+                    }
+                }
+                if !empty_apps.contains(&app) && cleanup.allows_provider(&app, &id) {
+                    dropped_providers.push((app, id));
+                } else {
+                    kept.push(format!("{} {id}", app.as_str()));
+                }
+            }
+        }
         Err(err) => failures.push(err),
     }
+    if !kept.is_empty() {
+        log::info!(
+            "[Restore] kept in the live configs (category not in the restored data, or not synced from this remote): {}",
+            kept.join(", ")
+        );
+    }
 
-    if failures.is_empty() {
+    let mut report = LiveCleanupReport::default();
+    if !dropped_mcp.is_empty() || !dropped_providers.is_empty() {
+        // Every live file a removal may edit. OpenCode and Hermes keep disabled
+        // servers, so a removal can edit them even where a server is not enabled.
+        let mut apps: IndexSet<AppType> = IndexSet::new();
+        for server in &dropped_mcp {
+            apps.extend(server.apps.enabled_apps());
+        }
+        if !dropped_mcp.is_empty() {
+            apps.extend(
+                crate::mcp::targets()
+                    .iter()
+                    .filter(|target| target.keeps_disabled_entries())
+                    .map(|target| target.app()),
+            );
+        }
+        apps.extend(dropped_providers.iter().map(|(app, _)| app.clone()));
+
+        match back_up_live_files(&apps) {
+            Ok(backups) => report.backups = backups,
+            Err(err) => {
+                // Nothing is removed without a backup.
+                let ids: Vec<&str> = dropped_mcp
+                    .iter()
+                    .map(|server| server.id.as_str())
+                    .chain(dropped_providers.iter().map(|(_, id)| id.as_str()))
+                    .collect();
+                failures.push(format!(
+                    "live config backup failed, kept {}: {err}",
+                    ids.join(", ")
+                ));
+                dropped_mcp.clear();
+                dropped_providers.clear();
+            }
+        }
+    }
+
+    for server in &dropped_mcp {
+        match McpService::remove_server_from_live(state, server) {
+            Ok(()) => report.mcp_servers.push(server.id.clone()),
+            Err(err) => failures.push(format!("MCP {}: {err}", server.id)),
+        }
+    }
+    for (app, id) in dropped_providers {
+        match ProviderService::remove_additive_provider_from_live(&app, &id) {
+            Ok(()) => report
+                .providers
+                .entry(app.as_str().to_string())
+                .or_default()
+                .push(id),
+            Err(err) => failures.push(format!("{} {id}: {err}", app.as_str())),
+        }
+    }
+
+    let result = if failures.is_empty() {
         Ok(())
     } else {
         Err(AppError::Message(failures.join("; ")))
+    };
+    (report, result)
+}
+
+/// Add `report` to a command result as `liveCleanup` unless it is empty.
+pub(crate) fn attach_live_cleanup(mut value: Value, report: &LiveCleanupReport) -> Value {
+    if report.is_empty() {
+        return value;
     }
+    if let (Some(obj), Ok(report)) = (value.as_object_mut(), serde_json::to_value(report)) {
+        obj.insert("liveCleanup".to_string(), report);
+    }
+    value
 }
 
 fn post_sync_warning<E: std::fmt::Display>(err: E) -> String {
@@ -212,9 +447,10 @@ mod tests {
     }
 }
 
-/// CCS-205: every restore path (SQL import, WebDAV and S3 download; the .db
-/// restore is covered in tests/import_export_sync.rs) removes the MCP servers
-/// and additive-app providers that the restored data no longer has.
+/// CCS-205: every restore path (SQL import, .db restore, WebDAV and S3
+/// download) removes the MCP servers and additive-app providers that the
+/// restored data no longer has, within the limits of its [`LiveCleanup`], after
+/// backing up the live files, and reports what it removed.
 #[cfg(test)]
 mod restore_cleanup_tests {
     use super::*;
@@ -228,38 +464,58 @@ mod restore_cleanup_tests {
     const KEPT_PROVIDER: &str = "kept-oc";
     const DROPPED_PROVIDER: &str = "dropped-oc";
 
-    fn new_state(home: &TestHome) -> AppState {
+    fn prepare_home(home: &TestHome) {
         crate::settings::reload_settings().expect("reload settings");
         std::fs::create_dir_all(home.path().join(".claude")).expect("claude dir");
         std::fs::create_dir_all(home.path().join(".config").join("opencode"))
             .expect("opencode dir");
-        AppState::new(std::sync::Arc::new(crate::Database::memory().expect("db")))
     }
 
-    /// An MCP server enabled for Claude and an OpenCode provider, both live.
-    fn add_entries(state: &AppState, mcp_id: &str, provider_id: &str) {
-        McpService::upsert_server(
-            state,
-            McpServer::imported(
-                mcp_id,
-                json!({ "type": "stdio", "command": "echo" }),
-                &AppType::Claude,
-            ),
+    fn new_state(home: &TestHome) -> AppState {
+        prepare_home(home);
+        AppState::new(Arc::new(crate::Database::memory().expect("db")))
+    }
+
+    fn claude_mcp_server(id: &str) -> McpServer {
+        McpServer::imported(
+            id,
+            json!({ "type": "stdio", "command": "echo" }),
+            &AppType::Claude,
         )
-        .expect("add MCP server");
-        let provider = Provider::with_id(
-            provider_id.to_string(),
-            format!("Provider {provider_id}"),
+    }
+
+    fn opencode_provider(id: &str) -> Provider {
+        Provider::with_id(
+            id.to_string(),
+            format!("Provider {id}"),
             json!({
                 "npm": "@ai-sdk/openai-compatible",
-                "name": format!("Provider {provider_id}"),
+                "name": format!("Provider {id}"),
                 "options": { "baseURL": "https://api.example.com/v1", "apiKey": "k" },
                 "models": { "gpt-4o": { "name": "GPT-4o" } }
             }),
             None,
-        );
-        ProviderService::add(state, AppType::OpenCode, provider, true)
-            .expect("add OpenCode provider");
+        )
+    }
+
+    /// An MCP server enabled for Claude and an OpenCode provider, both live.
+    fn add_entries(state: &AppState, mcp_id: &str, provider_id: &str) {
+        McpService::upsert_server(state, claude_mcp_server(mcp_id)).expect("add MCP server");
+        ProviderService::add(
+            state,
+            AppType::OpenCode,
+            opencode_provider(provider_id),
+            true,
+        )
+        .expect("add OpenCode provider");
+    }
+
+    /// The same entries in a database only, as another device has them.
+    fn save_db_entries(db: &crate::Database, mcp_id: &str, provider_id: &str) {
+        db.save_mcp_server(&claude_mcp_server(mcp_id))
+            .expect("save MCP server");
+        db.save_provider("opencode", &opencode_provider(provider_id))
+            .expect("save provider");
     }
 
     fn live_ids(path: &Path, field: &str) -> Vec<String> {
@@ -292,6 +548,8 @@ mod restore_cleanup_tests {
         );
     }
 
+    /// Only the kept entries are live, and `result` reports the dropped ones
+    /// as removed, with a backup of each live file holding them.
     fn assert_only_kept_entries_live(result: &Value) {
         assert!(
             result.get("warning").is_none(),
@@ -299,6 +557,31 @@ mod restore_cleanup_tests {
         );
         assert_eq!(live_claude_mcp_ids(), vec![KEPT_MCP]);
         assert_eq!(live_opencode_provider_ids(), vec![KEPT_PROVIDER]);
+        let cleanup = &result["liveCleanup"];
+        assert_eq!(cleanup["mcpServers"], json!([DROPPED_MCP]), "{result}");
+        assert_eq!(
+            cleanup["providers"],
+            json!({ "opencode": [DROPPED_PROVIDER] }),
+            "{result}"
+        );
+        assert_backup_holds(result, "claude", DROPPED_MCP);
+        assert_backup_holds(result, "opencode", DROPPED_PROVIDER);
+    }
+
+    /// `result` lists a backup of `app`'s live file that contains `id`.
+    fn assert_backup_holds(result: &Value, app: &str, id: &str) {
+        let dir = crate::config::get_app_config_dir()
+            .join("backups")
+            .join(app);
+        let backup = result["liveCleanup"]["backups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .find(|path| Path::new(path).starts_with(&dir))
+            .unwrap_or_else(|| panic!("no {app} backup in {result}"));
+        let text = std::fs::read_to_string(backup).expect("read backup");
+        assert!(text.contains(id), "{app} backup lacks {id}");
     }
 
     /// Export the kept entries, then add the ones the import will drop.
@@ -309,6 +592,45 @@ mod restore_cleanup_tests {
         add_entries(state, DROPPED_MCP, DROPPED_PROVIDER);
         assert_both_entries_live();
         sql_path
+    }
+
+    /// This device has both entries live and imports an export of `other`.
+    fn import_export_of(home: &TestHome, state: &AppState, other: &crate::Database) -> Value {
+        add_entries(state, KEPT_MCP, KEPT_PROVIDER);
+        add_entries(state, DROPPED_MCP, DROPPED_PROVIDER);
+        assert_both_entries_live();
+        let sql_path = home.path().join("other.sql");
+        other.export_sql(&sql_path).expect("export");
+        let result =
+            crate::commands::import_sql_and_resync(state, &sql_path).expect("import succeeds");
+        assert!(
+            result.get("warning").is_none(),
+            "unexpected warning: {result}"
+        );
+        result
+    }
+
+    fn webdav_settings(base_url: String) -> crate::settings::WebDavSyncSettings {
+        let mut settings = crate::settings::WebDavSyncSettings {
+            enabled: true,
+            base_url,
+            username: "u".to_string(),
+            password: "p".to_string(),
+            ..Default::default()
+        };
+        settings.normalize();
+        settings
+    }
+
+    #[test]
+    fn every_app_the_cleanup_edits_has_a_live_file_to_back_up() {
+        let apps = crate::mcp::targets()
+            .iter()
+            .map(|target| target.app())
+            .chain(AppType::all().filter(AppType::is_additive_mode));
+        for app in apps {
+            assert!(live_config_file(&app).is_some(), "{}", app.as_str());
+        }
     }
 
     #[test]
@@ -345,30 +667,176 @@ mod restore_cleanup_tests {
         assert!(warning.contains(DROPPED_PROVIDER), "{warning}");
     }
 
+    #[test]
+    #[serial_test::serial]
+    fn sql_import_removes_nothing_when_the_live_files_cannot_be_backed_up() {
+        let home = TestHome::new();
+        let state = new_state(&home);
+        let sql_path = sql_export_without_dropped_entries(&home, &state);
+        // A file where the Claude backup directory goes.
+        let backups = crate::config::get_app_config_dir().join("backups");
+        std::fs::create_dir_all(&backups).unwrap();
+        std::fs::write(backups.join("claude"), "not a directory").unwrap();
+
+        let result = crate::commands::import_sql_and_resync(&state, &sql_path)
+            .expect("the import itself succeeds");
+        let warning = result["warning"].as_str().expect("warning");
+        assert!(warning.contains(DROPPED_MCP), "{warning}");
+        assert!(warning.contains(DROPPED_PROVIDER), "{warning}");
+        assert!(result.get("liveCleanup").is_none(), "{result}");
+        assert_both_entries_live();
+    }
+
+    /// Case (b): an import without MCP servers is not a request to delete them.
+    #[test]
+    #[serial_test::serial]
+    fn sql_import_without_mcp_servers_keeps_the_live_ones() {
+        let home = TestHome::new();
+        let state = new_state(&home);
+        let other = crate::Database::memory().expect("db");
+        other
+            .save_provider("opencode", &opencode_provider(KEPT_PROVIDER))
+            .expect("save provider");
+
+        let result = import_export_of(&home, &state, &other);
+        assert_eq!(live_claude_mcp_ids(), vec![DROPPED_MCP, KEPT_MCP]);
+        assert_eq!(live_opencode_provider_ids(), vec![KEPT_PROVIDER]);
+        assert_eq!(result["liveCleanup"]["mcpServers"], json!([]), "{result}");
+        assert_eq!(
+            result["liveCleanup"]["providers"],
+            json!({ "opencode": [DROPPED_PROVIDER] }),
+            "{result}"
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn sql_import_without_providers_for_an_app_keeps_its_live_ones() {
+        let home = TestHome::new();
+        let state = new_state(&home);
+        let other = crate::Database::memory().expect("db");
+        other
+            .save_mcp_server(&claude_mcp_server(KEPT_MCP))
+            .expect("save MCP server");
+
+        let result = import_export_of(&home, &state, &other);
+        assert_eq!(live_claude_mcp_ids(), vec![KEPT_MCP]);
+        assert_eq!(
+            live_opencode_provider_ids(),
+            vec![DROPPED_PROVIDER, KEPT_PROVIDER]
+        );
+        assert_eq!(result["liveCleanup"]["mcpServers"], json!([DROPPED_MCP]));
+        assert_eq!(result["liveCleanup"]["providers"], json!({}), "{result}");
+    }
+
+    /// Case (c): restoring an older backup still removes what was added since,
+    /// but backs the live files up first and reports the removed entries.
+    #[test]
+    #[serial_test::serial]
+    fn db_restore_backs_up_and_reports_the_entries_it_removes() {
+        let home = TestHome::new();
+        prepare_home(&home);
+        let state = AppState::new(Arc::new(crate::Database::init().expect("file db")));
+        add_entries(&state, KEPT_MCP, KEPT_PROVIDER);
+        let backup = state
+            .db
+            .backup_database_file()
+            .expect("backup")
+            .expect("db file exists");
+        let filename = backup.file_name().unwrap().to_string_lossy().to_string();
+        add_entries(&state, DROPPED_MCP, DROPPED_PROVIDER);
+        assert_both_entries_live();
+
+        let result = crate::commands::restore_db_backup_and_resync(&state, &filename)
+            .expect("restore succeeds");
+        assert_only_kept_entries_live(&result);
+    }
+
+    /// Case (a): a first download keeps what this device has of its own; later
+    /// downloads remove only entries the snapshot it last synced had.
     #[tokio::test]
     #[serial_test::serial]
-    async fn webdav_download_removes_entries_the_snapshot_dropped() {
+    async fn download_removes_only_entries_this_device_synced_before() {
+        const OWN_MCP: &str = "own-mcp";
+        const OWN_PROVIDER: &str = "own-oc";
+        const NEXT_MCP: &str = "next-mcp";
+        const NEXT_PROVIDER: &str = "next-oc";
+
         let home = TestHome::new();
         let _no_proxy = loopback::ensure_no_proxy_for_loopback();
         let store = Arc::new(Mutex::new(fake_object_store::State::default()));
         let (base_url, server) =
             fake_object_store::spawn(fake_object_store::Conditional::Supported, store).await;
-        let mut settings = crate::settings::WebDavSyncSettings {
-            enabled: true,
-            base_url,
-            username: "u".to_string(),
-            password: "p".to_string(),
-            ..Default::default()
-        };
-        settings.normalize();
+        let settings = webdav_settings(base_url);
+        let state = new_state(&home);
+        // This device's own entries, e.g. imported from its live configs.
+        add_entries(&state, OWN_MCP, OWN_PROVIDER);
+        let other = crate::Database::memory().expect("db");
+        save_db_entries(&other, KEPT_MCP, KEPT_PROVIDER);
+        crate::services::webdav_sync::upload(&other, &mut settings.clone())
+            .await
+            .expect("other device uploads");
+
+        let mut this_device = settings.clone();
+        let result = crate::commands::webdav_sync::download_and_resync(&state, &mut this_device)
+            .await
+            .expect("first download");
+        assert!(result.get("warning").is_none(), "{result}");
+        assert!(result.get("liveCleanup").is_none(), "{result}");
+        assert_eq!(live_claude_mcp_ids(), vec![KEPT_MCP, OWN_MCP]);
+        assert_eq!(
+            live_opencode_provider_ids(),
+            vec![KEPT_PROVIDER, OWN_PROVIDER]
+        );
+
+        // The own entries come back into the database (startup import), and
+        // the other device replaces KEPT with NEXT.
+        save_db_entries(&state.db, OWN_MCP, OWN_PROVIDER);
+        let other = crate::Database::memory().expect("db");
+        save_db_entries(&other, NEXT_MCP, NEXT_PROVIDER);
+        crate::services::webdav_sync::upload(&other, &mut settings.clone())
+            .await
+            .expect("other device uploads again");
+
+        let result = crate::commands::webdav_sync::download_and_resync(&state, &mut this_device)
+            .await
+            .expect("second download");
+        server.abort();
+        assert!(result.get("warning").is_none(), "{result}");
+        assert_eq!(result["liveCleanup"]["mcpServers"], json!([KEPT_MCP]));
+        assert_eq!(
+            result["liveCleanup"]["providers"],
+            json!({ "opencode": [KEPT_PROVIDER] })
+        );
+        assert_eq!(live_claude_mcp_ids(), vec![NEXT_MCP, OWN_MCP]);
+        assert_eq!(
+            live_opencode_provider_ids(),
+            vec![NEXT_PROVIDER, OWN_PROVIDER]
+        );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn webdav_download_removes_entries_dropped_since_the_last_upload() {
+        let home = TestHome::new();
+        let _no_proxy = loopback::ensure_no_proxy_for_loopback();
+        let store = Arc::new(Mutex::new(fake_object_store::State::default()));
+        let (base_url, server) =
+            fake_object_store::spawn(fake_object_store::Conditional::Supported, store).await;
+        let mut settings = webdav_settings(base_url);
         let state = new_state(&home);
 
         add_entries(&state, KEPT_MCP, KEPT_PROVIDER);
+        add_entries(&state, DROPPED_MCP, DROPPED_PROVIDER);
         crate::services::webdav_sync::upload(&state.db, &mut settings)
             .await
             .expect("upload");
-        add_entries(&state, DROPPED_MCP, DROPPED_PROVIDER);
-        assert_both_entries_live();
+        // Another device deletes DROPPED and uploads.
+        let other = crate::Database::memory().expect("db");
+        save_db_entries(&other, KEPT_MCP, KEPT_PROVIDER);
+        crate::services::webdav_sync::upload(&other, &mut settings.clone())
+            .await
+            .expect("other device uploads");
 
         let result = crate::commands::webdav_sync::download_and_resync(&state, &mut settings)
             .await
@@ -380,7 +848,7 @@ mod restore_cleanup_tests {
 
     #[tokio::test]
     #[serial_test::serial]
-    async fn s3_download_removes_entries_the_snapshot_dropped() {
+    async fn s3_download_removes_entries_dropped_since_the_last_upload() {
         let home = TestHome::new();
         let _no_proxy = loopback::ensure_no_proxy_for_loopback();
         let store = Arc::new(Mutex::new(fake_object_store::State::default()));
@@ -401,6 +869,7 @@ mod restore_cleanup_tests {
         let state = new_state(&home);
 
         add_entries(&state, KEPT_MCP, KEPT_PROVIDER);
+        add_entries(&state, DROPPED_MCP, DROPPED_PROVIDER);
         crate::services::s3_sync::upload(&state.db, &mut settings)
             .await
             .expect("upload");
@@ -413,8 +882,12 @@ mod restore_cleanup_tests {
                 .any(|path| path.starts_with("/bucket/") && path.ends_with("manifest.json")),
             "path-style S3 upload"
         );
-        add_entries(&state, DROPPED_MCP, DROPPED_PROVIDER);
-        assert_both_entries_live();
+        // Another device deletes DROPPED and uploads.
+        let other = crate::Database::memory().expect("db");
+        save_db_entries(&other, KEPT_MCP, KEPT_PROVIDER);
+        crate::services::s3_sync::upload(&other, &mut settings.clone())
+            .await
+            .expect("other device uploads");
 
         let result = crate::commands::s3_sync::download_and_resync(&state, &mut settings)
             .await

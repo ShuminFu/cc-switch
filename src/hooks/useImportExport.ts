@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { settingsApi } from "@/lib/api";
 import { syncCurrentProvidersLiveSafe } from "@/utils/postChangeSync";
+import { notifyLiveCleanup } from "@/utils/liveCleanup";
 
 export type ImportStatus =
   | "idle"
@@ -96,6 +97,7 @@ export function useImportExport(
       }
 
       setBackupId(result.backupId ?? null);
+      notifyLiveCleanup(t, result.liveCleanup);
       // 导入成功后立即触发外部刷新（与 live 同步结果解耦）
       // - 避免 sync 失败时 UI 不刷新
       // - 避免依赖 setTimeout（组件卸载会取消）

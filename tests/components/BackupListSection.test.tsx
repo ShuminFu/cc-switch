@@ -10,12 +10,14 @@ const renameMock = vi.fn();
 const toastSuccessMock = vi.fn();
 const toastWarningMock = vi.fn();
 const toastErrorMock = vi.fn();
+const toastInfoMock = vi.fn();
 
 vi.mock("sonner", () => ({
   toast: {
     success: (...args: unknown[]) => toastSuccessMock(...args),
     warning: (...args: unknown[]) => toastWarningMock(...args),
     error: (...args: unknown[]) => toastErrorMock(...args),
+    info: (...args: unknown[]) => toastInfoMock(...args),
   },
 }));
 
@@ -53,6 +55,7 @@ describe("BackupListSection restore toasts", () => {
     toastSuccessMock.mockReset();
     toastWarningMock.mockReset();
     toastErrorMock.mockReset();
+    toastInfoMock.mockReset();
   });
 
   it("shows a warning toast when the live sync after restore failed", async () => {
@@ -83,6 +86,31 @@ describe("BackupListSection restore toasts", () => {
       description: expect.stringContaining("db_backup_x"),
     });
     expect(toastWarningMock).not.toHaveBeenCalled();
+    expect(toastInfoMock).not.toHaveBeenCalled();
+  });
+
+  it("lists the entries the restore removed from the live configs (CCS-205)", async () => {
+    i18n.addResourceBundle("en", "translation", en, true, true);
+    await i18n.changeLanguage("en");
+    restoreMock.mockResolvedValue({
+      success: true,
+      safetyBackupId: "db_backup_x",
+      liveCleanup: {
+        mcpServers: ["newer-mcp"],
+        providers: { opencode: ["newer-oc"] },
+        backups: ["/home/u/.cc-switch/backups/claude/claude_1.json"],
+      },
+    });
+    await confirmRestore();
+
+    await waitFor(() => expect(toastInfoMock).toHaveBeenCalledTimes(1));
+    const description = toastInfoMock.mock.calls[0][1].description as string;
+    expect(description).toContain("newer-mcp");
+    expect(description).toContain("opencode/newer-oc");
+    expect(description).toContain("claude_1.json");
+    expect(toastInfoMock.mock.calls[0][0]).toBe(en.settings.liveCleanup.title);
+    expect(toastSuccessMock).toHaveBeenCalledTimes(1);
+    await i18n.changeLanguage("zh");
   });
 });
 

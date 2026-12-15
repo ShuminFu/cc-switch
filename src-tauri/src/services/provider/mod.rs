@@ -3280,8 +3280,8 @@ impl ProviderService {
 
     /// Provider ids of the additive-mode apps (OpenCode, OpenClaw, Hermes) whose
     /// entries cc-switch manages in the live file. Taken before a restore so
-    /// [`Self::remove_dropped_additive_providers_from_live`] can tell which live
-    /// entries the restore deleted (CCS-146).
+    /// the cleanup after it can tell which live entries the restore deleted
+    /// (CCS-146).
     pub fn managed_additive_provider_ids(
         state: &AppState,
     ) -> Result<Vec<(AppType, String)>, AppError> {
@@ -3297,35 +3297,18 @@ impl ProviderService {
         Ok(ids)
     }
 
-    /// Remove from the additive live files every provider in `before` that is no
-    /// longer in the database (deleted by a restore or import). Entries the user
-    /// added outside cc-switch were never in `before` and stay untouched.
-    /// Returns one message per failed removal.
-    pub fn remove_dropped_additive_providers_from_live(
-        state: &AppState,
-        before: &[(AppType, String)],
-    ) -> Vec<String> {
-        let mut failures = Vec::new();
-        for (app_type, id) in before {
-            match state.db.get_provider_by_id(id, app_type.as_str()) {
-                Ok(Some(_)) => continue,
-                Ok(None) => {}
-                Err(err) => {
-                    failures.push(format!("{} {id}: {err}", app_type.as_str()));
-                    continue;
-                }
-            }
-            let result = match app_type {
-                AppType::OpenCode => remove_opencode_provider_from_live(id),
-                AppType::OpenClaw => remove_openclaw_provider_from_live(id),
-                AppType::Hermes => remove_hermes_provider_from_live(id),
-                _ => Ok(()),
-            };
-            if let Err(err) = result {
-                failures.push(format!("{} {id}: {err}", app_type.as_str()));
-            }
+    /// Remove an additive-app provider that a restore or import deleted from
+    /// the database from that app's live file. Other apps have nothing to do.
+    pub fn remove_additive_provider_from_live(
+        app_type: &AppType,
+        id: &str,
+    ) -> Result<(), AppError> {
+        match app_type {
+            AppType::OpenCode => remove_opencode_provider_from_live(id),
+            AppType::OpenClaw => remove_openclaw_provider_from_live(id),
+            AppType::Hermes => remove_hermes_provider_from_live(id),
+            _ => Ok(()),
         }
-        failures
     }
 
     /// Remove provider from live config only (for additive mode apps like OpenCode, OpenClaw)

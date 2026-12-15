@@ -6,8 +6,8 @@ use tauri::State;
 use tauri_plugin_dialog::DialogExt;
 
 use crate::commands::sync_support::{
-    attach_warning, post_sync_warning_from_result, run_post_restore_sync,
-    success_payload_with_warning, PreRestoreState,
+    attach_live_cleanup, attach_warning, post_sync_warning_from_result, run_post_restore_sync,
+    success_payload_with_warning, LiveCleanup, PreRestoreState,
 };
 use crate::database::backup::BackupEntry;
 use crate::database::Database;
@@ -55,17 +55,24 @@ pub async fn import_config_from_file(
 
 /// 导入 SQL 备份后把数据库重新投影到 live 配置，并移除导入数据里已不存在的
 /// MCP 服务器与追加模式供应商（与恢复 .db 备份、云同步下载共用同一收尾，CCS-205）。
+/// 导入数据中完全没有的类别（没有 MCP 服务器、某应用没有供应商）视为未包含，不做移除。
 ///
-/// Returns `{ success, message, backupId, warning? }`; a failed live re-sync does
-/// not fail the import (the DB is already replaced) but is reported as `warning`.
+/// Returns `{ success, message, backupId, warning?, liveCleanup? }`; a failed live
+/// re-sync does not fail the import (the DB is already replaced) but is reported
+/// as `warning`.
 pub fn import_sql_and_resync(state: &AppState, path: &Path) -> Result<Value, AppError> {
     let before = PreRestoreState::capture(state);
     let backup_id = state.db.import_sql(path)?;
-    let warning = post_sync_warning_from_result(Ok(run_post_restore_sync(state, before)));
+    let (cleanup, sync_result) =
+        run_post_restore_sync(state, before, LiveCleanup::IncludedCategories);
+    let warning = post_sync_warning_from_result(Ok(sync_result));
     if let Some(msg) = warning.as_ref() {
         log::warn!("[Import] post-import sync warning: {msg}");
     }
-    Ok(success_payload_with_warning(backup_id, warning))
+    Ok(attach_live_cleanup(
+        success_payload_with_warning(backup_id, warning),
+        &cleanup,
+    ))
 }
 
 #[tauri::command]
@@ -157,8 +164,8 @@ pub fn list_db_backups() -> Result<Vec<BackupEntry>, String> {
 
 /// Restore database from a backup file, then re-sync live app configs.
 ///
-/// Returns `{ success, safetyBackupId, warning? }`; a failed live re-sync does not fail
-/// the restore (the DB is already restored) but is reported as `warning`.
+/// Returns `{ success, safetyBackupId, warning?, liveCleanup? }`; a failed live re-sync
+/// does not fail the restore (the DB is already restored) but is reported as `warning`.
 #[tauri::command]
 pub async fn restore_db_backup(
     state: State<'_, AppState>,
@@ -180,19 +187,24 @@ pub fn restore_db_backup_and_resync(state: &AppState, filename: &str) -> Result<
     let _webdav_suppression = crate::services::webdav_auto_sync::AutoSyncSuppressionGuard::new();
     let _s3_suppression = crate::services::s3_auto_sync::AutoSyncSuppressionGuard::new();
 
-    // 恢复后不再存在的 MCP 服务器与追加模式供应商要从 live 配置中移除（CCS-146）
+    // 恢复后不再存在的 MCP 服务器与追加模式供应商要从 live 配置中移除（CCS-146），
+    // 移除前先备份涉及的 live 文件，并把移除的条目返回给界面（CCS-205）
     let before = PreRestoreState::capture(state);
     let safety_backup_id = state.db.restore_from_backup(filename)?;
-    let warning = post_sync_warning_from_result(Ok(run_post_restore_sync(state, before)));
+    let (cleanup, sync_result) = run_post_restore_sync(state, before, LiveCleanup::AllDropped);
+    let warning = post_sync_warning_from_result(Ok(sync_result));
     if let Some(msg) = warning.as_ref() {
         log::warn!("[Backup] post-restore live sync warning: {msg}");
     }
-    Ok(attach_warning(
-        json!({
-            "success": true,
-            "safetyBackupId": safety_backup_id,
-        }),
-        warning,
+    Ok(attach_live_cleanup(
+        attach_warning(
+            json!({
+                "success": true,
+                "safetyBackupId": safety_backup_id,
+            }),
+            warning,
+        ),
+        &cleanup,
     ))
 }
 

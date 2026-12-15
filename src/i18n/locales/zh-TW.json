@@ -474,6 +474,12 @@
     "openFileDialogFailed": "無法開啟檔案選擇對話框",
     "configCorrupted": "SQL 檔案可能已損壞或格式不正確",
     "backupId": "備份 ID",
+    "liveCleanup": {
+      "title": "已從各應用程式的目前設定中移除",
+      "mcpServers": "MCP 伺服器：{{ids}}",
+      "providers": "供應商：{{ids}}",
+      "backups": "原檔案已備份至：{{paths}}"
+    },
     "backupManager": {
       "title": "資料庫備份",
       "description": "自動備份的資料庫快照，可用於還原至之前的狀態",

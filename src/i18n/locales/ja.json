@@ -474,6 +474,12 @@
     "openFileDialogFailed": "ファイル選択ダイアログを開けませんでした",
     "configCorrupted": "SQL ファイルが壊れているか形式が無効な可能性があります",
     "backupId": "バックアップ ID",
+    "liveCleanup": {
+      "title": "各アプリの現在の設定から削除しました",
+      "mcpServers": "MCP サーバー: {{ids}}",
+      "providers": "プロバイダー: {{ids}}",
+      "backups": "元のファイルのバックアップ先: {{paths}}"
+    },
     "backupManager": {
       "title": "データベースバックアップ",
       "description": "以前の状態に復元するための自動データベーススナップショット",

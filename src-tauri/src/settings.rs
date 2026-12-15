@@ -98,6 +98,10 @@ pub struct WebDavSyncStatus {
     /// Auto upload found a remote snapshot this device has not seen and was skipped.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub remote_conflict: bool,
+    /// Entries of the snapshot this device last uploaded or applied; `None`
+    /// until it first syncs with the current remote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synced_live_ids: Option<SyncedLiveIds>,
 }
 
 impl WebDavSyncStatus {
@@ -107,7 +111,22 @@ impl WebDavSyncStatus {
         self.last_local_manifest_hash = None;
         self.last_remote_manifest_hash = None;
         self.remote_conflict = false;
+        self.synced_live_ids = None;
     }
+}
+
+/// MCP server and additive-app provider ids of a synced snapshot. A download
+/// removes from the live configs only entries the previous sync had: anything
+/// else never came from the remote, e.g. servers this device imported from
+/// its own live configs (CCS-205 follow-up).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncedLiveIds {
+    #[serde(default)]
+    pub mcp_servers: Vec<String>,
+    /// Provider ids per additive app (`opencode`, `openclaw`, `hermes`).
+    #[serde(default)]
+    pub providers: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 fn default_remote_root() -> String {

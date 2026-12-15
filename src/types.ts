@@ -312,6 +312,11 @@ export interface WebDavSyncStatus {
   lastRemoteManifestHash?: string | null;
   /** Auto upload was skipped because another device changed the remote snapshot. */
   remoteConflict?: boolean;
+  /** Entries of the snapshot this device last synced (backend-owned). */
+  syncedLiveIds?: {
+    mcpServers: string[];
+    providers: Record<string, string[]>;
+  } | null;
 }
 
 // WebDAV 同步配置

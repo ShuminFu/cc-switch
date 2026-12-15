@@ -474,6 +474,12 @@
     "openFileDialogFailed": "Could not open the file picker",
     "configCorrupted": "SQL file may be corrupted or invalid",
     "backupId": "Backup ID",
+    "liveCleanup": {
+      "title": "Removed from the live app configs",
+      "mcpServers": "MCP servers: {{ids}}",
+      "providers": "Providers: {{ids}}",
+      "backups": "Previous files backed up to: {{paths}}"
+    },
     "backupManager": {
       "title": "Database Backups",
       "description": "Automatic database snapshots for restoring to a previous state",

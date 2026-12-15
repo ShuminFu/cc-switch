@@ -11,11 +11,24 @@ import type { AppId } from "./types";
 /** Partial settings for save_settings (see settingsApi.save). */
 export type SettingsPatch = Partial<Settings>;
 
+/** What a restore removed from the live app configs (CCS-205). */
+export interface LiveCleanupReport {
+  /** Removed MCP server ids */
+  mcpServers: string[];
+  /** Removed provider ids per additive app (opencode, openclaw, hermes) */
+  providers: Record<string, string[]>;
+  /** Backups of the live files, taken before anything was removed */
+  backups: string[];
+}
+
 export interface ConfigTransferResult {
   success: boolean;
   message: string;
   filePath?: string;
   backupId?: string;
+  /** Set when the import succeeded but re-syncing live app configs failed */
+  warning?: string;
+  liveCleanup?: LiveCleanupReport;
 }
 
 export interface WebDavTestResult {
@@ -49,6 +62,9 @@ export interface SettingsLoadFailure {
 
 export interface WebDavSyncResult {
   status: string;
+  /** Set when a download succeeded but re-syncing live app configs failed */
+  warning?: string;
+  liveCleanup?: LiveCleanupReport;
 }
 
 export const settingsApi = {
@@ -401,6 +417,7 @@ export interface RestoreDbBackupResult {
   safetyBackupId: string;
   /** Set when the DB was restored but re-syncing live app configs failed */
   warning?: string;
+  liveCleanup?: LiveCleanupReport;
 }
 
 export const backupsApi = {

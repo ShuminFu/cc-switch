@@ -39,6 +39,7 @@ import {
   SYNC_PROTOCOL_VERSION,
   SYNC_REMOTE_VERSION_PATH,
 } from "@/lib/utils/syncProtocol";
+import { notifyLiveCleanup } from "@/utils/liveCleanup";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import type { SettingsFormState } from "@/hooks/useSettings";
 import type {
@@ -794,8 +795,9 @@ export function WebdavSyncSection({
     closeDialog();
     setActionState("downloading");
     try {
-      await settingsApi.webdavSyncDownload();
+      const result = await settingsApi.webdavSyncDownload();
       toast.success(t("settings.webdavSync.downloadSuccess"));
+      notifyLiveCleanup(t, result?.liveCleanup);
       await queryClient.invalidateQueries();
     } catch (error) {
       toast.error(
@@ -1016,8 +1018,9 @@ export function WebdavSyncSection({
     closeS3Dialog();
     setS3ActionState("downloading");
     try {
-      await settingsApi.s3SyncDownload();
+      const result = await settingsApi.s3SyncDownload();
       toast.success(t("settings.s3Sync.downloadSuccess"));
+      notifyLiveCleanup(t, result?.liveCleanup);
       await queryClient.invalidateQueries();
     } catch (error) {
       toast.error(

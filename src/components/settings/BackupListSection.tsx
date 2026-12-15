@@ -23,6 +23,7 @@ import { Label } from "@/components/ui/label";
 import { useBackupManager } from "@/hooks/useBackupManager";
 import { extractErrorMessage, translateCommandError } from "@/utils/errorUtils";
 import { isSubmitEnter } from "@/utils/domUtils";
+import { notifyLiveCleanup } from "@/utils/liveCleanup";
 
 interface BackupListSectionProps {
   backupIntervalHours?: number;
@@ -91,6 +92,7 @@ export function BackupListSection({
       const result = await restore(confirmFilename);
       const safetyId = result?.safetyBackupId;
       setConfirmFilename(null);
+      notifyLiveCleanup(t, result?.liveCleanup);
       if (result?.warning) {
         toast.warning(
           t("settings.backupManager.restorePartialSuccess", {

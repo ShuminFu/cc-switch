@@ -15,14 +15,16 @@ use crate::services::webdav::{
     auth_from_credentials, build_remote_url, delete_resource, ensure_remote_directories, get_bytes,
     head_meta, path_segments, put_bytes, put_bytes_conditional, test_connection, WebDavAuth,
 };
-use crate::settings::{update_webdav_sync_status, WebDavSyncSettings, WebDavSyncStatus};
+use crate::settings::{
+    update_webdav_sync_status, SyncedLiveIds, WebDavSyncSettings, WebDavSyncStatus,
+};
 
 use super::sync_artifacts::{
     commit_snapshot, download_artifact, CommitOutcome, ObjectHead, SnapshotStore,
 };
 use super::sync_protocol::{
     apply_snapshot, build_local_snapshot, effective_db_compat_version, localized,
-    persist_sync_success_best_effort, remote_snapshot_dir_segments, sha256_hex,
+    persist_sync_success_best_effort, remote_snapshot_dir_segments, sha256_hex, synced_live_ids,
     upload_unless_remote_diverged, validate_manifest_compat, AutoUploadOutcome, ConditionalPut,
     GuardedUpload, PutPrecondition, RemoteLayout, RemoteManifest, SyncManifest, MAX_MANIFEST_BYTES,
     REMOTE_ARTIFACTS_DIR, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
@@ -88,6 +90,7 @@ async fn upload_snapshot(
     dir_segs.push(REMOTE_ARTIFACTS_DIR.to_string());
     ensure_remote_directories(&settings.base_url, &dir_segs, &auth).await?;
 
+    let synced_ids = synced_live_ids(db);
     let snapshot = build_local_snapshot(db)?;
     let store = DavStore {
         settings,
@@ -103,7 +106,9 @@ async fn upload_snapshot(
     };
 
     let _persisted =
-        persist_sync_success_best_effort(settings, manifest_hash, etag, persist_sync_success);
+        persist_sync_success_best_effort(settings, manifest_hash, etag, |s, hash, etag| {
+            persist_sync_success(s, hash, etag, synced_ids)
+        });
     Ok(GuardedUpload::Uploaded)
 }
 
@@ -207,13 +212,14 @@ pub async fn download(
 
     // Apply snapshot
     apply_snapshot(db, &db_sql, &skills_zip)?;
+    let synced_ids = synced_live_ids(db);
 
     let manifest_hash = sha256_hex(&snapshot.manifest_bytes);
     let _persisted = persist_sync_success_best_effort(
         settings,
         manifest_hash,
         snapshot.manifest_etag,
-        persist_sync_success,
+        |s, hash, etag| persist_sync_success(s, hash, etag, synced_ids),
     );
     Ok(serde_json::json!({
         "status": "downloaded",
@@ -264,6 +270,7 @@ fn persist_sync_success(
     settings: &mut WebDavSyncSettings,
     manifest_hash: String,
     etag: Option<String>,
+    synced_live_ids: Option<SyncedLiveIds>,
 ) -> Result<(), AppError> {
     let status = WebDavSyncStatus {
         last_sync_at: Some(Utc::now().timestamp()),
@@ -273,6 +280,7 @@ fn persist_sync_success(
         last_remote_manifest_hash: Some(manifest_hash),
         last_remote_etag: etag,
         remote_conflict: false,
+        synced_live_ids,
     };
     settings.status = status.clone();
     update_webdav_sync_status(status)
