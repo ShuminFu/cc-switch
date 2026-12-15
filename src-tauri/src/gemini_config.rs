@@ -303,6 +303,12 @@ fn restrict_dir_best_effort(dir: &Path) -> bool {
 
 /// 写入 Gemini .env 文件（原子操作）
 pub fn write_gemini_env_atomic(map: &HashMap<String, String>) -> Result<(), AppError> {
+    write_gemini_env_text_atomic(&serialize_env_file(map)?)
+}
+
+/// Write `content` to the Gemini .env file as is (atomically, owner-only), e.g.
+/// a verbatim takeover backup.
+pub fn write_gemini_env_text_atomic(content: &str) -> Result<(), AppError> {
     let path = get_gemini_env_path();
 
     // 确保目录存在
@@ -313,8 +319,7 @@ pub fn write_gemini_env_atomic(map: &HashMap<String, String>) -> Result<(), AppE
     }
 
     // 以 0600 创建临时文件后原子替换，.env 在最终路径上从不以 0644 出现
-    let content = serialize_env_file(map)?;
-    write_secret_text_file(&path, &content)?;
+    write_secret_text_file(&path, content)?;
 
     Ok(())
 }

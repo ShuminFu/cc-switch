@@ -30,7 +30,7 @@ impl ProxyService {
                 if let Ok(Some(backup)) = self.db.get_live_backup("gemini").await {
                     let config: Value = serde_json::from_str(&backup.original_config)
                         .map_err(|e| format!("解析 Gemini 备份失败: {e}"))?;
-                    self.write_gemini_live(&config)?;
+                    self.restore_gemini_live(&config)?;
                     log::info!("Gemini Live 配置已恢复");
                 }
             }
@@ -294,7 +294,7 @@ impl ProxyService {
         match app_type {
             AppType::Claude => self.write_claude_live(config),
             AppType::Codex => self.write_codex_live(config),
-            AppType::Gemini => self.write_gemini_live(config),
+            AppType::Gemini => self.restore_gemini_live(config),
             AppType::GrokBuild => self.write_grok_live(config),
             _ => Err("该应用不支持代理功能".to_string()),
         }

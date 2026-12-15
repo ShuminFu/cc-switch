@@ -340,6 +340,53 @@ impl ProxyService {
         Ok(())
     }
 
+    /// [`Self::read_gemini_live`] plus the file text as it is on disk under
+    /// `envRaw`, read once, so a takeover backup restores the file byte for byte
+    /// (comments, blank lines, order, `export` prefixes) (CCS-222).
+    pub(super) fn read_gemini_live_with_raw(&self) -> Result<Value, String> {
+        use crate::gemini_config::{env_to_json, get_gemini_env_path, parse_env_file};
+
+        let env_path = get_gemini_env_path();
+        if !env_path.exists() {
+            return Err("Gemini .env 文件不存在".to_string());
+        }
+        let raw =
+            std::fs::read_to_string(&env_path).map_err(|e| format!("读取 Gemini env 失败: {e}"))?;
+        let mut config = env_to_json(&parse_env_file(&raw));
+        config["envRaw"] = json!(raw);
+        Ok(config)
+    }
+
+    /// Restore the Gemini .env from a takeover backup: its `envRaw` text byte for
+    /// byte, or the env map for backups written before it existed (and for those
+    /// rebuilt from a provider by a hot switch).
+    pub(super) fn restore_gemini_live(&self, backup: &Value) -> Result<(), String> {
+        match backup.get("envRaw").and_then(Value::as_str) {
+            Some(raw) => crate::gemini_config::write_gemini_env_text_atomic(raw)
+                .map_err(|e| format!("写入 Gemini env 失败: {e}")),
+            None => self.write_gemini_live(backup),
+        }
+    }
+
+    /// Point the Gemini .env at the proxy by rewriting only its
+    /// GOOGLE_GEMINI_BASE_URL and GEMINI_API_KEY lines; every other line stays as
+    /// it is (CCS-222).
+    pub(super) fn write_gemini_takeover_live(&self, proxy_url: &str) -> Result<(), String> {
+        let env_path = crate::gemini_config::get_gemini_env_path();
+        let raw =
+            std::fs::read_to_string(&env_path).map_err(|e| format!("读取 Gemini env 失败: {e}"))?;
+        let token = self.proxy_caller_token();
+        let edited = set_env_lines(
+            &raw,
+            &[
+                ("GOOGLE_GEMINI_BASE_URL", proxy_url),
+                ("GEMINI_API_KEY", token.as_str()),
+            ],
+        )?;
+        crate::gemini_config::write_gemini_env_text_atomic(&edited)
+            .map_err(|e| format!("写入 Gemini env 失败: {e}"))
+    }
+
     pub(super) fn read_grok_live(&self) -> Result<Value, String> {
         crate::grok_config::read_grok_live_settings()
             .map_err(|e| format!("读取 Grok Build 配置失败: {e}"))
@@ -351,4 +398,100 @@ impl ProxyService {
     }
 
     // ==================== 原有方法 ====================
+}
+
+/// The variable a dotenv line assigns (`KEY=...` or `export KEY=...`), with
+/// the line's text before the key; None for comments, blank and other lines.
+fn env_line_key(line: &str) -> Option<(&str, &str)> {
+    let rest = line.trim_start();
+    let rest = match rest.strip_prefix("export") {
+        Some(after) if after.starts_with(|c: char| c.is_whitespace()) => after.trim_start(),
+        _ => rest,
+    };
+    let key_len = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(rest.len());
+    let (key, after_key) = rest.split_at(key_len);
+    (!key.is_empty() && after_key.trim_start().starts_with('='))
+        .then(|| (key, &line[..line.len() - rest.len()]))
+}
+
+/// Set dotenv variables in `.env` text line by line: each line assigning one
+/// of `updates` (with or without `export`) gets the new value and keeps its
+/// prefix and line ending; a variable on no line is appended. Every other byte
+/// stays as it is.
+fn set_env_lines(raw: &str, updates: &[(&str, &str)]) -> Result<String, String> {
+    let assignment = |key: &str, value: &str| {
+        let single = std::collections::HashMap::from([(key.to_string(), value.to_string())]);
+        crate::gemini_config::serialize_env_file(&single)
+            .map_err(|e| format!("生成 Gemini env 行失败: {e}"))
+    };
+    let newline = if raw.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut found = vec![false; updates.len()];
+    let mut out = String::with_capacity(raw.len() + 128);
+    for line in raw.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\r', '\n']);
+        let ending = &line[body.len()..];
+        let update = env_line_key(body).and_then(|(key, prefix)| {
+            updates
+                .iter()
+                .position(|(name, _)| *name == key)
+                .map(|position| (position, prefix))
+        });
+        match update {
+            Some((position, prefix)) => {
+                found[position] = true;
+                let (key, value) = updates[position];
+                out.push_str(prefix);
+                out.push_str(&assignment(key, value)?);
+                out.push_str(ending);
+            }
+            None => out.push_str(line),
+        }
+    }
+    for ((key, value), found) in updates.iter().zip(found) {
+        if found {
+            continue;
+        }
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push_str(newline);
+        }
+        out.push_str(&assignment(key, value)?);
+        out.push_str(newline);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod env_line_tests {
+    use super::set_env_lines;
+
+    #[test]
+    fn only_the_assigned_lines_change() {
+        let raw = "# Gemini\n\nexport FOO=bar\n  export GEMINI_API_KEY=k # mine\nGOOGLE_GEMINI_BASE_URL = https://x\nGEMINI_API_KEYS=keep\n";
+        let edited = set_env_lines(
+            raw,
+            &[
+                ("GOOGLE_GEMINI_BASE_URL", "http://127.0.0.1:1"),
+                ("GEMINI_API_KEY", "tok"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            edited,
+            "# Gemini\n\nexport FOO=bar\n  export GEMINI_API_KEY=tok\nGOOGLE_GEMINI_BASE_URL=http://127.0.0.1:1\nGEMINI_API_KEYS=keep\n"
+        );
+    }
+
+    #[test]
+    fn missing_variables_are_appended_with_the_file_line_ending() {
+        assert_eq!(
+            set_env_lines("# c\r\nFOO=1", &[("GEMINI_API_KEY", "tok")]).unwrap(),
+            "# c\r\nFOO=1\r\nGEMINI_API_KEY=tok\r\n"
+        );
+        assert_eq!(
+            set_env_lines("", &[("A", "1"), ("B", "two words")]).unwrap(),
+            "A=1\nB='two words'\n"
+        );
+    }
 }
