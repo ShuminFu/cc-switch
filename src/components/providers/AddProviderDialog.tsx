@@ -61,8 +61,9 @@ export function AddProviderDialog({
     onOpenChange,
   );
 
+  // Resolves false when the provider was not stored, so the form stays open.
   const handleUniversalProviderSave = useCallback(
-    async (provider: UniversalProvider) => {
+    async (provider: UniversalProvider): Promise<boolean> => {
       try {
         await universalProvidersApi.upsert(provider);
       } catch (error) {
@@ -75,7 +76,7 @@ export function AddProviderDialog({
             defaultValue: "统一供应商添加失败",
           }),
         );
-        return;
+        return false;
       }
 
       try {
@@ -100,6 +101,7 @@ export function AddProviderDialog({
       setUniversalFormOpen(false);
       setSelectedUniversalPreset(null);
       onOpenChange(false);
+      return true;
     },
     [t, onOpenChange],
   );

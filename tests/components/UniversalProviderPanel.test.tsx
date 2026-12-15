@@ -36,7 +36,12 @@ vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn() },
 }));
 
-vi.mock("@/components/JsonEditor", () => ({ default: () => null }));
+// Render the preview text so tests can read what the form would write.
+vi.mock("@/components/JsonEditor", () => ({
+  default: ({ value }: { value: string }) => (
+    <pre data-testid="json-preview">{value}</pre>
+  ),
+}));
 
 const gateway: UniversalProvider = {
   id: "gateway-1",
@@ -289,4 +294,133 @@ describe("universal provider confirm dialogs (CCS-278)", () => {
       expect(request).toHaveBeenCalledTimes(1);
     },
   );
+});
+
+describe("universal provider form saves (CCS-254)", () => {
+  const field = (id: string) => document.getElementById(id) as HTMLInputElement;
+
+  const renderNewProviderForm = (
+    onSave: (provider: UniversalProvider) => Promise<boolean>,
+    onClose = vi.fn(),
+  ) => {
+    render(
+      <UniversalProviderFormModal isOpen onClose={onClose} onSave={onSave} />,
+    );
+    fireEvent.change(field("name"), { target: { value: "My Gateway" } });
+    fireEvent.change(field("baseUrl"), {
+      target: { value: "https://gw.example.com" },
+    });
+    fireEvent.change(field("apiKey"), { target: { value: "sk-typed" } });
+    return {
+      onClose,
+      add: screen.getByRole("button", { name: zh.common.add }),
+    };
+  };
+
+  it("keeps the form open with its values and shows an error when onSave rejects", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let fail!: (error: Error) => void;
+    const onSave = vi.fn(
+      () =>
+        new Promise<boolean>((_, reject) => {
+          fail = reject;
+        }),
+    );
+    const { onClose, add } = renderNewProviderForm(onSave);
+
+    fireEvent.click(add);
+    fireEvent.click(add);
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(add).toBeDisabled();
+
+    await act(async () => {
+      fail(new Error("database is locked"));
+    });
+
+    expect(toast.error).toHaveBeenCalledWith(zh.universalProvider.saveError, {
+      description: "database is locked",
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(field("name")).toHaveValue("My Gateway");
+    expect(field("baseUrl")).toHaveValue("https://gw.example.com");
+    expect(field("apiKey")).toHaveValue("sk-typed");
+    expect(add).toBeEnabled();
+  });
+
+  it("closes only after the save succeeds", async () => {
+    const results: Array<(saved: boolean) => void> = [];
+    const onSave = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          results.push(resolve);
+        }),
+    );
+    const { onClose, add } = renderNewProviderForm(onSave);
+
+    fireEvent.click(add);
+    await act(async () => {
+      results[0](false);
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(field("name")).toHaveValue("My Gateway");
+
+    fireEvent.click(add);
+    await act(async () => {
+      results[1](true);
+    });
+    expect(onSave).toHaveBeenCalledTimes(2);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("saves a cleared Codex model as unset, not as an empty string", async () => {
+    const onSaveAndSync = vi.fn().mockResolvedValue(true);
+    const onClose = vi.fn();
+    render(
+      <UniversalProviderFormModal
+        isOpen
+        onClose={onClose}
+        onSave={vi.fn()}
+        onSaveAndSync={onSaveAndSync}
+        editingProvider={gateway}
+      />,
+    );
+
+    fireEvent.change(screen.getByPlaceholderText("gpt-5.5"), {
+      target: { value: "" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: zh.universalProvider.saveAndSync }),
+    );
+    const confirm = screen.getByRole("dialog", {
+      name: zh.universalProvider.syncConfirmTitle,
+    });
+    fireEvent.click(
+      within(confirm).getByRole("button", {
+        name: zh.universalProvider.saveAndSync,
+      }),
+    );
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    const saved = onSaveAndSync.mock.calls[0][0] as UniversalProvider;
+    expect(saved.models.codex).toEqual({ reasoningEffort: "high" });
+    expect(saved.models.codex).not.toHaveProperty("model");
+  });
+
+  it("previews the Codex base_url the backend writes for a path-prefixed URL", () => {
+    render(
+      <UniversalProviderFormModal
+        isOpen
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+        editingProvider={{ ...gateway, baseUrl: "https://gw.example/openai" }}
+      />,
+    );
+
+    const codex = screen
+      .getAllByTestId("json-preview")
+      .map((pre) => JSON.parse(pre.textContent ?? "{}"))
+      .find((preview) => "config" in preview);
+    expect(codex.config).toContain('base_url = "https://gw.example/openai"');
+    expect(codex.config).not.toContain("/openai/v1");
+  });
 });

@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useDarkMode } from "@/hooks/useDarkMode";
 import { useTranslation } from "react-i18next";
 import { Eye, EyeOff, RefreshCw } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -19,13 +20,21 @@ import {
   type UniversalProviderPreset,
 } from "@/config/universalProviderPresets";
 import { deepClone } from "@/utils/deepClone";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import { generateUUID } from "@/utils/uuid";
+import {
+  claudeConfigPreview,
+  codexConfigPreview,
+  geminiConfigPreview,
+  withoutEmptyModels,
+} from "./universalProviderPreview";
 
 interface UniversalProviderFormModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (provider: UniversalProvider) => void;
-  onSaveAndSync?: (provider: UniversalProvider) => void;
+  /** Resolves false when saving failed; the modal then stays open. */
+  onSave: (provider: UniversalProvider) => Promise<boolean>;
+  onSaveAndSync?: (provider: UniversalProvider) => Promise<boolean>;
   editingProvider?: UniversalProvider | null;
   initialPreset?: UniversalProviderPreset | null;
 }
@@ -64,6 +73,10 @@ export function UniversalProviderFormModal({
   const [syncConfirmOpen, setSyncConfirmOpen] = useState(false);
   const [pendingProvider, setPendingProvider] =
     useState<UniversalProvider | null>(null);
+  // The modal closes only after a save succeeds, so it keeps the typed values
+  // when saving fails; the ref also stops a double click from saving twice.
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
 
   // Read the latest `t` without making it an effect dependency: switching the
   // UI language while the modal is open must not re-run the initialisation
@@ -125,134 +138,45 @@ export function UniversalProviderFormModal({
   // 更新模型配置
   const updateModel = useCallback(
     (app: "claude" | "codex" | "gemini", field: string, value: string) => {
-      setModels((prev) => ({
-        ...prev,
-        [app]: {
-          ...(prev[app] || {}),
-          [field]: value,
-        },
-      }));
+      setModels((prev) => {
+        // A cleared field is unset rather than "", so the backend falls back
+        // to its default instead of writing an empty model.
+        const next: Record<string, string> = { ...(prev[app] || {}) };
+        if (value === "") delete next[field];
+        else next[field] = value;
+        return { ...prev, [app]: next };
+      });
     },
     [],
   );
 
-  // 计算 Claude 配置 JSON 预览
-  const claudeConfigJson = useMemo(() => {
-    if (!claudeEnabled) return null;
-    const model = models.claude?.model || "claude-sonnet-4-20250514";
-    const haiku = models.claude?.haikuModel || "claude-haiku-4-20250514";
-    const sonnet = models.claude?.sonnetModel || "claude-sonnet-4-20250514";
-    const opus = models.claude?.opusModel || "claude-sonnet-4-20250514";
-    return {
-      env: {
-        ANTHROPIC_BASE_URL: baseUrl,
-        ANTHROPIC_AUTH_TOKEN: apiKey,
-        ANTHROPIC_MODEL: model,
-        ANTHROPIC_DEFAULT_HAIKU_MODEL: haiku,
-        ANTHROPIC_DEFAULT_SONNET_MODEL: sonnet,
-        ANTHROPIC_DEFAULT_OPUS_MODEL: opus,
-      },
-    };
-  }, [claudeEnabled, baseUrl, apiKey, models.claude]);
-
-  // 计算 Codex 配置 JSON 预览
-  const codexConfigJson = useMemo(() => {
-    if (!codexEnabled) return null;
-    const model = models.codex?.model || "gpt-5.5";
-    const reasoningEffort = models.codex?.reasoningEffort || "high";
-    // 确保 base_url 以 /v1 结尾（Codex 使用 OpenAI 兼容 API）
-    const codexBaseUrl = baseUrl.endsWith("/v1")
-      ? baseUrl
-      : `${baseUrl.replace(/\/+$/, "")}/v1`;
-    const configToml = `model_provider = "custom"
-model = "${model}"
-model_reasoning_effort = "${reasoningEffort}"
-disable_response_storage = true
-
-[model_providers.custom]
-name = "NewAPI"
-base_url = "${codexBaseUrl}"
-wire_api = "responses"
-requires_openai_auth = true`;
-    return {
-      auth: {
-        OPENAI_API_KEY: apiKey,
-      },
-      config: configToml,
-    };
-  }, [codexEnabled, baseUrl, apiKey, models.codex]);
-
-  // 计算 Gemini 配置 JSON 预览
-  const geminiConfigJson = useMemo(() => {
-    if (!geminiEnabled) return null;
-    const model = models.gemini?.model || "gemini-2.5-pro";
-    return {
-      env: {
-        GOOGLE_GEMINI_BASE_URL: baseUrl,
-        GEMINI_API_KEY: apiKey,
-        GEMINI_MODEL: model,
-      },
-    };
-  }, [geminiEnabled, baseUrl, apiKey, models.gemini]);
-
-  // 提交表单
-  const handleSubmit = useCallback(() => {
-    if (!name.trim() || !baseUrl.trim() || !apiKey.trim()) {
-      return;
-    }
-
-    const provider: UniversalProvider = editingProvider
-      ? {
-          ...editingProvider,
-          name: name.trim(),
-          baseUrl: baseUrl.trim(),
-          apiKey: apiKey.trim(),
-          websiteUrl: websiteUrl.trim() || undefined,
-          notes: notes.trim() || undefined,
-          apps: {
-            claude: claudeEnabled,
-            codex: codexEnabled,
-            gemini: geminiEnabled,
-          },
-          models,
-        }
-      : createUniversalProviderFromPreset(
-          selectedPreset || universalProviderPresets[0],
-          generateUUID(),
-          baseUrl.trim(),
-          apiKey.trim(),
-          name.trim(),
-        );
-
-    // 如果是新建，更新应用启用状态和模型
-    if (!editingProvider) {
-      provider.apps = {
+  // The preview mirrors what the backend writes (to_*_provider in
+  // src-tauri/src/provider.rs) for the values that would be saved.
+  const previewSource = useMemo(
+    () => ({
+      apps: {
         claude: claudeEnabled,
         codex: codexEnabled,
         gemini: geminiEnabled,
-      };
-      provider.models = models;
-      provider.websiteUrl = websiteUrl.trim() || undefined;
-      provider.notes = notes.trim() || undefined;
-    }
-
-    onSave(provider);
-    onClose();
-  }, [
-    editingProvider,
-    name,
-    baseUrl,
-    apiKey,
-    websiteUrl,
-    notes,
-    claudeEnabled,
-    codexEnabled,
-    geminiEnabled,
-    models,
-    selectedPreset,
-    onSave,
-    onClose,
-  ]);
+      },
+      baseUrl: baseUrl.trim(),
+      apiKey: apiKey.trim(),
+      models: withoutEmptyModels(models),
+    }),
+    [claudeEnabled, codexEnabled, geminiEnabled, baseUrl, apiKey, models],
+  );
+  const claudeConfigJson = useMemo(
+    () => claudeConfigPreview(previewSource),
+    [previewSource],
+  );
+  const codexConfigJson = useMemo(
+    () => codexConfigPreview(previewSource),
+    [previewSource],
+  );
+  const geminiConfigJson = useMemo(
+    () => geminiConfigPreview(previewSource),
+    [previewSource],
+  );
 
   // 构建 provider 对象的辅助函数
   const buildProvider = useCallback((): UniversalProvider | null => {
@@ -273,7 +197,7 @@ requires_openai_auth = true`;
             codex: codexEnabled,
             gemini: geminiEnabled,
           },
-          models,
+          models: withoutEmptyModels(models),
         }
       : createUniversalProviderFromPreset(
           selectedPreset || universalProviderPresets[0],
@@ -290,7 +214,7 @@ requires_openai_auth = true`;
         codex: codexEnabled,
         gemini: geminiEnabled,
       };
-      provider.models = models;
+      provider.models = withoutEmptyModels(models);
       provider.websiteUrl = websiteUrl.trim() || undefined;
       provider.notes = notes.trim() || undefined;
     }
@@ -310,6 +234,41 @@ requires_openai_auth = true`;
     selectedPreset,
   ]);
 
+  /** Runs a save; true when it succeeded. A rejection is shown as an error. */
+  const runSave = useCallback(
+    async (
+      save: (provider: UniversalProvider) => Promise<boolean>,
+      provider: UniversalProvider,
+      errorKey: string,
+    ): Promise<boolean> => {
+      if (savingRef.current) return false;
+      savingRef.current = true;
+      setSaving(true);
+      try {
+        return (await save(provider)) !== false;
+      } catch (error) {
+        console.error("Failed to save universal provider:", error);
+        toast.error(t(errorKey), {
+          description: extractErrorMessage(error) || undefined,
+        });
+        return false;
+      } finally {
+        savingRef.current = false;
+        setSaving(false);
+      }
+    },
+    [t],
+  );
+
+  // 提交表单
+  const handleSubmit = useCallback(async () => {
+    const provider = buildProvider();
+    if (!provider) return;
+    if (await runSave(onSave, provider, "universalProvider.saveError")) {
+      onClose();
+    }
+  }, [buildProvider, runSave, onSave, onClose]);
+
   // 打开保存并同步确认弹窗
   const handleSaveAndSyncClick = useCallback(() => {
     const provider = buildProvider();
@@ -320,14 +279,20 @@ requires_openai_auth = true`;
   }, [buildProvider, onSaveAndSync]);
 
   // 确认保存并同步
-  const confirmSaveAndSync = useCallback(() => {
+  const confirmSaveAndSync = useCallback(async () => {
     if (!pendingProvider || !onSaveAndSync) return;
 
-    onSaveAndSync(pendingProvider);
+    const saved = await runSave(
+      onSaveAndSync,
+      pendingProvider,
+      "universalProvider.saveAndSyncError",
+    );
     setSyncConfirmOpen(false);
     setPendingProvider(null);
-    onClose();
-  }, [pendingProvider, onSaveAndSync, onClose]);
+    if (saved) onClose();
+  }, [pendingProvider, onSaveAndSync, runSave, onClose]);
+
+  const canSubmit = !!name.trim() && !!baseUrl.trim() && !!apiKey.trim();
 
   const footer = (
     <>
@@ -337,15 +302,15 @@ requires_openai_auth = true`;
       {isEditMode && onSaveAndSync ? (
         <Button
           onClick={handleSaveAndSyncClick}
-          disabled={!name.trim() || !baseUrl.trim() || !apiKey.trim()}
+          disabled={!canSubmit || saving}
         >
           <RefreshCw className="mr-1.5 h-4 w-4" />
           {t("universalProvider.saveAndSync", { defaultValue: "保存并同步" })}
         </Button>
       ) : (
         <Button
-          onClick={handleSubmit}
-          disabled={!name.trim() || !baseUrl.trim() || !apiKey.trim()}
+          onClick={() => void handleSubmit()}
+          disabled={!canSubmit || saving}
         >
           {t("common.add", { defaultValue: "添加" })}
         </Button>

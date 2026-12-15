@@ -8,7 +8,7 @@ import { UniversalProviderFormModal } from "./UniversalProviderFormModal";
 import { universalProvidersApi } from "@/lib/api";
 import type { UniversalProvider, UniversalProvidersMap } from "@/types";
 import { deepClone } from "@/utils/deepClone";
-import { translateCommandError } from "@/utils/errorUtils";
+import { extractErrorMessage, translateCommandError } from "@/utils/errorUtils";
 import { generateUUID } from "@/utils/uuid";
 
 export function UniversalProviderPanel() {
@@ -54,42 +54,71 @@ export function UniversalProviderPanel() {
   }, [loadProviders]);
 
   // 添加/编辑供应商
+  // Resolves true once the provider is stored, so the form closes; a failed
+  // sync of a new provider is a warning, since the provider itself was saved.
   const handleSave = useCallback(
-    async (provider: UniversalProvider) => {
+    async (provider: UniversalProvider): Promise<boolean> => {
       try {
         await universalProvidersApi.upsert(provider);
-
-        // 新建模式下自动同步到各应用
-        if (!editingProvider) {
-          await universalProvidersApi.sync(provider.id);
-        }
-
-        toast.success(
-          editingProvider
-            ? t("universalProvider.updated", {
-                defaultValue: "统一供应商已更新",
-              })
-            : t("universalProvider.addedAndSynced", {
-                defaultValue: "统一供应商已添加并同步",
-              }),
-        );
-        loadProviders();
-        setEditingProvider(null);
       } catch (error) {
         console.error("Failed to save universal provider:", error);
         toast.error(
           t("universalProvider.saveError", {
             defaultValue: "保存统一供应商失败",
           }),
+          {
+            description:
+              translateCommandError(error, t) ||
+              extractErrorMessage(error) ||
+              undefined,
+          },
         );
+        return false;
       }
+
+      // 新建模式下自动同步到各应用
+      if (!editingProvider) {
+        try {
+          await universalProvidersApi.sync(provider.id);
+        } catch (error) {
+          console.error("Failed to sync universal provider:", error);
+          toast.warning(
+            t("universalProvider.addedButSyncFailed", {
+              defaultValue: "统一供应商已添加，但同步失败",
+            }),
+            {
+              description:
+                translateCommandError(error, t) ||
+                extractErrorMessage(error) ||
+                undefined,
+            },
+          );
+          loadProviders();
+          setEditingProvider(null);
+          return true;
+        }
+      }
+
+      toast.success(
+        editingProvider
+          ? t("universalProvider.updated", {
+              defaultValue: "统一供应商已更新",
+            })
+          : t("universalProvider.addedAndSynced", {
+              defaultValue: "统一供应商已添加并同步",
+            }),
+      );
+      loadProviders();
+      setEditingProvider(null);
+      return true;
     },
     [editingProvider, loadProviders, t],
   );
 
   // 保存并同步供应商
+  // Resolves false on any failure so the form stays open for a retry.
   const handleSaveAndSync = useCallback(
-    async (provider: UniversalProvider) => {
+    async (provider: UniversalProvider): Promise<boolean> => {
       try {
         await universalProvidersApi.upsert(provider);
         await universalProvidersApi.sync(provider.id);
@@ -100,6 +129,7 @@ export function UniversalProviderPanel() {
         );
         loadProviders();
         setEditingProvider(null);
+        return true;
       } catch (error) {
         console.error("Failed to save and sync universal provider:", error);
         toast.error(
@@ -108,6 +138,8 @@ export function UniversalProviderPanel() {
               defaultValue: "保存并同步失败",
             }),
         );
+        loadProviders();
+        return false;
       }
     },
     [loadProviders, t],
