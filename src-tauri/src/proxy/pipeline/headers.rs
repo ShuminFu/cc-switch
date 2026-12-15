@@ -31,6 +31,18 @@ const COPILOT_FINGERPRINT_HEADERS: &[&str] = &[
     "x-agent-task-id",
 ];
 
+/// Client cookies and client-IP headers (CCS-049 / SEC-15): a browser-based
+/// client's or LAN proxy's values are never sent to a third-party upstream. A
+/// provider's own local header override may still set them.
+const CLIENT_PRIVACY_HEADERS: &[&str] = &[
+    "cookie",
+    "x-forwarded-for",
+    "x-real-ip",
+    "via",
+    "x-forwarded-server",
+    "x-original-forwarded-for",
+];
+
 /// Connection, tracing and CDN headers that describe the client hop only.
 const CLIENT_HOP_HEADERS: &[&str] = &[
     "content-length",
@@ -141,7 +153,7 @@ impl HeaderPolicy<'_> {
                 continue;
             }
 
-            if CLIENT_HOP_HEADERS.contains(&key_str) {
+            if CLIENT_HOP_HEADERS.contains(&key_str) || CLIENT_PRIVACY_HEADERS.contains(&key_str) {
                 continue;
             }
 
@@ -172,6 +184,16 @@ impl HeaderPolicy<'_> {
 
             // Codex/OpenAI client fingerprints never leak to an Anthropic upstream.
             if self.codex_responses_to_anthropic && is_codex_client_fingerprint_header(key_str) {
+                continue;
+            }
+
+            // The client's ChatGPT account / OpenAI org identity only goes to
+            // OpenAI itself (CCS-049 / B2-21); the official passthrough route
+            // keeps it with the ChatGPT login it belongs to.
+            if is_openai_identity_header(key_str)
+                && !self.passthrough_client_authorization
+                && !self.upstream_is_openai()
+            {
                 continue;
             }
 
@@ -287,6 +309,17 @@ impl HeaderPolicy<'_> {
         out
     }
 
+    /// Whether the upstream is OpenAI's own API or the ChatGPT backend.
+    fn upstream_is_openai(&self) -> bool {
+        self.upstream_host.as_deref().is_some_and(|authority| {
+            crate::url_host::url_host(authority).is_some_and(|host| {
+                ["openai.com", "chatgpt.com"]
+                    .iter()
+                    .any(|domain| crate::url_host::host_is_or_under(&host, domain))
+            })
+        })
+    }
+
     fn beta_header_value(&self) -> Option<HeaderValue> {
         self.anthropic_beta
             .as_deref()
@@ -351,6 +384,14 @@ pub(crate) fn is_hop_by_hop_request_header(key_str: &str, connection_listed: &[S
         || connection_listed
             .iter()
             .any(|name| key_str.eq_ignore_ascii_case(name))
+}
+
+/// ChatGPT account and OpenAI organization/project identity headers.
+fn is_openai_identity_header(key_str: &str) -> bool {
+    matches!(
+        key_str,
+        "chatgpt-account-id" | "openai-organization" | "openai-project"
+    )
 }
 
 /// Headers a native Claude Code client never sends but the Codex/OpenAI CLI (and
@@ -546,6 +587,7 @@ pub(crate) fn apply_local_proxy_header_overrides(
 fn is_protected_local_proxy_override_header(name: &HeaderName) -> bool {
     let name = name.as_str();
     CLIENT_HOP_HEADERS.contains(&name)
+        || HOP_BY_HOP_REQUEST_HEADERS.contains(&name)
         || matches!(
             name,
             "host"
@@ -685,6 +727,127 @@ mod tests {
             out["anthropic-beta"],
             "claude-code-20250219,context-1m-2025-08-07"
         );
+    }
+
+    /// CCS-049 / SEC-15: cookies and client-IP headers never reach the
+    /// upstream, and the remaining client order is kept.
+    #[test]
+    fn cookies_and_client_ip_headers_are_not_forwarded() {
+        let mut client = client_headers();
+        client.append("cookie", HeaderValue::from_static("session=secret"));
+        client.append("x-forwarded-for", HeaderValue::from_static("10.0.0.7"));
+        client.append("x-real-ip", HeaderValue::from_static("10.0.0.7"));
+        client.append("via", HeaderValue::from_static("1.1 lan-proxy"));
+        client.append("x-forwarded-server", HeaderValue::from_static("lan"));
+        client.append(
+            "x-original-forwarded-for",
+            HeaderValue::from_static("10.0.0.8"),
+        );
+        client.append("x-custom", HeaderValue::from_static("kept"));
+        let out = policy(&client, &[]).build();
+        for name in [
+            "cookie",
+            "x-forwarded-for",
+            "x-real-ip",
+            "via",
+            "x-forwarded-server",
+            "x-original-forwarded-for",
+        ] {
+            assert!(!out.contains_key(name), "{name} must not be forwarded");
+        }
+        assert_eq!(
+            names(&out),
+            vec![
+                "host",
+                "user-agent",
+                "anthropic-version",
+                "accept-encoding",
+                "x-custom",
+                "anthropic-beta",
+                "content-type"
+            ]
+        );
+    }
+
+    /// CCS-049: local overrides cannot set hop-by-hop headers the raw writer
+    /// cannot honour (`keep-alive`, `proxy-connection`, `expect`), but may set
+    /// a cookie the provider needs.
+    #[test]
+    fn local_overrides_cannot_set_hop_by_hop_headers() {
+        let overrides = LocalProxyRequestOverrides {
+            headers: std::collections::HashMap::from([
+                ("Keep-Alive".to_string(), "timeout=5".to_string()),
+                ("Proxy-Connection".to_string(), "keep-alive".to_string()),
+                ("Expect".to_string(), "100-continue".to_string()),
+                ("Cookie".to_string(), "relay=1".to_string()),
+            ]),
+            body: None,
+        };
+        let mut headers = HeaderMap::new();
+        apply_local_proxy_header_overrides(&mut headers, Some(&overrides), false);
+        assert!(!headers.contains_key("keep-alive"));
+        assert!(!headers.contains_key("proxy-connection"));
+        assert!(!headers.contains_key("expect"));
+        assert_eq!(headers["cookie"], "relay=1");
+    }
+
+    /// CCS-049: a header the client lists in `Connection` is hop-by-hop and
+    /// is not forwarded; credentials listed there are still replaced.
+    #[test]
+    fn connection_listed_headers_are_not_forwarded() {
+        let mut client = HeaderMap::new();
+        client.append(
+            "connection",
+            HeaderValue::from_static("x-hop-secret, Authorization"),
+        );
+        client.append("x-hop-secret", HeaderValue::from_static("lan-only"));
+        client.append(
+            "authorization",
+            HeaderValue::from_static("Bearer PROXY_MANAGED"),
+        );
+        client.append("x-other", HeaderValue::from_static("kept"));
+        let auth = [(
+            HeaderName::from_static("authorization"),
+            HeaderValue::from_static("Bearer sk-real"),
+        )];
+        let out = policy(&client, &auth).build();
+        assert!(!out.contains_key("x-hop-secret"));
+        assert!(!out.contains_key("connection"));
+        assert_eq!(out["authorization"], "Bearer sk-real");
+        assert_eq!(out["x-other"], "kept");
+    }
+
+    /// CCS-049 / B2-21: ChatGPT account and OpenAI org headers reach only
+    /// OpenAI upstreams (or the official passthrough route).
+    #[test]
+    fn chatgpt_identity_headers_only_reach_openai() {
+        let mut client = HeaderMap::new();
+        client.append("chatgpt-account-id", HeaderValue::from_static("acct-1"));
+        client.append("openai-organization", HeaderValue::from_static("org-1"));
+        client.append("openai-project", HeaderValue::from_static("proj-1"));
+        let mut p = policy(&client, &[]);
+        p.send_anthropic_headers = false;
+        let out = p.build();
+        assert!(!out.contains_key("chatgpt-account-id"));
+        assert!(!out.contains_key("openai-organization"));
+        assert!(!out.contains_key("openai-project"));
+
+        for host in ["api.openai.com", "chatgpt.com:443"] {
+            let mut p = policy(&client, &[]);
+            p.upstream_host = Some(host.into());
+            let out = p.build();
+            assert_eq!(out["chatgpt-account-id"], "acct-1", "{host}");
+            assert_eq!(out["openai-organization"], "org-1", "{host}");
+        }
+
+        let mut p = policy(&client, &[]);
+        p.passthrough_client_authorization = true;
+        assert_eq!(p.build()["chatgpt-account-id"], "acct-1");
+
+        // A look-alike host is not OpenAI.
+        let mut p = policy(&client, &[]);
+        p.upstream_host = Some("api.openai.com.evil.example".into());
+        assert!(!p.build().contains_key("chatgpt-account-id"));
     }
 
     #[test]

@@ -11,7 +11,7 @@ merging; do not edit this table by hand.
 - **SKIPPED**: deliberately not done; the note says why.
 - **OPEN**: no commit cites it yet.
 
-774 findings · DONE: 611 · ALREADY-DONE: 2 · PARTIAL: 10 · SKIPPED: 6 · OPEN: 145
+774 findings · DONE: 610 · ALREADY-DONE: 2 · PARTIAL: 11 · SKIPPED: 6 · OPEN: 145
 
 | ID | Priority | Area | Finding | Status | Commits | Note |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -678,7 +678,7 @@ merging; do not edit this table by hand.
 | SEC-12 | P2 | security | Client-supplied `?key=` query parameter on Gemini routes is forwarded upstream and logged | DONE | 1637cbe |  |
 | SEC-13 | P2 | security | Debug logging writes full request bodies (prompts/code) and error paths log/store unbounded upstream bodies | DONE | 2523ae0 |  |
 | SEC-14 | P2 | security | Local proxy lacks resource limits and timeouts (unauthenticated DoS) | DONE | 08bd524 |  |
-| SEC-15 | P2 | security | Proxy forwards all unlisted client headers upstream and `/status` leaks provider details to any local client | DONE | 08bd524 |  |
+| SEC-15 | P2 | security | Proxy forwards all unlisted client headers upstream and `/status` leaks provider details to any local client | PARTIAL | 08bd524 | Cookie, X-Forwarded-For, X-Real-IP and Via are stripped and the mock-upstream test exists (CCS-049); the per-adapter header allow-list and one access policy for /status are still open |
 | SEC-16 | P2 | security | Webview CSP permits network access to any `http:`/`https:` origin | OPEN |  |  |
 | SEC-17 | P2 | security | Plaintext `http://` upstreams accepted for provider endpoints (keys sent in clear) | DONE | cb0c6a4 |  |
 | SEC-18 | P2 | security | Supply chain: GitHub Actions unpinned, signing-key prefix echoed on error, no dependency audit in CI | DONE | d3a46ee |  |

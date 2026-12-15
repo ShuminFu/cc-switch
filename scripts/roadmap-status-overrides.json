@@ -1,4 +1,8 @@
 {
+  "SEC-15": {
+    "status": "PARTIAL",
+    "note": "Cookie, X-Forwarded-For, X-Real-IP and Via are stripped and the mock-upstream test exists (CCS-049); the per-adapter header allow-list and one access policy for /status are still open"
+  },
   "TEST-43": {
     "status": "ALREADY-DONE",
     "note": "CI and release read .node-version via .github/actions/setup-pnpm and setup-node node-version-file; package.json engines.node >=22.12.0 (CI-09)",

@@ -1141,3 +1141,42 @@ async fn stream_idle_timeout_ends_the_stream_with_an_error_event() {
     );
     harness.stop().await;
 }
+
+/// CCS-049 / SEC-15: cookies, client-IP headers and Connection-listed headers
+/// the client sends never reach the upstream.
+#[tokio::test]
+async fn client_cookies_and_ip_headers_do_not_reach_the_upstream() {
+    let _guard = serial().lock().await;
+    let upstream = MockUpstream::start(Reply::Json(200, anthropic_message("Hello!"))).await;
+    let harness = start_proxy(&[claude_provider("a", &upstream.base_url(), None)], 3).await;
+
+    let response = harness
+        .client
+        .post(harness.url("/v1/messages"))
+        .header("content-type", "application/json")
+        .header("anthropic-version", "2023-06-01")
+        .header("x-api-key", "client-placeholder-key")
+        .header("cookie", "session=browser-secret")
+        .header("x-forwarded-for", "10.0.0.7")
+        .header("x-real-ip", "10.0.0.7")
+        .header("via", "1.1 lan-proxy")
+        .header("x-internal", "kept-unless-listed")
+        .json(&simple_request(false))
+        .send()
+        .await
+        .expect("send request through proxy");
+    assert_eq!(response.status(), 200);
+
+    let recorded = upstream.last_request();
+    for name in ["cookie", "x-forwarded-for", "x-real-ip", "via"] {
+        assert!(
+            !recorded.headers.contains_key(name),
+            "{name} reached the upstream: {:?}",
+            recorded.headers.get(name)
+        );
+    }
+    let raw_headers = format!("{:?}", recorded.headers);
+    assert!(!raw_headers.contains("browser-secret"));
+    assert!(!raw_headers.contains("10.0.0.7"));
+    harness.stop().await;
+}
