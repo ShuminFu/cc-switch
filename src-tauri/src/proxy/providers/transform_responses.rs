@@ -1965,7 +1965,10 @@ pub fn anthropic_to_responses(
         }
     }
 
-    if let Some(v) = body.get("tool_choice") {
+    // A request whose only tools were dropped server tools has no tools left;
+    // strict upstreams reject a tool_choice without tools (same as Chat).
+    let only_server_tools = !dropped_tool_names.is_empty() && result.get("tools").is_none();
+    if let Some(v) = body.get("tool_choice").filter(|_| !only_server_tools) {
         result["tool_choice"] = if super::transform::tool_choice_names_any(v, &dropped_tool_names) {
             json!("auto")
         } else {
@@ -3043,6 +3046,28 @@ mod tests {
         assert!(!tools.iter().any(|tool| tool["name"] == "web_fetch"));
         assert!(!tools.iter().any(|tool| tool["name"] == "bash"));
         assert_eq!(result["tool_choice"], json!("auto"));
+
+        // Only dropped server tools: no tools and no tool_choice remain
+        // (strict Responses upstreams reject a tool_choice without tools).
+        for choice in [
+            json!({"type": "any"}),
+            json!({"type": "tool", "name": "web_fetch"}),
+            json!({"type": "auto", "disable_parallel_tool_use": true}),
+        ] {
+            let input = json!({
+                "model": "gpt-5",
+                "messages": [{"role": "user", "content": "hi"}],
+                "tools": [
+                    {"type": "web_fetch_20250910", "name": "web_fetch"},
+                    {"type": "bash_20250124", "name": "bash"}
+                ],
+                "tool_choice": choice
+            });
+            let result = anthropic_to_responses(input, None, false, false).unwrap();
+            assert!(result.get("tools").is_none(), "{result}");
+            assert!(result.get("tool_choice").is_none(), "{result}");
+            assert!(result.get("parallel_tool_calls").is_none(), "{result}");
+        }
     }
 
     #[test]

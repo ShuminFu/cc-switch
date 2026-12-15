@@ -27,7 +27,7 @@ with a transform error instead of being silently changed).
 | `thinking`, `output_config.effort` | mapped (`reasoning_effort`, or the provider's vendor reasoning form) | mapped (`reasoning.effort`, `reasoning.summary: "auto"`) | mapped (`generationConfig.thinkingConfig`) |
 | `tools` | mapped (`function` tools; schema sanitized; a missing, null or empty `description` is omitted, never sent as `null`) | mapped (same as Chat) | mapped (`functionDeclarations`; schema sanitized; a non-string `enum` selects `parametersJsonSchema`) |
 | Anthropic server tools (a `type` other than `custom`: `web_search_*`, `web_fetch_*`, `code_execution_*`, `bash_*`, `text_editor_*`, `computer_*`, `memory_*`, `BatchTool`) | dropped (logged at debug; never sent as a parameterless function) | `web_search_*` mapped to the hosted `web_search` tool; the others dropped | `BatchTool` dropped; others mapped as functions |
-| `tool_choice` | mapped (`any` becomes `required`; `disable_parallel_tool_use` becomes `parallel_tool_calls: false`; a forced dropped server tool becomes `auto`, and is omitted when no tools remain) | mapped (same as Chat; a forced dropped server tool becomes `auto`) | mapped (`functionCallingConfig`); unknown values are an error |
+| `tool_choice` | mapped (`any` becomes `required`; `disable_parallel_tool_use` becomes `parallel_tool_calls: false`; a forced dropped server tool becomes `auto`, and is omitted when no tools remain) | mapped (same as Chat; a forced dropped server tool becomes `auto`, and is omitted when no tools remain) | mapped (`functionCallingConfig`); unknown values are an error |
 | `metadata`, `service_tier`, `container`, `mcp_servers` | dropped | dropped (Codex OAuth fast mode sets `service_tier` itself) | dropped |
 
 ### Content blocks
