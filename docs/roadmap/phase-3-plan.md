@@ -1,6 +1,6 @@
 # CC Switch — phase 3 plan
 
-_Generated 2026-12-15 from commit `d19c02014` (v3.17.0). Companion files: [phase-3-tickets.md](./phase-3-tickets.md) (all 100 tickets in full) and [phase-3-tickets.json](./phase-3-tickets.json) (machine-readable, ready for bulk issue creation)._
+_Generated 2026-12-15 from commit `65764052b` (v3.17.0). Companion files: [phase-3-tickets.md](./phase-3-tickets.md) (all 100 tickets in full) and [phase-3-tickets.json](./phase-3-tickets.json) (machine-readable, ready for bulk issue creation)._
 
 ## Harden the seams: fix what the phase-2 changes left between subsystems, finish the partial tickets, then clear the long tail.
 
