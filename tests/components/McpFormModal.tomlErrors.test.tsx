@@ -113,6 +113,26 @@ describe("MCP TOML errors follow the UI language (CCS-242)", () => {
     expect(upsertMock).not.toHaveBeenCalled();
   });
 
+  it("clears the TOML error once the text is valid again", async () => {
+    render(
+      <McpFormModal onSave={vi.fn()} onClose={vi.fn()} defaultFormat="toml" />,
+    );
+    const editor = screen.getByTestId("config-editor");
+    const error = "MCP servers of type stdio must include a command field";
+
+    fireEvent.change(editor, {
+      target: { value: '[mcp_servers.demo]\ntype = "stdio"\n' },
+    });
+    expect(await screen.findByText(error)).toBeInTheDocument();
+
+    fireEvent.change(editor, {
+      target: {
+        value: '[mcp_servers.demo]\ntype = "stdio"\ncommand = "npx"\n',
+      },
+    });
+    await waitFor(() => expect(screen.queryByText(error)).toBeNull());
+  });
+
   it.each<[TomlMcpErrorCode, { type?: string }, string]>([
     ["empty", {}, "TOML content cannot be empty"],
     [

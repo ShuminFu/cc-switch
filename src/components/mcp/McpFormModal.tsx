@@ -226,6 +226,8 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
           setFormId(extractedId);
         }
       }
+
+      setConfigError("");
     } else {
       try {
         const result = parseSmartMcpJson(value);
