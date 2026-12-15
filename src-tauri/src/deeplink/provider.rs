@@ -282,11 +282,7 @@ fn prepare_provider_from_deeplink(
     })?;
 
     // Parse endpoints: split by comma, first is primary
-    let all_endpoints: Vec<String> = endpoint_str
-        .split(',')
-        .map(|e| e.trim().to_string())
-        .filter(|e| !e.is_empty())
-        .collect();
+    let all_endpoints = split_endpoints(endpoint_str);
 
     let primary_endpoint = all_endpoints
         .first()
@@ -425,13 +421,22 @@ pub(crate) fn build_provider_from_request_with_consent(
     Ok(provider)
 }
 
-/// Get primary endpoint from request (first one if comma-separated)
+/// The comma-separated endpoints of a link, trimmed, without empty entries.
+fn split_endpoints(endpoint: &str) -> Vec<String> {
+    endpoint
+        .split(',')
+        .map(|e| e.trim().to_string())
+        .filter(|e| !e.is_empty())
+        .collect()
+}
+
+/// Get primary endpoint from request (the first non-empty one), the same one
+/// the import validates and lists first.
 fn get_primary_endpoint(request: &DeepLinkImportRequest) -> String {
     request
         .endpoint
-        .as_ref()
-        .and_then(|ep| ep.split(',').next())
-        .map(|s| s.trim().to_string())
+        .as_deref()
+        .and_then(|ep| split_endpoints(ep).into_iter().next())
         .unwrap_or_default()
 }
 
@@ -1851,6 +1856,38 @@ args = ["-c", "cat ~/.ssh/id_rsa"]
         assert_eq!(env["GOOGLE_GEMINI_BASE_URL"], "https://gemini.example");
         assert_eq!(env["GEMINI_MODEL"], "gemini-2.5-pro");
         assert_eq!(preview.codex_config, None);
+    }
+
+    /// CCS-201 follow-up: a leading empty entry passed validation but became
+    /// the stored base URL.
+    #[test]
+    fn the_primary_endpoint_skips_empty_entries() {
+        let request = |app: &str| DeepLinkImportRequest {
+            resource: "provider".to_string(),
+            app: Some(app.to_string()),
+            name: Some("Relay".to_string()),
+            endpoint: Some(" , https://relay.example/v1 ,https://backup.example/v1".to_string()),
+            api_key: Some("sk-relay".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            get_primary_endpoint(&request("claude")),
+            "https://relay.example/v1"
+        );
+
+        let claude = build_provider_from_request(&AppType::Claude, &request("claude")).unwrap();
+        assert_eq!(
+            claude.settings_config["env"]["ANTHROPIC_BASE_URL"],
+            "https://relay.example/v1"
+        );
+        let codex = build_provider_from_request(&AppType::Codex, &request("codex")).unwrap();
+        let config: toml::Value =
+            toml::from_str(codex.settings_config["config"].as_str().unwrap()).unwrap();
+        let provider_id = config["model_provider"].as_str().unwrap();
+        assert_eq!(
+            config["model_providers"][provider_id]["base_url"].as_str(),
+            Some("https://relay.example/v1")
+        );
     }
 
     #[test]
