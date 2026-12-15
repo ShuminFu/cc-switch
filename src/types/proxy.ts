@@ -41,6 +41,23 @@ export interface ProxyServerInfo {
   started_at: string;
 }
 
+/** Why launch could not take an app over again (CCS-223). */
+export type TakeoverRestoreFailureCode =
+  | "server_start_failed"
+  | "live_config_invalid"
+  | "takeover_failed";
+
+/** An app whose takeover launch could not restore. */
+export interface TakeoverRestoreFailure {
+  appType: string;
+  /** Stable reason, translated in the UI. */
+  code: TakeoverRestoreFailureCode;
+  /** The backend's own error text, shown only as detail. */
+  error: string;
+  /** The takeover flag is still set: the next launch tries again. */
+  enabledKept: boolean;
+}
+
 export interface ProxyTakeoverStatus {
   claude: boolean;
   "claude-desktop"?: boolean;

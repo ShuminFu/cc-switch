@@ -290,7 +290,12 @@
     "officialBlockedByProxy": "本地路由模式下不能切换到官方供应商，使用路由访问官方 API 可能导致账号被封禁",
     "proxyOfficialWarning": "当前供应商 {{name}} 是官方供应商，建议切换到第三方供应商后再使用本地路由",
     "trayActionFailed": "托盘操作失败：{{error}}",
-    "proxyTakeoverRestoreFailed": "启动时未能恢复 {{apps}} 的路由：{{error}}",
+    "proxyTakeoverRestoreFailed": "启动时未能恢复 {{apps}} 的路由：{{reason}}",
+    "proxyTakeoverRestoreReason": {
+      "server_start_failed": "本地代理未能启动",
+      "live_config_invalid": "应用的配置文件缺失或无效",
+      "takeover_failed": "未能将应用配置切换到代理"
+    },
     "proxyTakeoverRestoreKept": "路由保持开启，下次启动时会重试。如需立即重试，请先关闭再重新开启。",
     "proxyReasonClaudeDesktop": "使用 Claude Desktop 本地路由模式",
     "mcpImportedBeforeSwitch": "已将配置文件中未受管理的 MCP 服务器导入 CC Switch：{{ids}}",

@@ -1,8 +1,11 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "sonner";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { http, HttpResponse } from "msw";
 import { useAppEventBridges } from "@/hooks/useAppEventBridges";
+import { server } from "../msw/server";
+import { emitTauriEvent } from "../msw/tauriMocks";
 
 type Handler = (payload: unknown) => void | Promise<void>;
 const handlers = new Map<string, Handler>();
@@ -176,58 +179,99 @@ describe("useAppEventBridges MCP projection skips", () => {
 });
 
 describe("useAppEventBridges takeover restore failures", () => {
+  const TAKE = "http://tauri.local/take_takeover_restore_failures";
+
+  /** Answer the take command with each batch in turn, then with []. */
+  function queueRestoreFailures(...batches: unknown[][]) {
+    const calls = { count: 0 };
+    server.use(
+      http.post(TAKE, () => {
+        const batch = batches[calls.count] ?? [];
+        calls.count += 1;
+        return HttpResponse.json(batch);
+      }),
+    );
+    return calls;
+  }
+
   beforeEach(() => {
     handlers.clear();
     t.mockClear();
   });
 
-  it("names the apps and the error, and says when takeover stays on", async () => {
+  it("shows failures launch reported before the UI listened, once", async () => {
+    const calls = queueRestoreFailures([
+      {
+        appType: "claude",
+        code: "server_start_failed",
+        error: "端口被占用",
+        enabledKept: true,
+      },
+      {
+        appType: "codex",
+        code: "server_start_failed",
+        error: "端口被占用",
+        enabledKept: true,
+      },
+    ]);
     renderBridges();
-    const handler = handlers.get("proxy-takeover-restore-failed");
-    expect(handler).toBeDefined();
-
-    await act(async () => {
-      await handler!({
-        failures: [
-          { appType: "claude", error: "port in use", enabledKept: true },
-          { appType: "codex", error: "port in use", enabledKept: true },
-        ],
-      });
-    });
 
     expect(
       await screen.findByText("notifications.proxyTakeoverRestoreFailed"),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText("notifications.proxyTakeoverRestoreKept"),
     ).toBeInTheDocument();
     expect(t).toHaveBeenCalledWith("notifications.proxyTakeoverRestoreFailed", {
       apps: "Claude, Codex",
-      error: "port in use",
+      reason: "notifications.proxyTakeoverRestoreReason.server_start_failed",
     });
+    // The raw backend text is only the detail, next to the retry hint.
+    expect(screen.getByText(/端口被占用/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/notifications\.proxyTakeoverRestoreKept/),
+    ).toBeInTheDocument();
+
+    // A later hint finds nothing new: still one toast.
+    await act(async () => {
+      emitTauriEvent("proxy-takeover-restore-failed", {});
+    });
+    await waitFor(() => expect(calls.count).toBe(2));
+    expect(
+      screen.getAllByText("notifications.proxyTakeoverRestoreFailed"),
+    ).toHaveLength(1);
   });
 
-  it("leaves out the retry hint when the app's takeover was turned off", async () => {
+  it("takes failures again when the event hints at new ones", async () => {
+    const calls = queueRestoreFailures(
+      [],
+      [
+        {
+          appType: "gemini",
+          code: "live_config_invalid",
+          error: "Gemini .env 文件不存在",
+          enabledKept: false,
+        },
+      ],
+    );
     renderBridges();
-    const handler = handlers.get("proxy-takeover-restore-failed");
+    await waitFor(() => expect(calls.count).toBe(1));
+    expect(
+      screen.queryByText("notifications.proxyTakeoverRestoreFailed"),
+    ).not.toBeInTheDocument();
 
     await act(async () => {
-      await handler!({
-        failures: [
-          { appType: "gemini", error: "missing .env", enabledKept: false },
-        ],
-      });
+      emitTauriEvent("proxy-takeover-restore-failed", { failures: [] });
     });
 
     expect(
       await screen.findByText("notifications.proxyTakeoverRestoreFailed"),
     ).toBeInTheDocument();
-    expect(
-      screen.queryByText("notifications.proxyTakeoverRestoreKept"),
-    ).not.toBeInTheDocument();
     expect(t).toHaveBeenCalledWith("notifications.proxyTakeoverRestoreFailed", {
       apps: "Gemini",
-      error: "missing .env",
+      reason: "notifications.proxyTakeoverRestoreReason.live_config_invalid",
     });
+    // Turned off, so no retry hint; the raw text stays as detail.
+    expect(
+      screen.queryByText(/notifications\.proxyTakeoverRestoreKept/),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText(/Gemini \.env 文件不存在/)).toBeInTheDocument();
   });
 });

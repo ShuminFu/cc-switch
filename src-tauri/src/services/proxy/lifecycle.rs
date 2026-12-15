@@ -285,6 +285,7 @@ impl ProxyService {
                     if self.takeover_flag_set(app).await {
                         failures.push(TakeoverRestoreFailure {
                             app_type: app.to_string(),
+                            code: RESTORE_FAILED_SERVER_START,
                             error: e.clone(),
                             enabled_kept: true,
                         });
@@ -321,6 +322,11 @@ impl ProxyService {
                     };
                     failures.push(TakeoverRestoreFailure {
                         app_type: app.to_string(),
+                        code: if broken {
+                            RESTORE_FAILED_LIVE_CONFIG
+                        } else {
+                            RESTORE_FAILED_TAKEOVER
+                        },
                         error: e,
                         enabled_kept,
                     });
@@ -329,6 +335,12 @@ impl ProxyService {
         }
 
         if !failures.is_empty() {
+            // Kept until the UI takes them: the event is lost when it comes
+            // before the UI listens (CCS-223 follow-up).
+            self.restore_failures
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend(failures.iter().cloned());
             self.emit_event(
                 EVENT_TAKEOVER_RESTORE_FAILED,
                 json!({ "failures": failures }),
@@ -336,6 +348,16 @@ impl ProxyService {
             .await;
         }
         failures
+    }
+
+    /// Take the launch restore failures not taken yet, each exactly once.
+    pub fn take_restore_failures(&self) -> Vec<TakeoverRestoreFailure> {
+        std::mem::take(
+            &mut *self
+                .restore_failures
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
     }
 
     /// The launch retry of [`Self::start`]: skipped (Ok(false)) when none of

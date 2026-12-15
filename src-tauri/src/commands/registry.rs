@@ -174,6 +174,7 @@ pub(crate) fn invoke_handler(
         crate::commands::stop_proxy_server,
         crate::commands::stop_proxy_with_restore,
         crate::commands::get_proxy_takeover_status,
+        crate::commands::take_takeover_restore_failures,
         crate::commands::set_proxy_takeover_for_app,
         crate::commands::get_proxy_status,
         crate::commands::get_proxy_caller_token,

@@ -163,6 +163,9 @@ pub struct ProxyService {
     /// Server starts that failed, so tests can act inside the launch retry.
     #[cfg(test)]
     failed_starts: Arc<std::sync::atomic::AtomicUsize>,
+    /// Launch restore failures the UI has not taken yet. The launch event can
+    /// come before the UI listens, so the UI takes them on mount as well.
+    restore_failures: Arc<std::sync::Mutex<Vec<TakeoverRestoreFailure>>>,
 }
 
 /// Apps whose live config can be taken over by the proxy.
@@ -194,11 +197,23 @@ pub const EVENT_TAKEOVER_RESTORE_FAILED: &str = "proxy-takeover-restore-failed";
 /// not start, e.g. while the instance being replaced still holds the port.
 const STARTUP_START_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// [`TakeoverRestoreFailure::code`]: the server did not start.
+pub const RESTORE_FAILED_SERVER_START: &str = "server_start_failed";
+/// [`TakeoverRestoreFailure::code`]: the app's live config is missing or
+/// does not parse.
+pub const RESTORE_FAILED_LIVE_CONFIG: &str = "live_config_invalid";
+/// [`TakeoverRestoreFailure::code`]: the takeover failed otherwise (an IO
+/// error writing the live config, say).
+pub const RESTORE_FAILED_TAKEOVER: &str = "takeover_failed";
+
 /// An app whose takeover launch could not restore.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TakeoverRestoreFailure {
     pub app_type: String,
+    /// Why, as a stable code the UI translates (one of the `RESTORE_FAILED_*`
+    /// constants); `error` is the backend's own text, shown only as detail.
+    pub code: &'static str,
     pub error: String,
     /// The app's takeover flag is still set, so the next launch tries again.
     pub enabled_kept: bool,
@@ -223,6 +238,7 @@ impl ProxyService {
             emitted_events: Arc::default(),
             #[cfg(test)]
             failed_starts: Arc::default(),
+            restore_failures: Arc::default(),
         }
     }
 }

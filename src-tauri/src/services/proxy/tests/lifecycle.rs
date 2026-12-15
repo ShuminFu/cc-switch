@@ -184,6 +184,7 @@ async fn startup_restore_keeps_flags_and_reports_when_the_port_is_taken() {
     assert_eq!(reported.len(), 2);
     for failure in reported {
         assert_eq!(failure["enabledKept"], json!(true));
+        assert_eq!(failure["code"], json!("server_start_failed"));
         assert!(
             failure["error"]
                 .as_str()
@@ -280,8 +281,16 @@ async fn startup_restore_clears_only_the_app_whose_config_fails() {
     assert_eq!(events.len(), 1);
     assert_eq!(
         events[0].1["failures"],
-        json!([{ "appType": "claude", "error": failures[0].error, "enabledKept": false }])
+        json!([{
+            "appType": "claude",
+            "code": "live_config_invalid",
+            "error": failures[0].error,
+            "enabledKept": false,
+        }])
     );
+    // The UI takes them once, also when the event came before it listened.
+    assert_eq!(service.take_restore_failures(), failures);
+    assert!(service.take_restore_failures().is_empty(), "taken once");
     service.stop_with_restore().await.expect("stop");
 }
 
@@ -342,6 +351,7 @@ async fn startup_restore_keeps_the_flag_after_an_io_error_reading_the_live_file(
     assert_eq!(failures.len(), 1, "{failures:?}");
     assert!(failures[0].enabled_kept, "{failures:?}");
     assert!(takeover_flag(&db, "claude").await, "claude flag kept");
+    assert_eq!(failures[0].code, RESTORE_FAILED_TAKEOVER);
     let events = service.emitted_events();
     assert_eq!(events[0].1["failures"][0]["enabledKept"], json!(true));
     std::fs::remove_dir(&live).expect("remove the directory");
@@ -365,6 +375,7 @@ async fn startup_restore_clears_the_flag_of_an_unparsable_live_file() {
 
     assert_eq!(failures.len(), 1, "{failures:?}");
     assert!(!failures[0].enabled_kept, "{failures:?}");
+    assert_eq!(failures[0].code, RESTORE_FAILED_LIVE_CONFIG);
     assert!(!takeover_flag(&db, "claude").await, "claude flag cleared");
 }
 

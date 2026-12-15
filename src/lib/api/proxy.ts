@@ -3,6 +3,7 @@ import type {
   ProxyStatus,
   ProxyServerInfo,
   ProxyTakeoverStatus,
+  TakeoverRestoreFailure,
   GlobalProxyConfig,
   AppProxyConfig,
   FailoverTuning,
@@ -41,6 +42,11 @@ export const proxyApi = {
   // 获取各应用接管状态
   async getProxyTakeoverStatus(): Promise<ProxyTakeoverStatus> {
     return invoke("get_proxy_takeover_status");
+  },
+
+  // Launch takeover-restore failures not shown yet (each returned once)
+  async takeTakeoverRestoreFailures(): Promise<TakeoverRestoreFailure[]> {
+    return invoke("take_takeover_restore_failures");
   },
 
   // 为指定应用开启/关闭接管

@@ -48,6 +48,17 @@ pub async fn get_proxy_takeover_status(
     state.proxy_service.get_takeover_status().await
 }
 
+/// Take the launch takeover-restore failures the UI has not shown yet
+/// (CCS-223 follow-up). The UI calls it on mount and on each
+/// `proxy-takeover-restore-failed` hint, so failures from before it listened
+/// are shown too, each once.
+#[tauri::command]
+pub async fn take_takeover_restore_failures(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<crate::services::proxy::TakeoverRestoreFailure>, String> {
+    Ok(state.proxy_service.take_restore_failures())
+}
+
 /// 为指定应用开启/关闭接管
 #[tauri::command]
 pub async fn set_proxy_takeover_for_app(

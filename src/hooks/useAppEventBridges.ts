@@ -1,7 +1,15 @@
+import { useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
+import { listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
-import { providersApi, type AppId, type ProviderSwitchEvent } from "@/lib/api";
+import {
+  providersApi,
+  proxyApi,
+  type AppId,
+  type ProviderSwitchEvent,
+} from "@/lib/api";
+import type { TakeoverRestoreFailure } from "@/types/proxy";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { getAppLabel, isAppId } from "@/config/appConfig";
 import {
@@ -19,12 +27,6 @@ interface McpProjectionSkip {
   reason: string;
 }
 
-interface TakeoverRestoreFailure {
-  appType: string;
-  error: string;
-  enabledKept: boolean;
-}
-
 interface SyncStatusUpdatedPayload {
   source?: string;
   status?: string;
@@ -34,8 +36,8 @@ interface SyncStatusUpdatedPayload {
 /**
  * Backend → frontend event listeners for the app shell: provider switches
  * from the tray, universal-provider sync, profile application, cloud-sync
- * status and proxy warnings. All go through useTauriEvent, which removes a
- * listener that resolves after unmount.
+ * status and proxy warnings. All but the launch restore failures go through
+ * useTauriEvent, which removes a listener that resolves after unmount.
  */
 export function useAppEventBridges(
   activeApp: AppId,
@@ -174,36 +176,80 @@ export function useAppEventBridges(
     },
   );
 
-  // Launch could not take apps over again. A server that did not start keeps
-  // their takeover on (the next launch retries); a broken live config turned
-  // that app's takeover off.
-  useTauriEvent<{ failures?: TakeoverRestoreFailure[] } | null | undefined>(
-    "proxy-takeover-restore-failed",
-    async (payload) => {
-      const failures = payload?.failures ?? [];
+  // Launch could not take apps over again. A server that did not start, or an
+  // IO error, keeps their takeover on (the next launch retries); a broken live
+  // config turned that app's takeover off. The backend keeps the failures until
+  // they are taken, because launch can report them before this listener exists;
+  // the event is only a hint to take them, so each is shown once.
+  const tRef = useRef(t);
+  tRef.current = t;
+  useEffect(() => {
+    let disposed = false;
+    const showRestoreFailures = async () => {
+      let failures: TakeoverRestoreFailure[];
+      try {
+        failures = await proxyApi.takeTakeoverRestoreFailures();
+      } catch (error) {
+        console.error("Failed to take takeover restore failures", error);
+        return;
+      }
       if (failures.length === 0) return;
       await queryClient.invalidateQueries({ queryKey: proxyKeys.status });
       await queryClient.invalidateQueries({
         queryKey: proxyKeys.takeoverStatus,
       });
+      const translate = tRef.current;
       const apps = failures
         .map(({ appType }) =>
           isAppId(appType) ? getAppLabel(appType) : appType,
         )
         .join(", ");
-      const error = [...new Set(failures.map((f) => f.error))].join("; ");
+      const reason = [
+        ...new Set(
+          failures.map((f) =>
+            translate(`notifications.proxyTakeoverRestoreReason.${f.code}`, {
+              defaultValue: f.error,
+            }),
+          ),
+        ),
+      ].join("; ");
+      const details = [...new Set(failures.map((f) => f.error))].join("\n");
+      const kept = failures.some((f) => f.enabledKept)
+        ? translate("notifications.proxyTakeoverRestoreKept")
+        : undefined;
       toast.error(
-        t("notifications.proxyTakeoverRestoreFailed", { apps, error }),
+        translate("notifications.proxyTakeoverRestoreFailed", { apps, reason }),
         {
           id: "proxy-takeover-restore-failed",
-          description: failures.some((f) => f.enabledKept)
-            ? t("notifications.proxyTakeoverRestoreKept")
-            : undefined,
+          description: [kept, details].filter(Boolean).join("\n"),
           duration: 10000,
         },
       );
-    },
-  );
+    };
+    const unlisten = listen("proxy-takeover-restore-failed", () => {
+      if (!disposed) void showRestoreFailures();
+    });
+    // Take once the listener is in place, so nothing falls in between.
+    void unlisten.then(
+      () => {
+        if (!disposed) void showRestoreFailures();
+      },
+      (error) => {
+        console.error(
+          "Failed to subscribe proxy-takeover-restore-failed",
+          error,
+        );
+        if (!disposed) void showRestoreFailures();
+      },
+    );
+    return () => {
+      disposed = true;
+      void unlisten.then(
+        (off) => off(),
+        () => undefined,
+      );
+    };
+  }, [queryClient]);
 
   useTauriEvent<{ appType: string; providerName: string }>(
     "proxy-official-warning",

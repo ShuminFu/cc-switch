@@ -290,7 +290,12 @@
     "officialBlockedByProxy": "ローカルルーティングモード中は公式プロバイダーに切り替えできません。ルーティング経由で公式 API にアクセスするとアカウントが停止される可能性があります。",
     "proxyOfficialWarning": "現在のプロバイダー {{name}} は公式です。ローカルルーティングを使用する前にサードパーティプロバイダーに切り替えてください。",
     "trayActionFailed": "トレイ操作に失敗しました: {{error}}",
-    "proxyTakeoverRestoreFailed": "起動時に {{apps}} のルーティングを復元できませんでした: {{error}}",
+    "proxyTakeoverRestoreFailed": "起動時に {{apps}} のルーティングを復元できませんでした: {{reason}}",
+    "proxyTakeoverRestoreReason": {
+      "server_start_failed": "ローカルプロキシを起動できませんでした",
+      "live_config_invalid": "アプリの設定ファイルが見つからないか無効です",
+      "takeover_failed": "アプリの設定をプロキシに切り替えられませんでした"
+    },
     "proxyTakeoverRestoreKept": "ルーティングはオンのままで、次回起動時に再試行されます。今すぐ再試行するには、一度オフにしてから再度オンにしてください。",
     "proxyReasonClaudeDesktop": "Claude Desktop のローカルルートモードを使用しており",
     "mcpImportedBeforeSwitch": "CC Switch で管理されていなかった MCP サーバーを設定ファイルからインポートしました：{{ids}}",

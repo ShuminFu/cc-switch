@@ -310,6 +310,10 @@ export const handlers = [
     }),
   ),
 
+  http.post(`${TAURI_ENDPOINT}/take_takeover_restore_failures`, () =>
+    success([]),
+  ),
+
   http.post(`${TAURI_ENDPOINT}/get_proxy_takeover_status`, () =>
     success({
       claude: false,
