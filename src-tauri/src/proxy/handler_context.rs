@@ -8,6 +8,7 @@ use crate::proxy::{
     extract_session_id,
     forwarder::RequestForwarder,
     server::ProxyState,
+    session::ClientFormat,
     types::{AppProxyConfig, CopilotOptimizerConfig, OptimizerConfig, RectifierConfig},
     ProxyError,
 };
@@ -116,8 +117,8 @@ impl RequestContext {
             .unwrap_or("unknown")
             .to_string();
 
-        // 提取 Session ID
-        let session_result = extract_session_id(headers, body, app_type_str);
+        // 提取 Session ID（按协议：Claude Desktop 同 Claude，Grok Build 同 Codex）
+        let session_result = extract_session_id(headers, body, ClientFormat::from(&app_type));
         let session_id = session_result.session_id.clone();
 
         log::debug!(
@@ -299,7 +300,88 @@ pub(crate) fn extract_gemini_model_from_path(endpoint: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::extract_gemini_model_from_path;
+    use super::{extract_gemini_model_from_path, RequestContext};
+    use crate::app_config::AppType;
+    use crate::database::Database;
+    use crate::provider::Provider;
+    use crate::proxy::{
+        failover_switch::FailoverSwitchManager,
+        providers::{codex_chat_history::CodexChatHistoryStore, gemini_shadow::GeminiShadowStore},
+        server::ProxyState,
+        types::{ProxyConfig, ProxyStatus},
+        ProviderRouter,
+    };
+    use axum::http::HeaderMap;
+    use serde_json::json;
+    use serial_test::serial;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+
+    /// The context of a request for `app_type`, whose current provider is a
+    /// placeholder (nothing is forwarded).
+    async fn context_for(
+        app_type: AppType,
+        app_type_str: &'static str,
+        headers: &HeaderMap,
+    ) -> RequestContext {
+        let db = Arc::new(Database::memory().unwrap());
+        let provider = Provider::with_id("p1".to_string(), "P1".to_string(), json!({}), None);
+        db.save_provider(app_type_str, &provider).unwrap();
+        db.set_current_provider(app_type_str, "p1").unwrap();
+        let state = ProxyState {
+            db: db.clone(),
+            config: Arc::new(RwLock::new(ProxyConfig::default())),
+            status: Arc::new(RwLock::new(ProxyStatus::default())),
+            start_time: Arc::new(RwLock::new(None)),
+            current_providers: Arc::new(RwLock::new(HashMap::new())),
+            provider_router: Arc::new(ProviderRouter::new(db.clone())),
+            gemini_shadow: Arc::new(GeminiShadowStore::default()),
+            codex_chat_history: Arc::new(CodexChatHistoryStore::default()),
+            app_handle: None,
+            failover_manager: Arc::new(FailoverSwitchManager::new(db)),
+        };
+        let body = json!({"model": "test-model", "input": "hi"});
+        RequestContext::new(&state, &body, headers, app_type, "Test", app_type_str)
+            .await
+            .unwrap()
+    }
+
+    /// CCS-211: Claude Desktop speaks the Claude protocol, so its Claude Code
+    /// session header is honored.
+    #[tokio::test]
+    #[serial]
+    async fn claude_desktop_request_takes_the_claude_code_session_header() {
+        let _home = crate::test_support::TestHome::new();
+        crate::settings::reload_settings().unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-claude-code-session-id",
+            "desktop-session-1".parse().unwrap(),
+        );
+
+        let ctx = context_for(AppType::ClaudeDesktop, "claude-desktop", &headers).await;
+
+        assert_eq!(ctx.session_id, "desktop-session-1");
+        assert!(ctx.session_client_provided);
+    }
+
+    /// CCS-211: Grok Build speaks the Codex protocol, so its session header
+    /// gives a codex_-prefixed session id.
+    #[tokio::test]
+    #[serial]
+    async fn grok_build_request_takes_the_codex_session_header() {
+        let _home = crate::test_support::TestHome::new();
+        crate::settings::reload_settings().unwrap();
+        let session = "0198a8e2-5f0c-7d61-b1c4-3b2a9e6f1d20";
+        let mut headers = HeaderMap::new();
+        headers.insert("session_id", session.parse().unwrap());
+
+        let ctx = context_for(AppType::GrokBuild, "grokbuild", &headers).await;
+
+        assert_eq!(ctx.session_id, format!("codex_{session}"));
+        assert!(ctx.session_client_provided);
+    }
 
     #[test]
     fn extract_model_with_action() {

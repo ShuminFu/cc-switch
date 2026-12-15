@@ -3,12 +3,38 @@
 //! ## Session ID 提取
 //!
 //! 支持从客户端请求中提取 Session ID，用于关联同一对话的多个请求：
-//! - Claude: 从 `metadata.user_id` (格式: `user_xxx_session_yyy`) 或 `metadata.session_id` 提取
-//! - Codex: 从 headers 中的 `session_id` / `x-session-id` 或 `metadata.session_id` 提取
+//! - Claude 协议（Claude Code、Claude Desktop）: 从 `x-claude-code-session-id` header、
+//!   `metadata.user_id` (格式: `user_xxx_session_yyy`) 或 `metadata.session_id` 提取
+//! - Codex 协议（Codex、Grok Build）: 从 headers 中的 `session_id` / `x-session-id` 或
+//!   `metadata.session_id` 提取
 //! - 其他: 生成新的 UUID
 
+use crate::app_config::AppType;
 use axum::http::HeaderMap;
 use uuid::Uuid;
+
+/// The protocol a client speaks, which decides where its session id lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientFormat {
+    /// Anthropic Messages: Claude Code and Claude Desktop.
+    Claude,
+    /// OpenAI Responses: Codex and Grok Build.
+    Codex,
+    /// No session header convention: Gemini, and the apps without proxy routes.
+    Gemini,
+}
+
+impl From<&AppType> for ClientFormat {
+    fn from(app_type: &AppType) -> Self {
+        match app_type {
+            AppType::Claude | AppType::ClaudeDesktop => Self::Claude,
+            AppType::Codex | AppType::GrokBuild => Self::Codex,
+            AppType::Gemini | AppType::OpenCode | AppType::OpenClaw | AppType::Hermes => {
+                Self::Gemini
+            }
+        }
+    }
+}
 
 // ============================================================================
 // Session ID 提取器
@@ -57,25 +83,22 @@ pub struct SessionIdResult {
 /// ## 示例
 ///
 /// ```ignore
-/// let result = extract_session_id(&headers, &body, "claude");
+/// let result = extract_session_id(&headers, &body, ClientFormat::Claude);
 /// println!("Session ID: {} (from {:?})", result.session_id, result.source);
 /// ```
 pub fn extract_session_id(
     headers: &HeaderMap,
     body: &serde_json::Value,
-    client_format: &str,
+    client_format: ClientFormat,
 ) -> SessionIdResult {
-    if client_format == "claude" {
-        if let Some(result) = extract_claude_session(headers, body) {
-            return result;
-        }
-    }
-
-    // Codex 请求特殊处理
-    if client_format == "codex" || client_format == "openai" {
-        if let Some(result) = extract_codex_session(headers, body) {
-            return result;
-        }
+    let from_protocol = match client_format {
+        ClientFormat::Claude => extract_claude_session(headers, body),
+        // Codex 请求特殊处理
+        ClientFormat::Codex => extract_codex_session(headers, body),
+        ClientFormat::Gemini => None,
+    };
+    if let Some(result) = from_protocol {
+        return result;
     }
 
     // Claude 请求：从 metadata 提取
@@ -181,7 +204,7 @@ fn extract_from_metadata(body: &serde_json::Value) -> Option<SessionIdResult> {
 /// 从 user_id 解析 session_id
 ///
 /// 格式: `user_identifier_session_actual_session_id`
-pub(super) fn parse_session_from_user_id(user_id: &str) -> Option<String> {
+fn parse_session_from_user_id(user_id: &str) -> Option<String> {
     // 查找 "_session_" 分隔符
     if let Some(pos) = user_id.find("_session_") {
         let session_id = &user_id[pos + 9..]; // "_session_" 长度为 9
@@ -219,7 +242,7 @@ mod tests {
             }
         });
 
-        let result = extract_session_id(&headers, &body, "claude");
+        let result = extract_session_id(&headers, &body, ClientFormat::Claude);
 
         assert_eq!(result.session_id, "abc123def456");
         assert_eq!(result.source, SessionIdSource::MetadataUserId);
@@ -237,7 +260,7 @@ mod tests {
             }
         });
 
-        let result = extract_session_id(&headers, &body, "claude");
+        let result = extract_session_id(&headers, &body, ClientFormat::Claude);
 
         assert_eq!(result.session_id, "my-session-123");
         assert_eq!(result.source, SessionIdSource::MetadataSessionId);
@@ -256,7 +279,7 @@ mod tests {
             "messages": [{"role": "user", "content": "Hello"}]
         });
 
-        let result = extract_session_id(&headers, &body, "claude");
+        let result = extract_session_id(&headers, &body, ClientFormat::Claude);
 
         assert_eq!(result.session_id, "d937243f-2702-4f20-97b6-c9682235ab81");
         assert_eq!(result.source, SessionIdSource::Header);
@@ -278,7 +301,7 @@ mod tests {
             }
         });
 
-        let result = extract_session_id(&headers, &body, "claude");
+        let result = extract_session_id(&headers, &body, ClientFormat::Claude);
 
         assert_eq!(result.session_id, "header-session-123");
         assert_eq!(result.source, SessionIdSource::Header);
@@ -293,7 +316,7 @@ mod tests {
             "previous_response_id": "resp_abc123def456789"
         });
 
-        let result = extract_session_id(&headers, &body, "codex");
+        let result = extract_session_id(&headers, &body, ClientFormat::Codex);
 
         assert!(!result.session_id.is_empty());
         assert_eq!(result.source, SessionIdSource::Generated);
@@ -308,7 +331,7 @@ mod tests {
             "messages": [{"role": "user", "content": "Hello"}]
         });
 
-        let result = extract_session_id(&headers, &body, "claude");
+        let result = extract_session_id(&headers, &body, ClientFormat::Claude);
 
         assert!(!result.session_id.is_empty());
         assert_eq!(result.source, SessionIdSource::Generated);

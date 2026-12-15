@@ -976,50 +976,7 @@ impl RequestForwarder {
             }
 
             // 预计算确定性 Request ID（在 body 被 move 之前）
-            // Session 提取优先级（与 session.rs extract_from_metadata 对齐）：
-            //   1. metadata.user_id 中的 _session_ 后缀
-            //   2. metadata.session_id（直接字段）
-            //   3. raw metadata.user_id（整串 fallback）
-            //   4. x-session-id header
-            let metadata = body.get("metadata");
-            let session_id = metadata
-                .and_then(|m| m.get("user_id"))
-                .and_then(|v| v.as_str())
-                .and_then(super::session::parse_session_from_user_id)
-                .or_else(|| {
-                    metadata
-                        .and_then(|m| m.get("session_id"))
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.is_empty())
-                        .map(|s| s.to_string())
-                })
-                .or_else(|| {
-                    metadata
-                        .and_then(|m| m.get("user_id"))
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.is_empty())
-                        .map(|s| s.to_string())
-                })
-                .or_else(|| {
-                    headers
-                        .get("x-session-id")
-                        .and_then(|v| v.to_str().ok())
-                        .filter(|s| !s.is_empty())
-                        .map(|s| s.to_string())
-                })
-                .unwrap_or_default();
-            let det_request_id = if self.copilot_optimizer_config.deterministic_request_id {
-                Some(super::copilot_optimizer::deterministic_request_id(
-                    &mapped_body,
-                    &session_id,
-                ))
-            } else {
-                None
-            };
-
-            // 从 session ID 派生稳定的 interaction ID（同一主对话共享）
-            let interaction_id =
-                super::copilot_optimizer::deterministic_interaction_id(&session_id);
+            let (det_request_id, interaction_id) = self.copilot_request_ids(&mapped_body);
 
             Some((classification, det_request_id, interaction_id))
         } else {
@@ -2218,6 +2175,25 @@ impl RequestForwarder {
         }
 
         "openai_chat".to_string()
+    }
+
+    /// Copilot's deterministic request id and its interaction id, both derived
+    /// from the session id the request context extracted (CCS-211). Only a
+    /// client-provided id counts: a generated one changes on every request and
+    /// would split the conversation into separate interactions.
+    fn copilot_request_ids(&self, body: &Value) -> (Option<String>, Option<String>) {
+        let session_id = if self.session_client_provided {
+            self.session_id.as_str()
+        } else {
+            ""
+        };
+        let det_request_id = self
+            .copilot_optimizer_config
+            .deterministic_request_id
+            .then(|| super::copilot_optimizer::deterministic_request_id(body, session_id));
+        // 从 session ID 派生稳定的 interaction ID（同一主对话共享）
+        let interaction_id = super::copilot_optimizer::deterministic_interaction_id(session_id);
+        (det_request_id, interaction_id)
     }
 
     /// 用 Copilot live `/models` 列表确认 model ID 真实可用，找不到时按 family 降级。
@@ -5347,5 +5323,38 @@ mod tests {
         });
         let body = body_with_image("any-model");
         assert!(fwd.media_retry_should_trigger("Claude", false, &body, &image_unsupported_error()));
+    }
+
+    /// CCS-211: Copilot's request and interaction ids come from the session id
+    /// the request context extracted, never from the body's metadata.
+    #[tokio::test]
+    async fn copilot_ids_use_the_context_session_id() {
+        use crate::proxy::copilot_optimizer::{
+            deterministic_interaction_id, deterministic_request_id,
+        };
+
+        let body = json!({
+            "messages": [{"role": "user", "content": "hello"}],
+            "metadata": {"user_id": "user_abc_session_from-metadata"}
+        });
+        let mut forwarder = test_forwarder(Duration::from_secs(1), Duration::from_secs(1));
+        forwarder.copilot_optimizer_config.deterministic_request_id = true;
+        forwarder.session_id = "ctx-session".to_string();
+        forwarder.session_client_provided = true;
+
+        assert_eq!(
+            forwarder.copilot_request_ids(&body),
+            (
+                Some(deterministic_request_id(&body, "ctx-session")),
+                deterministic_interaction_id("ctx-session"),
+            )
+        );
+
+        // A generated session id is no conversation identity.
+        forwarder.session_client_provided = false;
+        assert_eq!(
+            forwarder.copilot_request_ids(&body),
+            (Some(deterministic_request_id(&body, "")), None)
+        );
     }
 }

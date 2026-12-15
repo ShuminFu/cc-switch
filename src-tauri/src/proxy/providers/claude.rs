@@ -343,41 +343,12 @@ pub fn transform_claude_request_for_api_format(
 ) -> Result<serde_json::Value, ProxyError> {
     let is_codex_oauth = provider.is_codex_oauth();
 
-    // Copilot 场景：优先从 metadata.user_id 提取 session ID 作为 cache key
-    // 格式: "uuid_sessionId" → 提取 "_" 后面的部分作为 session 标识
-    // 同一会话的请求共享 cache key，提升 Copilot 缓存命中率
-    let is_copilot = provider
-        .meta
-        .as_ref()
-        .and_then(|m| m.provider_type.as_deref())
-        == Some("github_copilot")
-        || provider
-            .settings_config
-            .get("baseUrl")
-            .and_then(|v| v.as_str())
-            .is_some_and(|u| u.contains("githubcopilot.com"));
-    let session_cache_key: Option<String> = if is_copilot {
-        let metadata = body.get("metadata");
-        // Session 提取优先级（与 forwarder 和 session.rs 统一）：
-        //   1. metadata.user_id 中的 _session_ 后缀
-        //   2. metadata.session_id（直接字段）
-        metadata
-            .and_then(|m| m.get("user_id"))
-            .and_then(|v| v.as_str())
-            .and_then(super::super::session::parse_session_from_user_id)
-            .or_else(|| {
-                metadata
-                    .and_then(|m| m.get("session_id"))
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.is_empty())
-                    .map(|s| s.to_string())
-            })
-    } else {
-        session_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-    };
+    // 同一会话的请求共享 cache key，提升缓存命中率（Copilot 也一样）。session_id 是
+    // 请求上下文按协议提取的客户端会话 ID（session.rs），这里不再解析 metadata（CCS-211）。
+    let session_cache_key: Option<String> = session_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
 
     let explicit_cache_key = provider
         .meta
@@ -1778,6 +1749,51 @@ mod tests {
         .unwrap();
 
         assert_eq!(transformed["prompt_cache_key"], "claude-session-123");
+    }
+
+    /// CCS-211: Copilot takes its cache key from the request context's session
+    /// id like every other provider, not from its own metadata parsing.
+    #[test]
+    fn test_transform_claude_request_for_copilot_uses_context_session_cache_key() {
+        let provider = create_provider_with_meta(
+            json!({
+                "env": {
+                    "ANTHROPIC_BASE_URL": "https://api.githubcopilot.com"
+                }
+            }),
+            ProviderMeta {
+                provider_type: Some("github_copilot".to_string()),
+                api_format: Some("openai_responses".to_string()),
+                ..ProviderMeta::default()
+            },
+        );
+        let body = json!({
+            "model": "gpt-5.4",
+            "messages": [{ "role": "user", "content": "hello" }],
+            "max_tokens": 128,
+            "metadata": { "user_id": "user_abc_session_from-metadata" }
+        });
+
+        let transformed = transform_claude_request_for_api_format(
+            body.clone(),
+            &provider,
+            "openai_responses",
+            Some("header-session"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(transformed["prompt_cache_key"], "header-session");
+
+        // No client session in the context: no cache key, whatever the metadata says.
+        let transformed = transform_claude_request_for_api_format(
+            body,
+            &provider,
+            "openai_responses",
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(transformed.get("prompt_cache_key").is_none());
     }
 
     #[test]
