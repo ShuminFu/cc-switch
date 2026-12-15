@@ -1,0 +1,4 @@
+data: {"id": "chatcmpl-f1", "object": "chat.completion.chunk", "created": 1700000000, "model": "gpt-4o-2024-08-06", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Hel"}, "finish_reason": null}], "error": null}
+
+data: {"error": {"message": "quota exceeded", "type": "insufficient_quota"}}
+

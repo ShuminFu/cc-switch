@@ -20,7 +20,6 @@ use super::{
     pipeline::inbound::{endpoint_with_query, read_inbound, BodyPolicy, InboundRequest},
     providers::{
         chat_tool_call_slots::ChatToolCallSlots,
-        codex_chat_common::extract_reasoning_field_text,
         codex_chat_history::record_responses_sse_stream,
         get_adapter, get_claude_api_format,
         streaming::create_anthropic_sse_stream,
@@ -1799,19 +1798,6 @@ fn body_diagnostics_suffix(headers: &axum::http::HeaderMap, body: &str) -> Strin
     )
 }
 
-/// 从 SSE chunk 的 error 字段提取可报告的错误消息。占位形状（空对象、空消息、
-/// false、空字符串等，常见于 OpenAI 兼容网关每 chunk 附带的 error 字段）返回
-/// None——不应据此判定整条流失败（否则会把成功流误杀成 422，C12/C2234 目标人群）。
-fn error_event_message(error: &Value) -> Option<String> {
-    if let Some(msg) = error.get("message").and_then(|m| m.as_str()) {
-        return (!msg.is_empty()).then(|| msg.to_string());
-    }
-    if let Some(s) = error.as_str() {
-        return (!s.is_empty()).then(|| s.to_string());
-    }
-    None
-}
-
 /// 解析单个 SSE 块的 event 名与 data 负载（多行 data 按规范以 \n 连接）。
 /// 行首允许前导空白后再匹配字段名——与 body_looks_like_sse 的 trim 宽容度对齐，
 /// 否则缩进的 `  data:` 行被嗅探接受却在此静默丢失（C4）。返回 None 表示无 data 行。
@@ -1881,21 +1867,12 @@ fn chat_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
             // `event: error` 事件：错误由事件名标记，data 体未必有 error 键（直接是
             // 错误对象）。即便此前已聚合完整 choice 也要据此判失败，否则会把网关的
             // 配额/限流错误伪装成成功（C18）。
-            if event_name.eq_ignore_ascii_case("error") {
-                let message = chunk
-                    .get("error")
-                    .and_then(error_event_message)
-                    .or_else(|| error_event_message(&chunk))
-                    .unwrap_or_else(|| "upstream error event in SSE stream".to_string());
-                return Err(ProxyError::TransformError(message));
-            }
             // 网关把错误作为普通 data chunk 下发（{"error":{...}}）：仅在 error 含
-            // 可报告消息时判失败。空对象 / 空消息 / null / false 等占位形状（部分
-            // OpenAI 兼容网关每 chunk 都带）不能据此误杀成功流（C12）。
-            if let Some(message) = chunk
-                .get("error")
-                .filter(|e| !e.is_null())
-                .and_then(error_event_message)
+            // 可报告内容时判失败。空对象 / 空消息 / null / false 等占位形状（部分
+            // OpenAI 兼容网关每 chunk 都带）不能据此误杀成功流（C12）。与流式转换器
+            // 共用 ir::chat::chunk_error（CCS-056）。
+            if let Some((message, _)) =
+                super::providers::ir::chat::chunk_error(Some(event_name), &chunk)
             {
                 return Err(ProxyError::TransformError(message));
             }
@@ -1950,45 +1927,31 @@ fn chat_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
                 .get("delta")
                 .and_then(|d| d.as_object())
                 .is_some_and(|o| !o.is_empty());
-            let (payload, is_full_message) = if delta_nonempty {
-                (choice.get("delta").unwrap(), false)
-            } else if let Some(message) = choice.get("message") {
-                (message, true)
-            } else if let Some(delta) = choice.get("delta") {
-                // 空 delta 且无 message：正常的纯 finish_reason 收尾块
-                (delta, false)
-            } else {
+            let is_full_message = !delta_nonempty && choice.get("message").is_some();
+            if !delta_nonempty && !is_full_message && choice.get("delta").is_none() {
                 return Ok(());
-            };
+            }
             if is_full_message {
                 content.clear();
                 reasoning_content.clear();
                 tool_calls.clear();
                 tool_slots = ChatToolCallSlots::default();
             }
-            match payload.get("content") {
-                Some(Value::String(text)) => content.push_str(text),
-                Some(Value::Array(parts)) => {
-                    for part in parts {
-                        if let Some(text) = part.get("text").and_then(|t| t.as_str()) {
-                            content.push_str(text);
-                        } else if let Some(refusal) = part.get("refusal").and_then(|r| r.as_str()) {
-                            content.push_str(refusal);
-                        }
-                    }
-                }
-                _ => {}
+            // 字段形态（数组 content、refusal（C15）、各种 reasoning 形态、legacy
+            // function_call（C17））由与流式转换器共用的 ir::chat::chat_chunk 归一
+            // （CCS-056）：此处只读规范形态的 content / reasoning_content / tool_calls。
+            let canonical = super::providers::ir::chat::chat_chunk(&json!({
+                "choices": [choice.clone()]
+            }));
+            let payload = canonical
+                .pointer("/choices/0/delta")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            if let Some(text) = payload.get("content").and_then(Value::as_str) {
+                content.push_str(text);
             }
-            // refusal：OpenAI 官方拒绝形态（delta.refusal / message.refusal 字符串）。
-            // 两个下游转换器都把 refusal 当可见内容，漏读会让拒绝响应变空消息假成功（C15）。
-            if let Some(refusal) = payload.get("refusal").and_then(|r| r.as_str()) {
-                content.push_str(refusal);
-            }
-            // reasoning 字段穷举提取直接复用 codex_chat_common（reasoning_content >
-            // reasoning 字符串/对象 > reasoning_details），避免第三份手写实现漏档：
-            // MiMo/OpenRouter 等只发 reasoning_details 的 provider 否则会丢思考内容
-            if let Some(text) = extract_reasoning_field_text(payload) {
-                reasoning_content.push_str(&text);
+            if let Some(text) = payload.get("reasoning_content").and_then(Value::as_str) {
+                reasoning_content.push_str(text);
             }
             if let Some(deltas) = payload.get("tool_calls").and_then(|t| t.as_array()) {
                 for tc in deltas {
@@ -1999,22 +1962,6 @@ fn chat_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
                     );
                     merge_tool_call_delta(&mut tool_calls, tc, key);
                 }
-            } else if let Some(fc) = payload.get("function_call").filter(|v| !v.is_null()) {
-                // legacy function_call（2023 弃用但仍有中转回传）→ 当单个 tool_call。
-                // 两个下游转换器都支持 function_call，漏读会让 finish_reason
-                // "function_call"→stop_reason "tool_use" 却零工具块、卡死 agent 循环（C17）。
-                let synthetic = json!({
-                    "index": 0,
-                    "id": fc.get("id").and_then(|v| v.as_str()).unwrap_or(""),
-                    "type": "function",
-                    "function": fc,
-                });
-                let key = tool_slots.resolve(
-                    Some(0),
-                    synthetic.get("id").and_then(Value::as_str),
-                    synthetic.pointer("/function/name").and_then(Value::as_str),
-                );
-                merge_tool_call_delta(&mut tool_calls, &synthetic, key);
             }
             Ok(())
         };
@@ -3027,5 +2974,108 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
             .unwrap();
         let result = super::handle_responses(axum::extract::State(state), request).await;
         assert!(matches!(result, Err(ProxyError::InvalidRequest(_))));
+    }
+
+    /// CCS-056: the Chat stream converters (Claude and Codex) and the
+    /// non-streaming SSE aggregator give the same semantic result for each
+    /// gateway shape variant.
+    #[tokio::test]
+    async fn chat_stream_converters_agree_with_the_aggregator() {
+        use crate::proxy::providers::{
+            streaming::create_anthropic_sse_stream,
+            streaming_codex_chat::create_responses_sse_stream_from_chat,
+            transform_codex_anthropic::anthropic_sse_to_message_value,
+            transform_codex_chat::chat_completion_to_response,
+        };
+        use futures::StreamExt;
+        use serde_json::{json, Value};
+
+        async fn run<S>(stream: S) -> String
+        where
+            S: futures::Stream<Item = Result<Bytes, std::io::Error>>,
+        {
+            let chunks: Vec<_> = stream.collect().await;
+            chunks
+                .into_iter()
+                .map(|chunk| String::from_utf8(chunk.unwrap().to_vec()).unwrap())
+                .collect()
+        }
+        fn upstream(input: &str) -> impl futures::Stream<Item = Result<Bytes, std::io::Error>> {
+            futures::stream::iter(vec![Ok(Bytes::from(input.to_string()))])
+        }
+        fn anthropic_semantics(message: &Value) -> Value {
+            let blocks: Vec<Value> = message["content"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|block| match block["type"].as_str() {
+                    Some("text") => json!(["text", block["text"]]),
+                    Some("thinking") => json!(["thinking", block["thinking"]]),
+                    Some("tool_use") => json!(["tool_use", block["name"], block["input"]]),
+                    other => json!([other]),
+                })
+                .collect();
+            json!({"content": blocks, "stop_reason": message["stop_reason"]})
+        }
+        fn responses_semantics(response: &Value) -> Value {
+            let items: Vec<Value> = response["output"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| match item["type"].as_str() {
+                    Some("message") => json!(["message", item["content"][0]["text"]]),
+                    Some("reasoning") => json!(["reasoning", item["summary"][0]["text"]]),
+                    Some("function_call") => {
+                        json!(["function_call", item["name"], item["arguments"]])
+                    }
+                    other => json!([other]),
+                })
+                .collect();
+            json!({"output": items, "status": response["status"]})
+        }
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/proxy/anthropic_chat/stream");
+        for case in [
+            "reasoning_object",
+            "dual_reasoning_keys",
+            "array_content",
+            "message_shaped_chunk",
+            "tool_calls_without_index",
+            "tool_call_empty_id_continuation",
+            "null_usage_numbers",
+            "refusal",
+            "legacy_function_call",
+            "error_null_placeholder",
+            "error_empty_placeholder",
+        ] {
+            let input = std::fs::read_to_string(root.join(format!("{case}.input.sse"))).unwrap();
+            let aggregated = chat_sse_to_response_value(&input).expect(case);
+
+            let via_aggregator = transform::openai_to_anthropic(aggregated.clone()).expect(case);
+            let streamed = run(create_anthropic_sse_stream(upstream(&input))).await;
+            let via_stream = anthropic_sse_to_message_value(&streamed).expect(case);
+            assert_eq!(
+                anthropic_semantics(&via_stream),
+                anthropic_semantics(&via_aggregator),
+                "{case}: Claude stream vs aggregator"
+            );
+
+            let via_aggregator = chat_completion_to_response(aggregated).expect(case);
+            let streamed = run(create_responses_sse_stream_from_chat(upstream(&input))).await;
+            let completed = streamed
+                .split("\n\n")
+                .filter_map(|block| {
+                    let data = block.lines().find_map(|l| l.strip_prefix("data: "))?;
+                    serde_json::from_str::<Value>(data).ok()
+                })
+                .find(|event| event["type"] == "response.completed")
+                .unwrap_or_else(|| panic!("{case}: no response.completed in {streamed}"));
+            assert_eq!(
+                responses_semantics(&completed["response"]),
+                responses_semantics(&via_aggregator),
+                "{case}: Codex stream vs aggregator"
+            );
+        }
     }
 }

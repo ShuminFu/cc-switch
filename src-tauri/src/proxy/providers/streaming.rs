@@ -136,34 +136,14 @@ fn anthropic_error_event(error_type: &str, message: &str) -> Bytes {
     )
 }
 
-/// Returns `(message, error_type)` when an upstream Chat SSE payload is an error
-/// (`event: error`, or a JSON body carrying a non-null `error`).
+/// Returns `(message, error_type)` when an upstream Chat SSE payload is an
+/// error, through the shared tolerant predicate (CCS-056).
 fn upstream_chat_error(event_name: Option<&str>, payload: &Value) -> Option<(String, String)> {
-    let error = payload.get("error").filter(|value| !value.is_null());
-    if event_name != Some("error") && error.is_none() {
-        return None;
-    }
-    let error = error.unwrap_or(payload);
-    let message = error
-        .as_str()
-        .map(ToString::to_string)
-        .or_else(|| {
-            error
-                .get("message")
-                .or_else(|| error.get("detail"))
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string)
-        })
-        .unwrap_or_else(|| error.to_string());
-    let error_type = error
-        .get("type")
-        .or_else(|| error.get("code"))
-        .or_else(|| error.get("status"))
-        .and_then(|v| v.as_str())
-        .filter(|v| !v.is_empty())
-        .unwrap_or("api_error")
-        .to_string();
-    Some((message, error_type))
+    let (message, error_type) = super::ir::chat::chunk_error(event_name, payload)?;
+    Some((
+        message,
+        error_type.unwrap_or_else(|| "api_error".to_string()),
+    ))
 }
 
 /// Close every open content block (the current text/thinking block and all
@@ -382,6 +362,7 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
                                     break 'upstream;
                                 }
 
+                                let payload = super::ir::chat::chat_chunk(&payload);
                                 let chunk = match serde_json::from_value::<OpenAIStreamChunk>(payload) {
                                     Ok(chunk) => chunk,
                                     Err(e) => {

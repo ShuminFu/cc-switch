@@ -210,6 +210,171 @@ pub(crate) fn decode_response(
     })
 }
 
+/// Whether one Chat stream chunk is an upstream error (CCS-056).
+///
+/// `event: error` blocks always are; their message falls back to a generic
+/// text when the payload has none. A data-only chunk counts only when its
+/// `error` is a non-empty string or an object with a non-empty `message`,
+/// `detail`, `code` or `type`: one-api/new-api style relays put `error: null`
+/// (or `{}`, `""`, `false`, `{"message":""}`) on every normal chunk.
+/// Returns `(message, error_type)`.
+pub(crate) fn chunk_error(
+    event_name: Option<&str>,
+    chunk: &Value,
+) -> Option<(String, Option<String>)> {
+    fn text(value: Option<&Value>) -> Option<&str> {
+        value
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+    }
+    fn kind(error: &Value) -> Option<String> {
+        ["type", "status", "code"]
+            .into_iter()
+            .find_map(|key| text(error.get(key)).map(ToString::to_string))
+            .or_else(|| match error.get("code") {
+                Some(Value::Number(number)) => Some(number.to_string()),
+                _ => None,
+            })
+    }
+    fn message(error: &Value) -> Option<&str> {
+        text(Some(error))
+            .or_else(|| text(error.get("message")))
+            .or_else(|| text(error.get("detail")))
+    }
+
+    let error = chunk.get("error");
+    let is_error_event = event_name.is_some_and(|name| name.eq_ignore_ascii_case("error"));
+    let reportable = error.is_some_and(|error| message(error).is_some() || kind(error).is_some());
+    if !is_error_event && !reportable {
+        return None;
+    }
+    let source = error.filter(|_| reportable).unwrap_or(chunk);
+    let error_type = kind(source);
+    let message = message(source)
+        .map(ToString::to_string)
+        .or_else(|| {
+            error_type
+                .as_deref()
+                .map(|kind| format!("upstream error ({kind})"))
+        })
+        .unwrap_or_else(|| "upstream error event in SSE stream".to_string());
+    Some((message, error_type))
+}
+
+/// One Chat stream chunk in canonical form, shared by the Chat stream readers
+/// (CCS-056), so that gateway shape variants convert like the standard form:
+///
+/// - an empty `id` / `model` placeholder is dropped;
+/// - a choice without a usable `delta` uses its `message` (fake-streaming
+///   relays that wrap a whole completion in one event);
+/// - array `content` is joined from its text parts; `refusal` (string or
+///   part) is visible text, as in the non-streaming aggregator;
+/// - every reasoning form (`reasoning_content`, `reasoning` string or object,
+///   `reasoning_details`, or both keys at once) becomes one
+///   `reasoning_content` string;
+/// - a legacy `function_call` delta becomes `tool_calls[0]`.
+pub(crate) fn chat_chunk(chunk: &Value) -> Value {
+    let mut chunk = chunk.clone();
+    let Some(object) = chunk.as_object_mut() else {
+        return chunk;
+    };
+    for key in ["id", "model"] {
+        if object
+            .get(key)
+            .is_some_and(|value| value.as_str().is_none_or(|text| text.trim().is_empty()))
+        {
+            object.remove(key);
+        }
+    }
+    if let Some(choices) = object.get_mut("choices").and_then(Value::as_array_mut) {
+        for choice in choices.iter_mut().filter(|choice| choice.is_object()) {
+            let delta_usable = choice
+                .get("delta")
+                .and_then(Value::as_object)
+                .is_some_and(|delta| !delta.is_empty());
+            let payload = if delta_usable {
+                choice.get("delta")
+            } else {
+                choice
+                    .get("message")
+                    .filter(|message| message.is_object())
+                    .or_else(|| choice.get("delta"))
+            };
+            let delta = canonical_delta(payload);
+            let choice = choice.as_object_mut().expect("filtered to objects");
+            choice.remove("message");
+            choice.insert("delta".to_string(), delta);
+        }
+    }
+    chunk
+}
+
+fn canonical_delta(payload: Option<&Value>) -> Value {
+    let mut delta = serde_json::Map::new();
+    let Some(payload) = payload.and_then(Value::as_object) else {
+        return Value::Object(delta);
+    };
+    let payload_value = Value::Object(payload.clone());
+    for (key, value) in payload {
+        if !matches!(
+            key.as_str(),
+            "content"
+                | "refusal"
+                | "reasoning"
+                | "reasoning_content"
+                | "reasoning_details"
+                | "function_call"
+        ) {
+            delta.insert(key.clone(), value.clone());
+        }
+    }
+
+    let mut content: Option<String> = None;
+    let mut push = |text: &str| content.get_or_insert_with(String::new).push_str(text);
+    match payload.get("content") {
+        Some(Value::String(text)) => push(text),
+        Some(Value::Array(parts)) => {
+            for part in parts {
+                let field = match part.get("type").and_then(Value::as_str) {
+                    Some("refusal") => "refusal",
+                    _ => "text",
+                };
+                if let Some(text) = part.get(field).and_then(Value::as_str) {
+                    push(text);
+                }
+            }
+        }
+        _ => {}
+    }
+    if let Some(refusal) = payload.get("refusal").and_then(Value::as_str) {
+        push(refusal);
+    }
+    if let Some(content) = content {
+        delta.insert("content".to_string(), Value::String(content));
+    }
+    if let Some(reasoning) = extract_reasoning_field_text(&payload_value) {
+        delta.insert("reasoning_content".to_string(), Value::String(reasoning));
+    }
+    if delta.get("tool_calls").is_none_or(Value::is_null) {
+        if let Some(function_call) = payload.get("function_call").filter(|f| f.is_object()) {
+            let mut call = serde_json::json!({
+                "index": 0,
+                "type": "function",
+                "function": {
+                    "name": function_call.get("name").cloned().unwrap_or(Value::Null),
+                    "arguments": function_call.get("arguments").cloned().unwrap_or(Value::Null),
+                },
+            });
+            if let Some(id) = function_call.get("id").filter(|id| id.is_string()) {
+                call["id"] = id.clone();
+            }
+            delta.insert("tool_calls".to_string(), Value::Array(vec![call]));
+        }
+    }
+    Value::Object(delta)
+}
+
 /// A non-streaming `chat.completion` body rendered as the equivalent Chat
 /// stream: one chunk whose delta carries the whole message, then `[DONE]`
 /// (CCS-055, for gateways that ignore `stream: true`). A body without
@@ -323,6 +488,112 @@ mod tests {
         assert_eq!(
             decode_finish_reason(Some("content_filter"), false),
             Some(StopReason::Refusal)
+        );
+    }
+
+    // ---- CCS-056: chunk_error / chat_chunk ----
+
+    #[test]
+    fn chunk_error_ignores_placeholders() {
+        use serde_json::json;
+        for placeholder in [
+            json!(null),
+            json!({}),
+            json!(""),
+            json!("  "),
+            json!(false),
+            json!({"message": ""}),
+            json!({"message": null, "type": ""}),
+        ] {
+            let chunk = json!({"choices": [], "error": placeholder});
+            assert_eq!(chunk_error(None, &chunk), None, "{placeholder}");
+        }
+    }
+
+    #[test]
+    fn chunk_error_reports_real_errors_with_their_text() {
+        use serde_json::json;
+        let chunk = json!({"error": {"message": "quota exceeded", "type": "insufficient_quota"}});
+        assert_eq!(
+            chunk_error(None, &chunk),
+            Some((
+                "quota exceeded".to_string(),
+                Some("insufficient_quota".to_string())
+            ))
+        );
+        assert_eq!(
+            chunk_error(None, &json!({"error": "boom"})),
+            Some(("boom".to_string(), None))
+        );
+        assert_eq!(
+            chunk_error(None, &json!({"error": {"detail": "denied"}})),
+            Some(("denied".to_string(), None))
+        );
+        // A code alone is reportable, with a message that is never "{}"/"null".
+        assert_eq!(
+            chunk_error(None, &json!({"error": {"code": 429}})),
+            Some(("upstream error (429)".to_string(), Some("429".to_string())))
+        );
+    }
+
+    #[test]
+    fn chunk_error_event_error_always_fails_with_non_empty_message() {
+        use serde_json::json;
+        let (message, kind) = chunk_error(Some("error"), &json!({"foo": 1})).unwrap();
+        assert_eq!(message, "upstream error event in SSE stream");
+        assert_eq!(kind, None);
+        let (message, kind) = chunk_error(
+            Some("error"),
+            &json!({"message": "overloaded", "type": "x"}),
+        )
+        .unwrap();
+        assert_eq!(
+            (message.as_str(), kind.as_deref()),
+            ("overloaded", Some("x"))
+        );
+        let (message, _) = chunk_error(Some("error"), &json!({"error": null})).unwrap();
+        assert!(!message.is_empty() && message != "null");
+    }
+
+    #[test]
+    fn chat_chunk_canonicalizes_gateway_shapes() {
+        use serde_json::json;
+        let chunk = chat_chunk(&json!({
+            "id": "",
+            "model": "",
+            "choices": [
+                {"index": 0, "delta": {}, "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "a"}, {"type": "refusal", "refusal": "b"}],
+                    "refusal": "c",
+                    "reasoning_content": "r",
+                    "reasoning": {"content": "ignored"}
+                }, "finish_reason": "stop"}
+            ]
+        }));
+        assert!(chunk.get("id").is_none());
+        assert!(chunk.get("model").is_none());
+        assert_eq!(
+            chunk["choices"][0],
+            json!({"index": 0, "finish_reason": "stop", "delta": {
+                "role": "assistant", "content": "abc", "reasoning_content": "r"
+            }})
+        );
+
+        let legacy = chat_chunk(&json!({"choices": [{"delta": {
+            "function_call": {"name": "f", "arguments": "{}"}
+        }}]}));
+        assert_eq!(
+            legacy["choices"][0]["delta"]["tool_calls"],
+            json!([{"index": 0, "type": "function", "function": {"name": "f", "arguments": "{}"}}])
+        );
+
+        let object_reasoning = chat_chunk(&json!({"choices": [{"delta": {
+            "reasoning": {"text": "t"}, "reasoning_details": [{"text": "x"}]
+        }}]}));
+        assert_eq!(
+            object_reasoning["choices"][0]["delta"],
+            json!({"reasoning_content": "t"})
         );
     }
 }

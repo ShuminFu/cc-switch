@@ -433,6 +433,21 @@ pub(crate) mod golden {
         anthropic_chat_stream_tool_calls_without_index => "anthropic_chat", Stream, "tool_calls_without_index";
         anthropic_chat_stream_transport_error_mid_stream => "anthropic_chat", Stream, "transport_error_mid_stream";
         anthropic_chat_stream_truncated_no_done => "anthropic_chat", Stream, "truncated_no_done";
+        anthropic_chat_stream_error_null_placeholder => "anthropic_chat", Stream, "error_null_placeholder";
+        anthropic_chat_stream_error_empty_placeholder => "anthropic_chat", Stream, "error_empty_placeholder";
+        anthropic_chat_stream_error_event_without_error_key => "anthropic_chat", Stream, "error_event_without_error_key";
+        anthropic_chat_stream_error_quota_exceeded => "anthropic_chat", Stream, "error_quota_exceeded";
+        anthropic_chat_stream_reasoning_object => "anthropic_chat", Stream, "reasoning_object";
+        anthropic_chat_stream_dual_reasoning_keys => "anthropic_chat", Stream, "dual_reasoning_keys";
+        anthropic_chat_stream_array_content => "anthropic_chat", Stream, "array_content";
+        anthropic_chat_stream_message_shaped_chunk => "anthropic_chat", Stream, "message_shaped_chunk";
+        anthropic_chat_stream_null_usage_numbers => "anthropic_chat", Stream, "null_usage_numbers";
+        anthropic_chat_stream_refusal => "anthropic_chat", Stream, "refusal";
+        anthropic_chat_stream_legacy_function_call => "anthropic_chat", Stream, "legacy_function_call";
+        anthropic_chat_stream_unterminated_final_event => "anthropic_chat", Stream, "unterminated_final_event";
+        anthropic_chat_stream_empty_id_prelude => "anthropic_chat", Stream, "empty_id_prelude";
+        anthropic_chat_stream_json_completion_body => "anthropic_chat", Stream, "json_completion_body";
+        anthropic_chat_stream_tool_call_empty_id_continuation => "anthropic_chat", Stream, "tool_call_empty_id_continuation";
         anthropic_gemini_request_image_base64 => "anthropic_gemini", Request, "image_base64";
         anthropic_gemini_request_text_with_system => "anthropic_gemini", Request, "text_with_system";
         anthropic_gemini_request_thinking_history => "anthropic_gemini", Request, "thinking_history";
@@ -496,6 +511,21 @@ pub(crate) mod golden {
         codex_chat_stream_tool_calls_without_index => "codex_chat", Stream, "tool_calls_without_index";
         codex_chat_stream_transport_error_mid_stream => "codex_chat", Stream, "transport_error_mid_stream";
         codex_chat_stream_truncated_no_done => "codex_chat", Stream, "truncated_no_done";
+        codex_chat_stream_error_null_placeholder => "codex_chat", Stream, "error_null_placeholder";
+        codex_chat_stream_error_empty_placeholder => "codex_chat", Stream, "error_empty_placeholder";
+        codex_chat_stream_error_event_without_error_key => "codex_chat", Stream, "error_event_without_error_key";
+        codex_chat_stream_error_quota_exceeded => "codex_chat", Stream, "error_quota_exceeded";
+        codex_chat_stream_reasoning_object => "codex_chat", Stream, "reasoning_object";
+        codex_chat_stream_dual_reasoning_keys => "codex_chat", Stream, "dual_reasoning_keys";
+        codex_chat_stream_array_content => "codex_chat", Stream, "array_content";
+        codex_chat_stream_message_shaped_chunk => "codex_chat", Stream, "message_shaped_chunk";
+        codex_chat_stream_null_usage_numbers => "codex_chat", Stream, "null_usage_numbers";
+        codex_chat_stream_refusal => "codex_chat", Stream, "refusal";
+        codex_chat_stream_legacy_function_call => "codex_chat", Stream, "legacy_function_call";
+        codex_chat_stream_unterminated_final_event => "codex_chat", Stream, "unterminated_final_event";
+        codex_chat_stream_empty_id_prelude => "codex_chat", Stream, "empty_id_prelude";
+        codex_chat_stream_json_completion_body => "codex_chat", Stream, "json_completion_body";
+        codex_chat_stream_tool_call_empty_id_continuation => "codex_chat", Stream, "tool_call_empty_id_continuation";
     }
 }
 

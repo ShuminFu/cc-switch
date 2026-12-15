@@ -125,8 +125,14 @@ impl ChatToResponsesState {
     fn handle_chat_chunk(&mut self, chunk: &Value) -> Vec<Bytes> {
         let mut events = Vec::new();
 
-        if let Some(id) = chunk.get("id").and_then(|v| v.as_str()) {
-            self.response_id = response_id_from_chat_id(Some(id));
+        // Chunks arrive through `ir::chat::chat_chunk`, which drops empty-id
+        // placeholders. The id is locked once response.created went out, so
+        // created and completed always carry the same id (CCS-056).
+        let chunk_id = chunk.get("id").and_then(|v| v.as_str());
+        if !self.response_started {
+            if let Some(id) = chunk_id {
+                self.response_id = response_id_from_chat_id(Some(id));
+            }
         }
         if let Some(model) = chunk.get("model").and_then(|v| v.as_str()) {
             if !model.is_empty() {
@@ -134,9 +140,19 @@ impl ChatToResponsesState {
             }
         }
         if let Some(created) = chunk.get("created").and_then(|v| v.as_u64()) {
-            self.created_at = created;
+            if created > 0 {
+                self.created_at = created;
+            }
         }
 
+        // An id-less prelude without any payload (Azure content-filter
+        // results, keep-alive chunks) does not start the response, so its
+        // placeholder id never reaches response.created.
+        let is_prelude =
+            !self.response_started && chunk_id.is_none() && !chat_chunk_has_payload(chunk);
+        if is_prelude {
+            return events;
+        }
         events.extend(self.ensure_response_started());
 
         if let Some(usage) = chunk.get("usage").filter(|v| !v.is_null()) {
@@ -796,6 +812,30 @@ impl ChatToResponsesState {
     }
 }
 
+/// Whether a (canonical) Chat chunk carries usage, a finish_reason or a
+/// non-empty delta.
+fn chat_chunk_has_payload(chunk: &Value) -> bool {
+    chunk.get("usage").is_some_and(|usage| !usage.is_null())
+        || chunk
+            .get("choices")
+            .and_then(Value::as_array)
+            .is_some_and(|choices| {
+                choices.iter().any(|choice| {
+                    choice
+                        .get("finish_reason")
+                        .is_some_and(|reason| !reason.is_null())
+                        || choice
+                            .get("delta")
+                            .and_then(Value::as_object)
+                            .is_some_and(|delta| {
+                                delta
+                                    .iter()
+                                    .any(|(key, value)| key != "role" && !value.is_null())
+                            })
+                })
+            })
+}
+
 fn chat_delta_reasoning_text(delta: &Value) -> Option<String> {
     extract_reasoning_field_text(delta)
 }
@@ -878,13 +918,15 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
                                 Err(_) => continue,
                             };
 
-                            if event_name == Some("error") || chunk.get("error").is_some() {
-                                let (message, error_type) = extract_chat_sse_error(&chunk);
+                            if let Some((message, error_type)) =
+                                super::ir::chat::chunk_error(event_name, &chunk)
+                            {
                                 yield Ok(state.failed_event(message, error_type));
                                 stream_failed = true;
                                 break;
                             }
 
+                            let chunk = super::ir::chat::chat_chunk(&chunk);
                             for event in state.handle_chat_chunk(&chunk) {
                                 yield Ok(event);
                             }
@@ -927,28 +969,6 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
             }
         }
     }
-}
-
-fn extract_chat_sse_error(value: &Value) -> (String, Option<String>) {
-    let error = value.get("error").unwrap_or(value);
-    let message = error
-        .as_str()
-        .map(ToString::to_string)
-        .or_else(|| {
-            error
-                .get("message")
-                .or_else(|| error.get("detail"))
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string)
-        })
-        .unwrap_or_else(|| error.to_string());
-    let error_type = error
-        .get("type")
-        .or_else(|| error.get("code"))
-        .and_then(|v| v.as_str())
-        .map(ToString::to_string);
-
-    (message, error_type)
 }
 
 #[cfg(test)]

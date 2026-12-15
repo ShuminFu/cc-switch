@@ -181,23 +181,8 @@ fn inspect_json_document(format: StreamFormat, buffer: &str) -> Option<Result<()
 /// An `{"error": {...}}` object with something to report (null / empty
 /// placeholders some gateways emit on every chunk do not count).
 fn reportable_error(value: &Value) -> Option<String> {
-    let error = value.get("error")?;
-    if error.is_null() {
-        return None;
-    }
-    let message = error
-        .get("message")
-        .and_then(Value::as_str)
-        .or_else(|| error.as_str())
-        .map(str::trim)
-        .filter(|m| !m.is_empty())?;
-    let kind = error
-        .get("type")
-        .and_then(Value::as_str)
-        .or_else(|| error.get("status").and_then(Value::as_str))
-        .or_else(|| error.get("code").and_then(Value::as_str))
-        .unwrap_or("error");
-    Some(format!("{kind}: {message}"))
+    let (message, kind) = crate::proxy::providers::ir::chat::chunk_error(None, value)?;
+    Some(format!("{}: {message}", kind.as_deref().unwrap_or("error")))
 }
 
 /// Split one SSE block into its event name and joined data payload.
@@ -214,14 +199,17 @@ fn inspect_start_event(format: StreamFormat, block: &str) -> Option<Result<(), P
         StreamFormat::Responses => inspect_responses_start_event(block),
         StreamFormat::Anthropic => inspect_anthropic_start_event(block),
         StreamFormat::OpenAiChat | StreamFormat::Gemini => {
-            let (_, data) = sse_event(block)?;
+            let (named_event, data) = sse_event(block)?;
             let Ok(value) = serde_json::from_str::<Value>(&data) else {
                 // `[DONE]` or another non-JSON payload: nothing to judge.
                 return Some(Ok(()));
             };
-            match reportable_error(&value) {
-                Some(message) => Some(Err(ProxyError::TransformError(format!(
-                    "upstream stream started with an error: {message}"
+            // The same predicate the stream converters use (CCS-056), so a
+            // chunk that passes priming is never aborted by the converter.
+            match crate::proxy::providers::ir::chat::chunk_error(named_event.as_deref(), &value) {
+                Some((message, kind)) => Some(Err(ProxyError::TransformError(format!(
+                    "upstream stream started with an error: {}: {message}",
+                    kind.as_deref().unwrap_or("error")
                 )))),
                 None => Some(Ok(())),
             }

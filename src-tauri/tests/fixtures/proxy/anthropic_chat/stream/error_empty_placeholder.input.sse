@@ -1,0 +1,10 @@
+data: {"id": "chatcmpl-f1", "object": "chat.completion.chunk", "created": 1700000000, "model": "gpt-4o-2024-08-06", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Hel"}, "finish_reason": null}], "error": {}}
+
+data: {"id": "chatcmpl-f1", "object": "chat.completion.chunk", "created": 1700000000, "model": "gpt-4o-2024-08-06", "choices": [{"index": 0, "delta": {"content": "lo"}, "finish_reason": null}], "error": ""}
+
+data: {"id": "chatcmpl-f1", "object": "chat.completion.chunk", "created": 1700000000, "model": "gpt-4o-2024-08-06", "choices": [{"index": 0, "delta": {"content": "!"}, "finish_reason": null}], "error": false}
+
+data: {"id": "chatcmpl-f1", "object": "chat.completion.chunk", "created": 1700000000, "model": "gpt-4o-2024-08-06", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "error": {"message": ""}, "usage": {"prompt_tokens": 9, "completion_tokens": 4, "total_tokens": 13}}
+
+data: [DONE]
+
