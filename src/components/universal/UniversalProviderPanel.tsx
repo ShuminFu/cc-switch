@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Layers } from "lucide-react";
 import { toast } from "sonner";
@@ -221,7 +221,19 @@ export function UniversalProviderPanel() {
     [providers],
   );
 
-  const providerList = Object.values(providers);
+  // The backend already returns them in this order (CCS-231); sorting here
+  // too keeps the cards stable whatever order the map arrives in.
+  const providerList = useMemo(
+    () =>
+      Object.values(providers).sort(
+        (a, b) =>
+          (a.sortIndex ?? Number.MAX_SAFE_INTEGER) -
+            (b.sortIndex ?? Number.MAX_SAFE_INTEGER) ||
+          (a.createdAt ?? 0) - (b.createdAt ?? 0) ||
+          (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+      ),
+    [providers],
+  );
 
   return (
     <div className="space-y-4">

@@ -23,7 +23,7 @@ import en from "@/i18n/locales/en.json";
 import ja from "@/i18n/locales/ja.json";
 import zh from "@/i18n/locales/zh.json";
 import zhTW from "@/i18n/locales/zh-TW.json";
-import type { UniversalProvider } from "@/types";
+import type { UniversalProvider, UniversalProvidersMap } from "@/types";
 import { UUID_V4_RE, hideRandomUUID } from "../utils/hideRandomUUID";
 
 // framer-motion measures layout via window.scrollTo, which jsdom does not implement.
@@ -160,5 +160,57 @@ describe("universal providers without crypto.randomUUID (CCS-241)", () => {
     await waitFor(() => expect(getAll).toHaveBeenCalledTimes(2));
     expect(upsert).toHaveBeenCalledTimes(1);
     expect(upsert.mock.calls[0][0].id).toMatch(UUID_V4_RE);
+  });
+});
+
+describe("card order (CCS-231)", () => {
+  const provider = (
+    id: string,
+    sortIndex: number | undefined,
+    createdAt: number | undefined,
+  ): UniversalProvider => ({
+    ...gateway,
+    id,
+    name: `Provider ${id}`,
+    sortIndex,
+    createdAt,
+  });
+
+  const providers = [
+    provider("late", undefined, 30),
+    provider("second", 1, 50),
+    provider("early", undefined, 10),
+    provider("first", 0, 90),
+    provider("tie-b", undefined, 20),
+    provider("tie-a", undefined, 20),
+  ];
+  const expectedOrder = [
+    "Provider first",
+    "Provider second",
+    "Provider early",
+    "Provider tie-a",
+    "Provider tie-b",
+    "Provider late",
+  ];
+
+  const asMap = (list: UniversalProvider[]): UniversalProvidersMap =>
+    Object.fromEntries(list.map((p) => [p.id, p]));
+
+  const renderedNames = () =>
+    screen
+      .getAllByRole("heading", { level: 3 })
+      .map((heading) => heading.textContent);
+
+  it("shows the cards in sortIndex, createdAt, id order whatever order the map arrives in", async () => {
+    const getAll = vi
+      .spyOn(universalProvidersApi, "getAll")
+      .mockResolvedValue(asMap(providers));
+    const { unmount } = render(<UniversalProviderPanel />);
+    await waitFor(() => expect(renderedNames()).toEqual(expectedOrder));
+    unmount();
+
+    getAll.mockResolvedValue(asMap([...providers].reverse()));
+    render(<UniversalProviderPanel />);
+    await waitFor(() => expect(renderedNames()).toEqual(expectedOrder));
   });
 });

@@ -4787,13 +4787,12 @@ pub struct ProviderSortUpdate {
 // ============================================================================
 
 use crate::provider::UniversalProvider;
-use std::collections::HashMap;
 
 impl ProviderService {
-    /// 获取所有统一供应商
+    /// 获取所有统一供应商（按 sort_index、created_at、id 排序）
     pub fn list_universal(
         state: &AppState,
-    ) -> Result<HashMap<String, UniversalProvider>, AppError> {
+    ) -> Result<IndexMap<String, UniversalProvider>, AppError> {
         state.db.get_all_universal_providers()
     }
 

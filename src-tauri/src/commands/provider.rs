@@ -849,7 +849,6 @@ pub fn update_providers_sort_order(
 }
 
 use crate::provider::UniversalProvider;
-use std::collections::HashMap;
 use tauri::AppHandle;
 
 #[derive(Clone, serde::Serialize)]
@@ -871,7 +870,7 @@ fn emit_universal_provider_synced(app: &AppHandle, action: &str, id: &str) {
 #[tauri::command]
 pub fn get_universal_providers(
     state: State<'_, AppState>,
-) -> Result<HashMap<String, UniversalProvider>, String> {
+) -> Result<IndexMap<String, UniversalProvider>, String> {
     ProviderService::list_universal(state.inner()).map_err(|e| e.to_string())
 }
 
