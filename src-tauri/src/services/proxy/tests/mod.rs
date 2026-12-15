@@ -131,6 +131,7 @@ mod claude;
 mod codex_live;
 mod codex_restore;
 mod codex_takeover;
+mod failover_guard;
 mod lifecycle;
 mod lifecycle_lock;
 mod live_guard;

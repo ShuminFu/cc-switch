@@ -713,6 +713,11 @@ impl RequestForwarder {
                     if let Some(next_body) = next_body {
                         carried_body = Some(next_body);
                     }
+                    // P2-14: least-latency must not keep trying a failing
+                    // provider first.
+                    self.router
+                        .routing()
+                        .record_failure(app_type_str, &provider.id);
                     last_error = Some(error);
                     last_provider = Some(provider.clone());
                 }
@@ -1036,8 +1041,20 @@ impl RequestForwarder {
             let pid = provider.id.clone();
             let pname = provider.name.clone();
             let at = app_type_str.to_string();
+            // CCS-076: the switch only applies if the provider this request
+            // started with is still current (an explicit choice made while
+            // it was in flight wins).
+            let expected = (!self.current_provider_id_at_start.is_empty())
+                .then(|| self.current_provider_id_at_start.clone());
+            let routing = self.router.routing().clone();
             tokio::spawn(async move {
-                let _ = fm.try_switch(ah.as_ref(), &at, &pid, &pname).await;
+                if let Ok(true) = fm
+                    .try_switch(ah.as_ref(), &at, expected.as_deref(), &pid, &pname)
+                    .await
+                {
+                    // B1-16: keep the new current provider first for a while.
+                    routing.record_failover_switch(&at);
+                }
             });
         }
         ForwardResult {

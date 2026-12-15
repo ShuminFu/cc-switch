@@ -516,10 +516,13 @@ pub async fn reset_circuit_breaker(
     };
 
     if app_enabled && auto_failover_enabled && state.proxy_service.is_running().await {
-        // 获取当前供应商 ID
-        let current_id = db
-            .get_current_provider(&app_type)
-            .map_err(|e| e.to_string())?;
+        // 获取当前供应商 ID（有效当前供应商：本地 settings 优先，否则数据库）
+        let current_id = app_type
+            .parse::<crate::app_config::AppType>()
+            .map_err(|e| e.to_string())
+            .and_then(|app| {
+                crate::settings::get_effective_current_provider(db, &app).map_err(|e| e.to_string())
+            })?;
 
         if let Some(current_id) = current_id {
             // 获取故障转移队列
@@ -553,11 +556,20 @@ pub async fn reset_circuit_breaker(
                         .map(|p| p.name)
                         .unwrap_or_else(|| provider_id.clone());
 
-                    // 创建故障转移切换管理器并执行切换
-                    let switch_manager =
-                        crate::proxy::failover_switch::FailoverSwitchManager::new(db.clone());
+                    // CCS-076: use the server's shared manager (shared dedupe
+                    // state); the switch is skipped if the current provider
+                    // changed meanwhile.
+                    let Some(switch_manager) = state.proxy_service.failover_manager().await else {
+                        return Ok(());
+                    };
                     if let Err(e) = switch_manager
-                        .try_switch(Some(&app_handle), &app_type, &provider_id, &provider_name)
+                        .try_switch(
+                            Some(&app_handle),
+                            &app_type,
+                            Some(&current_id),
+                            &provider_id,
+                            &provider_name,
+                        )
                         .await
                     {
                         log::error!("[Recovery] 自动切换失败: {e}");

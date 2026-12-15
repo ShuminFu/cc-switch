@@ -23,6 +23,28 @@ pub(crate) fn provider_supports_failover(app_type: &str, provider: &Provider) ->
         || !crate::proxy::providers::is_codex_official_provider(provider)
 }
 
+/// The app's effective current provider id from a request snapshot: the same
+/// rule as `settings::get_effective_current_provider` (the device-local
+/// setting when it names a provider in the database, otherwise the database
+/// `is_current` row), without another database read.
+pub(crate) fn effective_current_provider_id(snapshot: &ProxyRequestSnapshot) -> Option<String> {
+    let app_type = snapshot.app_type.as_str();
+    AppType::from_str(app_type)
+        .ok()
+        .and_then(|app_enum| {
+            let local_id = crate::settings::get_current_provider(&app_enum)?;
+            if snapshot.providers.contains_key(&local_id) {
+                return Some(local_id);
+            }
+            log::warn!(
+                "本地 settings 中的供应商 {local_id} ({app_type}) 在数据库中不存在，将清理并 fallback 到数据库"
+            );
+            let _ = crate::settings::set_current_provider(&app_enum, None);
+            None
+        })
+        .or_else(|| snapshot.db_current_provider_id.clone())
+}
+
 /// 供应商路由器
 pub struct ProviderRouter {
     /// 数据库连接
@@ -74,22 +96,7 @@ impl ProviderRouter {
         let mut result = Vec::new();
         let mut total_providers = 0usize;
         let mut circuit_open_count = 0usize;
-        // 与 settings::get_effective_current_provider 相同的规则：本地 settings 优先
-        // （且必须存在于数据库），否则回落到数据库的 is_current。数据来自快照。
-        let current_id = AppType::from_str(app_type)
-            .ok()
-            .and_then(|app_enum| {
-                let local_id = crate::settings::get_current_provider(&app_enum)?;
-                if snapshot.providers.contains_key(&local_id) {
-                    return Some(local_id);
-                }
-                log::warn!(
-                    "本地 settings 中的供应商 {local_id} ({app_type}) 在数据库中不存在，将清理并 fallback 到数据库"
-                );
-                let _ = crate::settings::set_current_provider(&app_enum, None);
-                None
-            })
-            .or_else(|| snapshot.db_current_provider_id.clone());
+        let current_id = effective_current_provider_id(snapshot);
         let current_provider = current_id
             .as_deref()
             .and_then(|id| snapshot.providers.get(id).cloned());
@@ -140,6 +147,22 @@ impl ProviderRouter {
                     result.push(provider.clone());
                 } else {
                     circuit_open_count += 1;
+                }
+            }
+
+            // B1-16 hysteresis: after a failover switched the current provider,
+            // keep it first for a while instead of retrying the queue head on
+            // every request (a flaky primary would flip the current provider
+            // back and forth). The queue head is tried first again once the
+            // hold expires, or right away if the held provider's breaker opens.
+            if self.routing.failover_hold_active(app_type) {
+                if let Some(index) = current_id
+                    .as_deref()
+                    .and_then(|id| result.iter().position(|p| p.id == id))
+                    .filter(|index| *index > 0)
+                {
+                    let held = result.remove(index);
+                    result.insert(0, held);
                 }
             }
         } else {
@@ -850,5 +873,79 @@ mod tests {
         let providers = router.select_providers("claude").await.unwrap();
         assert_eq!(providers.len(), 1);
         assert_eq!(providers[0].id, "a");
+    }
+
+    /// CCS-076 / B1-16: P1 fails 30% of requests (never enough to open its
+    /// breaker). The current provider must not flip back and forth: over 100
+    /// requests there are at most 2 switches.
+    #[tokio::test]
+    #[serial]
+    async fn ccs076_flaky_primary_below_breaker_threshold_switches_at_most_twice() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        for (id, sort) in [("p1", 1), ("p2", 2)] {
+            let mut provider = Provider::with_id(id.to_string(), id.to_string(), json!({}), None);
+            provider.sort_index = Some(sort);
+            db.save_provider("claude", &provider).unwrap();
+            db.add_to_failover_queue("claude", id).unwrap();
+        }
+        db.set_current_provider("claude", "p1").unwrap();
+        crate::settings::set_current_provider(&AppType::Claude, Some("p1")).unwrap();
+        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.auto_failover_enabled = true;
+        db.update_proxy_config_for_app(config).await.unwrap();
+
+        let router = ProviderRouter::new(db.clone());
+        let mut switches = 0;
+        let mut p1_failures = 0;
+        for i in 0..100 {
+            let snapshot = db.proxy_request_snapshot_async("claude").await.unwrap();
+            let current_at_start = effective_current_provider_id(&snapshot);
+            let chain = router
+                .select_providers_from_snapshot(&snapshot)
+                .await
+                .unwrap();
+            let mut served = None;
+            for provider in &chain {
+                // Deterministic 30% failure pattern, never two in a row.
+                let fails = provider.id == "p1" && matches!(i % 10, 1 | 4 | 7);
+                router
+                    .record_result(&provider.id, "claude", false, !fails, None)
+                    .await
+                    .unwrap();
+                if fails {
+                    p1_failures += 1;
+                    continue;
+                }
+                served = Some(provider.id.clone());
+                break;
+            }
+            let served = served.expect("p2 always serves");
+            if current_at_start.as_deref() != Some(served.as_str()) {
+                // What the forwarder's failover switch does.
+                switches += 1;
+                db.set_current_provider("claude", &served).unwrap();
+                crate::settings::set_current_provider(&AppType::Claude, Some(&served)).unwrap();
+                router.routing().record_failover_switch("claude");
+            }
+        }
+        assert!(p1_failures >= 1, "the primary failed at least once");
+        assert!(switches <= 2, "{switches} switches over 100 requests");
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn ccs076_effective_current_falls_back_to_the_database_row() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        let provider = Provider::with_id("a".to_string(), "A".to_string(), json!({}), None);
+        db.save_provider("claude", &provider).unwrap();
+        db.set_current_provider("claude", "a").unwrap();
+        crate::settings::set_current_provider(&AppType::Claude, None).unwrap();
+        let snapshot = db.proxy_request_snapshot_async("claude").await.unwrap();
+        assert_eq!(
+            effective_current_provider_id(&snapshot).as_deref(),
+            Some("a")
+        );
     }
 }

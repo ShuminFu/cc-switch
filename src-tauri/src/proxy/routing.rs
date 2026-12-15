@@ -17,13 +17,24 @@
 //! - **Model rules** (PRODUCT-13) route by requested model: the first rule
 //!   whose glob `pattern` matches the request's `model` restricts the
 //!   candidates to its `providers` (in that order; empty = every provider)
-//!   and may override the strategy. When none of a rule's providers is
-//!   available the request falls back to the full list unless the rule is
-//!   `exclusive`. The rule that fired is reported for the request trace.
+//!   and may override the strategy. A non-exclusive rule keeps the other
+//!   available providers as its failover tail (queue order) behind its
+//!   candidates; when none of its providers is available the request falls
+//!   back to the full list. An `exclusive` rule never leaves its providers.
+//!   The rule that fired is reported for the request trace (CCS-076).
+//! - **Round-robin and weighted** state is kept per candidate set, so a rule
+//!   with two providers and the app's default list rotate independently.
 //! - **Least latency** orders providers by an exponentially weighted moving
-//!   average of their recent successful attempt latency (providers without a
-//!   sample yet are tried first, so each gets measured); **cheapest** orders
-//!   them by the provider's `costMultiplier` (missing = 1).
+//!   average of their recent attempt latency (providers without a sample yet
+//!   are tried first, so each gets measured once; a failed attempt counts as
+//!   a [`LATENCY_FAILURE_PENALTY`] sample, so a failing provider is not tried
+//!   first again); **cheapest** orders them by the provider's
+//!   `costMultiplier` (missing = 1).
+//! - **Failover hold** (B1-16): after a failover switched the current
+//!   provider, the router keeps trying that provider first for
+//!   [`FAILOVER_HOLD`] instead of retrying the head of the queue on every
+//!   request, so a flaky primary does not flip the current provider back and
+//!   forth.
 //! - **Concurrency limit** caps in-flight requests per provider
 //!   (`maxConcurrentPerProvider`, 0 = unlimited). A provider at its limit is
 //!   skipped like an open breaker; the permit is held until the response
@@ -53,6 +64,11 @@ pub const CONFIG_CACHE_TTL: Duration = Duration::from_secs(5);
 pub const DEFAULT_STICKY_TTL_SECS: u64 = 30 * 60;
 /// Upper bound on remembered session pins (oldest evicted first).
 pub const MAX_STICKY_SESSIONS: usize = 4096;
+/// How long a failover-selected current provider stays first in the queue
+/// before the queue head is tried first again (B1-16, CCS-076).
+pub const FAILOVER_HOLD: Duration = Duration::from_secs(10 * 60);
+/// Latency sample recorded for a failed attempt (least-latency, P2-14).
+pub const LATENCY_FAILURE_PENALTY: Duration = Duration::from_secs(30);
 
 /// Which available provider a request tries first.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -243,9 +259,13 @@ struct LimitEntry {
 pub struct RoutingState {
     configs: RwLock<HashMap<String, (Arc<RoutingConfig>, Instant)>>,
     sticky: Mutex<HashMap<(String, String), StickyEntry>>,
+    /// Round-robin counters keyed by app and candidate set (P2-13).
     round_robin: Mutex<HashMap<String, usize>>,
-    /// Smooth WRR current weights per app, keyed by provider id.
+    /// Smooth WRR current weights keyed by app and candidate set, then by
+    /// provider id (P2-13).
     weighted: Mutex<HashMap<String, HashMap<String, i64>>>,
+    /// When a failover last switched each app's current provider (B1-16).
+    failover_holds: Mutex<HashMap<String, Instant>>,
     limits: Mutex<HashMap<String, LimitEntry>>,
     /// EWMA of successful attempt latency in ms, keyed by `app:provider`.
     latency: Mutex<HashMap<String, f64>>,
@@ -262,6 +282,18 @@ fn cost_multiplier(provider: &Provider) -> f64 {
         .and_then(|v| v.trim().parse::<f64>().ok())
         .filter(|v| v.is_finite() && *v >= 0.0)
         .unwrap_or(1.0)
+}
+
+/// Rotation state key: the app plus the ordered candidate ids, so different
+/// candidate sets (a rule's providers, the default list) rotate on their own
+/// (P2-13).
+fn candidate_set_key(app_type: &str, providers: &[Provider]) -> String {
+    let mut key = String::from(app_type);
+    for provider in providers {
+        key.push('\u{1f}');
+        key.push_str(&provider.id);
+    }
+    key
 }
 
 /// Why a provider was not attempted.
@@ -338,6 +370,9 @@ impl RoutingState {
         if config.is_default_behaviour() {
             return decision;
         }
+        // P2-11: a non-exclusive rule's candidates come first; the other
+        // available providers stay behind them as the failover tail.
+        let mut tail = Vec::new();
         if let Some(rule) = config.rule_for(model) {
             decision.rule = Some(rule.label().to_string());
             if let Some(strategy) = rule.strategy {
@@ -350,6 +385,12 @@ impl RoutingState {
                     .filter_map(|id| decision.providers.iter().find(|p| &p.id == id).cloned())
                     .collect();
                 if !candidates.is_empty() || rule.exclusive {
+                    if !rule.exclusive {
+                        tail = std::mem::take(&mut decision.providers)
+                            .into_iter()
+                            .filter(|p| !candidates.iter().any(|c| c.id == p.id))
+                            .collect();
+                    }
                     decision.providers = candidates;
                 } else {
                     decision.rule_fell_back = true;
@@ -359,6 +400,7 @@ impl RoutingState {
         let providers = std::mem::take(&mut decision.providers);
         decision.providers =
             self.apply_strategy(app_type, config, decision.strategy, session_id, providers);
+        decision.providers.extend(tail);
         decision
     }
 
@@ -394,7 +436,9 @@ impl RoutingState {
             | RoutingStrategy::Cheapest => 0,
             RoutingStrategy::RoundRobin => {
                 let mut counters = self.round_robin.lock().unwrap_or_else(|e| e.into_inner());
-                let counter = counters.entry(app_type.to_string()).or_insert(0);
+                let counter = counters
+                    .entry(candidate_set_key(app_type, &providers))
+                    .or_insert(0);
                 let index = *counter % providers.len();
                 *counter = counter.wrapping_add(1);
                 index
@@ -428,7 +472,9 @@ impl RoutingState {
         providers: &[Provider],
     ) -> usize {
         let mut all = self.weighted.lock().unwrap_or_else(|e| e.into_inner());
-        let current = all.entry(app_type.to_string()).or_default();
+        let current = all
+            .entry(candidate_set_key(app_type, providers))
+            .or_default();
         current.retain(|id, _| providers.iter().any(|p| &p.id == id));
         let total: i64 = providers.iter().map(|p| config.weight_of(&p.id)).sum();
         if total <= 0 {
@@ -514,6 +560,31 @@ impl RoutingState {
             .entry(format!("{app_type}:{provider_id}"))
             .or_insert(ms);
         *entry = LATENCY_EWMA_ALPHA * ms + (1.0 - LATENCY_EWMA_ALPHA) * *entry;
+    }
+
+    /// A failed attempt counts as a slow sample, so least-latency stops trying
+    /// a failing (or never-measured, always-failing) provider first (P2-14).
+    pub fn record_failure(&self, app_type: &str, provider_id: &str) {
+        self.record_latency(app_type, provider_id, LATENCY_FAILURE_PENALTY);
+    }
+
+    /// Remember that a failover just switched `app_type`'s current provider
+    /// (B1-16): the router keeps that provider first for [`FAILOVER_HOLD`].
+    pub fn record_failover_switch(&self, app_type: &str) {
+        self.failover_holds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(app_type.to_string(), Instant::now());
+    }
+
+    /// Whether a recent failover switch still holds `app_type`'s current
+    /// provider at the head of the queue.
+    pub fn failover_hold_active(&self, app_type: &str) -> bool {
+        self.failover_holds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(app_type)
+            .is_some_and(|at| at.elapsed() < FAILOVER_HOLD)
     }
 
     /// Current latency estimate in ms (`None` before the first sample).
@@ -876,7 +947,11 @@ mod tests {
             ..Default::default()
         };
         let d = state.route("codex", &config, None, "gpt-5", three());
-        assert_eq!(ids(&d.providers), ["p3"], "candidates keep rule order");
+        assert_eq!(
+            ids(&d.providers),
+            ["p3", "p1", "p2"],
+            "candidates first, the other providers stay as the failover tail (P2-11)"
+        );
         assert!(!d.rule_fell_back);
         let d = state.route(
             "codex",
@@ -919,5 +994,147 @@ mod tests {
             load_routing_config(&db, "claude").unwrap(),
             RoutingConfig::default()
         );
+    }
+
+    // ---- CCS-076 ----
+
+    #[test]
+    fn ccs076_non_exclusive_rule_keeps_a_failover_tail() {
+        // Candidate A fails at runtime: the forwarder walks the chain in order,
+        // so B (outside the rule) must be in it after A.
+        let state = RoutingState::new();
+        let config = RoutingConfig {
+            model_rules: vec![ModelRoutingRule {
+                pattern: "gpt-*".to_string(),
+                providers: vec!["a".to_string()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let d = state.route(
+            "codex",
+            &config,
+            None,
+            "gpt-5",
+            vec![provider("b"), provider("a"), provider("c")],
+        );
+        assert_eq!(d.rule.as_deref(), Some("gpt-*"));
+        assert_eq!(ids(&d.providers), ["a", "b", "c"]);
+
+        // An exclusive rule never leaves its providers.
+        let exclusive = RoutingConfig {
+            model_rules: vec![ModelRoutingRule {
+                pattern: "gpt-*".to_string(),
+                providers: vec!["a".to_string()],
+                exclusive: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let d = state.route(
+            "codex",
+            &exclusive,
+            None,
+            "gpt-5",
+            vec![provider("b"), provider("a"), provider("c")],
+        );
+        assert_eq!(ids(&d.providers), ["a"]);
+    }
+
+    #[test]
+    fn ccs076_round_robin_rotates_each_candidate_set_evenly() {
+        let state = RoutingState::new();
+        let config = RoutingConfig {
+            strategy: RoutingStrategy::RoundRobin,
+            model_rules: vec![ModelRoutingRule {
+                pattern: "small-*".to_string(),
+                providers: vec!["r1".to_string(), "r2".to_string()],
+                exclusive: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let all = || {
+            vec![
+                provider("p1"),
+                provider("p2"),
+                provider("p3"),
+                provider("r1"),
+                provider("r2"),
+            ]
+        };
+        let default_config = RoutingConfig {
+            model_rules: Vec::new(),
+            ..config.clone()
+        };
+        let mut rule_firsts: HashMap<String, usize> = HashMap::new();
+        let mut default_firsts: HashMap<String, usize> = HashMap::new();
+        for _ in 0..12 {
+            let d = state.route("claude", &config, None, "small-1", all());
+            *rule_firsts.entry(d.providers[0].id.clone()).or_default() += 1;
+            let d = state.route("claude", &default_config, None, "big-1", three());
+            *default_firsts.entry(d.providers[0].id.clone()).or_default() += 1;
+        }
+        assert_eq!(rule_firsts.len(), 2, "{rule_firsts:?}");
+        assert!(rule_firsts.values().all(|n| *n == 6), "{rule_firsts:?}");
+        assert_eq!(default_firsts.len(), 3, "{default_firsts:?}");
+        assert!(
+            default_firsts.values().all(|n| *n == 4),
+            "{default_firsts:?}"
+        );
+    }
+
+    #[test]
+    fn ccs076_weighted_state_is_per_candidate_set() {
+        let state = RoutingState::new();
+        let mut weights = HashMap::new();
+        weights.insert("p1".to_string(), 1);
+        weights.insert("p2".to_string(), 1);
+        weights.insert("p3".to_string(), 1);
+        let config = RoutingConfig {
+            strategy: RoutingStrategy::Weighted,
+            weights,
+            ..Default::default()
+        };
+        let mut firsts: HashMap<String, usize> = HashMap::new();
+        for _ in 0..6 {
+            let ordered = state.order("claude", &config, None, three());
+            *firsts.entry(ordered[0].id.clone()).or_default() += 1;
+            // A different candidate set in between must not disturb the rotation.
+            state.order(
+                "claude",
+                &config,
+                None,
+                vec![provider("p1"), provider("p2")],
+            );
+        }
+        assert!(firsts.values().all(|n| *n == 2), "{firsts:?}");
+    }
+
+    #[test]
+    fn ccs076_least_latency_does_not_keep_trying_a_failing_provider_first() {
+        let state = RoutingState::new();
+        let config = RoutingConfig {
+            strategy: RoutingStrategy::LeastLatency,
+            ..Default::default()
+        };
+        state.record_latency("claude", "p1", Duration::from_millis(400));
+        state.record_latency("claude", "p2", Duration::from_millis(200));
+        // p3 never succeeds: unmeasured, it is tried first once...
+        let ordered = state.order("claude", &config, None, three());
+        assert_eq!(ids(&ordered), ["p3", "p2", "p1"]);
+        // ...and once it failed it goes to the back.
+        state.record_failure("claude", "p3");
+        let ordered = state.order("claude", &config, None, three());
+        assert_eq!(ids(&ordered), ["p2", "p1", "p3"]);
+    }
+
+    #[test]
+    fn ccs076_failover_hold_is_per_app() {
+        let state = RoutingState::new();
+        assert!(!state.failover_hold_active("claude"));
+        state.record_failover_switch("claude");
+        assert!(state.failover_hold_active("claude"));
+        assert!(!state.failover_hold_active("codex"));
     }
 }

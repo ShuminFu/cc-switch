@@ -46,7 +46,9 @@ pub struct RequestContext {
     providers: Vec<Provider>,
     /// 请求开始时的"当前供应商"（用于判断是否需要同步 UI/托盘）
     ///
-    /// 这里使用本地 settings 的设备级 current provider。
+    /// The effective current provider (the device-local setting, else the
+    /// database `is_current` row), so a fresh install whose local setting is
+    /// empty does not count its first request as a failover (CCS-076).
     /// 代理模式下如果实际使用的 provider 与此不一致，会触发切换以确保 UI 始终准确。
     pub current_provider_id: String,
     /// 请求中的模型名称
@@ -91,6 +93,9 @@ impl RequestContext {
     /// * `app_type` - 应用类型
     /// * `tag` - 日志标签
     /// * `app_type_str` - 应用类型字符串
+    /// * `uri` - Gemini-style routes: the request model is taken from the URI
+    ///   path (`/v1beta/models/<model>:action`) *before* routing, so model
+    ///   rules see the real model instead of "unknown" (P2-10, CCS-076)
     ///
     /// # Errors
     /// 返回 `ProxyError` 如果 Provider 选择失败
@@ -101,6 +106,7 @@ impl RequestContext {
         app_type: AppType,
         tag: &'static str,
         app_type_str: &'static str,
+        uri: Option<&axum::http::Uri>,
     ) -> Result<Self, ProxyError> {
         let start_time = Instant::now();
 
@@ -118,14 +124,18 @@ impl RequestContext {
         let copilot_optimizer_config = snapshot.copilot_optimizer_config.clone();
 
         let current_provider_id =
-            crate::settings::get_current_provider(&app_type).unwrap_or_default();
+            crate::proxy::provider_router::effective_current_provider_id(&snapshot)
+                .unwrap_or_default();
 
-        // 从请求体提取模型名称
-        let request_model = body
-            .get("model")
-            .and_then(|m| m.as_str())
-            .unwrap_or("unknown")
-            .to_string();
+        // 从请求体（Gemini: URI 路径）提取模型名称
+        let request_model = match uri {
+            Some(uri) => model_from_uri(uri),
+            None => body
+                .get("model")
+                .and_then(|m| m.as_str())
+                .unwrap_or("unknown")
+                .to_string(),
+        };
 
         // 提取 Session ID
         let session_result = extract_session_id(headers, body, app_type_str);
@@ -214,21 +224,6 @@ impl RequestContext {
         })
     }
 
-    /// 从 URI 提取模型名称（Gemini 专用）
-    ///
-    /// Gemini API 的模型名称在 URI 中，格式如：
-    /// `/v1beta/models/gemini-pro:generateContent`
-    pub fn with_model_from_uri(mut self, uri: &axum::http::Uri) -> Self {
-        // 用 path() 而不是 path_and_query()：模型名必须从路径段中解析，
-        // 否则 GET /v1beta/models/<id>?key=... 会把 query 拼到 request_model 上。
-        let endpoint = uri.path();
-
-        self.request_model =
-            extract_gemini_model_from_path(endpoint).unwrap_or_else(|| "unknown".to_string());
-
-        self
-    }
-
     /// 创建 RequestForwarder
     ///
     /// 使用共享的 ProviderRouter，确保熔断器状态跨请求保持
@@ -315,6 +310,16 @@ impl RequestContext {
     }
 }
 
+/// 从 URI 提取模型名称（Gemini 专用）
+///
+/// Gemini API 的模型名称在 URI 中，格式如：
+/// `/v1beta/models/gemini-pro:generateContent`
+fn model_from_uri(uri: &axum::http::Uri) -> String {
+    // 用 path() 而不是 path_and_query()：模型名必须从路径段中解析，
+    // 否则 GET /v1beta/models/<id>?key=... 会把 query 拼到 request_model 上。
+    extract_gemini_model_from_path(uri.path()).unwrap_or_else(|| "unknown".to_string())
+}
+
 fn client_session_id(session_id: &str, client_provided: bool) -> Option<&str> {
     client_provided.then_some(session_id)
 }
@@ -339,7 +344,81 @@ pub(crate) fn extract_gemini_model_from_path(endpoint: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{client_session_id, extract_gemini_model_from_path};
+    use super::{client_session_id, extract_gemini_model_from_path, RequestContext};
+    use crate::app_config::AppType;
+    use crate::database::Database;
+    use crate::provider::Provider;
+    use crate::proxy::routing::{save_routing_config, ModelRoutingRule, RoutingConfig};
+    use serde_json::json;
+    use serial_test::serial;
+    use std::sync::Arc;
+
+    /// CCS-076 / P2-10: a Gemini request's model lives in the URI. Routing
+    /// must see it, so a rule on `gemini-2.5-flash*` picks its provider first
+    /// and the request names the rule.
+    #[tokio::test]
+    #[serial]
+    async fn ccs076_gemini_uri_model_drives_model_routing_rules() {
+        let home = tempfile::tempdir().expect("temp home");
+        let home_str = home.path().to_string_lossy().to_string();
+        let _env = crate::test_support::EnvGuard::new(&[
+            ("HOME", Some(&home_str)),
+            ("USERPROFILE", Some(&home_str)),
+            ("CC_SWITCH_TEST_HOME", Some(&home_str)),
+        ]);
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("db"));
+        for (id, sort) in [("g-default", 1), ("g-flash", 2)] {
+            let mut provider = Provider::with_id(id.to_string(), id.to_string(), json!({}), None);
+            provider.sort_index = Some(sort);
+            db.save_provider("gemini", &provider).unwrap();
+            db.add_to_failover_queue("gemini", id).unwrap();
+        }
+        db.set_current_provider("gemini", "g-default").unwrap();
+        let mut config = db.get_proxy_config_for_app("gemini").await.unwrap();
+        config.auto_failover_enabled = true;
+        db.update_proxy_config_for_app(config).await.unwrap();
+        save_routing_config(
+            &db,
+            "gemini",
+            &RoutingConfig {
+                model_rules: vec![ModelRoutingRule {
+                    name: "flash".to_string(),
+                    pattern: "gemini-2.5-flash*".to_string(),
+                    providers: vec!["g-flash".to_string()],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let state = crate::proxy::response_processor::tests::build_state(db);
+        let uri: axum::http::Uri = "/v1beta/models/gemini-2.5-flash:generateContent?key=abc"
+            .parse()
+            .unwrap();
+        let ctx = RequestContext::new(
+            &state,
+            &json!({"contents": []}),
+            &axum::http::HeaderMap::new(),
+            AppType::Gemini,
+            "Gemini",
+            "gemini",
+            Some(&uri),
+        )
+        .await
+        .expect("request context");
+        assert_eq!(ctx.request_model, "gemini-2.5-flash");
+        assert_eq!(ctx.provider.id, "g-flash", "the rule's provider is first");
+        assert_eq!(ctx.routing_rule.as_deref(), Some("flash"));
+        // The failover tail is kept (non-exclusive rule).
+        let chain: Vec<String> = ctx.get_providers().into_iter().map(|p| p.id).collect();
+        assert_eq!(chain, ["g-flash", "g-default"]);
+        // Local current unset: the database row is the effective current.
+        assert_eq!(ctx.current_provider_id, "g-default");
+        crate::settings::set_current_provider(&AppType::Gemini, None).ok();
+    }
 
     /// CCS-058: a generated session id never keys per-session state.
     #[test]

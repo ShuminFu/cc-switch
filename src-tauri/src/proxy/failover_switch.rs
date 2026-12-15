@@ -34,14 +34,21 @@ impl FailoverSwitchManager {
     ///
     /// 如果相同的切换已在进行中，则跳过；否则执行切换逻辑。
     ///
+    /// `expected_current` is the effective current provider the request (or
+    /// the circuit recovery) started from. The switch only happens if it is
+    /// still current and auto failover is still on, re-checked under the
+    /// app's switch lock (CCS-076): an explicit user choice made while the
+    /// request was in flight wins.
+    ///
     /// # Returns
     /// - `Ok(true)` - 切换成功执行
-    /// - `Ok(false)` - 切换已在进行中，跳过
+    /// - `Ok(false)` - 切换已在进行中、已过期或被跳过
     /// - `Err(e)` - 切换过程中发生错误
     pub async fn try_switch(
         &self,
         app_handle: Option<&tauri::AppHandle>,
         app_type: &str,
+        expected_current: Option<&str>,
         provider_id: &str,
         provider_name: &str,
     ) -> Result<bool, AppError> {
@@ -64,8 +71,14 @@ impl FailoverSwitchManager {
             log::debug!("[Failover] {app_type} 已是 {provider_id}，跳过切换");
             Ok(false)
         } else {
-            self.do_switch(app_handle, app_type, provider_id, provider_name)
-                .await
+            self.do_switch(
+                app_handle,
+                app_type,
+                expected_current,
+                provider_id,
+                provider_name,
+            )
+            .await
         };
 
         // 清理 pending 标记
@@ -86,6 +99,7 @@ impl FailoverSwitchManager {
         &self,
         app_handle: Option<&tauri::AppHandle>,
         app_type: &str,
+        expected_current: Option<&str>,
         provider_id: &str,
         provider_name: &str,
     ) -> Result<bool, AppError> {
@@ -104,22 +118,22 @@ impl FailoverSwitchManager {
             return Ok(false);
         }
 
-        log::info!("[FO-001] 切换: {app_type} → {provider_name}");
-
         let mut switched = false;
 
         if let Some(app) = app_handle {
             if let Some(app_state) = app.try_state::<crate::store::AppState>() {
+                // Re-validated under the switch lock (CCS-076).
                 switched = app_state
                     .proxy_service
-                    .hot_switch_provider(app_type, provider_id)
+                    .failover_switch_provider(app_type, expected_current, provider_id)
                     .await
                     .map_err(|e| AppError::Message(e.to_string()))?
-                    .logical_target_changed;
+                    .is_some_and(|outcome| outcome.logical_target_changed);
 
                 if !switched {
                     return Ok(false);
                 }
+                log::info!("[FO-001] 切换: {app_type} → {provider_name}");
 
                 // Debounced; skips `set_menu` when nothing visible changed (CMD-16).
                 crate::tray::request_tray_rebuild(app, false);
@@ -169,7 +183,7 @@ mod tests {
         let db = Arc::new(Database::memory().expect("db"));
         let manager = FailoverSwitchManager::new(db);
         let results = futures::future::join_all(
-            (0..5).map(|_| manager.try_switch(None, "claude", "p-b", "B")),
+            (0..5).map(|_| manager.try_switch(None, "claude", Some("p-a"), "p-b", "B")),
         )
         .await;
         // No app handle: nothing is switched, and nothing stays marked pending.

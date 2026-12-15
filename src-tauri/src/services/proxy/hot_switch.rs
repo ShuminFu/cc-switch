@@ -407,6 +407,50 @@ impl ProxyService {
         self.hot_switch_provider_inner(app_type, provider_id).await
     }
 
+    /// Hot switch requested by automatic failover (or circuit recovery).
+    /// Unlike a user switch, it is re-validated under the app's switch lock
+    /// (CCS-076 / B1-09): it is skipped (`Ok(None)`, nothing written, no
+    /// event) when the proxy is no longer running (the app is being torn
+    /// down), the app is not taken over, automatic failover was turned off
+    /// meanwhile (the tray's explicit pick does that), or the effective
+    /// current provider is no longer `expected_current`, the provider the
+    /// request started with: a user or another request switched in between,
+    /// and that newer choice wins.
+    pub async fn failover_switch_provider(
+        &self,
+        app_type: &str,
+        expected_current: Option<&str>,
+        provider_id: &str,
+    ) -> Result<Option<HotSwitchOutcome>, TakeoverError> {
+        let _guard = self.switch_locks.lock_for_app(app_type).await;
+        if !self.is_running().await {
+            log::debug!("[Failover] proxy not running, skipping switch of {app_type}");
+            return Ok(None);
+        }
+        let config = self
+            .db
+            .get_proxy_config_for_app(app_type)
+            .await
+            .map_err(|e| format!("读取 {app_type} 代理配置失败: {e}"))?;
+        if !config.enabled || !config.auto_failover_enabled {
+            log::debug!("[Failover] {app_type} takeover or auto failover is off, skipping switch");
+            return Ok(None);
+        }
+        let app_type_enum =
+            AppType::from_str(app_type).map_err(|_| format!("无效的应用类型: {app_type}"))?;
+        let current = crate::settings::get_effective_current_provider(&self.db, &app_type_enum)
+            .map_err(|e| format!("读取当前供应商失败: {e}"))?;
+        if current.as_deref() != expected_current {
+            log::info!(
+                "[Failover] {app_type} current provider changed during the request, keeping it"
+            );
+            return Ok(None);
+        }
+        self.hot_switch_provider_inner(app_type, provider_id)
+            .await
+            .map(Some)
+    }
+
     pub(crate) async fn hot_switch_provider_inner(
         &self,
         app_type: &str,

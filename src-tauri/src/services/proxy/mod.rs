@@ -1065,6 +1065,17 @@ impl ProxyService {
     /// 重置指定 Provider 的熔断器
     ///
     /// 如果代理服务器正在运行，立即重置内存中的熔断器状态
+    /// The running server's shared failover switch manager.
+    pub async fn failover_manager(
+        &self,
+    ) -> Option<Arc<crate::proxy::failover_switch::FailoverSwitchManager>> {
+        self.server
+            .read()
+            .await
+            .as_ref()
+            .map(|server| server.failover_manager())
+    }
+
     pub async fn reset_provider_circuit_breaker(
         &self,
         provider_id: &str,

@@ -10,7 +10,19 @@ every upstream client trusts (PROXY-40). The module map is in
 
 Without a routing config the proxy behaves as before: with failover on, the
 providers in the failover queue whose breaker allows a request are tried in
-queue order, at most `max_retries + 1` of them.
+queue order, at most `max_retries + 1` of them. After a failover switched the
+current provider, that provider stays first for 10 minutes (`FAILOVER_HOLD`)
+before the queue head is tried first again, so a primary that fails now and
+then does not flip the current provider back and forth. A failover switch is
+re-checked under the app's switch lock and skipped when the current provider
+changed while the request was in flight, when auto failover was turned off, or
+when the proxy stopped (CCS-076).
+
+Model rules match the request's model (for Gemini, the model in the URL). A
+non-exclusive rule tries its providers first and keeps the other available
+providers behind them as failover targets; an exclusive rule never leaves its
+providers. Round-robin and weighted rotation state is kept per candidate set,
+so a rule and the default list rotate independently.
 
 A per-app routing config can change three things. Every field is optional and
 the defaults reproduce the behaviour above.

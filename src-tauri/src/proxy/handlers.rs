@@ -371,6 +371,8 @@ async fn forward_request(
     route: &RouteSpec,
 ) -> Result<Result<Forwarded, FailedForward>, ProxyError> {
     let inbound = read_inbound(request, route.body).await?;
+    // P2-10: the Gemini model comes from the URI and must be known before
+    // routing so model rules can match it.
     let mut ctx = RequestContext::new(
         state,
         &inbound.body,
@@ -378,11 +380,9 @@ async fn forward_request(
         route.app_type.clone(),
         route.tag,
         route.app_type_str,
+        route.model_from_uri.then_some(&inbound.uri),
     )
     .await?;
-    if route.model_from_uri {
-        ctx = ctx.with_model_from_uri(&inbound.uri);
-    }
     let endpoint = match route.endpoint {
         EndpointRule::Received { strip_prefix } => inbound.endpoint_without_prefix(strip_prefix),
         EndpointRule::Fixed(path) => endpoint_with_query(&inbound.uri, path),
