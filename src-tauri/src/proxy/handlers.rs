@@ -2328,6 +2328,9 @@ fn merge_tool_call_delta(
 // 使用量记录（保留用于 Claude 转换逻辑）
 // ============================================================================
 
+/// Record a request that failed before any upstream response could be used.
+/// Honors the usage-logging opt-out like every other request-log write
+/// ([`usage_logging_enabled`]).
 fn log_forward_error(
     state: &ProxyState,
     ctx: &RequestContext,
@@ -2336,6 +2339,9 @@ fn log_forward_error(
 ) {
     use super::usage::logger::UsageLogger;
 
+    if !usage_logging_enabled(state) {
+        return;
+    }
     let logger = UsageLogger::new(&state.db);
     let status_code = map_proxy_error_to_status(error);
     let error_message = get_error_message(error);
@@ -3256,6 +3262,79 @@ mod route_error_tests {
         assert_eq!(headers.get("retry-after").unwrap(), "7");
         assert_eq!(headers.get("request-id").unwrap(), "req_123");
         assert!(headers.get("x-internal-debug").is_none());
+    }
+
+    fn claude_provider(id: &str, base_url: &str) -> Provider {
+        Provider::with_id(
+            id.to_string(),
+            id.to_uppercase(),
+            json!({"env": {"ANTHROPIC_BASE_URL": base_url, "ANTHROPIC_AUTH_TOKEN": "sk-test"}}),
+            None,
+        )
+    }
+
+    fn claude_message_request() -> axum::extract::Request {
+        let body = json!({"model": "claude-test", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]});
+        json_request("/v1/messages", body.to_string())
+    }
+
+    /// (provider_id, status_code) of every request-log row, by provider id.
+    fn request_log_rows(db: &Database) -> Vec<(String, i64)> {
+        let conn = db.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT provider_id, status_code FROM proxy_request_logs ORDER BY provider_id")
+            .unwrap();
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        rows
+    }
+
+    /// Request-log rows once `provider_id` has one (writes may land after the response).
+    async fn request_log_rows_once_logged(db: &Database, provider_id: &str) -> Vec<(String, i64)> {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let rows = request_log_rows(db);
+            if rows.iter().any(|(id, _)| id == provider_id) {
+                return rows;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "no request-log row for {provider_id}: {rows:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    /// CCS-204: a failed forward writes no request-log row while usage logging
+    /// is off, and still writes one when it is on.
+    #[tokio::test]
+    #[serial]
+    async fn forward_errors_honor_the_usage_logging_opt_out() {
+        let _home = temp_home();
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let upstream = spawn_canned_upstream(rate_limited_response()).await;
+        let state = build_state("claude", claude_provider("opted-out", &upstream.url())).await;
+
+        state.config.write().await.enable_logging = false;
+        let (status, _, _) =
+            into_parts(handle_messages(State(state.clone()), claude_message_request()).await).await;
+        assert_eq!(status, 429);
+
+        state
+            .db
+            .save_provider("claude", &claude_provider("logged", &upstream.url()))
+            .unwrap();
+        state.db.set_current_provider("claude", "logged").unwrap();
+        state.config.write().await.enable_logging = true;
+        let (status, _, _) =
+            into_parts(handle_messages(State(state.clone()), claude_message_request()).await).await;
+        assert_eq!(status, 429);
+
+        let rows = request_log_rows_once_logged(&state.db, "logged").await;
+        assert_eq!(rows, vec![("logged".to_string(), 429)]);
     }
 
     #[tokio::test]
