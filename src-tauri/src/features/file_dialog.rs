@@ -42,8 +42,16 @@ fn with_extension(path: PathBuf, ext: &str) -> PathBuf {
     }
 }
 
-/// Ask for a destination and write `content` there (owner-only when
-/// `secret`). Returns the saved path or `None` when cancelled.
+/// Write an export. Share bundles and audit logs can carry provider names,
+/// endpoints and (with "Strip secrets" off) keys, so a new file is
+/// owner-only (0600 on Unix) whatever the umask (CCS-035); an existing file
+/// keeps its mode.
+fn write_export(path: &Path, content: &str) -> Result<(), String> {
+    crate::config::atomic_write_secret(path, content.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// Ask for a destination and write `content` there (owner-only, see
+/// [`write_export`]). Returns the saved path or `None` when cancelled.
 pub fn save_text<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     default_name: &str,
@@ -67,7 +75,7 @@ pub fn save_text<R: tauri::Runtime>(
         return Ok(None);
     };
     let path = with_extension(picked.into_path().map_err(|e| e.to_string())?, ext);
-    crate::config::write_text_file(&path, content).map_err(|e| e.to_string())?;
+    write_export(&path, content)?;
     Ok(Some(path.to_string_lossy().to_string()))
 }
 
@@ -98,6 +106,19 @@ pub fn open_text<R: tauri::Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn exports_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cc-switch-share.json");
+        write_export(&path, "{}").unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
 
     #[test]
     fn names_cannot_carry_directories() {

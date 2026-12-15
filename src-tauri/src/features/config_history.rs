@@ -576,6 +576,47 @@ mod tests {
     }
 
     #[test]
+    fn snapshots_of_key_pool_and_usage_script_hold_no_secret() {
+        let root = tempfile::tempdir().unwrap();
+        let mut next = serde_json::to_value(provider("p", "https://a", "sk-secret-main")).unwrap();
+        next["meta"] = json!({
+            "apiKeyPool": [{ "label": "spare", "key": "pool-secret-1" }],
+            "usage_script": {
+                "enabled": true,
+                "language": "javascript",
+                "code": "return 1",
+                "apiKey": "usage-secret-key",
+                "accessToken": "usage-secret-access",
+                "secretAccessKey": "usage-secret-aws"
+            }
+        });
+        assert!(record_in(
+            root.path(),
+            "provider",
+            "claude",
+            "p",
+            "P",
+            "create",
+            "ui",
+            None,
+            Some(&next)
+        )
+        .unwrap());
+        let on_disk =
+            std::fs::read_to_string(entity_path(root.path(), "provider", "claude", "p")).unwrap();
+        for secret in [
+            "sk-secret-main",
+            "pool-secret-1",
+            "usage-secret-key",
+            "usage-secret-access",
+            "usage-secret-aws",
+        ] {
+            assert!(!on_disk.contains(secret), "{secret}");
+        }
+        assert!(on_disk.contains("spare"));
+    }
+
+    #[test]
     fn unchanged_updates_are_not_recorded_and_history_is_bounded() {
         let root = tempfile::tempdir().unwrap();
         let v = json!({ "a": 1 });

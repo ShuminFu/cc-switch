@@ -60,9 +60,31 @@ impl From<SecretError> for VaultError {
     }
 }
 
+/// Lowercase `name` and split camelCase into snake_case (CCS-035), so
+/// `accessToken`, `secretAccessKey` and `x-api-key` compare like
+/// `access_token`, `secret_access_key` and `x_api_key`.
+pub fn normalize_field_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 4);
+    let mut prev: Option<char> = None;
+    for c in name.chars() {
+        if c.is_ascii_uppercase()
+            && prev.is_some_and(|p| p.is_ascii_lowercase() || p.is_ascii_digit())
+        {
+            out.push('_');
+        }
+        out.push(if c == '-' {
+            '_'
+        } else {
+            c.to_ascii_lowercase()
+        });
+        prev = Some(c);
+    }
+    out
+}
+
 /// Field names whose string values are treated as secrets.
 pub fn is_secret_field(name: &str) -> bool {
-    let n = name.to_ascii_lowercase().replace('-', "_");
+    let n = normalize_field_name(name);
     n.ends_with("api_key")
         || n.ends_with("apikey")
         || n.ends_with("auth_token")

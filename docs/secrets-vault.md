@@ -200,9 +200,13 @@ provider, removes entries, after which older backups show those keys as unresolv
 - The CLI config files that CC Switch writes for Claude Code, Codex, Gemini and others still
   contain the active key by design. The vault keeps keys out of `cc-switch.db`, its backups,
   SQL exports and sync bundles.
-- Secrets inside TOML strings (Codex `config` text, e.g. `experimental_bearer_token`), the
-  provider `meta` column (usage-script credentials), common-config snippets and
-  `global_proxy_url` (`user:pass@`, device-local and never synced) are not vaulted yet.
+- Only provider `settings_config` is vaulted. Secrets inside TOML strings (Codex `config`
+  text, e.g. `experimental_bearer_token`), the provider `meta` column (key-pool keys and
+  usage-script credentials: `apiKey`, `accessToken`, `secretAccessKey`), MCP server specs
+  (`env`, `headers`, `args`, URL query tokens), common-config snippets and `global_proxy_url`
+  (`user:pass@`, device-local and never synced) are not vaulted yet, so they stay in plain
+  text in `cc-switch.db`, SQL exports and sync bundles even with the vault on. Share bundles,
+  share links and config-history snapshots do redact them (`features/redact.rs`).
 - There is no write guard in the live-file writers: a placeholder can reach a live file only
   when its entry is missing, and it is then an invalid key, not a crash.
 - Malware running as the same user can read the keychain entries (see the threat model).

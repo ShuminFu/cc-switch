@@ -676,14 +676,33 @@ static SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
         | AKIA[0-9A-Z]{16}
         | AIza[0-9A-Za-z_\-]{30,}
         | (?i:bearer)\s+[A-Za-z0-9._\-]{20,}
+        | eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}
         ",
     )
     .expect("secret regex")
 });
 
+/// `name = "value"` assignments (TOML, env files) whose name ends in
+/// token/secret/password/api_key; only the quoted value is replaced (CCS-035).
+static SECRET_ASSIGN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)\b([A-Za-z0-9_\-]*(?:token|secret|password|api_key|apikey)\s*=\s*")([^"\r\n]+)(")"#,
+    )
+    .expect("secret assignment regex")
+});
+
 /// Mask API keys and tokens before they are written to the search index.
 pub fn redact_secrets(text: &str) -> String {
-    SECRET_RE.replace_all(text, "[REDACTED]").into_owned()
+    let shaped = SECRET_RE.replace_all(text, "[REDACTED]");
+    SECRET_ASSIGN_RE
+        .replace_all(&shaped, |c: &regex::Captures| {
+            if &c[2] == "[REDACTED]" {
+                c[0].to_string()
+            } else {
+                format!("{}[REDACTED]{}", &c[1], &c[3])
+            }
+        })
+        .into_owned()
 }
 
 /// A short excerpt around the first case-insensitive match of `query`.
@@ -960,5 +979,21 @@ mod tests {
         let red = redact_secrets(text);
         assert!(!red.contains("abcdefghijklmnop"));
         assert!(red.contains("ok"));
+    }
+
+    #[test]
+    fn redaction_masks_jwts_and_toml_secret_assignments() {
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N";
+        let red = redact_secrets(&format!("token {jwt} end"));
+        assert!(!red.contains("dozjgNryP4J3"), "{red}");
+        assert!(red.ends_with("end"));
+
+        let toml = "model = \"gpt\"\nexperimental_bearer_token = \"relay-plain-token\"\nclient_secret = \"s3cr3t\"\nmax_tokens = \"100\"\n";
+        let red = redact_secrets(toml);
+        assert!(!red.contains("relay-plain-token"), "{red}");
+        assert!(!red.contains("s3cr3t"), "{red}");
+        assert!(red.contains("experimental_bearer_token = \"[REDACTED]\""));
+        assert!(red.contains("max_tokens = \"100\""));
+        assert!(red.contains("model = \"gpt\""));
     }
 }

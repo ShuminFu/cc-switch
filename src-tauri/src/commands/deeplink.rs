@@ -369,6 +369,21 @@ pub fn build_deeplink_share_link(
     Ok(crate::deeplink::build_v2_link(vec![item]))
 }
 
+/// An MCP spec for a share link without credentials: every env and header
+/// value is blanked, and the shared redaction engine (CCS-035) removes
+/// secrets in `args` (`--api-key X`, `KEY=VALUE`) and URL query parameters.
+fn strip_mcp_spec_for_share(mut spec: serde_json::Value) -> serde_json::Value {
+    use serde_json::{json, Value};
+    for field in ["env", "headers"] {
+        if let Some(map) = spec.get_mut(field).and_then(Value::as_object_mut) {
+            for value in map.values_mut() {
+                *value = json!("");
+            }
+        }
+    }
+    crate::features::redact::strip(&spec).0
+}
+
 fn share_item(
     state: &AppState,
     resource: &str,
@@ -376,7 +391,7 @@ fn share_item(
     id: &str,
     include_secrets: bool,
 ) -> Result<serde_json::Value, String> {
-    use serde_json::{json, Value};
+    use serde_json::json;
     match resource {
         "provider" => {
             let providers = state.db.get_all_providers(app).map_err(|e| e.to_string())?;
@@ -412,16 +427,7 @@ fn share_item(
                 .ok_or_else(|| format!("MCP server {id} not found"))?;
             let mut spec = server.server.clone();
             if !include_secrets {
-                if let Some(env) = spec.get_mut("env").and_then(Value::as_object_mut) {
-                    for value in env.values_mut() {
-                        *value = json!("");
-                    }
-                }
-                if let Some(headers) = spec.get_mut("headers").and_then(Value::as_object_mut) {
-                    for value in headers.values_mut() {
-                        *value = json!("");
-                    }
-                }
+                spec = strip_mcp_spec_for_share(spec);
             }
             let apps: Vec<String> = server
                 .apps
@@ -709,5 +715,35 @@ mod redaction_tests {
         let redacted = redact_url_for_log("not a url?apiKey=SECRET123#frag");
         assert!(!redacted.contains("SECRET123"));
         assert_eq!(redacted, "not a url");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn shared_mcp_spec_has_no_credentials_in_args_or_urls() {
+        let spec = json!({
+            "command": "npx",
+            "args": ["-y", "@upstash/context7-mcp", "--api-key", "ctx-secret-arg"],
+            "env": { "DEBUG": "1", "GITHUB_TOKEN": "ghp-env-secret" },
+            "headers": { "Authorization": "Bearer header-secret" },
+            "url": "https://mcp.example.com/sse?token=url-secret&region=eu",
+        });
+        let shared = strip_mcp_spec_for_share(spec);
+        let text = shared.to_string();
+        for secret in [
+            "ctx-secret-arg",
+            "ghp-env-secret",
+            "header-secret",
+            "url-secret",
+        ] {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
+        assert_eq!(shared["args"][1], "@upstash/context7-mcp");
+        assert_eq!(shared["args"][2], "--api-key");
+        assert!(text.contains("region=eu"));
     }
 }
