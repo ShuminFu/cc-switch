@@ -44,6 +44,7 @@ import type {
   ProviderCategory,
 } from "@/types";
 import type { AppId } from "@/lib/api";
+import { generateUUID } from "@/utils/uuid";
 
 interface EndpointCandidate {
   url: string;
@@ -115,7 +116,7 @@ type CodexCatalogRow = CodexCatalogModel & { rowId: string };
 
 function createCatalogRow(seed?: Partial<CodexCatalogModel>): CodexCatalogRow {
   return {
-    rowId: crypto.randomUUID(),
+    rowId: generateUUID(),
     model: seed?.model ?? "",
     displayName: seed?.displayName ?? "",
     contextWindow: seed?.contextWindow ?? "",

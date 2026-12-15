@@ -10,6 +10,7 @@ import {
   afterAll,
   afterEach,
   beforeAll,
+  beforeEach,
   describe,
   expect,
   it,
@@ -23,6 +24,7 @@ import ja from "@/i18n/locales/ja.json";
 import zh from "@/i18n/locales/zh.json";
 import zhTW from "@/i18n/locales/zh-TW.json";
 import type { UniversalProvider } from "@/types";
+import { UUID_V4_RE, hideRandomUUID } from "../utils/hideRandomUUID";
 
 // framer-motion measures layout via window.scrollTo, which jsdom does not implement.
 window.scrollTo = vi.fn() as unknown as typeof window.scrollTo;
@@ -110,5 +112,53 @@ describe("localized copy names (CCS-237)", () => {
       screen.getByText(ja.universalProvider.reasoningEffort),
     ).toBeInTheDocument();
     expect(screen.queryByText("Reasoning Effort")).not.toBeInTheDocument();
+  });
+});
+
+describe("universal providers without crypto.randomUUID (CCS-241)", () => {
+  let restore: () => void;
+
+  beforeEach(() => {
+    restore = hideRandomUUID();
+  });
+
+  afterEach(() => {
+    restore();
+  });
+
+  it("creates a universal provider with a generated id", () => {
+    const onSave = vi.fn();
+    render(
+      <UniversalProviderFormModal isOpen onClose={vi.fn()} onSave={onSave} />,
+    );
+    const field = (id: string) => document.getElementById(id)!;
+    fireEvent.change(field("name"), { target: { value: "My Gateway" } });
+    fireEvent.change(field("baseUrl"), {
+      target: { value: "https://gw.example.com" },
+    });
+    fireEvent.change(field("apiKey"), { target: { value: "sk-typed" } });
+
+    fireEvent.click(screen.getByRole("button", { name: zh.common.add }));
+
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave.mock.calls[0][0]).toMatchObject({ name: "My Gateway" });
+    expect(onSave.mock.calls[0][0].id).toMatch(UUID_V4_RE);
+  });
+
+  it("duplicates a universal provider with a generated id", async () => {
+    const getAll = vi
+      .spyOn(universalProvidersApi, "getAll")
+      .mockResolvedValue({ [gateway.id]: gateway });
+    const upsert = vi
+      .spyOn(universalProvidersApi, "upsert")
+      .mockResolvedValue(true);
+    vi.spyOn(universalProvidersApi, "sync").mockResolvedValue(true);
+
+    render(<UniversalProviderPanel />);
+    fireEvent.click(await screen.findByTitle(zh.universalProvider.duplicate));
+
+    await waitFor(() => expect(getAll).toHaveBeenCalledTimes(2));
+    expect(upsert).toHaveBeenCalledTimes(1);
+    expect(upsert.mock.calls[0][0].id).toMatch(UUID_V4_RE);
   });
 });

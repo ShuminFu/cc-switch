@@ -16,6 +16,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { OpenClawToolsConfig, OpenClawToolsProfile } from "@/types";
+import { generateUUID } from "@/utils/uuid";
 import {
   getOpenClawToolsProfileSelectValue,
   getOpenClawUnsupportedProfile,
@@ -42,13 +43,13 @@ const ToolsPanel: React.FC = () => {
       setConfig(toolsData);
       setAllowList(
         (toolsData.allow ?? []).map((value) => ({
-          id: crypto.randomUUID(),
+          id: generateUUID(),
           value,
         })),
       );
       setDenyList(
         (toolsData.deny ?? []).map((value) => ({
-          id: crypto.randomUUID(),
+          id: generateUUID(),
           value,
         })),
       );
@@ -217,7 +218,7 @@ const ToolsPanel: React.FC = () => {
             onClick={() =>
               setAllowList((prev) => [
                 ...prev,
-                { id: crypto.randomUUID(), value: "" },
+                { id: generateUUID(), value: "" },
               ])
             }
           >
@@ -256,7 +257,7 @@ const ToolsPanel: React.FC = () => {
             onClick={() =>
               setDenyList((prev) => [
                 ...prev,
-                { id: crypto.randomUUID(), value: "" },
+                { id: generateUUID(), value: "" },
               ])
             }
           >

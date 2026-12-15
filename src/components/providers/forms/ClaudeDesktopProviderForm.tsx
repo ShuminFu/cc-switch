@@ -69,6 +69,7 @@ import {
 import { resolveManagedAccountId } from "@/lib/authBinding";
 import { claudeDesktopKeys } from "@/lib/query/keys";
 import { getPresetEntries } from "@/config/presetCatalogs";
+import { generateUUID } from "@/utils/uuid";
 
 export type ClaudeDesktopProviderFormValues = ProviderFormData & {
   presetId?: string;
@@ -169,7 +170,7 @@ function fallbackCatalogRouteId(usedRoutes: Set<string>) {
 
 function createRouteRow(row: RouteRowValues): RouteRow {
   return {
-    rowId: crypto.randomUUID(),
+    rowId: generateUUID(),
     ...row,
   };
 }

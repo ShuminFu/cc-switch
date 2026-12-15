@@ -35,6 +35,7 @@ import {
   type ProviderEditorHandle,
   type ProviderEditorProps,
 } from "./types";
+import { generateUUID } from "@/utils/uuid";
 
 const OPENCODE_PLACEHOLDER = `{
   "npm": "@ai-sdk/openai-compatible",
@@ -306,7 +307,7 @@ export const AdditiveProviderEditor = forwardRef<
       if (isAnyOmoCategory) {
         if (isEditMode) return undefined;
         const prefix = isOmoCategory ? "omo" : "omo-slim";
-        return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
+        return `${prefix}-${generateUUID().slice(0, 8)}`;
       }
       return providerKey?.value;
     },
