@@ -172,6 +172,34 @@ pub fn set_enabled(db: &Database, enabled: bool) -> Result<VaultStatus, AppError
     Ok(status)
 }
 
+/// Move vault entries written under the legacy (lossy) reference encoding to
+/// the injective one (CCS-033). Runs once per start in the background; a
+/// no-op without keychain access when no row needs it. Returns the number of
+/// rows rewritten.
+pub fn rekey_legacy_refs(db: &Database) -> Result<usize, AppError> {
+    let backend = provider_vault::vault_backend();
+    let mut rows = all_rows(db)?;
+    let before = snapshot(&rows);
+    let outcome = provider_vault::rekey_legacy_rows(backend, &mut rows);
+    if outcome.rows == 0 {
+        return Ok(0);
+    }
+    store_changed(db, &before, &rows)?;
+    // Rows are persisted: drop the legacy entries no row references any more
+    // (another provider may still own the same legacy reference).
+    let still: std::collections::HashSet<String> = rows
+        .iter()
+        .flat_map(|r| provider_vault::placeholder_refs(&r.settings_config))
+        .collect();
+    let stale: Vec<String> = outcome
+        .legacy_refs
+        .into_iter()
+        .filter(|r| !still.contains(r))
+        .collect();
+    provider_vault::delete_refs(backend, &stale);
+    Ok(outcome.rows)
+}
+
 /// Safety backup of the database before provider rows are rewritten.
 #[cfg(not(test))]
 fn safety_backup(db: &Database) -> Result<(), AppError> {

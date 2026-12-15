@@ -2069,6 +2069,24 @@ async fn run_background_startup(app_handle: tauri::AppHandle) {
         Err(e) => log::error!("启动期配置导入任务失败: {e}"),
     }
 
+    // CCS-033: move vault entries of provider ids with special characters to
+    // the injective reference format (a no-op once done).
+    {
+        let db = app_handle.state::<AppState>().db.clone();
+        match tauri::async_runtime::spawn_blocking(move || {
+            crate::secrets::provider_vault_admin::rekey_legacy_refs(&db)
+        })
+        .await
+        {
+            Ok(Ok(0)) => {}
+            Ok(Ok(n)) => log::info!(
+                "[Vault] Moved the keychain entries of {n} provider(s) to the new reference format"
+            ),
+            Ok(Err(e)) => log::warn!("[Vault] Re-keying legacy vault references failed: {e}"),
+            Err(e) => log::warn!("[Vault] Re-keying task failed: {e}"),
+        }
+    }
+
     // 2. 自动同步 worker：放在导入之后启动，与旧版一致——启动期导入产生的
     //    数据库写入不会触发一次多余的云端同步。
     {

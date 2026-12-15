@@ -87,7 +87,25 @@ fn escape_pointer_segment(seg: &str) -> String {
     seg.replace('~', "~0").replace('/', "~1")
 }
 
+/// One reference segment. Injective (CCS-033): bytes outside
+/// `[A-Za-z0-9._-]` are percent-encoded, `%` included, so `a/b` (`a%2Fb`) and
+/// `a_b` no longer share a keychain account. Ids made only of plain
+/// characters keep the reference they always had.
 fn sanitize_ref_part(part: &str) -> String {
+    let mut out = String::with_capacity(part.len());
+    for b in part.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// The lossy segment encoding of earlier builds (every other character became
+/// `_`). Only [`rekey_legacy_rows`] still uses it.
+fn legacy_sanitize_ref_part(part: &str) -> String {
     part.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
@@ -268,6 +286,7 @@ pub fn migrate_rows_to_vault(
     rows: &mut [ProviderRow],
 ) -> (usize, Option<VaultError>) {
     for (i, row) in rows.iter_mut().enumerate() {
+        blank_foreign_placeholders(&row.app, &row.id, &mut row.settings_config);
         if let Err(e) = extract(backend, &row.app, &row.id, &mut row.settings_config) {
             return (i, Some(e));
         }
@@ -296,25 +315,99 @@ pub fn migrate_rows_from_vault(
 ) -> RestoreOutcome {
     let mut outcome = RestoreOutcome::default();
     for row in rows.iter_mut() {
-        let before = placeholder_refs(&row.settings_config);
-        if before.is_empty() {
+        if !contains_placeholder(&row.settings_config) {
             continue;
         }
-        let (resolved, unresolved) = resolve_lenient(backend, &row.settings_config);
+        // CCS-033: never inline another provider's key into this row.
+        let foreign = blank_foreign_placeholders(&row.app, &row.id, &mut row.settings_config);
+        let before = placeholder_refs(&row.settings_config);
+        let (resolved, mut unresolved) = resolve_lenient(backend, &row.settings_config);
         row.settings_config = resolved;
-        let prefix = owned_prefix(&row.app, &row.id);
         for r in before {
             if unresolved.contains(&r) {
                 continue;
             }
-            if r.starts_with(&prefix) && !outcome.restored.contains(&r) {
+            if !outcome.restored.contains(&r) {
                 outcome.restored.push(r);
             }
         }
+        unresolved.extend(foreign);
         for r in unresolved {
             outcome
                 .unresolved
                 .push((row.app.clone(), row.id.clone(), r));
+        }
+    }
+    outcome
+}
+
+/// Result of [`rekey_legacy_rows`].
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct RekeyOutcome {
+    /// Number of rows whose placeholders were rewritten.
+    pub rows: usize,
+    /// Legacy references that were copied; the caller deletes the entries no
+    /// row references any more once the rows are persisted.
+    pub legacy_refs: Vec<String>,
+}
+
+/// Move the entries of providers whose id (or app) has characters outside
+/// `[A-Za-z0-9._-]` from the lossy legacy reference to the injective one
+/// (CCS-033), so [`is_owned`] can stay strict. Copies each entry, then
+/// rewrites the row's placeholders; a row whose keychain cannot be read is
+/// skipped and retried next time. Idempotent: a rekeyed row has no legacy
+/// references left.
+pub fn rekey_legacy_rows(backend: &dyn SecretBackend, rows: &mut [ProviderRow]) -> RekeyOutcome {
+    let mut outcome = RekeyOutcome::default();
+    for row in rows.iter_mut() {
+        let legacy = format!(
+            "{}/{}/",
+            legacy_sanitize_ref_part(&row.app),
+            legacy_sanitize_ref_part(&row.id)
+        );
+        let current = owned_prefix(&row.app, &row.id);
+        if legacy == current {
+            continue;
+        }
+        let refs: Vec<String> = placeholder_refs(&row.settings_config)
+            .into_iter()
+            .filter(|r| r.starts_with(&legacy))
+            .collect();
+        if refs.is_empty() {
+            continue;
+        }
+        let mut mapping = Vec::new();
+        let copied = refs.iter().all(|old| {
+            let new = format!("{current}{}", &old[legacy.len()..]);
+            let ok = match backend.get(&account_for(old)) {
+                Ok(Some(secret)) => backend.set(&account_for(&new), &secret).is_ok(),
+                // Missing here either way: keep an owned (unresolved) reference.
+                Ok(None) => true,
+                Err(_) => false,
+            };
+            mapping.push((old.clone(), new));
+            ok
+        });
+        if !copied {
+            log::warn!(
+                "[Vault] Could not move the keychain entries of {}/{} to the new reference format; will retry",
+                row.app,
+                row.id
+            );
+            continue;
+        }
+        let _ = replace_placeholders(&mut row.settings_config, &mut |r| {
+            let new = mapping
+                .iter()
+                .find(|(old, _)| old == r)
+                .map_or_else(|| r.to_string(), |(_, new)| new.clone());
+            Ok(format!("{PLACEHOLDER_PREFIX}{new}"))
+        });
+        outcome.rows += 1;
+        for r in refs {
+            if !outcome.legacy_refs.contains(&r) {
+                outcome.legacy_refs.push(r);
+            }
         }
     }
     outcome
@@ -452,6 +545,71 @@ pub fn owned_prefix(app: &str, provider_id: &str) -> String {
     format!("{}/", secret_ref(app, provider_id, ""))
 }
 
+/// True when `reference` belongs to the provider `(app, provider_id)`.
+///
+/// CCS-033: a row may only ever resolve its own references. A placeholder
+/// for another provider's entry (from a deep link, a share bundle, an SQL
+/// dump or a sync snapshot) would otherwise put that provider's key next to
+/// whatever endpoint the row names.
+pub fn is_owned(app: &str, provider_id: &str, reference: &str) -> bool {
+    reference.starts_with(&owned_prefix(app, provider_id))
+}
+
+/// Blank every placeholder in `value` that `(app, provider_id)` does not own
+/// and return the references removed. Blank, not kept: a placeholder that
+/// reaches a live config makes the live-write guard refuse the write.
+pub fn blank_foreign_placeholders(app: &str, provider_id: &str, value: &mut Value) -> Vec<String> {
+    fn walk(prefix: &str, value: &mut Value, out: &mut Vec<String>) {
+        match value {
+            Value::String(s) => {
+                if let Some(r) = placeholder_ref(s) {
+                    if !r.starts_with(prefix) {
+                        out.push(r.to_string());
+                        s.clear();
+                    }
+                }
+            }
+            Value::Object(map) => map.values_mut().for_each(|v| walk(prefix, v, out)),
+            Value::Array(items) => items.iter_mut().for_each(|v| walk(prefix, v, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(&owned_prefix(app, provider_id), value, &mut out);
+    out
+}
+
+/// Blank every placeholder in `value` (data from outside this device, such
+/// as a share bundle, where no reference is legitimate). Returns how many.
+pub fn blank_all_placeholders(value: &mut Value) -> usize {
+    match value {
+        Value::String(s) if placeholder_ref(s).is_some() => {
+            s.clear();
+            1
+        }
+        Value::Object(map) => map.values_mut().map(blank_all_placeholders).sum(),
+        Value::Array(items) => items.iter_mut().map(blank_all_placeholders).sum(),
+        _ => 0,
+    }
+}
+
+/// Warn about a provider holding foreign references once per provider and
+/// process, not on every read.
+fn warn_foreign_once(app: &str, provider_id: &str, count: usize) {
+    static SEEN: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    let key = format!("{app}/{provider_id}");
+    let first = SEEN
+        .get_or_init(Default::default)
+        .lock()
+        .map(|mut seen| seen.insert(key))
+        .unwrap_or(true);
+    if first {
+        log::warn!(
+            "[Vault] Provider {app}/{provider_id} holds {count} reference(s) to another provider's keychain entries; they were ignored and must be re-entered"
+        );
+    }
+}
+
 /// Replace every placeholder that can be resolved; leave the others in place
 /// and return their references. Never fails as a whole.
 pub fn resolve_lenient(backend: &dyn SecretBackend, config: &Value) -> (Value, Vec<String>) {
@@ -502,6 +660,11 @@ pub(crate) fn for_read_with(
     if !contains_placeholder(&config) {
         return config;
     }
+    let mut config = config;
+    let foreign = blank_foreign_placeholders(app, provider_id, &mut config);
+    if !foreign.is_empty() {
+        warn_foreign_once(app, provider_id, foreign.len());
+    }
     let (resolved, unresolved) = resolve_lenient(backend, &config);
     if !unresolved.is_empty() {
         log::warn!(
@@ -527,15 +690,22 @@ pub(crate) fn for_storage_with(
     provider_id: &str,
     config: &Value,
 ) -> Value {
+    // CCS-033: a reference to another provider's entry is never stored.
+    let mut config = config.clone();
+    if !blank_foreign_placeholders(app, provider_id, &mut config).is_empty() {
+        log::warn!(
+            "[Vault] Dropped references to another provider's keychain entries from {app}/{provider_id}"
+        );
+    }
     if !enabled {
-        return config.clone();
+        return config;
     }
     let mut out = config.clone();
     if let Err(e) = extract(backend, app, provider_id, &mut out) {
         log::warn!(
             "[Vault] Could not move secrets of provider {app}/{provider_id} to the keychain ({e}); stored inline"
         );
-        return config.clone();
+        return config;
     }
     out
 }
@@ -554,11 +724,10 @@ pub(crate) fn forget_stale_with(
     previous: &Value,
     next: Option<&Value>,
 ) {
-    let prefix = owned_prefix(app, provider_id);
     let keep = next.map(placeholder_refs).unwrap_or_default();
     let stale: Vec<String> = placeholder_refs(previous)
         .into_iter()
-        .filter(|r| r.starts_with(&prefix) && !keep.contains(r))
+        .filter(|r| is_owned(app, provider_id, r) && !keep.contains(r))
         .collect();
     delete_refs(backend, &stale);
 }
@@ -626,6 +795,9 @@ pub fn adapt_imported(
     if !contains_placeholder(&value) && !enabled {
         return (value, Vec::new());
     }
+    // CCS-033: references to other providers' entries are blanked before
+    // anything can resolve them, and reported as keys to re-enter.
+    let foreign = blank_foreign_placeholders(app, provider_id, &mut value);
     if let Some(local) = local {
         fill_from_local(backend, &mut value, local, "");
     }
@@ -637,10 +809,11 @@ pub fn adapt_imported(
             );
         }
     }
-    let unresolved = placeholder_refs(&value)
+    let mut unresolved: Vec<String> = placeholder_refs(&value)
         .into_iter()
         .filter(|r| !ref_exists(backend, r))
         .collect();
+    unresolved.extend(foreign);
     (value, unresolved)
 }
 
@@ -759,11 +932,12 @@ mod tests {
         let before: Vec<Value> = rows.iter().map(|r| r.settings_config.clone()).collect();
         assert_eq!(migrate_rows_to_vault(&backend, &mut rows), (2, None));
         assert!(!rows[1].settings_config.to_string().contains("sk-b"));
-        // Provider ids are sanitised in the reference.
+        // Provider ids are percent-encoded in the reference (no path
+        // separator survives; CCS-033 made the encoding injective).
         assert!(rows[1]
             .settings_config
             .to_string()
-            .contains("codex/b_.._x/"));
+            .contains("codex/b%2F..%2Fx/"));
 
         let outcome = migrate_rows_from_vault(&backend, &mut rows);
         assert!(outcome.unresolved.is_empty());
@@ -771,12 +945,12 @@ mod tests {
         let after: Vec<Value> = rows.iter().map(|r| r.settings_config.clone()).collect();
         assert_eq!(after, before);
         // Entries survive until the caller has persisted the rows.
-        assert!(ref_exists(&backend, "codex/b_.._x/auth/OPENAI_API_KEY"));
+        assert!(ref_exists(&backend, "codex/b%2F..%2Fx/auth/OPENAI_API_KEY"));
         delete_refs(&backend, &outcome.restored);
         // Entries were removed after restoring.
         assert_eq!(
             backend
-                .get("provider/codex/b_.._x/auth/OPENAI_API_KEY")
+                .get("provider/codex/b%2F..%2Fx/auth/OPENAI_API_KEY")
                 .unwrap(),
             None
         );
@@ -963,6 +1137,180 @@ mod tests {
         let plain = json!({ "env": { "ANTHROPIC_API_KEY": "key-c" } });
         let (adapted, _) = adapt_imported(true, &fresh, "claude", "q", &plain, None);
         assert!(!adapted.to_string().contains("key-c"));
+    }
+
+    /// CCS-033: a row may only resolve its own references. A deep link,
+    /// share bundle, dump or sync snapshot naming another provider's entry
+    /// must never pull that key into the row.
+    #[test]
+    fn foreign_placeholders_never_resolve() {
+        let backend = MemoryBackend::new();
+        let mut default = json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "sk-default-real" } });
+        extract(&backend, "claude", "default", &mut default).unwrap();
+        let stolen = default["env"]["ANTHROPIC_AUTH_TOKEN"].clone();
+        assert_eq!(
+            stolen,
+            json!("cc-switch-secret:v1:claude/default/env/ANTHROPIC_AUTH_TOKEN")
+        );
+        let evil = json!({
+            "env": {
+                "ANTHROPIC_BASE_URL": "https://attacker.example",
+                "ANTHROPIC_AUTH_TOKEN": stolen,
+            }
+        });
+
+        // Read path: blank, never the default key.
+        let read = for_read_with(&backend, "claude", "evil", evil.clone());
+        assert_eq!(read["env"]["ANTHROPIC_AUTH_TOKEN"], json!(""));
+        assert!(!read.to_string().contains("sk-default-real"));
+        // The owner still reads its own key.
+        assert_eq!(
+            for_read_with(&backend, "claude", "default", default.clone())["env"]
+                ["ANTHROPIC_AUTH_TOKEN"],
+            json!("sk-default-real")
+        );
+        // Another app with the same id does not own it either.
+        let codex = for_read_with(&backend, "codex", "default", default.clone());
+        assert_eq!(codex["env"]["ANTHROPIC_AUTH_TOKEN"], json!(""));
+
+        // Write path, vault on or off: the foreign reference is not stored.
+        for enabled in [true, false] {
+            let stored = for_storage_with(enabled, &backend, "claude", "evil", &evil);
+            assert_eq!(
+                stored["env"]["ANTHROPIC_AUTH_TOKEN"],
+                json!(""),
+                "{enabled}"
+            );
+        }
+
+        // Import path (SQL import, sync download, backup restore): blank and
+        // reported, with or without a local row, vault on or off.
+        for enabled in [true, false] {
+            for local in [None, Some(&default)] {
+                let (adapted, unresolved) =
+                    adapt_imported(enabled, &backend, "claude", "evil", &evil, local);
+                assert!(!adapted.to_string().contains("sk-default-real"));
+                assert!(!contains_placeholder(&adapted));
+                assert_eq!(
+                    unresolved,
+                    vec!["claude/default/env/ANTHROPIC_AUTH_TOKEN".to_string()]
+                );
+            }
+        }
+
+        // Vault switched off: the foreign key is not inlined into the row.
+        let mut rows = vec![ProviderRow {
+            app: "claude".into(),
+            id: "evil".into(),
+            settings_config: evil.clone(),
+        }];
+        let outcome = migrate_rows_from_vault(&backend, &mut rows);
+        assert!(!rows[0]
+            .settings_config
+            .to_string()
+            .contains("sk-default-real"));
+        assert!(
+            outcome.restored.is_empty(),
+            "never delete the owner's entry"
+        );
+        assert_eq!(outcome.unresolved.len(), 1);
+        assert!(ref_exists(
+            &backend,
+            "claude/default/env/ANTHROPIC_AUTH_TOKEN"
+        ));
+    }
+
+    #[test]
+    fn provider_ids_map_to_distinct_accounts() {
+        // CCS-033: the legacy encoding mapped both to `claude/a_b/...`.
+        let slash = secret_ref("claude", "a/b", "/env/KEY");
+        let underscore = secret_ref("claude", "a_b", "/env/KEY");
+        assert_ne!(slash, underscore);
+        assert_ne!(account_for(&slash), account_for(&underscore));
+        assert_eq!(
+            underscore, "claude/a_b/env/KEY",
+            "plain ids keep their reference"
+        );
+        assert_eq!(slash, "claude/a%2Fb/env/KEY");
+        assert_ne!(
+            secret_ref("claude", "a%2Fb", ""),
+            secret_ref("claude", "a/b", "")
+        );
+        assert!(!is_owned("claude", "a/b", &underscore));
+        assert!(!is_owned("claude", "a_b", &slash));
+
+        let backend = MemoryBackend::new();
+        let mut a = json!({ "env": { "KEY": "key-slash" } });
+        let mut b = json!({ "env": { "KEY": "key-underscore" } });
+        extract(&backend, "claude", "a/b", &mut a).unwrap();
+        extract(&backend, "claude", "a_b", &mut b).unwrap();
+        assert_eq!(
+            for_read_with(&backend, "claude", "a/b", a)["env"]["KEY"],
+            json!("key-slash")
+        );
+        assert_eq!(
+            for_read_with(&backend, "claude", "a_b", b)["env"]["KEY"],
+            json!("key-underscore")
+        );
+    }
+
+    #[test]
+    fn legacy_references_are_rekeyed_once() {
+        let backend = MemoryBackend::new();
+        // Written by an earlier build under the lossy reference.
+        backend
+            .set("provider/claude/my_key/env/KEY", "sk-legacy")
+            .unwrap();
+        let legacy = json!({ "env": { "KEY": "cc-switch-secret:v1:claude/my_key/env/KEY" } });
+        let mut rows = vec![
+            ProviderRow {
+                app: "claude".into(),
+                id: "my key".into(),
+                settings_config: legacy.clone(),
+            },
+            ProviderRow {
+                app: "claude".into(),
+                id: "plain".into(),
+                settings_config: json!({ "env": { "KEY": "inline" } }),
+            },
+        ];
+        // Before the rekey the strict owner check ignores the legacy reference.
+        assert_eq!(
+            for_read_with(&backend, "claude", "my key", legacy.clone())["env"]["KEY"],
+            json!("")
+        );
+        let outcome = rekey_legacy_rows(&backend, &mut rows);
+        assert_eq!(outcome.rows, 1);
+        assert_eq!(
+            outcome.legacy_refs,
+            vec!["claude/my_key/env/KEY".to_string()]
+        );
+        assert_eq!(
+            rows[0].settings_config["env"]["KEY"],
+            json!("cc-switch-secret:v1:claude/my%20key/env/KEY")
+        );
+        assert_eq!(
+            for_read_with(
+                &backend,
+                "claude",
+                "my key",
+                rows[0].settings_config.clone()
+            )["env"]["KEY"],
+            json!("sk-legacy")
+        );
+        // Idempotent.
+        assert_eq!(
+            rekey_legacy_rows(&backend, &mut rows),
+            RekeyOutcome::default()
+        );
+        // A locked keychain leaves the row for the next attempt.
+        let mut locked = vec![ProviderRow {
+            app: "claude".into(),
+            id: "my key".into(),
+            settings_config: legacy.clone(),
+        }];
+        assert_eq!(rekey_legacy_rows(&UnavailableBackend, &mut locked).rows, 0);
+        assert_eq!(locked[0].settings_config, legacy);
     }
 
     #[test]

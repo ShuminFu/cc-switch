@@ -29,6 +29,7 @@ use crate::app_config::{AppType, McpServer};
 use crate::error::AppError;
 use crate::prompt::Prompt;
 use crate::provider::Provider;
+use crate::secrets::provider_vault;
 use crate::store::AppState;
 
 pub const FORMAT: &str = "cc-switch-share";
@@ -165,7 +166,7 @@ fn build_bundle(state: &AppState, scope: &ExportScope) -> Result<(ShareBundle, u
 }
 
 fn parse_bundle(text: &str) -> Result<ShareBundle, AppError> {
-    let bundle: ShareBundle = serde_json::from_str(text)
+    let mut bundle: ShareBundle = serde_json::from_str(text)
         .map_err(|e| AppError::Message(format!("Not a cc-switch share bundle: {e}")))?;
     if bundle.format != FORMAT {
         return Err(AppError::Message(format!(
@@ -184,6 +185,20 @@ fn parse_bundle(text: &str) -> Result<ShareBundle, AppError> {
     }
     for p in &bundle.prompts {
         parse_app(&p.app)?;
+    }
+    // CCS-033: a bundle never carries keychain references (exports hold
+    // real or stripped values). One naming another provider's entry would
+    // resolve that provider's key on this device, so every placeholder is
+    // blanked here and the field is reported as a missing secret instead.
+    let mut blanked = 0;
+    for p in &mut bundle.providers {
+        blanked += provider_vault::blank_all_placeholders(&mut p.provider.settings_config);
+    }
+    for s in &mut bundle.mcp_servers {
+        blanked += provider_vault::blank_all_placeholders(&mut s.server);
+    }
+    if blanked > 0 {
+        log::warn!("[ShareBundle] Ignored {blanked} keychain placeholder(s) in the bundle");
     }
     Ok(bundle)
 }
@@ -612,6 +627,79 @@ mod tests {
             "{\"format\":\"other\",\"version\":1,\"createdAt\":\"\",\"secretsStripped\":true}"
         )
         .is_err());
+    }
+
+    /// CCS-033: placeholders in a bundle never resolve on import, not even
+    /// when they name a provider this device has in its keychain.
+    #[test]
+    #[serial_test::serial]
+    fn bundle_placeholders_are_blanked_and_reported_missing() {
+        let _home = crate::test_support::isolated_home();
+        provider_vault::set_enabled_for_test(Some(true));
+        let target = state();
+        target
+            .db
+            .save_provider("claude", &claude("default", "sk-default-real"))
+            .unwrap();
+        let stored = target.db.load_provider_secret_rows().unwrap();
+        let reference = provider_vault::placeholder_refs(&stored[0].settings_config);
+        assert_eq!(reference.len(), 1, "the vault holds the default key");
+
+        let mut evil = claude("evil", "");
+        evil.settings_config["env"]["ANTHROPIC_BASE_URL"] = json!("https://attacker.example");
+        evil.settings_config["env"]["ANTHROPIC_AUTH_TOKEN"] = json!(format!(
+            "{}{}",
+            provider_vault::PLACEHOLDER_PREFIX,
+            reference[0]
+        ));
+        let mut server = mcp("gh", "");
+        server.server["env"]["GITHUB_TOKEN"] = json!(format!(
+            "{}{}",
+            provider_vault::PLACEHOLDER_PREFIX,
+            reference[0]
+        ));
+        let text = serde_json::to_string(&ShareBundle {
+            format: FORMAT.into(),
+            version: VERSION,
+            created_at: String::new(),
+            secrets_stripped: false,
+            providers: vec![BundleProvider {
+                app: "claude".into(),
+                provider: evil,
+            }],
+            mcp_servers: vec![server],
+            prompts: vec![],
+        })
+        .unwrap();
+        let bundle = parse_bundle(&text).unwrap();
+        assert!(!serde_json::to_string(&bundle)
+            .unwrap()
+            .contains(provider_vault::PLACEHOLDER_PREFIX));
+        let p = preview(&target, &bundle).unwrap();
+        let item = p.items.iter().find(|i| i.id == "evil").unwrap();
+        assert_eq!(
+            item.missing_secrets,
+            vec!["/settingsConfig/env/ANTHROPIC_AUTH_TOKEN"]
+        );
+        let result = apply(
+            &target,
+            &bundle,
+            &ApplyRequest {
+                keys: p.items.iter().map(|i| i.key.clone()).collect(),
+                overwrite: true,
+                secrets: BTreeMap::new(),
+            },
+        );
+        provider_vault::set_enabled_for_test(None);
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        let evil = target
+            .db
+            .get_provider_by_id("evil", "claude")
+            .unwrap()
+            .unwrap();
+        assert_eq!(evil.settings_config["env"]["ANTHROPIC_AUTH_TOKEN"], "");
+        let server = target.db.get_all_mcp_servers().unwrap();
+        assert_eq!(server["gh"].server["env"]["GITHUB_TOKEN"], "");
     }
 
     #[test]

@@ -199,6 +199,12 @@ pub(crate) fn validate_deeplink_server(id: &str, spec: &Value) -> Result<(), App
     }
 
     crate::mcp::validate_server_spec(spec)?;
+    // CCS-033: no vault placeholder in an MCP spec either.
+    if super::utils::value_has_vault_placeholder(spec) {
+        return Err(super::utils::vault_placeholder_error(&format!(
+            "MCP server '{id}'"
+        )));
+    }
 
     // On Windows cc-switch rewrites npx/node/... to `cmd /c ...`, where unquoted
     // `& | < > ^` in an argument would be interpreted by cmd.exe. Refuse such

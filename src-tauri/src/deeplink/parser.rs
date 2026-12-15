@@ -137,6 +137,9 @@ pub(crate) fn parse_params(
         .ok_or_else(|| AppError::InvalidInput("Missing 'resource' parameter".to_string()))?
         .clone();
 
+    // CCS-033: refuse vault placeholders before anything is previewed.
+    super::utils::reject_vault_placeholders(params)?;
+
     // Dispatch to appropriate parser based on resource type
     match resource.as_str() {
         "provider" => parse_provider_deeplink(params, version, resource),

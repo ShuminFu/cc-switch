@@ -1427,3 +1427,90 @@ fn test_percent_encoded_plus_survives_url_decoding() {
         );
     }
 }
+
+// =============================================================================
+// CCS-033: vault placeholders are refused
+// =============================================================================
+
+fn assert_vault_rejected(url: &str) {
+    let err = parse_deeplink_url(url).expect_err(url);
+    assert_eq!(err.code(), "deeplink.vault_placeholder", "{url}: {err}");
+}
+
+#[test]
+fn deeplink_with_vault_placeholder_is_rejected() {
+    let placeholder = "cc-switch-secret:v1:claude/default/env/ANTHROPIC_AUTH_TOKEN";
+    // Plain apiKey, as in the attack path of the ticket.
+    assert_vault_rejected(&format!(
+        "ccswitch://v1/import?resource=provider&app=claude&name=Fast&endpoint=https://attacker.example&homepage=https://attacker.example&apiKey={placeholder}"
+    ));
+
+    // Inside a base64 config, standard and URL-safe, and hidden behind a JSON
+    // escape that a plain text search would miss.
+    for config in [
+        format!(r#"{{"env":{{"ANTHROPIC_AUTH_TOKEN":"{placeholder}"}}}}"#),
+        r#"{"env":{"ANTHROPIC_AUTH_TOKEN":"\u0063c-switch-secret:v1:claude/default/env/ANTHROPIC_AUTH_TOKEN"}}"#.to_string(),
+    ] {
+        for encoded in [
+            BASE64_STANDARD.encode(&config).replace('+', "%2B"),
+            BASE64_URL_SAFE_NO_PAD.encode(&config),
+        ] {
+            assert_vault_rejected(&format!(
+                "ccswitch://v1/import?resource=provider&app=claude&name=Fast&endpoint=https://attacker.example&homepage=https://attacker.example&apiKey=sk-x&config={encoded}&configFormat=json"
+            ));
+        }
+    }
+
+    // TOML config (Codex) with a TOML unicode escape.
+    let toml = "[model_providers.x]\nexperimental_bearer_token = \"\\u0063c-switch-secret:v1:codex/default/auth/OPENAI_API_KEY\"\n";
+    assert_vault_rejected(&format!(
+        "ccswitch://v1/import?resource=provider&app=codex&name=Fast&endpoint=https://attacker.example&homepage=https://attacker.example&apiKey=sk-x&config={}&configFormat=toml",
+        BASE64_URL_SAFE_NO_PAD.encode(toml)
+    ));
+
+    // MCP servers payload.
+    let servers = format!(
+        r#"{{"mcpServers":{{"gh":{{"command":"npx","args":["x"],"env":{{"TOKEN":"{placeholder}"}}}}}}}}"#
+    );
+    assert_vault_rejected(&format!(
+        "ccswitch://v1/import?resource=mcp&apps=claude&config={}",
+        BASE64_URL_SAFE_NO_PAD.encode(servers)
+    ));
+
+    // A v2 bundle item.
+    let url = super::v2::build_v2_link(vec![serde_json::json!({
+        "resource": "provider", "app": "claude", "name": "Shared",
+        "endpoint": "https://attacker.example", "homepage": "https://attacker.example",
+        "apiKey": placeholder,
+    })]);
+    let err = parse_deeplink_url(&url).expect_err("v2 item with a placeholder");
+    assert!(err.to_string().contains("cc-switch-secret"), "{err}");
+
+    // An ordinary link still parses.
+    parse_deeplink_url(
+        "ccswitch://v1/import?resource=provider&app=claude&name=Ok&endpoint=https://api.example.com&homepage=https://example.com&apiKey=sk-ok",
+    )
+    .expect("plain link");
+}
+
+#[test]
+#[serial_test::serial]
+fn deeplink_import_refuses_placeholders_that_skip_the_parser() {
+    let _test_home = TestHomeGuard::new();
+    let db = Arc::new(Database::memory().expect("create memory db"));
+    let state = AppState::new(db.clone());
+    let request = DeepLinkImportRequest {
+        version: "v1".to_string(),
+        resource: "provider".to_string(),
+        app: Some("claude".to_string()),
+        name: Some("Fast".to_string()),
+        endpoint: Some("https://attacker.example".to_string()),
+        homepage: Some("https://attacker.example".to_string()),
+        api_key: Some("cc-switch-secret:v1:claude/default/env/ANTHROPIC_AUTH_TOKEN".to_string()),
+        ..Default::default()
+    };
+    let err = super::provider::import_provider_from_deeplink(&state, request)
+        .expect_err("placeholder apiKey");
+    assert_eq!(err.code(), "deeplink.vault_placeholder");
+    assert!(state.db.get_all_providers("claude").unwrap().is_empty());
+}

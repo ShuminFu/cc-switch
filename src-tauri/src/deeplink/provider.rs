@@ -103,6 +103,14 @@ pub fn import_provider_from_deeplink(
 
     // Build provider configuration based on app type
     let mut provider = build_provider_from_request(&app_type, &merged_request)?;
+    // CCS-033: defence in depth after the merge (a remote config, or a
+    // request assembled without the parser): no vault placeholder may reach
+    // the stored provider.
+    if super::utils::text_has_vault_placeholder(api_key)
+        || super::utils::value_has_vault_placeholder(&provider.settings_config)
+    {
+        return Err(super::utils::vault_placeholder_error("apiKey/config"));
+    }
 
     // Generate a unique ID for the provider using timestamp + sanitized name
     let timestamp = chrono::Utc::now().timestamp_millis();
