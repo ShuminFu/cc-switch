@@ -235,9 +235,14 @@ pub fn parse_timestamp_to_ms(value: &Value) -> Option<i64> {
     if let Some(n) = value.as_i64() {
         return Some(if n > 1_000_000_000_000 { n } else { n * 1000 });
     }
+    // Float: seconds keep their fraction (Hermes writes `time.time()`);
+    // values this large are already milliseconds. Rounded, not truncated.
     if let Some(n) = value.as_f64() {
-        let n = n as i64;
-        return Some(if n > 1_000_000_000_000 { n } else { n * 1000 });
+        return Some(if n > 1_000_000_000_000.0 {
+            n.round() as i64
+        } else {
+            (n * 1000.0).round() as i64
+        });
     }
     // RFC3339 string
     let raw = value.as_str()?;
@@ -560,6 +565,23 @@ mod tests {
         assert_eq!(
             parse_timestamp_to_ms(&json!("1970-01-01T00:00:01Z")),
             Some(1_000)
+        );
+    }
+
+    /// CCS-233 follow-up: float seconds keep their fraction.
+    #[test]
+    fn parse_timestamp_to_ms_keeps_the_fraction_of_float_seconds() {
+        assert_eq!(
+            parse_timestamp_to_ms(&json!(1_771_061_953.25)),
+            Some(1_771_061_953_250)
+        );
+        assert_eq!(
+            parse_timestamp_to_ms(&json!(1_771_061_953.001)),
+            Some(1_771_061_953_001)
+        );
+        assert_eq!(
+            parse_timestamp_to_ms(&json!(1_771_061_953_033.6)),
+            Some(1_771_061_953_034)
         );
     }
 }

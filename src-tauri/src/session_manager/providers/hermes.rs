@@ -229,9 +229,7 @@ fn sqlite_time_to_ms(value: rusqlite::types::Value) -> Option<i64> {
     use rusqlite::types::Value as SqlValue;
     let value = match value {
         SqlValue::Integer(n) => Value::from(n),
-        SqlValue::Real(n) if !n.is_finite() => return None,
-        SqlValue::Real(n) if n > 1_000_000_000_000.0 => return Some(n.round() as i64),
-        SqlValue::Real(n) => return Some((n * 1000.0).round() as i64),
+        SqlValue::Real(n) => Value::Number(serde_json::Number::from_f64(n)?),
         SqlValue::Text(text) => Value::String(text),
         SqlValue::Null | SqlValue::Blob(_) => return None,
     };
@@ -971,7 +969,8 @@ mod tests {
         let ids: Vec<&str> = sessions.iter().map(|s| s.session_id.as_str()).collect();
         assert_eq!(ids, ["open-old", "ended", "open-quiet"]);
         assert_eq!(sessions[0].created_at, Some(1_700_000_000_000));
-        assert_eq!(sessions[0].last_active_at, Some(1_900_000_000_000));
+        // The latest message time keeps its fraction (CCS-233 follow-up).
+        assert_eq!(sessions[0].last_active_at, Some(1_900_000_000_250));
         assert_eq!(sessions[1].last_active_at, Some(1_800_000_100_000));
         assert_eq!(sessions[2].last_active_at, Some(1_750_000_000_000));
     }
