@@ -2569,8 +2569,9 @@
     "codexEnvKey": "{{envVar}}：作为 API Key 发送（env_key）",
     "codexEnvHeader": "{{envVar}}：通过 {{header}} 请求头发送（env_http_headers）",
     "codexEnvFallback": "不写入 env_key 时，Codex 使用上方导入的 API Key。",
-    "finalCodexConfig": "本次导入将写入的 config.toml",
-    "finalGeminiEnv": "本次导入将写入的环境变量",
+    "codexDroppedKeys": "以下配置项不是已知的 Codex 供应商设置，已忽略：{{keys}}",
+    "finalCodexConfig": "随供应商保存的 config.toml（合并通用配置前）",
+    "finalGeminiEnv": "随供应商保存的环境变量（合并通用配置前）",
     "previewLoading": "正在生成配置预览…",
     "previewError": "无法生成此链接将写入的配置"
   },

@@ -2569,8 +2569,9 @@
     "codexEnvKey": "{{envVar}}：作為 API Key 傳送（env_key）",
     "codexEnvHeader": "{{envVar}}：透過 {{header}} 請求標頭傳送（env_http_headers）",
     "codexEnvFallback": "不寫入 env_key 時，Codex 會使用上方匯入的 API Key。",
-    "finalCodexConfig": "本次匯入將寫入的 config.toml",
-    "finalGeminiEnv": "本次匯入將寫入的環境變數",
+    "codexDroppedKeys": "以下設定項不是已知的 Codex 供應商設定，已略過：{{keys}}",
+    "finalCodexConfig": "隨供應商儲存的 config.toml（合併通用設定前）",
+    "finalGeminiEnv": "隨供應商儲存的環境變數（合併通用設定前）",
     "previewLoading": "正在產生設定預覽…",
     "previewError": "無法產生此連結將寫入的設定"
   },

@@ -220,6 +220,7 @@ export function DeepLinkImportDialog() {
       ? providerPreview
       : null;
   const codexEnvEntries = currentPreview?.preview?.codexEnvEntries ?? [];
+  const codexDroppedKeys = currentPreview?.preview?.codexDroppedKeys ?? [];
 
   const handleImport = async () => {
     if (!request || !current || current.mergeError) return;
@@ -776,12 +777,25 @@ export function DeepLinkImportDialog() {
                           </div>
                         </div>
                       ) : request.app === "codex" ? (
-                        <pre
-                          data-testid="deeplink-final-codex-config"
-                          className="text-xs font-mono bg-muted/50 p-2 rounded max-h-64 overflow-auto whitespace-pre-wrap break-all"
-                        >
-                          {currentPreview.preview?.codexConfig ?? ""}
-                        </pre>
+                        <>
+                          <pre
+                            data-testid="deeplink-final-codex-config"
+                            className="text-xs font-mono bg-muted/50 p-2 rounded max-h-64 overflow-auto whitespace-pre-wrap break-all"
+                          >
+                            {currentPreview.preview?.codexConfig ?? ""}
+                          </pre>
+                          {codexDroppedKeys.length > 0 && (
+                            <div
+                              role="status"
+                              data-testid="deeplink-codex-dropped-keys"
+                              className="text-xs text-muted-foreground break-all"
+                            >
+                              {t("deeplink.codexDroppedKeys", {
+                                keys: codexDroppedKeys.join(", "),
+                              })}
+                            </div>
+                          )}
+                        </>
                       ) : (
                         <div
                           data-testid="deeplink-final-gemini-env"

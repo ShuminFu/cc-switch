@@ -498,6 +498,22 @@ describe("DeepLinkImportDialog Codex env keys and final config (CCS-201)", () =>
     expect(imports[0].consent.allowedCodexEnvKeys).toEqual([]);
   });
 
+  it("names the unknown provider keys the import leaves out", async () => {
+    setup(() => ({
+      codexEnvEntries: [],
+      codexConfig: finalConfig,
+      codexDroppedKeys: ["future_flag", "auth"],
+      geminiEnv: null,
+    }));
+
+    await renderDialog(codexRequest);
+
+    const dropped = await screen.findByTestId("deeplink-codex-dropped-keys");
+    expect(dropped).toHaveTextContent(
+      'deeplink.codexDroppedKeys:{"keys":"future_flag, auth"}',
+    );
+  });
+
   it("keeps only the env key the user ticked and refreshes the preview", async () => {
     const { previews, imports } = setup();
 

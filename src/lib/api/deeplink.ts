@@ -32,6 +32,8 @@ export interface ProviderDeeplinkPreview {
   codexEnvEntries: CodexEnvEntry[];
   /** Codex: the complete config.toml the import stores. */
   codexConfig?: string | null;
+  /** Codex: provider-section keys left out as unknown settings. */
+  codexDroppedKeys?: string[];
   /** Gemini: the complete env the import stores. */
   geminiEnv?: Record<string, unknown> | null;
 }

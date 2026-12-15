@@ -2569,8 +2569,9 @@
     "codexEnvKey": "{{envVar}}: sent as the API key (env_key)",
     "codexEnvHeader": "{{envVar}}: sent in the {{header}} header (env_http_headers)",
     "codexEnvFallback": "Without env_key, Codex uses the API key imported above.",
-    "finalCodexConfig": "config.toml written by this import",
-    "finalGeminiEnv": "Environment written by this import",
+    "codexDroppedKeys": "Left out because they are not known Codex provider settings: {{keys}}",
+    "finalCodexConfig": "config.toml saved with the provider (before any common config is merged in)",
+    "finalGeminiEnv": "Environment saved with the provider (before any common config is merged in)",
     "previewLoading": "Building the configuration preview…",
     "previewError": "Could not build the configuration this link writes"
   },

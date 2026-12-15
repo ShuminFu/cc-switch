@@ -2569,8 +2569,9 @@
     "codexEnvKey": "{{envVar}}：API キーとして送信（env_key）",
     "codexEnvHeader": "{{envVar}}：{{header}} ヘッダーで送信（env_http_headers）",
     "codexEnvFallback": "env_key がない場合、Codex は上でインポートした API キーを使用します。",
-    "finalCodexConfig": "このインポートで書き込まれる config.toml",
-    "finalGeminiEnv": "このインポートで書き込まれる環境変数",
+    "codexDroppedKeys": "既知の Codex プロバイダー設定ではないため除外しました：{{keys}}",
+    "finalCodexConfig": "プロバイダーとともに保存される config.toml（共通設定のマージ前）",
+    "finalGeminiEnv": "プロバイダーとともに保存される環境変数（共通設定のマージ前）",
     "previewLoading": "設定のプレビューを生成しています…",
     "previewError": "このリンクが書き込む設定を生成できませんでした"
   },
