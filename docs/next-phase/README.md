@@ -140,3 +140,52 @@ M0 and M1 overlap on purpose: security fixes to PR #1's code land inside or righ
 
 - GitHub Issues are disabled on this fork, so no issues were filed. `tickets.csv` has one row per ticket, with a Markdown `body` column. With Issues enabled, it can be imported with `gh` or any CSV importer.
 - Branch statuses (`present` / `partial` / `fixed` / `not-checked`) are as of PR #1 head 9536d08, cray head 2e719a5, and upstream head bd247a4.
+
+## 9. Integration status
+
+_Updated 2026-12-15, after the last PR #1 slice (S37)._
+
+The integration branch `claude/quirky-feynman-gro9h2` is now one line (CCS-001, CCS-004):
+
+- **Upstream:** v3.20.3 plus 6 later upstream commits (bd247a4), merged first, no-ff (b9fd51d03).
+- **PR #1:** 97 of its 99 first-parent steps, landed as 37 reviewable slices, S01–S37. Each slice is one no-ff merge titled `Land PR #1 slice <ID>: …`, with a `PR1-Steps:` trailer. Reverting a slice merge reverts that slice.
+- **Dropped steps:** 89 and 99. Both are `docs/roadmap/STATUS.md` snapshots.
+  - `docs/roadmap/STATUS.md` stays at PR #1's step-85 snapshot.
+  - Do not regenerate it with `pnpm roadmap:status` on this branch. The script reads cluster commit messages, which the `-m 1` slice cherry-picks folded away. A run marks about 550 done findings as OPEN.
+- **Review fixes:** each landed slice was reviewed independently. Its must-fix and should-fix findings were fixed in the next slice as `fix(integration): … (review S<NN>)` commits.
+
+How the converged line resolves the key decisions:
+
+| Decision                     | State on the integration branch                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Schema (CCS-002/003/009)     | Upstream migrations v1–v18 are unchanged. Fork migrations are v19–v29, in landing order. The first fork migration (v19) is `breaks_sync`, so fork snapshots use the next DB compat path. PR #1's own v18 byte-offset cursor is dropped in favour of upstream's. The `schema_migrations` ledger is authoritative by name. Fixture tests cover an upstream v3.20.3 DB (user_version 18) and an old-fork DB (PR #1 numbering, user_version 27): `upstream_v3_20_3_database_migrates_to_fork_head` and `old_fork_database_is_repaired_by_name` in `src-tauri/src/database/tests.rs` |
+| Codex auth (CCS-007)         | Upstream's Codex 0.149 config-only writes. The "preserve official auth" default stays off (CFG-38 reverted)                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Pi app (CCS-021)             | Included in PR #1's per-app registries, adapters, forms and ingest                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Restore keeps usage history  | A visible toggle in the restore dialog, on by default                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Proxy access guard (CCS-015) | Container host aliases are accepted from local peers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Flatpak atomic writes        | Falls back to in-place write+fsync when the target directory is not writable                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+
+**Gate on the merged tree (S37):**
+
+- `pnpm typecheck`, `pnpm format:check`, `cargo fmt --check` and `cargo clippy --all-targets -D warnings` are clean.
+- `pnpm vitest run` and `cargo test` pass. Counts are in the S37 slice report.
+- The four locales are in key parity.
+
+**Still open after the integration** (these are the slice reports' carry-forwards):
+
+- **Typed IPC:**
+  - Several PR #1 commands are still plain `#[tauri::command]`: routing, flight recorder, session paging, external import, MCP test, pricing metadata and FX rates.
+  - Add `#[specta::specta]` to each, then run `pnpm gen:bindings`.
+- **Tests and CI:**
+  - Confirm in CI: `pnpm test:e2e` (e2e/ipc-mock.ts may lack upstream's Pi, xAI and Codex multi-account commands), the tauri-driver smoke, and `cargo deny check`.
+  - deny.toml lists unused licenses.
+  - The ci.yml audit steps need `if: ${{ !cancelled() }}`.
+  - Seven frontend suites still mock react-i18next (TEST-13).
+- **Architecture ratchet:**
+  - Upstream's Codex OAuth and xAI quota helpers still live in `commands/`.
+  - `proxy/pipeline/auth.rs` reads `CodexOAuthState` from `commands/`.
+- **Frontend:**
+  - There is no UI yet for pricing currency, modalities or FX rates.
+  - The OpenClaw skills toggle is hidden.
+  - The live-write preview has no Pi planner.
+- **Next schema change:** register it as fork migration v30, by name, with a probe and an `undo_migration` entry.
