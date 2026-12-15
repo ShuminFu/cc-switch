@@ -343,7 +343,7 @@ mod tests {
              UPDATE model_pricing SET source = 'user' WHERE model_id = 'deepseek-chat';
              DELETE FROM schema_migrations
                  WHERE name IN ('model_pricing_input_modalities', 'model_pricing_currency');
-             PRAGMA user_version = 25;
+             PRAGMA user_version = 25;",
         )?;
         crate::database::Database::apply_schema_migrations_on_conn(&conn)?;
         assert_eq!(

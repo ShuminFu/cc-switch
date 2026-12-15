@@ -54,7 +54,7 @@ struct UnifiedConfigDocument {
 impl UnifiedConfigDocument {
     fn load(path: &Path) -> Result<Self, AppError> {
         let original_source = std::fs::read_to_string(path).map_err(|e| AppError::io(path, e))?;
-        let semantic: Value = json5::from_str(&original_source)
+        let semantic: Value = json_five::from_str(&original_source)
             .map_err(|e| AppError::Config(format!("Failed to parse OMO config: {e}")))?;
         let text = rt_from_str(&original_source).map_err(|e| {
             AppError::Config(format!(
@@ -221,7 +221,7 @@ impl UnifiedConfigDocument {
                 e.message
             ))
         })?;
-        let reparsed: Value = json5::from_str(&next_source).map_err(|e| {
+        let reparsed: Value = json_five::from_str(&next_source).map_err(|e| {
             AppError::Config(format!(
                 "Refusing to write invalid OMO config after round-trip serialization: {e}"
             ))
@@ -1339,7 +1339,7 @@ mod tests {
         document.set_opencode_section(&config).unwrap();
         let _written_contents = document.save().unwrap();
         let source = std::fs::read_to_string(&path).unwrap();
-        let document: Value = json5::from_str(&source).unwrap();
+        let document: Value = json_five::from_str(&source).unwrap();
 
         assert_eq!(
             document["_migrations"],
@@ -1368,7 +1368,7 @@ mod tests {
   },
 }"#;
         std::fs::write(&path, original).unwrap();
-        let root: Value = json5::from_str(original).unwrap();
+        let root: Value = json_five::from_str(original).unwrap();
         let desired = root[OPENCODE_SECTION_KEY].clone();
 
         let mut document = UnifiedConfigDocument::load(&path).unwrap();

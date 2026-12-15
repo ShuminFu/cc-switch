@@ -934,7 +934,9 @@ async fn codex_takeover_enabled_commit_failure_restores_native_live_bundle() {
     service.stop().await.expect("stop test proxy");
 
     assert!(
-        error.to_string().contains("forced Codex takeover enabled failure"),
+        error
+            .to_string()
+            .contains("forced Codex takeover enabled failure"),
         "surface DB failure: {error}"
     );
     let restored = service
@@ -1995,7 +1997,9 @@ async fn codex_active_takeover_hot_switch_failure_restores_native_official_auth(
         .expect_err("current commit failure should abort hot-switch");
     service.stop().await.expect("stop test proxy");
 
-    assert!(error.to_string().contains("forced managed official current failure"));
+    assert!(error
+        .to_string()
+        .contains("forced managed official current failure"));
     assert_eq!(
         db.get_live_backup("codex")
             .await

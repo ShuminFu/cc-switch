@@ -38,7 +38,9 @@ impl ProxyService {
         if let Some(snapshot) = codex_snapshot {
             return snapshot
                 .restore_preserving_newer_same_account_auth()
-                .map_err(|error| TakeoverError::new(TakeoverErrorKind::Restore, error.to_string()));
+                .map_err(|error| {
+                    TakeoverError::new(TakeoverErrorKind::Restore, error.to_string())
+                });
         }
         self.restore_live_config_for_app_inner(app_type).await
     }
