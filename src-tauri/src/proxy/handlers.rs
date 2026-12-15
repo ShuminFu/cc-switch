@@ -590,14 +590,10 @@ async fn handle_claude_transform(
         Ok(response) => response,
         Err(error) => {
             log::error!("[Claude] 转换响应失败: {error}");
-            if usage_logging_enabled(state) {
-                if let Some(log) = raw_usage_response.as_ref().and_then(|response| {
-                    prepare_claude_usage_log(ctx, response, status.as_u16(), false)
-                }) {
-                    // The upstream request already succeeded and consumed tokens. Persist
-                    // usage before returning the terminal transform error to the client.
-                    write_claude_usage_log(state, log).await;
-                }
+            if let Some(response) = raw_usage_response.as_ref() {
+                // The upstream request already succeeded and consumed tokens: log
+                // them without making the error response wait for the insert (CCS-209).
+                spawn_claude_usage_log(state, ctx, response, status.as_u16(), false);
             }
             return Err(error);
         }
@@ -3453,6 +3449,143 @@ mod route_error_tests {
             );
             assert!(released_by_test, "requests waited for the connection mutex");
             wait_for_rows(pairs).await;
+            return;
+        }
+        panic!("the configuration generation kept changing");
+    }
+
+    /// CCS-209 follow-up: requests that miss the configuration snapshot while
+    /// the database is busy (an import, a restore) wait for one shared rebuild
+    /// that does not hold a runtime worker, and complete once it is free.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[serial]
+    async fn snapshot_misses_share_one_rebuild_while_the_database_is_locked() {
+        let _home = temp_home();
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let upstream = MockUpstream::always(Reply::json(
+            200,
+            r#"{"type":"message","role":"assistant","model":"claude-test","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":5}}"#,
+        ))
+        .await;
+        let state = build_state("claude", claude_provider("ok", &upstream.url())).await;
+        crate::settings::set_current_provider(&AppType::Claude, Some("ok")).unwrap();
+        let send = |state: &ProxyState| {
+            tokio::spawn(handle_messages(
+                State(state.clone()),
+                claude_message_request(),
+            ))
+        };
+        let warm_up = into_parts(send(&state).await.unwrap()).await.0;
+        assert_eq!(warm_up.as_u16(), 200);
+
+        for _ in 0..5 {
+            let builds = state.provider_router.snapshot_build_count();
+            let held = HeldConnection::hold(state.db.clone(), Duration::from_secs(10));
+            config_snapshot::invalidate();
+            let generation = config_snapshot::generation();
+            let requests: Vec<_> = (0..4).map(|_| send(&state)).collect();
+            let runtime_free = tokio::time::timeout(Duration::from_secs(2), async {
+                for _ in 0..5 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .is_ok();
+            let released_by_test = held.release();
+            let statuses = tokio::time::timeout(Duration::from_secs(5), async {
+                let mut statuses = Vec::new();
+                for request in requests {
+                    statuses.push(into_parts(request.await.unwrap()).await.0.as_u16());
+                }
+                statuses
+            })
+            .await
+            .expect("requests complete once the database is free");
+            if config_snapshot::generation() != generation {
+                // Another test changed the shared configuration generation.
+                continue;
+            }
+            assert!(
+                runtime_free,
+                "requests waiting for the snapshot held the workers"
+            );
+            assert!(released_by_test);
+            assert_eq!(statuses, vec![200; 4]);
+            assert_eq!(
+                state.provider_router.snapshot_build_count() - builds,
+                1,
+                "concurrent misses share one rebuild"
+            );
+            return;
+        }
+        panic!("the configuration generation kept changing");
+    }
+
+    /// CCS-209 follow-up: a transform error after a successful upstream call
+    /// logs its usage without waiting for the connection mutex.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[serial]
+    async fn transform_errors_return_while_the_database_is_locked() {
+        let _home = temp_home();
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let upstream = MockUpstream::always(Reply::json(
+            200,
+            // Completed without `output`: the upstream call succeeds and the
+            // transform fails. No id, so every request gets its own usage row.
+            r#"{"status":"completed","model":"gpt-test","usage":{"input_tokens":10,"output_tokens":1}}"#,
+        ))
+        .await;
+        let mut provider = claude_provider("responses", &upstream.url());
+        provider.meta = Some(crate::provider::ProviderMeta {
+            api_format: Some("openai_responses".to_string()),
+            ..Default::default()
+        });
+        let state = build_state("claude", provider).await;
+        crate::settings::set_current_provider(&AppType::Claude, Some("responses")).unwrap();
+        let send = || {
+            tokio::spawn(handle_messages(
+                State(state.clone()),
+                claude_message_request(),
+            ))
+        };
+        // Usage rows of the upstream calls that succeeded before the transform failed.
+        let usage_rows = |db: &Database| {
+            request_log_rows(db)
+                .into_iter()
+                .filter(|(id, status)| id == "responses" && *status == 200)
+                .count()
+        };
+        let wait_for_usage_rows = |count: usize| {
+            let db = state.db.clone();
+            async move {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                while usage_rows(&db) < count {
+                    assert!(tokio::time::Instant::now() < deadline, "usage row missing");
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+        };
+        let warm_up = into_parts(send().await.unwrap()).await.0;
+        assert_eq!(warm_up, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+        wait_for_usage_rows(1).await;
+
+        for _ in 0..5 {
+            let logged = usage_rows(&state.db);
+            let generation = config_snapshot::generation();
+            let held = HeldConnection::hold(state.db.clone(), Duration::from_secs(10));
+            let response = tokio::time::timeout(Duration::from_secs(5), send()).await;
+            let released_by_test = held.release();
+            if config_snapshot::generation() != generation {
+                continue;
+            }
+            let response = response.expect("the error waited for the connection mutex");
+            let status = into_parts(response.unwrap()).await.0;
+            assert_eq!(status, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(
+                released_by_test,
+                "the error waited for the connection mutex"
+            );
+            wait_for_usage_rows(logged + 1).await;
             return;
         }
         panic!("the configuration generation kept changing");

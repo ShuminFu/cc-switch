@@ -23,7 +23,7 @@ use crate::proxy::usage::logger::PricingSettings;
 use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 static GENERATION: AtomicU64 = AtomicU64::new(1);
@@ -88,6 +88,9 @@ struct CachedCallerAuth {
 pub struct ConfigSnapshotCache {
     db: Arc<Database>,
     entries: RwLock<HashMap<String, CachedSnapshot>>,
+    /// One rebuild per app at a time: concurrent misses wait for it (without
+    /// holding a runtime worker) and reuse its snapshot.
+    rebuilds: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     caller_auth: RwLock<Option<CachedCallerAuth>>,
     #[cfg(test)]
     builds: std::sync::atomic::AtomicUsize,
@@ -98,6 +101,7 @@ impl ConfigSnapshotCache {
         Self {
             db,
             entries: RwLock::new(HashMap::new()),
+            rebuilds: Mutex::new(HashMap::new()),
             caller_auth: RwLock::new(None),
             #[cfg(test)]
             builds: std::sync::atomic::AtomicUsize::new(0),
@@ -133,16 +137,16 @@ impl ConfigSnapshotCache {
     /// configuration changed since it was built.
     pub async fn get(&self, app_type: &str) -> Result<Arc<AppConfigSnapshot>, AppError> {
         let local_current_id = local_current_provider_id(app_type);
-        {
-            let entries = self.entries.read().unwrap_or_else(|e| e.into_inner());
-            if let Some(cached) = entries.get(app_type) {
-                if cached.generation == generation()
-                    && cached.built_at.elapsed() < MAX_SNAPSHOT_AGE
-                    && cached.snapshot.local_current_id == local_current_id
-                {
-                    return Ok(cached.snapshot.clone());
-                }
-            }
+        if let Some(snapshot) = self.fresh(app_type, &local_current_id) {
+            return Ok(snapshot);
+        }
+
+        // Misses arrive together (a generation bump, an aged snapshot at the end
+        // of long streams): the first rebuilds, the rest wait here and reuse it.
+        let rebuild = self.rebuild_lock(app_type);
+        let _rebuilding = rebuild.lock().await;
+        if let Some(snapshot) = self.fresh(app_type, &local_current_id) {
+            return Ok(snapshot);
         }
 
         // Read the generation before building: a change during the build makes
@@ -161,6 +165,29 @@ impl ConfigSnapshotCache {
         Ok(snapshot)
     }
 
+    /// The cached snapshot for `app_type` if nothing it was built from changed.
+    fn fresh(
+        &self,
+        app_type: &str,
+        local_current_id: &Option<String>,
+    ) -> Option<Arc<AppConfigSnapshot>> {
+        let entries = self.entries.read().unwrap_or_else(|e| e.into_inner());
+        let cached = entries.get(app_type)?;
+        (cached.generation == generation()
+            && cached.built_at.elapsed() < MAX_SNAPSHOT_AGE
+            && &cached.snapshot.local_current_id == local_current_id)
+            .then(|| cached.snapshot.clone())
+    }
+
+    fn rebuild_lock(&self, app_type: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.rebuilds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(app_type.to_string())
+            .or_default()
+            .clone()
+    }
+
     async fn build(
         &self,
         app_type: &str,
@@ -169,15 +196,23 @@ impl ConfigSnapshotCache {
         #[cfg(test)]
         self.builds.fetch_add(1, Ordering::SeqCst);
 
+        // Every read waits for the connection mutex off the runtime workers
+        // (run_db_blocking), so a busy database (an import, a restore) does not
+        // stall the requests and log writes that share those workers.
         let db = &self.db;
         let app_config = db.get_proxy_config_for_app(app_type).await?;
-        let rectifier_config = db.get_rectifier_config().unwrap_or_default();
-        let optimizer_config = db.get_optimizer_config().unwrap_or_default();
-        let copilot_optimizer_config = db.get_copilot_optimizer_config().unwrap_or_default();
-        let all_providers = db.get_all_providers(app_type)?;
+        let (rectifier_config, optimizer_config, copilot_optimizer_config, all_providers) =
+            run_db_blocking(|| -> Result<_, AppError> {
+                Ok((
+                    db.get_rectifier_config().unwrap_or_default(),
+                    db.get_optimizer_config().unwrap_or_default(),
+                    db.get_copilot_optimizer_config().unwrap_or_default(),
+                    db.get_all_providers(app_type)?,
+                ))
+            })?;
 
         let failover_providers = if app_config.auto_failover_enabled {
-            db.get_failover_queue(app_type)?
+            run_db_blocking(|| db.get_failover_queue(app_type))?
                 .into_iter()
                 .filter_map(|item| all_providers.get(&item.provider_id).cloned())
                 .collect()
@@ -190,7 +225,7 @@ impl ConfigSnapshotCache {
             .filter(|id| all_providers.contains_key(id.as_str()))
         {
             Some(id) => Some(id.clone()),
-            None => db.get_current_provider(app_type)?,
+            None => run_db_blocking(|| db.get_current_provider(app_type))?,
         };
         let current_provider = current_id.and_then(|id| all_providers.get(&id).cloned());
         let pricing = PricingSettings::load(db, app_type, all_providers.values()).await;

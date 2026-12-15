@@ -177,6 +177,12 @@ impl ProviderRouter {
         self.snapshots.caller_auth()
     }
 
+    /// How many times the configuration snapshots were rebuilt from SQLite.
+    #[cfg(test)]
+    pub(crate) fn snapshot_build_count(&self) -> usize {
+        self.snapshots.build_count()
+    }
+
     /// The in-memory configuration snapshot for `app_type`.
     pub async fn config_snapshot(
         &self,
