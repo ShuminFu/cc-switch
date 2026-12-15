@@ -2807,6 +2807,98 @@ fn switch_claude_keeps_user_authored_snippet_keys_across_switches() {
     }
 }
 
+/// CCS-063 review (B18): an old snippet polluted with provider credentials or
+/// endpoints (by an older build) loses them on the next switch, while a
+/// user-authored credential the extractor strips (an MCP token) survives.
+#[test]
+fn switch_claude_drops_provider_identity_keys_from_old_snippet() {
+    let _env = TestEnv::new();
+    let _home = ensure_test_home();
+
+    let settings_path = get_claude_settings_path();
+    if let Some(parent) = settings_path.parent() {
+        std::fs::create_dir_all(parent).expect("create claude settings dir");
+    }
+    let snippet = json!({"env": {
+        "GITHUB_PERSONAL_ACCESS_TOKEN": "x",
+        "ANTHROPIC_AUTH_TOKEN": "a-token",
+        "OPENROUTER_API_KEY": "a-or-key",
+        "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "1000",
+        "ANTHROPIC_BASE_URL": "https://a.example"
+    }});
+    // Live = A's settings with the polluted snippet applied on top.
+    let live = json!({"env": {
+        "ANTHROPIC_API_KEY": "a-key",
+        "GITHUB_PERSONAL_ACCESS_TOKEN": "x",
+        "ANTHROPIC_AUTH_TOKEN": "a-token",
+        "OPENROUTER_API_KEY": "a-or-key",
+        "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "1000",
+        "ANTHROPIC_BASE_URL": "https://a.example"
+    }});
+    std::fs::write(
+        &settings_path,
+        serde_json::to_string_pretty(&live).expect("serialize live"),
+    )
+    .expect("seed claude live config");
+
+    let mut config = MultiAppConfig::default();
+    {
+        let manager = config
+            .get_manager_mut(&AppType::Claude)
+            .expect("claude manager");
+        manager.current = "a".to_string();
+        for id in ["a", "b"] {
+            let mut provider = Provider::with_id(
+                id.to_string(),
+                id.to_uppercase(),
+                json!({ "env": { "ANTHROPIC_API_KEY": format!("{id}-key") } }),
+                None,
+            );
+            provider.meta = Some(ProviderMeta {
+                common_config_enabled: Some(true),
+                ..Default::default()
+            });
+            manager.providers.insert(id.to_string(), provider);
+        }
+    }
+
+    let state = create_test_state_with_config(&config).expect("create test state");
+    state
+        .db
+        .set_config_snippet(AppType::Claude.as_str(), Some(snippet.to_string()))
+        .expect("seed common config snippet");
+
+    ProviderService::switch(&state, AppType::Claude, "b").expect("switch should succeed");
+
+    let stored: serde_json::Value = serde_json::from_str(
+        &state
+            .db
+            .get_config_snippet(AppType::Claude.as_str())
+            .expect("read snippet")
+            .expect("snippet present"),
+    )
+    .expect("snippet is valid JSON");
+    assert_eq!(
+        stored,
+        json!({"env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "x"}}),
+        "only the user-authored key survives in the snippet"
+    );
+
+    let live_after: serde_json::Value =
+        read_json_file(&settings_path).expect("read live after switch");
+    let env = live_after.get("env").expect("env");
+    assert_eq!(env.get("GITHUB_PERSONAL_ACCESS_TOKEN"), Some(&json!("x")));
+    assert_eq!(env.get("ANTHROPIC_API_KEY"), Some(&json!("b-key")));
+    for key in [
+        "ANTHROPIC_AUTH_TOKEN",
+        "OPENROUTER_API_KEY",
+        "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
+        "ANTHROPIC_BASE_URL",
+    ] {
+        assert!(env.get(key).is_none(), "{key} must not reach B's live");
+    }
+}
+
 /// 用户在应用内删掉一个已共享的键后，切换应把删除同步进通用配置，
 /// 且不会在切到下一个供应商时被重新注入（否则会"删不掉"）。
 #[test]

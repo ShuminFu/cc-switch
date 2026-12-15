@@ -6188,8 +6188,62 @@ impl ProviderService {
         }
     }
 
+    /// Claude env keys that belong to one provider (models, context window,
+    /// endpoint). Never shared through the common config snippet.
+    const CLAUDE_ENV_PROVIDER_SPECIFIC_KEYS: &[&str] = &[
+        "ANTHROPIC_MODEL",
+        "ANTHROPIC_REASONING_MODEL", // legacy: 已废弃，但旧配置可能残留
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME",
+        // Fable 是 v3.16.3 新增的第四档模型映射，与 haiku/sonnet/opus 同属供应商专属，
+        // 不得进入通用配置片段，否则会污染其它供应商（issue #4272）。
+        "ANTHROPIC_DEFAULT_FABLE_MODEL",
+        "ANTHROPIC_DEFAULT_FABLE_MODEL_NAME",
+        "CLAUDE_CODE_SUBAGENT_MODEL",
+        // Context limits follow the actual upstream model. Sharing these
+        // across providers can cap GPT/Kimi to the wrong window and make
+        // Claude Code compact too early or miss the upstream limit.
+        "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
+        "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+        "ANTHROPIC_BASE_URL",
+    ];
+
+    /// CCS-063 review: snippet keys that identify or authenticate a provider.
+    /// `keep_user_authored_snippet_keys` never carries these over, so a snippet
+    /// polluted with provider A's credential or endpoint is cleaned up on the
+    /// next switch instead of being merged into every provider's live config.
+    fn is_claude_provider_identity_key(key: &str) -> bool {
+        const PROVIDER_PREFIXES: &[&str] = &[
+            "ANTHROPIC_",
+            "OPENROUTER_",
+            "OPENAI_",
+            "AWS_",
+            "GOOGLE_",
+            "VERTEX_",
+            "CLOUD_ML_",
+            "GEMINI_",
+            "AZURE_",
+        ];
+        const TOP_LEVEL_PROVIDER_KEYS: &[&str] = &[
+            "apiBaseUrl",
+            "primaryModel",
+            "smallFastModel",
+            "apiKey",
+            "api_key",
+        ];
+        let upper = key.to_ascii_uppercase();
+        ProviderService::CLAUDE_ENV_PROVIDER_SPECIFIC_KEYS.contains(&key)
+            || TOP_LEVEL_PROVIDER_KEYS.contains(&key)
+            || PROVIDER_PREFIXES.iter().any(|p| upper.starts_with(p))
+    }
+
     /// Re-add to `new_snippet` the keys of the old (JSON) snippet that the
     /// Claude extractor strips, where live still holds the same value.
+    /// Provider-identity keys (credentials, endpoint, models) are never kept.
     /// `None` when a snippet is not a JSON object.
     fn keep_user_authored_snippet_keys(
         old_snippet: &str,
@@ -6204,6 +6258,9 @@ impl ProviderService {
                 return;
             };
             for (key, old_value) in old {
+                if ProviderService::is_claude_provider_identity_key(key) {
+                    continue;
+                }
                 let extracted_value = extracted.and_then(|e| e.get(key));
                 if old_value.is_object() && live.get(key).is_some_and(Value::is_object) {
                     // Descend: the extractor may strip only some nested keys.
@@ -6372,27 +6429,8 @@ impl ProviderService {
         // 供应商专属的**非机密**字段（模型 + 端点），不应共享。凭据/机密不在此列举，
         // 改由 `is_sensitive_config_key`（模式匹配）统一剥离，新供应商的 `*_API_KEY`
         // 等无需再手工补名单即可被覆盖。
-        const ENV_PROVIDER_SPECIFIC_EXCLUDES: &[&str] = &[
-            "ANTHROPIC_MODEL",
-            "ANTHROPIC_REASONING_MODEL", // legacy: 已废弃，但旧配置可能残留
-            "ANTHROPIC_DEFAULT_HAIKU_MODEL",
-            "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME",
-            "ANTHROPIC_DEFAULT_OPUS_MODEL",
-            "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME",
-            "ANTHROPIC_DEFAULT_SONNET_MODEL",
-            "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME",
-            // Fable 是 v3.16.3 新增的第四档模型映射，与 haiku/sonnet/opus 同属供应商专属，
-            // 不得进入通用配置片段，否则会污染其它供应商（issue #4272）。
-            "ANTHROPIC_DEFAULT_FABLE_MODEL",
-            "ANTHROPIC_DEFAULT_FABLE_MODEL_NAME",
-            "CLAUDE_CODE_SUBAGENT_MODEL",
-            // Context limits follow the actual upstream model. Sharing these
-            // across providers can cap GPT/Kimi to the wrong window and make
-            // Claude Code compact too early or miss the upstream limit.
-            "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
-            "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
-            "ANTHROPIC_BASE_URL",
-        ];
+        const ENV_PROVIDER_SPECIFIC_EXCLUDES: &[&str] =
+            ProviderService::CLAUDE_ENV_PROVIDER_SPECIFIC_KEYS;
 
         const TOP_LEVEL_EXCLUDES: &[&str] = &[
             "apiBaseUrl",
