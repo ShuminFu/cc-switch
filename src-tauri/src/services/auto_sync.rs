@@ -472,7 +472,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial(auto_sync)]
+    #[serial]
     async fn change_during_suppression_uploads_once_after_guard_drops() {
         let (tx, rx) = channel::<ChangeSignal>(1);
         let uploads = Arc::new(AtomicUsize::new(0));
