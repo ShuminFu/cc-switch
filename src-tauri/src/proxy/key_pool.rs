@@ -56,15 +56,106 @@ fn field<'a>(settings: &'a Value, section: &str, name: &str) -> Option<&'a str> 
         .filter(|s| !s.is_empty())
 }
 
-/// The provider's own key and where it lives.
-fn primary(provider: &Provider) -> Option<(&'static str, &'static str, String)> {
-    KEY_FIELDS.iter().find_map(|(section, name)| {
-        field(&provider.settings_config, section, name).map(|k| (*section, *name, k.to_string()))
-    })
+/// Where a provider keeps its own key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyLocation {
+    /// A JSON string field (`section` empty = top level).
+    Field(&'static str, &'static str),
+    /// `config.api_key` / `config.apiKey` inside a `config` JSON object.
+    ConfigObject(&'static str),
+    /// Grok Build `config` TOML: the default model's `api_key`.
+    GrokConfig,
+    /// Codex `config` TOML: `experimental_bearer_token`.
+    CodexBearer,
+}
+
+fn config_str(provider: &Provider) -> Option<&str> {
+    provider.settings_config.get("config")?.as_str()
+}
+
+/// The provider's own key and where it lives, in the order the proxy
+/// adapters read it (see `CodexAdapter::extract_key`).
+fn primary(provider: &Provider) -> Option<(KeyLocation, String)> {
+    let settings = &provider.settings_config;
+    if let Some(found) = KEY_FIELDS.iter().find_map(|(section, name)| {
+        field(settings, section, name).map(|k| (KeyLocation::Field(section, name), k.to_string()))
+    }) {
+        return Some(found);
+    }
+    if let Some(config) = settings.get("config").filter(|c| c.is_object()) {
+        for name in ["api_key", "apiKey"] {
+            if let Some(k) = field(config, "", name) {
+                return Some((KeyLocation::ConfigObject(name), k.to_string()));
+            }
+        }
+    }
+    let text = config_str(provider)?;
+    if let Some((_, key)) = crate::grok_config::extract_credentials(text) {
+        return Some((KeyLocation::GrokConfig, key));
+    }
+    crate::codex_config::extract_codex_experimental_bearer_token(text)
+        .map(|key| (KeyLocation::CodexBearer, key))
+}
+
+/// Write `key` at `location` in a copy of `provider`. `None` when the key
+/// cannot be placed there (the adapter would keep sending the old key).
+fn rewrite(provider: &Provider, location: KeyLocation, key: &str) -> Option<Provider> {
+    let mut p = provider.clone();
+    match location {
+        KeyLocation::Field(section, name) => {
+            let target = if section.is_empty() {
+                Some(&mut p.settings_config)
+            } else {
+                p.settings_config.get_mut(section)
+            };
+            let Some(Value::Object(map)) = target else {
+                return None;
+            };
+            map.insert(name.to_string(), Value::String(key.to_string()));
+        }
+        KeyLocation::ConfigObject(name) => {
+            let Some(Value::Object(map)) = p.settings_config.get_mut("config") else {
+                return None;
+            };
+            map.insert(name.to_string(), Value::String(key.to_string()));
+        }
+        KeyLocation::GrokConfig | KeyLocation::CodexBearer => {
+            let text = config_str(provider)?;
+            let updated = if location == KeyLocation::GrokConfig {
+                crate::grok_config::update_api_key(text, key).ok()?
+            } else {
+                crate::codex_config::set_codex_experimental_bearer_token(text, key).ok()?
+            };
+            p.settings_config["config"] = Value::String(updated);
+        }
+    }
+    // Only report success when the adapter would now read `key`.
+    match primary(&p) {
+        Some((_, read)) if read == key => Some(p),
+        _ => None,
+    }
+}
+
+/// Where pool keys go: the primary key's location, or `env.ANTHROPIC_AUTH_TOKEN`
+/// for a provider without its own key that has an `env` object.
+fn target_location(provider: &Provider) -> Option<KeyLocation> {
+    match primary(provider) {
+        Some((location, _)) => Some(location),
+        None if provider
+            .settings_config
+            .get("env")
+            .is_some_and(Value::is_object) =>
+        {
+            Some(KeyLocation::Field("env", "ANTHROPIC_AUTH_TOKEN"))
+        }
+        None => None,
+    }
 }
 
 /// All keys of `provider`: `primary` first, then the pool (deduplicated,
-/// empty keys dropped). Empty when the provider has no pool.
+/// empty keys dropped). Empty when the provider has no pool, or when its key
+/// lives somewhere the pool cannot rewrite (the pool is then disabled rather
+/// than faked: every "rotation" would resend the same key).
 pub fn keys_of(provider: &Provider) -> Vec<PooledKey> {
     let pool = provider
         .meta
@@ -74,8 +165,18 @@ pub fn keys_of(provider: &Provider) -> Vec<PooledKey> {
     if pool.is_empty() {
         return Vec::new();
     }
+    let rewritable = target_location(provider)
+        .and_then(|location| rewrite(provider, location, "cc-switch-key-pool-probe"))
+        .is_some();
+    if !rewritable {
+        log::debug!(
+            "[KeyPool] provider {} keeps its key in an unsupported location; key pool disabled",
+            provider.id
+        );
+        return Vec::new();
+    }
     let mut keys: Vec<PooledKey> = Vec::new();
-    if let Some((_, _, key)) = primary(provider) {
+    if let Some((_, key)) = primary(provider) {
         keys.push(PooledKey {
             label: PRIMARY_LABEL.to_string(),
             key,
@@ -99,21 +200,12 @@ pub fn keys_of(provider: &Provider) -> Vec<PooledKey> {
     keys
 }
 
-/// A copy of `provider` that authenticates with `key`.
+/// A copy of `provider` that authenticates with `key`. Unchanged when the
+/// key location cannot be rewritten ([`keys_of`] is empty for such providers).
 pub fn with_key(provider: &Provider, key: &str) -> Provider {
-    let mut p = provider.clone();
-    let (section, name) = primary(provider)
-        .map(|(s, n, _)| (s, n))
-        .unwrap_or(("env", "ANTHROPIC_AUTH_TOKEN"));
-    let target = if section.is_empty() {
-        Some(&mut p.settings_config)
-    } else {
-        p.settings_config.get_mut(section)
-    };
-    if let Some(Value::Object(map)) = target {
-        map.insert(name.to_string(), Value::String(key.to_string()));
-    }
-    p
+    target_location(provider)
+        .and_then(|location| rewrite(provider, location, key))
+        .unwrap_or_else(|| provider.clone())
 }
 
 /// Whether an attempt error should move to the provider's next key.
@@ -240,6 +332,94 @@ mod tests {
         assert_eq!(
             with_key(&gemini, "new").settings_config["env"]["GEMINI_API_KEY"],
             "new"
+        );
+    }
+
+    #[test]
+    fn codex_bearer_token_in_config_is_rotated() {
+        let config = r#"model_provider = "acme"
+model = "gpt-5"
+
+[model_providers.acme]
+name = "Acme"
+base_url = "https://acme.example/v1"
+wire_api = "responses"
+experimental_bearer_token = "sk-config"
+"#;
+        let p = pooled(
+            "kp-codex-bearer",
+            json!({"auth": {}, "config": config}),
+            &[("B", "sk-b")],
+        );
+        let keys = keys_of(&p);
+        let pairs: Vec<(&str, &str)> = keys
+            .iter()
+            .map(|k| (k.label.as_str(), k.key.as_str()))
+            .collect();
+        assert_eq!(pairs, [("primary", "sk-config"), ("B", "sk-b")]);
+
+        let swapped = with_key(&p, "sk-b");
+        let text = swapped.settings_config["config"].as_str().unwrap();
+        assert_eq!(
+            crate::codex_config::extract_codex_experimental_bearer_token(text).as_deref(),
+            Some("sk-b")
+        );
+        assert!(text.contains("base_url = \"https://acme.example/v1\""));
+        assert!(swapped.settings_config.get("env").is_none());
+        // The original provider is untouched.
+        assert!(p.settings_config["config"]
+            .as_str()
+            .unwrap()
+            .contains("sk-config"));
+    }
+
+    #[test]
+    fn grok_build_api_key_in_config_is_rotated() {
+        let config = r#"[models]
+default = "grok-main"
+
+[model."grok-main"]
+model = "grok-4.5"
+base_url = "https://api.x.ai/v1"
+name = "xAI"
+api_key = "xai-config"
+api_backend = "responses"
+context_window = 500000
+"#;
+        let p = pooled(
+            "kp-grok",
+            json!({"config": config}),
+            &[("second", "xai-second")],
+        );
+        let labels: Vec<String> = keys_of(&p).into_iter().map(|k| k.label).collect();
+        assert_eq!(labels, ["primary", "second"]);
+
+        let swapped = with_key(&p, "xai-second");
+        let text = swapped.settings_config["config"].as_str().unwrap();
+        assert_eq!(
+            crate::grok_config::extract_credentials(text),
+            Some(("https://api.x.ai/v1".to_string(), "xai-second".to_string()))
+        );
+    }
+
+    #[test]
+    fn unsupported_key_location_disables_the_pool() {
+        // No key anywhere the proxy reads, and no `env` object to put one in.
+        let p = pooled(
+            "kp-unsupported",
+            json!({"config": "model = \"gpt-5\"\n"}),
+            &[("B", "sk-b"), ("C", "sk-c")],
+        );
+        assert!(keys_of(&p).is_empty());
+        assert!(ordered_keys("codex", &p).is_empty());
+        assert_eq!(with_key(&p, "sk-b").settings_config, p.settings_config);
+
+        // An `env` object without a key still takes pool keys.
+        let empty_env = pooled("kp-env", json!({"env": {}}), &[("B", "sk-b")]);
+        assert_eq!(keys_of(&empty_env).len(), 1);
+        assert_eq!(
+            with_key(&empty_env, "sk-b").settings_config["env"]["ANTHROPIC_AUTH_TOKEN"],
+            "sk-b"
         );
     }
 
