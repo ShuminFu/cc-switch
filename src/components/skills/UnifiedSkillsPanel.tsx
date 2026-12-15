@@ -83,6 +83,7 @@ const UnifiedSkillsPanel = React.forwardRef<
   const { data: skills, isLoading } = useInstalledSkills();
   const {
     data: skillBackups = [],
+    error: skillBackupsError,
     refetch: refetchSkillBackups,
     isFetching: isFetchingSkillBackups,
   } = useSkillBackups();
@@ -187,7 +188,9 @@ const UnifiedSkillsPanel = React.forwardRef<
 
   const handleOpenImport = async () => {
     try {
-      const result = await scanUnmanaged();
+      // refetch() resolves even when the query fails, so surface errors explicitly.
+      const result = await scanUnmanaged({ throwOnError: true });
+      if (result.isError) throw result.error;
       if (!result.data || result.data.length === 0) {
         toast.success(t("skills.noUnmanagedFound"), { closeButton: true });
         return;
@@ -311,11 +314,8 @@ const UnifiedSkillsPanel = React.forwardRef<
 
   const handleOpenRestoreFromBackup = async () => {
     setRestoreDialogOpen(true);
-    try {
-      await refetchSkillBackups();
-    } catch (error) {
-      toast.error(t("common.error"), { description: String(error) });
-    }
+    // A failed listing shows up in the dialog (with Retry) through the query error.
+    await refetchSkillBackups();
   };
 
   const handleRestoreFromBackup = async (backupId: string) => {
@@ -499,6 +499,8 @@ const UnifiedSkillsPanel = React.forwardRef<
         backups={skillBackups}
         isDeleting={deleteBackupMutation.isPending}
         isLoading={isFetchingSkillBackups}
+        loadError={skillBackupsError ? String(skillBackupsError) : null}
+        onRetry={() => void refetchSkillBackups()}
         onDelete={handleDeleteBackup}
         isRestoring={restoreBackupMutation.isPending}
         onRestore={handleRestoreFromBackup}
@@ -648,6 +650,9 @@ interface RestoreSkillsDialogProps {
   backups: SkillBackupEntry[];
   isDeleting: boolean;
   isLoading: boolean;
+  /** Why the last backup listing failed; shown instead of the list. */
+  loadError: string | null;
+  onRetry: () => void;
   isRestoring: boolean;
   onDelete: (backup: SkillBackupEntry) => void;
   onRestore: (backupId: string) => void;
@@ -659,6 +664,8 @@ const RestoreSkillsDialog: React.FC<RestoreSkillsDialogProps> = ({
   backups,
   isDeleting,
   isLoading,
+  loadError,
+  onRetry,
   isRestoring,
   onDelete,
   onRestore,
@@ -684,6 +691,26 @@ const RestoreSkillsDialog: React.FC<RestoreSkillsDialogProps> = ({
           {isLoading ? (
             <div className="py-10 text-center text-sm text-muted-foreground">
               {t("common.loading")}
+            </div>
+          ) : loadError ? (
+            <div className="py-10 text-center text-sm">
+              <div role="alert">
+                <p className="text-destructive">
+                  {t("skills.restoreFromBackup.loadFailed")}
+                </p>
+                <p className="mt-1 break-all text-xs text-muted-foreground">
+                  {loadError}
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="mt-4"
+                onClick={onRetry}
+              >
+                {t("common.retry")}
+              </Button>
             </div>
           ) : backups.length === 0 ? (
             <div className="py-10 text-center text-sm text-muted-foreground">

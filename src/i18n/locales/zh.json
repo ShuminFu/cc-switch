@@ -2437,6 +2437,7 @@
       "title": "从备份中恢复",
       "description": "选择一个 Skills 备份，将文件恢复到本地并重新加入当前列表。",
       "empty": "暂无可恢复的 Skills 备份",
+      "loadFailed": "无法加载 Skills 备份",
       "createdAt": "备份时间",
       "path": "备份路径",
       "restore": "恢复",

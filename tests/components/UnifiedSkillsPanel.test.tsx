@@ -8,15 +8,36 @@ import {
   fireEvent,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi, beforeEach } from "vitest";
+import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
+import i18n from "i18next";
+import { http, HttpResponse } from "msw";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+  beforeEach,
+} from "vitest";
 import { toast } from "sonner";
 
 import UnifiedSkillsPanel, {
   type UnifiedSkillsPanelHandle,
 } from "@/components/skills/UnifiedSkillsPanel";
 import { VIEW_STORAGE_KEY, useAppNavigation } from "@/hooks/useAppNavigation";
-import type { InstalledSkill, SkillBackupEntry } from "@/lib/api/skills";
+import type {
+  InstalledSkill,
+  SkillBackupEntry,
+  SkillUpdateCheckResult,
+  SkillUpdateInfo,
+} from "@/lib/api/skills";
+import { skillKeys } from "@/lib/query/keys";
 import type { VisibleApps } from "@/types";
+import { server } from "../msw/server";
+import { TAURI_ENDPOINT, mockInvokeError } from "../msw/unhandledInvokes";
+import { createTestQueryClient } from "../utils/testQueryClient";
 
 const scanUnmanagedMock = vi.fn();
 const toggleSkillAppMock = vi.fn();
@@ -57,50 +78,65 @@ vi.mock("sonner", () => ({
   },
 }));
 
-vi.mock("@/hooks/useSkills", () => ({
-  useInstalledSkills: () => ({
-    data: installedSkillsData,
-    isLoading: false,
-  }),
-  useSkillBackups: () => ({
-    data: skillBackupsData,
-    refetch: vi.fn(),
-    isFetching: false,
-  }),
-  useDeleteSkillBackup: () => ({
-    mutateAsync: deleteSkillBackupMock,
-    isPending: false,
-  }),
-  useToggleSkillApp: () => ({
-    mutateAsync: toggleSkillAppMock,
-  }),
-  useRestoreSkillBackup: () => ({
-    mutateAsync: restoreSkillBackupMock,
-    isPending: false,
-  }),
-  useUninstallSkill: () => ({
-    mutateAsync: uninstallSkillMock,
-  }),
-  useScanUnmanagedSkills: () => ({
-    data: unmanagedSkillsData,
-    refetch: scanUnmanagedMock,
-  }),
-  useImportSkillsFromApps: () => ({
-    mutateAsync: importSkillsMock,
-  }),
-  useInstallSkillsFromZip: () => ({
-    mutateAsync: installFromZipMock,
-  }),
-  useCheckSkillUpdates: () => ({
-    data: undefined,
-    refetch: checkUpdatesMock,
-    isFetching: false,
-  }),
-  useUpdateSkill: () => ({
-    mutateAsync: vi.fn(),
-    isPending: false,
-  }),
-}));
+// The CCS-279 tests run the real hooks against a QueryClient and MSW; every
+// other test uses these stubs.
+const realHooks = vi.hoisted(() => ({ enabled: false }));
+
+vi.mock("@/hooks/useSkills", async (importOriginal) => {
+  const actual =
+    await importOriginal<Record<string, (...args: unknown[]) => unknown>>();
+  const stubs: Record<string, () => unknown> = {
+    useInstalledSkills: () => ({
+      data: installedSkillsData,
+      isLoading: false,
+    }),
+    useSkillBackups: () => ({
+      data: skillBackupsData,
+      refetch: vi.fn(),
+      isFetching: false,
+    }),
+    useDeleteSkillBackup: () => ({
+      mutateAsync: deleteSkillBackupMock,
+      isPending: false,
+    }),
+    useToggleSkillApp: () => ({
+      mutateAsync: toggleSkillAppMock,
+    }),
+    useRestoreSkillBackup: () => ({
+      mutateAsync: restoreSkillBackupMock,
+      isPending: false,
+    }),
+    useUninstallSkill: () => ({
+      mutateAsync: uninstallSkillMock,
+    }),
+    useScanUnmanagedSkills: () => ({
+      data: unmanagedSkillsData,
+      refetch: scanUnmanagedMock,
+    }),
+    useImportSkillsFromApps: () => ({
+      mutateAsync: importSkillsMock,
+    }),
+    useInstallSkillsFromZip: () => ({
+      mutateAsync: installFromZipMock,
+    }),
+    useCheckSkillUpdates: () => ({
+      data: undefined,
+      refetch: checkUpdatesMock,
+      isFetching: false,
+    }),
+    useUpdateSkill: () => ({
+      mutateAsync: vi.fn(),
+      isPending: false,
+    }),
+  };
+  return Object.fromEntries(
+    Object.entries(stubs).map(([name, stub]) => [
+      name,
+      (...args: unknown[]) =>
+        realHooks.enabled ? actual[name](...args) : stub(),
+    ]),
+  );
+});
 
 describe("UnifiedSkillsPanel", () => {
   beforeEach(() => {
@@ -604,5 +640,182 @@ describe("UnifiedSkillsPanel", () => {
       expect(confirmDialog(DELETE_BACKUP_TITLE)).toBeInTheDocument();
       expect(confirm).toBeEnabled();
     });
+  });
+});
+
+describe("UnifiedSkillsPanel with the real query hooks (CCS-279)", () => {
+  const SKILL_A: InstalledSkill = {
+    id: "acme/skills:alpha",
+    name: "Alpha Skill",
+    directory: "alpha",
+    repoOwner: "acme",
+    repoName: "skills",
+    apps: {
+      claude: true,
+      codex: false,
+      gemini: false,
+      opencode: false,
+      openclaw: false,
+      hermes: false,
+    },
+    installedAt: 1,
+    updatedAt: 1,
+  };
+  const SKILL_B: InstalledSkill = {
+    ...SKILL_A,
+    id: "acme/skills:beta",
+    name: "Beta Skill",
+    directory: "beta",
+  };
+  const updateFor = (skill: InstalledSkill): SkillUpdateInfo => ({
+    id: skill.id,
+    name: skill.name,
+    remoteHash: `${skill.directory}-next`,
+  });
+
+  let queryClient: QueryClient;
+
+  beforeAll(() => {
+    i18n.addResource(
+      "zh",
+      "translation",
+      "skills.updateAll",
+      "Update All ({{count}})",
+    );
+  });
+
+  afterAll(() => {
+    i18n.removeResourceBundle("zh", "translation");
+    i18n.addResourceBundle("zh", "translation", {});
+  });
+
+  beforeEach(() => {
+    realHooks.enabled = true;
+    queryClient = createTestQueryClient();
+    vi.mocked(toast.success).mockReset();
+    vi.mocked(toast.error).mockReset();
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/scan_unmanaged_skills`, () =>
+        HttpResponse.json([]),
+      ),
+    );
+  });
+
+  afterEach(() => {
+    realHooks.enabled = false;
+  });
+
+  const renderPanel = () => {
+    const ref = createRef<UnifiedSkillsPanelHandle>();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <UnifiedSkillsPanel
+          ref={ref}
+          onOpenDiscovery={() => {}}
+          currentApp="claude"
+        />
+      </QueryClientProvider>,
+    );
+    return ref;
+  };
+
+  it("reports a failed scan instead of 'nothing to import'", async () => {
+    mockInvokeError("scan_unmanaged_skills", "permission denied: skills dir");
+    const ref = renderPanel();
+
+    await act(async () => {
+      await ref.current?.openImport();
+    });
+
+    expect(toast.error).toHaveBeenCalledWith("common.error", {
+      description: "permission denied: skills dir",
+    });
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("shows a failed backup listing with Retry instead of an empty list", async () => {
+    let listingFails = true;
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/get_skill_backups`, () =>
+        listingFails
+          ? HttpResponse.text("backup folder is unreadable", { status: 500 })
+          : HttpResponse.json([
+              {
+                backupId: "backup-alpha",
+                backupPath: "/backups/alpha",
+                createdAt: 1_700_000_000,
+                skill: SKILL_A,
+              } satisfies SkillBackupEntry,
+            ]),
+      ),
+    );
+    const ref = renderPanel();
+
+    await act(async () => {
+      await ref.current?.openRestoreFromBackup();
+    });
+
+    const dialog = screen.getByRole("dialog", {
+      name: "skills.restoreFromBackup.title",
+    });
+    const alert = within(dialog).getByRole("alert");
+    expect(alert).toHaveTextContent("skills.restoreFromBackup.loadFailed");
+    expect(alert).toHaveTextContent("backup folder is unreadable");
+    expect(
+      within(dialog).queryByText("skills.restoreFromBackup.empty"),
+    ).not.toBeInTheDocument();
+
+    listingFails = false;
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "common.retry" }),
+    );
+
+    expect(await within(dialog).findByText("Alpha Skill")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("drops an uninstalled skill from Update All", async () => {
+    const updateCalls: string[] = [];
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/uninstall_skill_unified`, () =>
+        HttpResponse.json({}),
+      ),
+      http.post(`${TAURI_ENDPOINT}/update_skill`, async ({ request }) => {
+        const { id } = (await request.json()) as { id: string };
+        updateCalls.push(id);
+        return HttpResponse.json({ ...SKILL_B, updatedAt: 2 });
+      }),
+    );
+    queryClient.setQueryData(skillKeys.installed, [SKILL_A, SKILL_B]);
+    queryClient.setQueryData<SkillUpdateCheckResult>(skillKeys.updates, {
+      updates: [updateFor(SKILL_A), updateFor(SKILL_B)],
+      failed: [],
+    });
+    renderPanel();
+    expect(
+      screen.getByRole("button", { name: "Update All (2)" }),
+    ).toBeInTheDocument();
+
+    // Uninstall Alpha, which has a pending update.
+    fireEvent.click(screen.getAllByTitle("skills.uninstall")[0]);
+    fireEvent.click(
+      within(
+        screen.getByRole("dialog", { name: "skills.uninstall" }),
+      ).getByRole("button", { name: "common.confirm" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText("Alpha Skill")).not.toBeInTheDocument(),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Update All (1)" }));
+
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith(
+        "skills.updateAllSuccess",
+        expect.anything(),
+      ),
+    );
+    expect(updateCalls).toEqual([SKILL_B.id]);
   });
 });

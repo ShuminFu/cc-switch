@@ -2437,6 +2437,7 @@
       "title": "Restore From Backup",
       "description": "Choose a Skills backup to restore its files locally and add it back to the current list.",
       "empty": "No Skills backups available to restore",
+      "loadFailed": "Could not load Skills backups",
       "createdAt": "Backed up at",
       "path": "Backup path",
       "restore": "Restore",

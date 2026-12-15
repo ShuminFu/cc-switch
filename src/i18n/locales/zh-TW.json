@@ -2437,6 +2437,7 @@
       "title": "從備份中還原",
       "description": "選擇一個 Skills 備份，將檔案還原至本地並重新加入目前清單。",
       "empty": "暫無可還原的 Skills 備份",
+      "loadFailed": "無法載入 Skills 備份",
       "createdAt": "備份時間",
       "path": "備份路徑",
       "restore": "還原",

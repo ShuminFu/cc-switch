@@ -145,6 +145,18 @@ export function useUninstallSkill() {
           });
         },
       );
+
+      // 从更新检测结果中移除该 skill，"全部更新"不再处理已卸载的 skill
+      queryClient.setQueryData<SkillUpdateCheckResult>(
+        skillKeys.updates,
+        (oldData) => {
+          if (!oldData) return oldData;
+          return {
+            ...oldData,
+            updates: oldData.updates.filter((u) => u.id !== _vars.id),
+          };
+        },
+      );
     },
   });
 }
