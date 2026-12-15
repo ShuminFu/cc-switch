@@ -19,8 +19,6 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs;
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -1987,59 +1985,12 @@ impl CodexOAuthManager {
         )
     }
 
+    /// Write the store through the shared atomic writer (CCS-060): temp file
+    /// with 0600, fsync, replace without deleting the old file first
+    /// (ReplaceFileW on Windows), temp file removed on failure.
     fn write_store_atomic(&self, content: &str) -> Result<(), CodexOAuthError> {
-        if let Some(parent) = self.storage_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-
-        let parent = self
-            .storage_path
-            .parent()
-            .ok_or_else(|| CodexOAuthError::IoError("无效的存储路径".to_string()))?;
-        let file_name = self
-            .storage_path
-            .file_name()
-            .ok_or_else(|| CodexOAuthError::IoError("无效的存储文件名".to_string()))?
-            .to_string_lossy()
-            .to_string();
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let tmp_path = parent.join(format!("{file_name}.tmp.{ts}"));
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-
-            let mut file = fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(0o600)
-                .open(&tmp_path)?;
-            file.write_all(content.as_bytes())?;
-            file.flush()?;
-
-            fs::rename(&tmp_path, &self.storage_path)?;
-            fs::set_permissions(&self.storage_path, fs::Permissions::from_mode(0o600))?;
-        }
-
-        #[cfg(windows)]
-        {
-            let mut file = fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&tmp_path)?;
-            file.write_all(content.as_bytes())?;
-            file.flush()?;
-
-            if self.storage_path.exists() {
-                let _ = fs::remove_file(&self.storage_path);
-            }
-            fs::rename(&tmp_path, &self.storage_path)?;
-        }
-
-        Ok(())
+        crate::config::atomic_write_private(&self.storage_path, content.as_bytes())
+            .map_err(|e| CodexOAuthError::IoError(e.to_string()))
     }
 
     fn load_from_disk_sync(&self) -> Result<(), CodexOAuthError> {
@@ -2273,6 +2224,61 @@ mod tests {
             }
         });
         (format!("http://{addr}/oauth/token"), hits)
+    }
+
+    /// CCS-060: refreshing two accounts concurrently always leaves both
+    /// latest refresh tokens on disk.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_refresh_saves_keep_both_latest_refresh_tokens() {
+        for _round in 0..5 {
+            let temp_dir = tempfile::tempdir().unwrap();
+            let manager = Arc::new(CodexOAuthManager::new(temp_dir.path().to_path_buf()));
+            let tasks: Vec<_> = ["a", "b"]
+                .into_iter()
+                .map(|id| {
+                    let manager = Arc::clone(&manager);
+                    tokio::spawn(async move {
+                        for i in 0..40 {
+                            manager.accounts.write().await.insert(
+                                id.to_string(),
+                                CodexAccountData {
+                                    account_id: id.to_string(),
+                                    chatgpt_account_id: Some(format!("ws-{id}")),
+                                    email: None,
+                                    refresh_token: format!("rt-{id}-{i}"),
+                                    authenticated_at: 0,
+                                    id_token: None,
+                                    token_updated_at_ms: i,
+                                },
+                            );
+                            manager.save_to_disk().await.unwrap();
+                        }
+                    })
+                })
+                .collect();
+            for t in tasks {
+                t.await.unwrap();
+            }
+            let reloaded = CodexOAuthManager::new(temp_dir.path().to_path_buf());
+            assert_eq!(
+                reloaded
+                    .test_refresh_token_for_account("a")
+                    .await
+                    .as_deref(),
+                Some("rt-a-39")
+            );
+            assert_eq!(
+                reloaded
+                    .test_refresh_token_for_account("b")
+                    .await
+                    .as_deref(),
+                Some("rt-b-39")
+            );
+            assert!(std::fs::read_dir(temp_dir.path())
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .all(|e| !e.file_name().to_string_lossy().contains(".tmp.")));
+        }
     }
 
     async fn manager_with_account(token_url: String) -> (tempfile::TempDir, CodexOAuthManager) {

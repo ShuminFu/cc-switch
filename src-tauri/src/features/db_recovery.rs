@@ -159,10 +159,7 @@ fn restore_in(config_dir: &Path, filename: &str, supported: i32) -> Result<Strin
             std::fs::remove_file(&side).map_err(|e| AppError::io(&side, e))?;
         }
     }
-    if let Err(e) = std::fs::rename(&staged, &db_path) {
-        let _ = std::fs::remove_file(&staged);
-        return Err(AppError::io(&db_path, e));
-    }
+    crate::config::replace_with_staged(&staged, &db_path)?;
 
     // Keep the backup that is now live out of rotation.
     let stem = filename.trim_end_matches(".db");

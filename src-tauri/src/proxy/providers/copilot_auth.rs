@@ -17,8 +17,6 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs;
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
@@ -488,6 +486,9 @@ pub struct CopilotAuthManager {
     /// Negative cache of GitHub tokens rejected by the Copilot token exchange
     /// (PROV-09): `account_id -> (github_token, rejected_at)`.
     token_failures: Arc<RwLock<HashMap<String, (String, std::time::Instant)>>>,
+    /// Serializes "snapshot + write" of the store file (CCS-060), so a save
+    /// holding an older snapshot never overwrites a newer one.
+    storage_lock: Arc<Mutex<()>>,
 }
 
 /// How long a GitHub token rejected with 401/403 is not retried (PROV-09).
@@ -510,6 +511,7 @@ impl CopilotAuthManager {
             pending_migration: Arc::new(RwLock::new(None)),
             migration_error: Arc::new(RwLock::new(None)),
             token_failures: Arc::new(RwLock::new(HashMap::new())),
+            storage_lock: Arc::new(Mutex::new(())),
         };
 
         // 尝试从磁盘加载（同步，不发起网络请求）
@@ -1346,7 +1348,8 @@ impl CopilotAuthManager {
             endpoint_locks.clear();
         }
 
-        // 最后删除存储文件
+        // 最后删除存储文件（与 save_to_disk 共用持久化锁）
+        let _persist = self.storage_lock.lock().await;
         if self.storage_path.exists() {
             std::fs::remove_file(&self.storage_path)?;
         }
@@ -1430,59 +1433,12 @@ impl CopilotAuthManager {
         *migration_error = message;
     }
 
+    /// Write the store through the shared atomic writer (CCS-060): temp file
+    /// with 0600, fsync, replace without deleting the old file first
+    /// (ReplaceFileW on Windows), temp file removed on failure.
     fn write_store_atomic(&self, content: &str) -> Result<(), CopilotAuthError> {
-        if let Some(parent) = self.storage_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-
-        let parent = self
-            .storage_path
-            .parent()
-            .ok_or_else(|| CopilotAuthError::IoError("无效的存储路径".to_string()))?;
-        let file_name = self
-            .storage_path
-            .file_name()
-            .ok_or_else(|| CopilotAuthError::IoError("无效的存储文件名".to_string()))?
-            .to_string_lossy()
-            .to_string();
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let tmp_path = parent.join(format!("{file_name}.tmp.{ts}"));
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-
-            let mut file = fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(0o600)
-                .open(&tmp_path)?;
-            file.write_all(content.as_bytes())?;
-            file.flush()?;
-
-            fs::rename(&tmp_path, &self.storage_path)?;
-            fs::set_permissions(&self.storage_path, fs::Permissions::from_mode(0o600))?;
-        }
-
-        #[cfg(windows)]
-        {
-            let mut file = fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&tmp_path)?;
-            file.write_all(content.as_bytes())?;
-            file.flush()?;
-
-            if self.storage_path.exists() {
-                let _ = fs::remove_file(&self.storage_path);
-            }
-            fs::rename(&tmp_path, &self.storage_path)?;
-        }
-
-        Ok(())
+        crate::config::atomic_write_private(&self.storage_path, content.as_bytes())
+            .map_err(|e| CopilotAuthError::IoError(e.to_string()))
     }
 
     /// 使用指定 token 获取 GitHub 用户信息
@@ -1673,6 +1629,9 @@ impl CopilotAuthManager {
 
     /// 保存到磁盘
     async fn save_to_disk(&self) -> Result<(), CopilotAuthError> {
+        // Take the snapshot under the persistence lock: concurrent saves
+        // write in order and the last one carries every update (CCS-060).
+        let _persist = self.storage_lock.lock().await;
         let accounts = self.accounts.read().await.clone();
         let default_account_id = self.resolve_default_account_id().await;
 
@@ -2233,6 +2192,74 @@ mod tests {
             let api_endpoints = manager.api_endpoints.read().await;
             assert!(api_endpoints.is_empty());
         }
+    }
+
+    fn stress_account(id: u64, token: &str) -> GitHubAccountData {
+        GitHubAccountData {
+            github_token: token.to_string(),
+            user: GitHubUser {
+                login: format!("user{id}"),
+                id,
+                avatar_url: None,
+            },
+            authenticated_at: 1700000000,
+            github_domain: DEFAULT_GITHUB_DOMAIN.to_string(),
+        }
+    }
+
+    /// CCS-060: two accounts updated and saved concurrently always leave
+    /// both latest tokens on disk (saves are serialized with their snapshot).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_saves_keep_the_latest_token_of_every_account() {
+        for _round in 0..5 {
+            let temp_dir = tempdir().unwrap();
+            let manager = Arc::new(CopilotAuthManager::new(temp_dir.path().to_path_buf()));
+            let tasks: Vec<_> = ["1", "2"]
+                .into_iter()
+                .map(|id| {
+                    let manager = Arc::clone(&manager);
+                    tokio::spawn(async move {
+                        for i in 0..40 {
+                            manager.accounts.write().await.insert(
+                                id.to_string(),
+                                stress_account(id.parse().unwrap(), &format!("gho_{id}_{i}")),
+                            );
+                            manager.save_to_disk().await.unwrap();
+                        }
+                    })
+                })
+                .collect();
+            for t in tasks {
+                t.await.unwrap();
+            }
+            let on_disk: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&manager.storage_path).unwrap())
+                    .unwrap();
+            assert_eq!(on_disk["accounts"]["1"]["github_token"], "gho_1_39");
+            assert_eq!(on_disk["accounts"]["2"]["github_token"], "gho_2_39");
+            let leftovers: Vec<_> = std::fs::read_dir(temp_dir.path())
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+                .collect();
+            assert!(leftovers.is_empty());
+        }
+    }
+
+    /// CCS-060: a failed replace keeps the old store and leaves no temp file.
+    #[tokio::test]
+    async fn failed_store_write_keeps_no_temp_file() {
+        let temp_dir = tempdir().unwrap();
+        let manager = CopilotAuthManager::new(temp_dir.path().to_path_buf());
+        std::fs::create_dir_all(&manager.storage_path).unwrap();
+        assert!(manager.write_store_atomic("{}").is_err());
+        assert!(manager.storage_path.is_dir());
+        let names: Vec<String> = std::fs::read_dir(temp_dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(names, vec!["copilot_auth.json".to_string()]);
     }
 
     #[tokio::test]

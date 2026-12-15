@@ -835,11 +835,45 @@ fn atomic_write_with_mode(path: &Path, data: &[u8], mode: WriteMode) -> Result<(
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    static FAIL_WRITES_TO: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Test hook: make the next atomic write to `path` on this thread fail
+/// (before any byte is written); the guard clears an unused hook.
+#[cfg(test)]
+pub(crate) fn fail_writes_to(path: &Path) -> impl Drop {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            FAIL_WRITES_TO.with(|f| *f.borrow_mut() = None);
+        }
+    }
+    FAIL_WRITES_TO.with(|f| *f.borrow_mut() = Some(path.to_path_buf()));
+    Reset
+}
+
 fn atomic_write_streaming(
     path: &Path,
     mode: WriteMode,
     write: &mut dyn FnMut(&mut dyn Write) -> Result<(), AppError>,
 ) -> Result<(), AppError> {
+    #[cfg(test)]
+    if FAIL_WRITES_TO.with(|f| {
+        let mut f = f.borrow_mut();
+        let hit = f.as_deref() == Some(path);
+        if hit {
+            *f = None;
+        }
+        hit
+    }) {
+        return Err(AppError::io(
+            path,
+            std::io::Error::other("injected write failure"),
+        ));
+    }
     let target = resolve_write_target(path);
     let path = target.as_path();
 
@@ -969,6 +1003,28 @@ fn atomic_write_streaming(
         }
     }
 
+    Ok(())
+}
+
+/// Replace `path` with an already written file `staged` in the same
+/// directory (a whole-file copy such as a database restore): fsync the
+/// staged file, replace without deleting `path` first (ReplaceFileW on
+/// Windows) and fsync the directory. On failure `path` is unchanged and
+/// `staged` is removed (CCS-060).
+pub(crate) fn replace_with_staged(staged: &Path, path: &Path) -> Result<(), AppError> {
+    let result = fs::OpenOptions::new()
+        .write(true)
+        .open(staged)
+        .and_then(|f| f.sync_all())
+        .and_then(|()| rename_replace(staged, path));
+    if let Err(source) = result {
+        let _ = fs::remove_file(staged);
+        return Err(AppError::io(path, source));
+    }
+    #[cfg(unix)]
+    if let Some(dir) = path.parent().and_then(|p| fs::File::open(p).ok()) {
+        let _ = dir.sync_all();
+    }
     Ok(())
 }
 

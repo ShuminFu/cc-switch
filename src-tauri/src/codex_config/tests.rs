@@ -4102,3 +4102,29 @@ fn read_limited_string_rejects_oversized_file() {
         "file larger than MAX_CODEX_CATALOG_BYTES must be rejected"
     );
 }
+
+/// CCS-060: when the config.toml write fails after auth.json was replaced,
+/// both files are restored byte-for-byte and the journal is removed.
+#[test]
+fn failed_config_write_restores_both_codex_files_byte_for_byte() {
+    let _home = crate::test_support::isolated_home();
+    let auth_path = get_codex_auth_path();
+    let config_path = get_codex_config_path();
+    fs::create_dir_all(auth_path.parent().unwrap()).unwrap();
+    let old_auth = b"{\n  \"OPENAI_API_KEY\": \"sk-old\"\n}   \n";
+    let old_config = b"# keep me\nmodel = \"old\"   \n\n[mcp_servers.x]\ncommand = \"y\"\n";
+    fs::write(&auth_path, old_auth).unwrap();
+    fs::write(&config_path, old_config).unwrap();
+
+    let result = {
+        let _fail = crate::config::fail_writes_to(&config_path);
+        write_codex_live_atomic(
+            &serde_json::json!({ "OPENAI_API_KEY": "sk-new" }),
+            Some("model = \"new\"\n"),
+        )
+    };
+    assert!(result.is_err());
+    assert_eq!(fs::read(&auth_path).unwrap(), old_auth);
+    assert_eq!(fs::read(&config_path).unwrap(), old_config);
+    assert!(!codex_live_journal_path().exists());
+}
