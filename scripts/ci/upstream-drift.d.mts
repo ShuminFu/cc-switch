@@ -37,3 +37,14 @@ export function collectDrift(input: {
   baseRef: string;
   now?: Date;
 }): DriftSummary;
+type SchemaAlertInput = Pick<
+  DriftSummary,
+  "upstreamSchemaVersion" | "baselineSchemaVersion" | "schemaAlert"
+>;
+export const SCHEMA_ALERT_MARKER_PREFIX: string;
+export function schemaAlertMarker(summary: SchemaAlertInput): string;
+export function schemaAlertComment(summary: SchemaAlertInput): string;
+export function needsSchemaAlertComment(
+  summary: SchemaAlertInput,
+  commentBodies: string[],
+): boolean;
