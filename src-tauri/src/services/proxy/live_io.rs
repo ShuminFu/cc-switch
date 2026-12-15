@@ -364,9 +364,13 @@ impl ProxyService {
                 let replacement = if auth.as_object().is_some_and(Map::is_empty) {
                     None
                 } else {
+                    // Same rendering as every other auth.json write: an existing
+                    // file keeps its style (indentation, trailing newline), so a
+                    // takeover round trip restores the original bytes (CCS-059).
                     Some(
-                        serde_json::to_vec_pretty(auth)
-                            .map_err(|error| format!("序列化 Codex auth 失败: {error}"))?,
+                        crate::config::render_json_file(&get_codex_auth_path(), auth)
+                            .map_err(|error| format!("序列化 Codex auth 失败: {error}"))?
+                            .into_bytes(),
                     )
                 };
                 let mut transaction = CodexAuthFileTransaction::begin(expected_auth)?;
