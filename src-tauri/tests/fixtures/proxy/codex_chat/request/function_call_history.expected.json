@@ -21,8 +21,7 @@
             "arguments": "{\"command\":[\"ls\"]}"
           }
         }
-      ],
-      "reasoning_content": "tool call"
+      ]
     },
     {
       "role": "tool",
