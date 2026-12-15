@@ -9,6 +9,8 @@ interface PromptListItemProps {
   id: string;
   prompt: Prompt;
   onToggle: (id: string, enabled: boolean) => void;
+  /** Set while a toggle request runs. */
+  toggleDisabled?: boolean;
   onEdit: (id: string) => void;
   onDelete: (id: string) => void;
 }
@@ -17,6 +19,7 @@ const PromptListItem: React.FC<PromptListItemProps> = ({
   id,
   prompt,
   onToggle,
+  toggleDisabled = false,
   onEdit,
   onDelete,
 }) => {
@@ -31,6 +34,7 @@ const PromptListItem: React.FC<PromptListItemProps> = ({
         <div className="flex-shrink-0">
           <PromptToggle
             enabled={enabled}
+            disabled={toggleDisabled}
             onChange={(newEnabled) => onToggle(id, newEnabled)}
           />
         </div>

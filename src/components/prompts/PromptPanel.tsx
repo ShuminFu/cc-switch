@@ -34,6 +34,7 @@ const PromptPanel = React.forwardRef<PromptPanelHandle, PromptPanelProps>(
     const {
       prompts,
       loading,
+      toggling,
       reload,
       savePrompt,
       deletePrompt,
@@ -111,7 +112,8 @@ const PromptPanel = React.forwardRef<PromptPanelHandle, PromptPanelProps>(
         </div>
 
         <div className="flex-1 overflow-y-auto pb-16">
-          {loading ? (
+          {/* Background reloads (after a toggle or save) keep the list. */}
+          {loading && promptEntries.length === 0 ? (
             <div className="text-center py-12 text-muted-foreground">
               {t("prompts.loading")}
             </div>
@@ -135,6 +137,7 @@ const PromptPanel = React.forwardRef<PromptPanelHandle, PromptPanelProps>(
                   id={id}
                   prompt={prompt}
                   onToggle={toggleEnabled}
+                  toggleDisabled={toggling}
                   onEdit={handleEdit}
                   onDelete={handleDelete}
                 />

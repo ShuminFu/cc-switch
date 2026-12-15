@@ -57,10 +57,11 @@ describe("usePromptActions failure toasts", () => {
     );
     const { result } = renderHook(() => usePromptActions("claude"));
 
+    // toggleEnabled rolls back and toasts itself; it does not rethrow (CCS-275).
     await act(async () => {
       await expect(
         result.current.toggleEnabled("p1", true),
-      ).rejects.toBeDefined();
+      ).resolves.toBeUndefined();
     });
 
     expect(toastError).toHaveBeenCalledWith("prompts.enableFailed", {

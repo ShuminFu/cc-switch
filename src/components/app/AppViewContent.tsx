@@ -87,7 +87,9 @@ export function AppViewContent({
         );
       case "prompts":
         return (
+          // Keyed so a reload still pending for the previous app is dropped.
           <PromptPanel
+            key={sharedFeatureApp}
             ref={panelRefs.prompt}
             open={true}
             onOpenChange={onClose}
