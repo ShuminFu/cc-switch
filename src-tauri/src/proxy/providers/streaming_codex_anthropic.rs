@@ -21,7 +21,7 @@ use super::transform_codex_chat::{
     CodexToolContext,
 };
 use super::transform_responses::sanitize_anthropic_tool_use_input_json;
-use crate::proxy::error::ProxyError;
+use crate::proxy::error::{ProxyError, UpstreamHeaders};
 use crate::proxy::json_canonical::canonicalize_tool_arguments_str;
 use crate::proxy::sse::{SseDecoder, SseEvent};
 use bytes::Bytes;
@@ -814,10 +814,12 @@ pub(crate) fn responses_sse_events_from_anthropic_sse_body(
 /// The Responses object for a buffered Anthropic SSE body (a non-stream request
 /// answered with SSE). A body that ends in failure is an upstream failure that
 /// keeps the error's type, and the status it maps to (an `overloaded_error` is
-/// a 529), as a JSON error envelope does (CCS-226 follow-up).
+/// a 529), as a JSON error envelope does, with the upstream response's relayed
+/// headers (`retry-after`, request ids) for the client (CCS-226 follow-up).
 pub(crate) fn anthropic_sse_body_to_responses(
     body: &str,
     tool_context: CodexToolContext,
+    headers: UpstreamHeaders,
 ) -> Result<Value, ProxyError> {
     let (state, _) = convert_anthropic_sse_body(body, tool_context);
     let response = state.final_response().cloned().ok_or_else(|| {
@@ -828,7 +830,7 @@ pub(crate) fn anthropic_sse_body_to_responses(
             &response["error"],
             None,
             "Anthropic upstream stream failed",
-            Default::default(),
+            headers,
         ));
     }
     Ok(response)
@@ -1617,7 +1619,7 @@ mod tests {
     // from the deleted aggregator and keep its observable results.
 
     fn aggregated(sse: &str) -> Result<Value, ProxyError> {
-        anthropic_sse_body_to_responses(sse, CodexToolContext::default())
+        anthropic_sse_body_to_responses(sse, CodexToolContext::default(), Default::default())
     }
 
     fn buffered_events(sse: &str) -> Vec<SseContractEvent> {

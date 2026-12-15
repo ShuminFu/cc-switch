@@ -1923,7 +1923,7 @@ impl RequestForwarder {
             // not buffer unknown content types: some gateways omit the SSE header.
             if codex_responses_to_anthropic && (!request_is_streaming || response.is_json()) {
                 response = self
-                    .validate_codex_anthropic_success_response(response)
+                    .validate_codex_anthropic_success_response(response, request_is_streaming)
                     .await?;
             } else if matches!(
                 resolved_claude_api_format.as_deref(),
@@ -2020,13 +2020,19 @@ impl RequestForwarder {
 
     /// Some Anthropic-compatible gateways return an Anthropic error envelope with
     /// HTTP 2xx. Validate it inside the retry loop so the request can fail over to
-    /// the next provider; the response transformer runs too late for that.
+    /// the next provider; the response transformer runs too late for that. The
+    /// same holds for a non-stream request answered with an Anthropic SSE body
+    /// not marked as SSE that ends in an error event (CCS-226 follow-up): the
+    /// transformer converts such a body after the loop, so its failure is
+    /// raised here, where it can fail over and the circuit breaker records it.
     async fn validate_codex_anthropic_success_response(
         &self,
         response: ProxyResponse,
+        request_is_streaming: bool,
     ) -> Result<ProxyResponse, ProxyError> {
         let status = response.status();
         let headers = response.headers().clone();
+        let marked_sse = response.is_sse();
         let encoding = get_content_encoding(&headers);
         let raw = response.bytes().await?;
         let decoded = match encoding {
@@ -2039,6 +2045,11 @@ impl RequestForwarder {
 
         if let Some(error) = codex_anthropic_error_envelope_failure(&decoded, &headers) {
             return Err(error);
+        }
+        if !request_is_streaming && !marked_sse {
+            if let Some(error) = codex_anthropic_sse_body_failure(&decoded, &headers) {
+                return Err(error);
+            }
         }
 
         Ok(ProxyResponse::buffered(status, headers, raw))
@@ -2772,6 +2783,27 @@ fn codex_anthropic_error_envelope_failure(
         &fallback_message,
         UpstreamHeaders::from_response(headers),
     ))
+}
+
+/// The failure of a buffered Anthropic SSE body that ends in an error event,
+/// the one the response transformer would raise for it (CCS-226 follow-up).
+/// Bodies that are not SSE, and ones that do not end in failure, give None.
+fn codex_anthropic_sse_body_failure(
+    body: &[u8],
+    headers: &axum::http::HeaderMap,
+) -> Option<ProxyError> {
+    let text = String::from_utf8_lossy(body);
+    if !super::handlers::body_looks_like_sse(&text) {
+        return None;
+    }
+    match super::providers::streaming_codex_anthropic::anthropic_sse_body_to_responses(
+        &text,
+        Default::default(),
+        UpstreamHeaders::from_response(headers),
+    ) {
+        Err(error @ ProxyError::UpstreamFailure { .. }) => Some(error),
+        _ => None,
+    }
 }
 
 fn responses_error_envelope_failure(body: &[u8], headers: UpstreamHeaders) -> Option<ProxyError> {

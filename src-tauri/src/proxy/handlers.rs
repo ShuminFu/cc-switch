@@ -1324,7 +1324,11 @@ async fn handle_codex_anthropic_to_responses_transform(
             message,
             &codex_tool_context,
         ),
-        None => anthropic_sse_body_to_responses(&body_str, codex_tool_context),
+        None => anthropic_sse_body_to_responses(
+            &body_str,
+            codex_tool_context,
+            super::error::UpstreamHeaders::from_response(&response_headers),
+        ),
     }
     .map_err(|e| {
         log::error!("[Codex] Failed to convert Anthropic response to Responses: {e}");
@@ -1893,7 +1897,7 @@ fn responses_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
 /// 仅在 JSON 解析已失败后调用：合法 JSON 不可能以这些前缀开头，误判面为零。
 /// 覆盖 SSE 规范的全部四种字段行；包含 ":" 是因为 OpenRouter 等会在流前发
 /// `: PROCESSING` 注释行。
-fn body_looks_like_sse(body: &str) -> bool {
+pub(crate) fn body_looks_like_sse(body: &str) -> bool {
     let trimmed = body.trim_start_matches('\u{feff}').trim_start();
     ["data:", "event:", "id:", "retry:", ":"]
         .iter()
@@ -3693,6 +3697,46 @@ mod route_error_tests {
         assert_eq!(terminal["output"][0]["status"], "incomplete", "{body}");
     }
 
+    /// CCS-226 follow-up: a buffered SSE body that ends in an error event, for
+    /// a non-stream request, keeps the upstream's type and status and relays
+    /// its retry headers for the client's backoff.
+    #[tokio::test]
+    #[serial]
+    async fn codex_anthropic_sse_body_failure_relays_the_retry_headers() {
+        let _home = temp_home();
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let sse = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_f\",\"model\":\"claude\",\"usage\":{\"input_tokens\":3}}}\n\n",
+            "event: error\n",
+            "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n",
+        );
+        let upstream = spawn_canned_upstream(format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nretry-after: 7\r\nrequest-id: req_sse\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{sse}",
+            sse.len()
+        ))
+        .await;
+        let provider = Provider::with_id(
+            "c1".to_string(),
+            "C1".to_string(),
+            json!({"base_url": upstream.url(), "apiKey": "sk-test", "apiFormat": "anthropic"}),
+            None,
+        );
+        let state = build_state("codex", provider).await;
+        let body = json!({"model": "claude-test", "input": "hi", "stream": false});
+
+        let result = handle_responses(
+            State(state),
+            json_request("/v1/responses", body.to_string()),
+        )
+        .await;
+        let (status, headers, body) = into_parts(result).await;
+
+        assert_eq!(status, 529, "{body}");
+        assert_eq!(headers.get("retry-after").unwrap(), "7");
+        assert_eq!(headers.get("request-id").unwrap(), "req_sse");
+    }
+
     async fn claude_openai_chat_stream_request(
         raw_upstream: String,
     ) -> (axum::http::HeaderMap, String) {
@@ -3748,6 +3792,7 @@ mod route_error_tests {
         let response =
             crate::proxy::providers::streaming_codex_anthropic::anthropic_sse_body_to_responses(
                 &body,
+                Default::default(),
                 Default::default(),
             )
             .unwrap();

@@ -297,6 +297,58 @@ async fn body_cut_mid_response_fails_over_to_the_next_provider() {
     assert_eq!((truncated.hits(), backup.hits()), (1, 1));
 }
 
+/// CCS-226 follow-up: a non-stream Codex request answered with an Anthropic
+/// SSE body (labelled JSON) that ends in an error event fails inside the retry
+/// loop, so it fails over and the circuit breaker records the failure, as a
+/// 2xx JSON error envelope does.
+#[tokio::test]
+async fn codex_anthropic_sse_body_ending_in_an_error_fails_over() {
+    const FAILED_SSE: &str = concat!(
+        "event: message_start\n",
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_f\",\"model\":\"claude\",\"usage\":{\"input_tokens\":3}}}\n\n",
+        "event: error\n",
+        "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n",
+    );
+    let failing = MockUpstream::always(Reply::json(200, FAILED_SSE)).await;
+    let backup = MockUpstream::always(Reply::json(200, OK_MESSAGE)).await;
+    let codex_provider = |id: &str, base_url: String| {
+        Provider::with_id(
+            id.to_string(),
+            id.to_string(),
+            json!({"base_url": base_url, "apiKey": format!("sk-upstream-{id}"), "apiFormat": "anthropic"}),
+            None,
+        )
+    };
+    let providers = vec![
+        codex_provider("failing", failing.url()),
+        codex_provider("backup", backup.url()),
+    ];
+    let fx = fixture(&providers, 3, None).await;
+
+    let result = fx
+        .forwarder
+        .forward_with_retry(
+            &AppType::Codex,
+            http::Method::POST,
+            "/v1/responses",
+            json!({"model": "claude-test", "input": "hi", "stream": false}),
+            HeaderMap::new(),
+            Extensions::new(),
+            providers,
+        )
+        .await
+        .served("the backup serves after the failed SSE body");
+
+    assert_eq!(result.provider.id, "backup");
+    assert_eq!((failing.hits(), backup.hits()), (1, 1));
+    let stats = fx
+        .router
+        .get_circuit_breaker_stats("failing", "codex")
+        .await
+        .unwrap();
+    assert_eq!(stats.consecutive_failures, 1, "the breaker records it");
+}
+
 fn body_with_thinking_history() -> Value {
     json!({
         "model": "claude-test",

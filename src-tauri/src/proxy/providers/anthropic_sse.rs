@@ -594,6 +594,7 @@ mod tests {
             crate::proxy::providers::streaming_codex_anthropic::anthropic_sse_body_to_responses(
                 &sse,
                 Default::default(),
+                Default::default(),
             )
             .unwrap();
         assert_eq!(response["id"], "resp_msg_1");
