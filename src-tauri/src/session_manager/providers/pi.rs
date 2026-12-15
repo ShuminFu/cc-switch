@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::session_manager::cache::ScanCache;
 use crate::session_manager::{SessionMessage, SessionMeta};
 
 use super::utils::{
@@ -207,10 +208,10 @@ fn resolve_global_session_dir(value: &str, home: &Path) -> Option<PathBuf> {
     path.is_absolute().then_some(path)
 }
 
-pub fn scan_sessions() -> Vec<SessionMeta> {
+pub fn scan_sessions(cache: &ScanCache) -> Vec<SessionMeta> {
     match resolve_session_root() {
         SessionRootResolution::Available { root, layout, .. } => {
-            scan_sessions_in_root(&root, layout)
+            scan_sessions_in_root(&root, layout, cache)
         }
         SessionRootResolution::RequiresProjectContext {
             configured_path, ..
@@ -227,17 +228,23 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
     }
 }
 
-fn scan_sessions_in_root(root: &Path, layout: SessionLayout) -> Vec<SessionMeta> {
+fn scan_sessions_in_root(
+    root: &Path,
+    layout: SessionLayout,
+    cache: &ScanCache,
+) -> Vec<SessionMeta> {
     let mut files = Vec::new();
     collect_jsonl_files(root, layout, &mut files, true);
     files
-        .into_iter()
-        .filter_map(|path| match parse_session(&path) {
-            Ok(session) => Some(session),
-            Err(error) => {
-                log::debug!("Skipping invalid Pi session {}: {error}", path.display());
-                None
-            }
+        .iter()
+        .filter_map(|path| {
+            cache.get_or_parse(PROVIDER_ID, path, || match parse_session(path) {
+                Ok(session) => Some(session),
+                Err(error) => {
+                    log::debug!("Skipping invalid Pi session {}: {error}", path.display());
+                    None
+                }
+            })
         })
         .collect()
 }
@@ -342,6 +349,8 @@ fn parse_session(path: &Path) -> Result<SessionMeta, String> {
         .map(|message| truncate_summary(message, 160))
         .filter(|message| !message.is_empty());
     Ok(SessionMeta {
+        source: None,
+        session_key: None,
         provider_id: PROVIDER_ID.to_string(),
         session_id: header.id,
         title,
@@ -1080,11 +1089,16 @@ mod tests {
         write_session_header(&flat, "flat-session");
         write_session_header(&project, "project-session");
 
-        let flat_sessions = scan_sessions_in_root(&root, SessionLayout::Flat);
+        let flat_sessions =
+            scan_sessions_in_root(&root, SessionLayout::Flat, &ScanCache::disabled());
         assert_eq!(flat_sessions.len(), 1);
         assert_eq!(flat_sessions[0].session_id, "flat-session");
 
-        let project_sessions = scan_sessions_in_root(&root, SessionLayout::ProjectDirectories);
+        let project_sessions = scan_sessions_in_root(
+            &root,
+            SessionLayout::ProjectDirectories,
+            &ScanCache::disabled(),
+        );
         assert_eq!(project_sessions.len(), 1);
         assert_eq!(project_sessions[0].session_id, "project-session");
     }

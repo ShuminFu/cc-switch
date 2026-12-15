@@ -1233,7 +1233,11 @@
     "messageCopied": "已複製訊息內容",
     "conversationHistory": "對話紀錄",
     "expandContent": "展開完整內容",
-    "collapseContent": "收起"
+    "collapseContent": "收起",
+    "searchTranscripts": "搜尋訊息內容",
+    "searchIndexing": "正在索引對話內容…結果會陸續增加",
+    "scanErrors": "部分工作階段無法讀取",
+    "messagesLoadFailed": "載入此工作階段失敗"
   },
   "console": {
     "providerSwitchReceived": "收到供應商切換事件：",
@@ -2799,6 +2803,7 @@
     "uninstallConfirm": "確定要解除安裝技能 \"{{name}}\" 嗎？這將從所有應用程式中移除該技能，並在刪除前自動建立本地備份。",
     "uninstallInMainPanel": "請在主面板中解除安裝技能",
     "notFound": "未找到技能",
+    "openReadme": "開啟 README",
     "backup": {
       "location": "備份位置：{{path}}"
     },
@@ -2901,7 +2906,9 @@
       "name": "名稱",
       "description": "描述",
       "contentPreview": "內容預覽",
-      "enabledWarning": "匯入後將立即啟用此提示詞，其他提示詞將被停用"
+      "enabledWarning": "匯入後將立即啟用此提示詞，其他提示詞將被停用",
+      "lineCount": "{{count}} 行，{{chars}} 個字元",
+      "enableNowLabel": "立即啟用：以此內容取代 {{app}} 目前生效的提示詞檔案（目前檔案會儲存為備份提示詞）"
     },
     "skill": {
       "title": "新增 Claude Skill 儲存庫",
@@ -2916,6 +2923,7 @@
     "usageScriptEnabled": "已啟用",
     "usageScriptDisabled": "未啟用",
     "usageScriptCode": "指令碼程式碼",
+    "usageScriptDecodeFailed": "（腳本無法解碼）",
     "usageScriptWarning": "這是一段 JavaScript 程式碼，啟用後會在查詢用量時執行。請確認來源可信後再匯入。",
     "usageApiKey": "用量 API Key",
     "usageBaseUrl": "用量查詢位址",
@@ -2933,7 +2941,24 @@
     "switchRequestedWarning": "此連結要求立即將該供應商設為目前供應商，這會把 {{app}} 的全部流量傳送至 {{host}}。只有勾選下方選項後才會切換。",
     "switchNowLabel": "立即切換至此供應商（將 {{app}} 的全部流量傳送至 {{host}}）",
     "switchNowWarning": "匯入後，{{app}} 的全部流量（包括你的提示詞和檔案內容）將立即傳送至 {{host}}。",
-    "firstProviderNotice": "{{app}} 目前尚無啟用的供應商，因此該供應商將成為目前供應商。"
+    "firstProviderNotice": "{{app}} 目前尚無啟用的供應商，因此該供應商將成為目前供應商。",
+    "bundleProvider": "供應商",
+    "bundleMcp": "MCP 伺服器",
+    "bundlePrompt": "提示詞",
+    "bundleSkill": "Skill 儲存庫",
+    "bundleDescription": "此連結包含 {{count}} 個項目。請逐項檢查，並取消勾選不想匯入的項目。",
+    "bundlePartial": "已匯入 {{ok}}/{{total}} 項",
+    "bundleSuccess": "已匯入 {{count}} 項",
+    "importBundle": "匯入合集",
+    "trustPublisher": "將此金鑰記為「{{publisher}}」，用於日後的連結",
+    "queuedRequests": "此請求之後還有 {{count}} 個匯入請求待顯示。",
+    "unsignedLink": "未簽章連結",
+    "unsignedLinkHint": "任何人都可以建立此連結。僅在信任其來源時匯入。",
+    "signedBy": "由 {{publisher}} 簽章",
+    "signedByUnverified": "由自稱「{{publisher}}」的金鑰簽章",
+    "signatureKeyId": "金鑰 ID {{keyId}}",
+    "publisherMismatch": "此名稱屬於你已知的發布者，但該連結使用了不同的金鑰簽章，可能是冒充。",
+    "publisherNew": "簽章有效，但 CC Switch 之前未見過此金鑰。"
   },
   "iconPicker": {
     "search": "搜尋圖示",
@@ -2972,7 +2997,8 @@
     "degraded": "降級",
     "failed": "失敗",
     "circuitOpen": "斷路",
-    "consecutiveFailures": "連續失敗 {{count}} 次"
+    "consecutiveFailures": "連續失敗 {{count}} 次",
+    "responseTimeSuffix": "（{{ms}} ms）"
   },
   "failover": {
     "enabled": "{{app}} 故障轉移已啟用",

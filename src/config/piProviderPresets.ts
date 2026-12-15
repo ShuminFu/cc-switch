@@ -10,6 +10,7 @@ import {
   resolvePiThinkingProfile,
   type PiThinkingLevelMap,
 } from "./piThinkingProfiles";
+import { registerPresetCatalog } from "./presetCatalog";
 
 export type PiApiFormat =
   | "openai-completions"
@@ -2211,3 +2212,6 @@ function materializeVerifiedThinkingProfiles(
 export const piProviderPresets = piProviderPresetDefinitions.map(
   materializeVerifiedThinkingProfiles,
 );
+
+// Remote signed catalog overlay (PRODUCT-07); the list above stays the default.
+registerPresetCatalog("pi", piProviderPresets);
