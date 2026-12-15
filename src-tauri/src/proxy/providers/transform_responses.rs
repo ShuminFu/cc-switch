@@ -265,6 +265,11 @@ pub fn anthropic_to_responses(
 
     if let Some(v) = body.get("tool_choice") {
         result["tool_choice"] = map_tool_choice_to_responses(v);
+        // Anthropic 把"禁止并行工具调用"放在 tool_choice 里；Responses 用顶层
+        // parallel_tool_calls。只在客户端给了该字段时写入（Codex OAuth 的默认值随之让位）。
+        if let Some(disable) = v.get("disable_parallel_tool_use").and_then(Value::as_bool) {
+            result["parallel_tool_calls"] = json!(!disable);
+        }
     }
 
     // Inject prompt_cache_key for improved cache routing on OpenAI-compatible endpoints
@@ -370,6 +375,8 @@ pub(crate) fn map_responses_stop_reason(
         {
             "max_tokens"
         }
+        // 被内容过滤截断的回答不是正常完成：按 Anthropic 的 refusal 上报
+        "incomplete" if incomplete_reason == Some("content_filter") => "refusal",
         "incomplete" => "end_turn",
         _ => "end_turn",
     })
@@ -1565,20 +1572,67 @@ mod tests {
 
     #[test]
     fn test_responses_to_anthropic_incomplete_non_token_reason() {
-        let input = json!({
-            "id": "resp_123",
-            "status": "incomplete",
-            "incomplete_details": {"reason": "content_filter"},
-            "model": "gpt-4o",
-            "output": [{
-                "type": "message",
-                "content": [{"type": "output_text", "text": "Blocked"}]
-            }],
-            "usage": {"input_tokens": 10, "output_tokens": 1}
-        });
+        let input = |reason: &str| {
+            json!({
+                "id": "resp_123",
+                "status": "incomplete",
+                "incomplete_details": {"reason": reason},
+                "model": "gpt-4o",
+                "output": [{
+                    "type": "message",
+                    "content": [{"type": "output_text", "text": "Blocked"}]
+                }],
+                "usage": {"input_tokens": 10, "output_tokens": 1}
+            })
+        };
 
-        let result = responses_to_anthropic(input).unwrap();
+        // CCS-218: a content-filtered answer is a refusal, not a normal end.
+        let result = responses_to_anthropic(input("content_filter")).unwrap();
+        assert_eq!(result["stop_reason"], "refusal");
+        let result = responses_to_anthropic(input("other_reason")).unwrap();
         assert_eq!(result["stop_reason"], "end_turn");
+    }
+
+    #[test]
+    fn test_disable_parallel_tool_use_maps_to_parallel_tool_calls() {
+        let input = |tool_choice: Value| {
+            json!({
+                "model": "gpt-5",
+                "max_tokens": 1024,
+                "messages": [{"role": "user", "content": "Hello"}],
+                "tools": [{"name": "get_weather", "input_schema": {"type": "object"}}],
+                "tool_choice": tool_choice
+            })
+        };
+
+        let result = anthropic_to_responses(
+            input(json!({"type": "auto", "disable_parallel_tool_use": true})),
+            None,
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(result["tool_choice"], json!("auto"));
+        assert_eq!(result["parallel_tool_calls"], json!(false));
+
+        // Without the field the request is unchanged.
+        let result =
+            anthropic_to_responses(input(json!({"type": "auto"})), None, false, false).unwrap();
+        assert_eq!(result["tool_choice"], json!("auto"));
+        assert!(result.get("parallel_tool_calls").is_none());
+
+        // Codex OAuth: the field overrides the default; without it the default stays.
+        let result = anthropic_to_responses(
+            input(json!({"type": "auto", "disable_parallel_tool_use": false})),
+            None,
+            true,
+            false,
+        )
+        .unwrap();
+        assert_eq!(result["parallel_tool_calls"], json!(true));
+        let result =
+            anthropic_to_responses(input(json!({"type": "auto"})), None, true, false).unwrap();
+        assert_eq!(result["parallel_tool_calls"], json!(false));
     }
 
     #[test]

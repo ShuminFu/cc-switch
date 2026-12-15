@@ -1610,8 +1610,25 @@ mod tests {
         );
         assert_eq!(
             map_responses_stop_reason(Some("incomplete"), false, Some("content_filter")),
-            Some("end_turn")
+            Some("refusal")
         );
+    }
+
+    /// CCS-218: a content-filtered stream ends as a refusal.
+    #[tokio::test]
+    async fn test_response_incomplete_content_filter_is_refusal() {
+        let input = concat!(
+            "event: response.created\n",
+            "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"model\":\"gpt-5\"}}\n\n",
+            "event: response.output_text.delta\n",
+            "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"output_index\":0,\"content_index\":0,\"delta\":\"Partial\"}\n\n",
+            "event: response.incomplete\n",
+            "data: {\"type\":\"response.incomplete\",\"response\":{\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"content_filter\"},\"usage\":{\"input_tokens\":10,\"output_tokens\":3}}}\n\n"
+        );
+
+        let merged = convert_stream_text(input).await;
+        assert!(merged.contains("\"stop_reason\":\"refusal\""), "{merged}");
+        assert!(merged.contains("event: message_stop"));
     }
 
     #[test]
