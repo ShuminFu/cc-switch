@@ -4676,6 +4676,50 @@ impl ProviderService {
             .map(|opt| opt.unwrap_or_default())
     }
 
+    /// CCS-034: whether changing this stored provider would rewrite a live
+    /// tool config right away: the current provider of a switch-mode app, or
+    /// an additive-mode provider that is in the live file (unknown counts as
+    /// active).
+    pub(crate) fn is_provider_active(
+        state: &AppState,
+        app_type: &AppType,
+        provider: &Provider,
+    ) -> Result<bool, AppError> {
+        if app_type.is_additive_mode() || *app_type == AppType::Pi {
+            let managed = Self::provider_live_config_managed(provider);
+            if managed == Some(true) {
+                return Ok(true);
+            }
+            return Ok(
+                Self::check_live_config_exists(app_type, &provider.id, managed).unwrap_or(true),
+            );
+        }
+        Ok(Self::current(state, app_type.clone())? == provider.id)
+    }
+
+    /// CCS-034: add a provider to the database without activating it or
+    /// writing any live config, even when the app has no current provider yet
+    /// (where [`Self::add`] would make it current). Used by imports that must
+    /// stay inert until the user acts.
+    pub(crate) fn add_inactive(
+        state: &AppState,
+        app_type: AppType,
+        provider: Provider,
+    ) -> Result<(), AppError> {
+        let has_current = state.db.get_current_provider(app_type.as_str())?.is_some()
+            && crate::settings::get_effective_current_provider(&state.db, &app_type)?.is_some();
+        if app_type.is_additive_mode() || app_type == AppType::Pi || has_current {
+            return Self::add(state, app_type, provider, false).map(|_| ());
+        }
+        let mut provider = provider;
+        Self::normalize_provider_if_claude(&app_type, &mut provider);
+        Self::validate_provider_settings(&app_type, &provider)?;
+        crate::features::policy::enforce_provider_config(&provider)?;
+        normalize_provider_common_config_for_storage(state.db.as_ref(), &app_type, &mut provider)?;
+        Self::normalize_usage_script_credential_overrides(&app_type, &mut provider);
+        state.db.save_provider(app_type.as_str(), &provider)
+    }
+
     /// Add a new provider
     pub fn add(
         state: &AppState,

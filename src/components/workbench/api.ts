@@ -156,6 +156,24 @@ export interface BundlePreviewItem {
   name: string;
   status: BundleItemStatus;
   missingSecrets: string[];
+  /** The local item is in use and will not be replaced (CCS-034). */
+  active?: boolean;
+  details?: BundleItemDetails;
+}
+
+/** What a bundle item would store (CCS-034). */
+export interface BundleItemDetails {
+  hosts: string[];
+  localHosts: string[];
+  hostChanged: boolean;
+  transport?: string;
+  command?: string;
+  args: string[];
+  url?: string;
+  envKeys: string[];
+  headerKeys: string[];
+  /** Apps the bundle asks for; the server is still imported turned off. */
+  requestedApps: string[];
 }
 
 export interface BundlePreview {

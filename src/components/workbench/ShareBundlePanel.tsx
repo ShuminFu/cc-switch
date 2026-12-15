@@ -194,7 +194,7 @@ export function ShareBundlePanel() {
         <p className="text-xs text-muted-foreground">
           {t("workbench.bundle.importDescription", {
             defaultValue:
-              "Items are merged into your data; nothing is activated. Existing items are only replaced when you allow it, and their keys are kept.",
+              "Items are merged into CC Switch only; no tool config changes. New providers are not switched to, MCP servers are imported turned off and prompts disabled. Items in use are never replaced, and a key is only kept when the endpoint host stays the same.",
           })}
         </p>
         <Button
@@ -230,7 +230,15 @@ export function ShareBundlePanel() {
                     >
                       {statusLabel(item)}
                     </Badge>
+                    {item.active && (
+                      <Badge variant="outline">
+                        {t("workbench.bundle.active", {
+                          defaultValue: "In use, will not be replaced",
+                        })}
+                      </Badge>
+                    )}
                   </label>
+                  <ItemDetails item={item} />
                   {selected.has(item.key) &&
                     item.missingSecrets.map((ptr) => {
                       const id = `${item.key}-${ptr}`;
@@ -295,6 +303,84 @@ export function ShareBundlePanel() {
           </div>
         )}
       </section>
+    </div>
+  );
+}
+
+/**
+ * What an item would store (CCS-034): provider endpoint hosts (host changes
+ * highlighted) and the MCP transport, command line, URL, env/header names and
+ * the apps the bundle asks for.
+ */
+function ItemDetails({ item }: { item: BundlePreviewItem }) {
+  const { t } = useTranslation();
+  const d = item.details;
+  if (!d) return null;
+  const join = (values: string[]) => values.join(", ");
+  const commandLine = [d.command, ...d.args].filter(Boolean).join(" ");
+  return (
+    <div className="ml-6 space-y-0.5 text-xs text-muted-foreground">
+      {d.hostChanged ? (
+        <p className="font-medium text-amber-600 dark:text-amber-400">
+          {t("workbench.bundle.hostChange", {
+            defaultValue:
+              "Endpoint changes from {{from}} to {{to}}: your key is not carried over",
+            from: join(d.localHosts) || "-",
+            to: join(d.hosts) || "-",
+          })}
+        </p>
+      ) : (
+        d.hosts.length > 0 && (
+          <p>
+            {t("workbench.bundle.hosts", {
+              defaultValue: "Endpoints: {{hosts}}",
+              hosts: join(d.hosts),
+            })}
+          </p>
+        )
+      )}
+      {commandLine && (
+        <p className="break-all font-mono text-amber-600 dark:text-amber-400">
+          {t("workbench.bundle.command", {
+            defaultValue: "Runs: {{command}}",
+            command: commandLine,
+            interpolation: { escapeValue: false },
+          })}
+        </p>
+      )}
+      {d.url && (
+        <p className="break-all font-mono">
+          {t("workbench.bundle.url", {
+            defaultValue: "URL: {{url}}",
+            url: d.url,
+            interpolation: { escapeValue: false },
+          })}
+        </p>
+      )}
+      {d.envKeys.length > 0 && (
+        <p>
+          {t("workbench.bundle.envKeys", {
+            defaultValue: "Env: {{keys}}",
+            keys: join(d.envKeys),
+          })}
+        </p>
+      )}
+      {d.headerKeys.length > 0 && (
+        <p>
+          {t("workbench.bundle.headerKeys", {
+            defaultValue: "Headers: {{keys}}",
+            keys: join(d.headerKeys),
+          })}
+        </p>
+      )}
+      {d.requestedApps.length > 0 && (
+        <p>
+          {t("workbench.bundle.requestedApps", {
+            defaultValue: "Asks for: {{apps}} (imported turned off)",
+            apps: join(d.requestedApps),
+          })}
+        </p>
+      )}
     </div>
   );
 }

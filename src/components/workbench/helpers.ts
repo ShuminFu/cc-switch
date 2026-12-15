@@ -10,10 +10,15 @@ export const matchesAuditFilter = (event: AuditEvent, filter: string) => {
     .some((v) => String(v).toLowerCase().includes(q));
 };
 
-/** Items selected by default: everything except identical copies. */
+/**
+ * Items selected by default: everything except identical copies and items in
+ * use, which the import refuses to replace (CCS-034).
+ */
 export const defaultSelection = (preview: BundlePreview) =>
   new Set(
-    preview.items.filter((i) => i.status !== "identical").map((i) => i.key),
+    preview.items
+      .filter((i) => i.status !== "identical" && !i.active)
+      .map((i) => i.key),
   );
 
 /** Last segment of a JSON pointer, for labelling a missing secret. */
