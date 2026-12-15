@@ -303,13 +303,13 @@ impl ProxyService {
         if apps.is_empty() {
             return Vec::new();
         }
-        let started = match self.start().await {
-            Ok(_) => Ok(true),
+        let started = match self.start_unless_takeovers_turned_off(apps).await {
             Err(e) => {
                 log::warn!("启动时启动代理服务器失败，稍后重试一次: {e}");
                 retry_wait().await;
                 self.start_unless_takeovers_turned_off(apps).await
             }
+            started => started,
         };
 
         let mut failures = Vec::new();
@@ -398,9 +398,10 @@ impl ProxyService {
         )
     }
 
-    /// The launch retry of [`Self::start`]: skipped (Ok(false)) when none of
-    /// `apps` has its takeover flag set any more, read under the lifecycle lock,
-    /// because the user turned them off or stopped the proxy meanwhile.
+    /// The launch start and its retry: skipped (Ok(false)) when none of `apps`
+    /// has its takeover flag set any more, read under the lifecycle lock,
+    /// because the user turned them off or stopped the proxy since launch read
+    /// the flags (CCS-223 follow-up).
     async fn start_unless_takeovers_turned_off(&self, apps: &[&str]) -> Result<bool, String> {
         let _lifecycle = self.lifecycle.lock().await;
         for app in apps {

@@ -551,3 +551,25 @@ async fn startup_restore_does_not_restart_after_a_manual_stop_during_the_retry()
     assert!(!takeover_flag(&db, "claude").await);
     assert_eq!(read_claude_live_file(), claude_original);
 }
+
+/// CCS-223 follow-up: launch reads the flags, then starts the server. A
+/// takeover turned off in between (the list passed here is that stale read)
+/// does not get a server started for nothing: the first start re-checks the
+/// flags under the lifecycle lock, as the retry does.
+#[tokio::test]
+#[serial]
+async fn startup_restore_starts_no_server_for_takeovers_turned_off_since_the_flags_were_read() {
+    let (_home, db, service) = takeover_fixture().await;
+    let claude_original = seed_claude(&db);
+    db.set_listen_port(free_port())
+        .await
+        .expect("set listen port");
+
+    let failures = service
+        .restore_takeover_with_retry_delay(&["claude"], Duration::from_millis(20))
+        .await;
+
+    assert!(failures.is_empty(), "{failures:?}");
+    assert!(!service.is_running().await, "no server without a takeover");
+    assert_eq!(read_claude_live_file(), claude_original, "live left alone");
+}
