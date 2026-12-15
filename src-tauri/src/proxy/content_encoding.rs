@@ -158,6 +158,74 @@ pub(crate) fn decompress_body_with_limit(
     Ok(data)
 }
 
+/// Read at most `max_bytes` of decoded output and keep what was decoded
+/// when the decoder fails part-way (a truncated or over-long stream).
+fn read_prefix<R: Read>(mut reader: R, max_bytes: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 8192];
+    while out.len() < max_bytes {
+        let want = buf.len().min(max_bytes - out.len());
+        match reader.read(&mut buf[..want]) {
+            Ok(0) => break,
+            Ok(n) => out.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    out
+}
+
+fn decode_single_prefix(coding: &str, body: &[u8], max_bytes: usize) -> Vec<u8> {
+    match coding {
+        "gzip" | "x-gzip" => read_prefix(flate2::read::GzDecoder::new(body), max_bytes),
+        "deflate" => {
+            let zlib = read_prefix(flate2::read::ZlibDecoder::new(body), max_bytes);
+            if zlib.is_empty() {
+                read_prefix(flate2::read::DeflateDecoder::new(body), max_bytes)
+            } else {
+                zlib
+            }
+        }
+        "br" => read_prefix(
+            brotli::Decompressor::new(std::io::Cursor::new(body), 4096),
+            max_bytes,
+        ),
+        "zstd" | "zst" => zstd::stream::read::Decoder::new(std::io::Cursor::new(body))
+            .map(|d| read_prefix(d, max_bytes))
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+/// Decode the first `max_output_bytes` of a body for diagnostics (upstream
+/// error bodies): unlike [`decompress_body_with_limit`], output beyond the
+/// cap and a truncated compressed stream are not errors, the decoded prefix
+/// is kept. Returns `None` for an unsupported encoding or when nothing could
+/// be decoded; never the compressed bytes.
+pub(crate) fn decompress_prefix(
+    content_encoding: &str,
+    body: &[u8],
+    max_output_bytes: usize,
+) -> Option<Vec<u8>> {
+    let codings = split_codings(content_encoding);
+    if codings.is_empty() {
+        return Some(body[..body.len().min(max_output_bytes)].to_vec());
+    }
+    if !codings.iter().all(|c| is_single_supported(c)) {
+        return None;
+    }
+    let mut data: Option<Vec<u8>> = None;
+    for coding in codings.iter().rev() {
+        let input = data.as_deref().unwrap_or(body);
+        let decoded = decode_single_prefix(coding, input, max_output_bytes);
+        if decoded.is_empty() {
+            return None;
+        }
+        data = Some(decoded);
+    }
+    data
+}
+
 /// 无输出上限的 [`decompress_body_with_limit`] 版本，仅供测试使用：生产代码的
 /// 每个解压点都必须给出显式上限（请求体 / 响应体）。
 #[cfg(test)]

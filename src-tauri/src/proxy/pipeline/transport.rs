@@ -323,20 +323,23 @@ pub async fn upstream_error(response: ProxyResponse, read_timeout: Duration) -> 
     let raw = collect_body_prefix(response, MAX_ERROR_BODY_BYTES, deadline).await;
     let body = match raw {
         Ok(raw) => {
+            // A compressed error body is decoded up to the cap; a body cut
+            // by the read cap still yields its decoded prefix. Compressed
+            // bytes are never passed on as text (review B06).
             let mut decoded = match encoding {
-                Some(encoding) => {
-                    match decompress_body_with_limit(&encoding, &raw, MAX_ERROR_BODY_BYTES) {
-                        Ok(Some(decompressed)) => decompressed,
-                        _ => raw.to_vec(),
-                    }
-                }
+                Some(encoding) => crate::proxy::content_encoding::decompress_prefix(
+                    &encoding,
+                    &raw,
+                    MAX_ERROR_BODY_BYTES,
+                )
+                .unwrap_or_default(),
                 None => raw.to_vec(),
             };
             if decoded.len() > MAX_ERROR_BODY_BYTES {
                 decoded.truncate(MAX_ERROR_BODY_BYTES);
             }
             match String::from_utf8(decoded) {
-                Ok(text) => Some(text),
+                Ok(text) => Some(text).filter(|t| !t.is_empty()),
                 Err(e) => {
                     // Truncation may split a code point; keep the valid prefix.
                     let valid = e.utf8_error().valid_up_to();
@@ -480,6 +483,85 @@ mod tests {
             pulled <= MAX_ERROR_BODY_BYTES + CHUNK,
             "read {pulled} bytes of a {TOTAL}-byte error body"
         );
+    }
+
+    fn gzip(data: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        enc.write_all(data).unwrap();
+        enc.finish().unwrap()
+    }
+
+    fn gzip_headers() -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert(http::header::CONTENT_ENCODING, "gzip".parse().unwrap());
+        h
+    }
+
+    /// Review B06: a gzip error body that decodes to more than the cap keeps
+    /// its decoded prefix instead of the compressed bytes.
+    #[tokio::test]
+    async fn compressed_error_body_larger_than_the_cap_keeps_its_prefix() {
+        let mut text = String::from("{\"error\":\"rate limited\"}");
+        text.push_str(&"x".repeat(MAX_ERROR_BODY_BYTES * 2));
+        let response = ProxyResponse::buffered(
+            StatusCode::TOO_MANY_REQUESTS,
+            gzip_headers(),
+            Bytes::from(gzip(text.as_bytes())),
+        );
+        match upstream_error(response, Duration::from_secs(5)).await {
+            ProxyError::UpstreamError { body, .. } => {
+                let body = body.unwrap();
+                assert!(body.starts_with("{\"error\":\"rate limited\"}"));
+                assert_eq!(body.len(), MAX_ERROR_BODY_BYTES);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    /// Review B06: a gzip error body whose compressed size exceeds the read
+    /// cap is cut mid-stream; the decoded prefix is still returned.
+    #[tokio::test]
+    async fn compressed_error_body_cut_by_the_read_cap_keeps_its_prefix() {
+        // Incompressible payload so the gzip stream is over 1 MiB.
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        let noise: String = (0..MAX_ERROR_BODY_BYTES * 2)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                char::from(b'a' + (seed % 26) as u8)
+            })
+            .collect();
+        let text = format!("upstream says: quota exceeded {noise}");
+        let compressed = gzip(text.as_bytes());
+        assert!(compressed.len() > MAX_ERROR_BODY_BYTES);
+        let response = ProxyResponse::buffered(
+            StatusCode::FORBIDDEN,
+            gzip_headers(),
+            Bytes::from(compressed),
+        );
+        match upstream_error(response, Duration::from_secs(5)).await {
+            ProxyError::UpstreamError { body, .. } => {
+                let body = body.unwrap();
+                assert!(body.starts_with("upstream says: quota exceeded"));
+                assert!(!body.contains('\u{1f}'));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn undecodable_compressed_error_body_is_dropped() {
+        let response = ProxyResponse::buffered(
+            StatusCode::BAD_GATEWAY,
+            gzip_headers(),
+            Bytes::from_static(b"\x1f\x8b garbage"),
+        );
+        match upstream_error(response, Duration::from_secs(1)).await {
+            ProxyError::UpstreamError { body, .. } => assert_eq!(body, None),
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     #[tokio::test]
