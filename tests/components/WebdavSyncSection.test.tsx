@@ -1,10 +1,31 @@
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  describe,
+  it,
+  expect,
+  vi,
+  beforeEach,
+} from "vitest";
 import "@testing-library/jest-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import i18n from "i18next";
 
 import { WebdavSyncSection } from "@/components/settings/WebdavSyncSection";
-import type { S3SyncSettings, WebDavSyncSettings } from "@/types";
+import en from "@/i18n/locales/en.json";
+import ja from "@/i18n/locales/ja.json";
+import zh from "@/i18n/locales/zh.json";
+import zhTW from "@/i18n/locales/zh-TW.json";
+import {
+  SYNC_DB_COMPAT_VERSION,
+  SYNC_PROTOCOL_VERSION,
+} from "@/lib/utils/syncProtocol";
+import type {
+  RemoteSnapshotInfo,
+  S3SyncSettings,
+  WebDavSyncSettings,
+} from "@/types";
 
 const toastSuccessMock = vi.fn();
 const toastErrorMock = vi.fn();
@@ -20,9 +41,18 @@ vi.mock("sonner", () => ({
   },
 }));
 
+// t returns the key; the params of each call are recorded so a test can render
+// them with the real locale templates.
+const { translateCalls } = vi.hoisted(() => ({
+  translateCalls: [] as Array<[string, Record<string, unknown> | undefined]>,
+}));
+
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string) => key,
+    t: (key: string, params?: Record<string, unknown>) => {
+      translateCalls.push([key, params]);
+      return key;
+    },
   }),
 }));
 
@@ -859,4 +889,78 @@ describe("WebdavSyncSection", () => {
       });
     });
   });
+});
+
+describe("WebdavSyncSection incompatible remote message (CCS-283)", () => {
+  const LOCALES = { en, zh, "zh-TW": zhTW, ja };
+  const NEWER_REMOTE: RemoteSnapshotInfo = {
+    deviceName: "Newer Machine",
+    createdAt: "2026-12-01T00:00:00Z",
+    snapshotId: "snapshot-from-a-newer-client",
+    version: SYNC_PROTOCOL_VERSION + 1,
+    protocolVersion: SYNC_PROTOCOL_VERSION + 1,
+    dbCompatVersion: SYNC_DB_COMPAT_VERSION + 1,
+    compatible: false,
+    artifacts: ["db.sql"],
+    layout: "current",
+    remotePath: "/cc-switch-sync/v2/db-v6/default",
+  };
+
+  beforeAll(() => {
+    for (const [lng, bundle] of Object.entries(LOCALES)) {
+      i18n.addResourceBundle(lng, "translation", bundle, true, true);
+    }
+  });
+
+  afterAll(() => {
+    for (const lng of Object.keys(LOCALES)) {
+      i18n.removeResourceBundle(lng, "translation");
+    }
+    i18n.addResourceBundle("zh", "translation", {});
+    i18n.addResourceBundle("en", "translation", {});
+  });
+
+  beforeEach(() => {
+    translateCalls.length = 0;
+    toastErrorMock.mockReset();
+    settingsApiMock.webdavSyncFetchRemoteInfo.mockReset();
+    settingsApiMock.s3SyncFetchRemoteInfo.mockReset();
+  });
+
+  it.each([
+    {
+      section: "webdavSync",
+      open: () => renderSection(baseConfig),
+      fetchRemoteInfo: settingsApiMock.webdavSyncFetchRemoteInfo,
+    },
+    {
+      section: "s3Sync",
+      open: () => renderSection(undefined, { s3Config: baseS3Config }),
+      fetchRemoteInfo: settingsApiMock.s3SyncFetchRemoteInfo,
+    },
+  ])(
+    "$section names the protocol and database versions this client supports",
+    async ({ section, open, fetchRemoteInfo }) => {
+      fetchRemoteInfo.mockResolvedValueOnce(NEWER_REMOTE);
+      open();
+      const key = `settings.${section}.incompatibleVersion`;
+
+      fireEvent.click(
+        screen.getByRole("button", { name: `settings.${section}.download` }),
+      );
+
+      await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(key));
+      const params = translateCalls.find(([called]) => called === key)?.[1];
+      const supported = `v${SYNC_PROTOCOL_VERSION} / db-v${SYNC_DB_COMPAT_VERSION}`;
+
+      expect(i18n.t(key, { lng: "en", ...params })).toBe(
+        `Remote data is incompatible (protocol v${SYNC_PROTOCOL_VERSION + 1}, database db-v${SYNC_DB_COMPAT_VERSION + 1}). This client supports protocol ${supported}.`,
+      );
+      for (const lng of Object.keys(LOCALES)) {
+        const message = i18n.t(key, { lng, ...params });
+        expect(message).toContain(supported);
+        expect(message).not.toContain("{{");
+      }
+    },
+  );
 });

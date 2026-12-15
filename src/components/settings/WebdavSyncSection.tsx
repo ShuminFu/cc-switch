@@ -34,6 +34,10 @@ import {
 } from "@/components/ui/dialog";
 import { settingsApi } from "@/lib/api";
 import { isInsecureHttpEndpoint } from "@/lib/utils/syncEndpoint";
+import {
+  SYNC_DB_COMPAT_VERSION,
+  SYNC_PROTOCOL_VERSION,
+} from "@/lib/utils/syncProtocol";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import type { SettingsFormState } from "@/hooks/useSettings";
 import type {
@@ -759,6 +763,10 @@ export function WebdavSyncSection({
             dbCompatVersion:
               formatDbCompatVersion(info.dbCompatVersion) ??
               t("common.unknown"),
+            supportedProtocolVersion: SYNC_PROTOCOL_VERSION,
+            supportedDbCompatVersion: formatDbCompatVersion(
+              SYNC_DB_COMPAT_VERSION,
+            ),
           }),
         );
         return;
@@ -978,6 +986,10 @@ export function WebdavSyncSection({
             dbCompatVersion:
               formatDbCompatVersion(info.dbCompatVersion) ??
               t("common.unknown"),
+            supportedProtocolVersion: SYNC_PROTOCOL_VERSION,
+            supportedDbCompatVersion: formatDbCompatVersion(
+              SYNC_DB_COMPAT_VERSION,
+            ),
           }),
         );
         return;
