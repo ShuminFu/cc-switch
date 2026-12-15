@@ -1575,6 +1575,20 @@ async patchSettings(patch: JsonValue) : Promise<Result<boolean, string>> {
 }
 },
 /**
+ * Write the sync credentials (WebDAV password, S3 secret, sync passphrase)
+ * back into settings.json in plaintext, for switching to a build without
+ * keychain support (CCS-024). Until the app restarts, saves keep them there.
+ * Returns how many credentials were written.
+ */
+async exportSyncCredentialsToSettingsFile() : Promise<Result<number, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("export_sync_credentials_to_settings_file") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * 下载并安装应用更新，然后由后端直接重启应用。
  * 
  * macOS 更新会原地替换 `.app` bundle。如果先返回前端、再让旧 WebView 调

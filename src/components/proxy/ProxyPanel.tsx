@@ -45,7 +45,7 @@ interface LanExposureNoticeProps {
   accessToken?: string;
 }
 
-function LanExposureNotice({ accessToken }: LanExposureNoticeProps) {
+export function LanExposureNotice({ accessToken }: LanExposureNoticeProps) {
   const { t } = useTranslation();
 
   const handleCopy = async () => {

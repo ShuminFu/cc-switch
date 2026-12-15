@@ -10,6 +10,7 @@ import {
 import { s3Adapter } from "./cloudSync/s3Adapter";
 import { webdavAdapter } from "./cloudSync/webdavAdapter";
 import { SyncEncryptionSettings } from "./SyncEncryptionSettings";
+import { SyncDeviceNotices } from "./cloudSync/SyncDeviceNotices";
 
 interface WebdavSyncSectionProps {
   config?: WebDavSyncSettings;
@@ -53,6 +54,8 @@ export function WebdavSyncSection({
           {t("settings.webdavSync.description")}
         </p>
       </header>
+
+      <SyncDeviceNotices />
 
       <SyncTypeSelector selection={selection} disabled={busy} />
 

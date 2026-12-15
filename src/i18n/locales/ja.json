@@ -650,7 +650,18 @@
         "warning": "リモートの既存同期データが上書きされます",
         "legacyNotice": "旧レイアウトのリモートデータを検出しました。今回のアップロードは新しい v2/db-v7 パスに書き込み、旧パスは上書きしません。",
         "confirm": "アップロードを実行"
-      }
+      },
+      "deviceLocalTitle": "一部の設定はこのデバイスにのみ保存されます",
+      "deviceLocalBody": "同期ではデバイス固有の設定は送られません：ローカルプロキシのアクセストークンと待受アドレス・ポート、グローバルプロキシ URL、プロジェクトの紐付け、使用量とストリームチェック記録の保持期間、現在のプロファイル。各デバイスで設定してください。",
+      "deviceLocalDismiss": "了解",
+      "exportCredentials": "同期の認証情報を settings.json に書き出す",
+      "exportCredentialsHint": "キーチェーンに対応していない CC Switch（例：アップストリーム版）に切り替える前に、WebDAV パスワード、S3 シークレット、同期パスフレーズを settings.json に書き戻し、そのビルドが読めるようにします。",
+      "exportCredentialsConfirmTitle": "同期の認証情報を平文で書き出しますか？",
+      "exportCredentialsConfirmMessage": "WebDAV パスワード、S3 シークレットアクセスキー、同期パスフレーズが ~/.cc-switch/settings.json に平文で書き込まれます（macOS と Linux では所有者のみ読み取り可）。CC Switch を再起動するまでそこに残り、その後キーチェーンに戻ります。書き出した直後にビルドを切り替えてください。",
+      "exportCredentialsConfirm": "書き出す",
+      "exportCredentialsDone": "{{count}} 件の認証情報を settings.json に書き込みました。CC Switch を終了し、別のビルドを起動してください。",
+      "exportCredentialsNone": "同期の認証情報が設定されていないため、何も書き込みませんでした。",
+      "exportCredentialsFailed": "同期の認証情報を書き出せませんでした：{{error}}"
     },
     "syncType": {
       "label": "同期方式",

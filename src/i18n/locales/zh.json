@@ -650,7 +650,18 @@
         "warning": "将覆盖云端已有的同步数据",
         "legacyNotice": "检测到旧版云端路径数据。本次上传将写入新路径 v2/db-v7，不会覆盖旧路径。",
         "confirm": "确认上传"
-      }
+      },
+      "deviceLocalTitle": "部分设置仅保存在本机",
+      "deviceLocalBody": "同步不会带上与设备相关的设置：本地代理访问令牌及其监听地址和端口、全局代理地址、项目绑定、用量与流式检测记录的保留期以及当前配置档。请在每台设备上分别设置。",
+      "deviceLocalDismiss": "知道了",
+      "exportCredentials": "将同步凭据导出到 settings.json",
+      "exportCredentialsHint": "切换到不支持系统钥匙串的 CC Switch 版本（例如上游版本）之前，把 WebDAV 密码、S3 密钥和同步口令写回 settings.json，让该版本可以读取。",
+      "exportCredentialsConfirmTitle": "以明文写入同步凭据？",
+      "exportCredentialsConfirmMessage": "WebDAV 密码、S3 访问密钥和同步口令将以明文写入 ~/.cc-switch/settings.json（macOS 和 Linux 上仅所有者可读）。它们会保留到 CC Switch 重启，之后重新移回钥匙串。请在导出后立即切换版本。",
+      "exportCredentialsConfirm": "导出",
+      "exportCredentialsDone": "已将 {{count}} 项凭据写入 settings.json。请现在退出 CC Switch 并启动另一个版本。",
+      "exportCredentialsNone": "未配置同步凭据，未写入任何内容。",
+      "exportCredentialsFailed": "导出同步凭据失败：{{error}}"
     },
     "syncType": {
       "label": "同步方式",

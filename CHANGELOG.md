@@ -13,6 +13,10 @@ draft, then move it under the new version heading when releasing (see
 
 ## [Unreleased]
 
+### Added
+
+- **Export sync credentials to settings.json**: Settings > Sync can write the WebDAV password, S3 secret and sync passphrase back into `settings.json` (until the next restart) before switching to a build without keychain support. The sync panel also explains, once, which settings stay on each device. See [docs/release/behaviour-changes.md](docs/release/behaviour-changes.md).
+
 ### Changed
 
 - **Fork release channel**: fork builds update only from the fork's own releases (its own updater key and `latest.json`) and fetch the remote preset catalog only from the fork, verified with a separate catalog key. In-app updates and the remote catalog stay off until those keys are set. See [docs/release/behaviour-changes.md](docs/release/behaviour-changes.md#switching-between-fork-and-upstream-builds-ccs-013).

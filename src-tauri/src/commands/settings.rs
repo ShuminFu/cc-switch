@@ -150,6 +150,18 @@ pub async fn patch_settings(
     })
 }
 
+/// Write the sync credentials (WebDAV password, S3 secret, sync passphrase)
+/// back into settings.json in plaintext, for switching to a build without
+/// keychain support (CCS-024). Until the app restarts, saves keep them there.
+/// Returns how many credentials were written.
+#[tauri::command]
+#[specta::specta]
+pub async fn export_sync_credentials_to_settings_file() -> Result<u32, String> {
+    crate::settings::export_sync_credentials_to_file()
+        .map(|n| n as u32)
+        .map_err(|e| e.to_string())
+}
+
 /// Shared tail of `save_settings` / `patch_settings`: persist under the
 /// settings write lock, then apply the side effects of changed fields.
 fn apply_settings_update<F>(

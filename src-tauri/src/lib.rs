@@ -1090,6 +1090,7 @@ pub fn run() {
             commands::get_settings,
             commands::save_settings,
             commands::patch_settings,
+            commands::export_sync_credentials_to_settings_file,
             commands::has_codex_unify_history_backup,
             commands::restore_codex_unified_history,
             commands::get_rectifier_config,

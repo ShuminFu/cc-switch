@@ -839,6 +839,9 @@ fn save_settings_file(settings: &AppSettings) -> Result<(), AppError> {
     let Some(path) = AppSettings::settings_path() else {
         return Err(AppError::Config("无法获取用户主目录".to_string()));
     };
+    if CREDENTIALS_EXPORTED.load(std::sync::atomic::Ordering::SeqCst) {
+        return write_settings_with_plaintext_credentials(settings, &path).map(|_| ());
+    }
     save_settings_to_path(settings, &path)
 }
 
@@ -859,13 +862,69 @@ fn save_settings_to_path_with(
     normalized.normalize_paths();
     // CMD-04: keep sync credentials out of settings.json when a keychain is available.
     store.externalize(&mut normalized);
+    write_settings_json(&normalized, path)
+}
 
+/// Write `settings` to `path` with the sync credentials in plaintext and their
+/// keychain flags cleared, so a build without keychain support (upstream, or
+/// an older release) can read them (CCS-024). Keychain entries are kept. A
+/// secret whose keychain read failed (empty in memory) keeps its flag, so the
+/// stored entry is never orphaned.
+fn write_settings_with_plaintext_credentials(
+    settings: &AppSettings,
+    path: &Path,
+) -> Result<usize, AppError> {
+    let mut plain = settings.clone();
+    plain.normalize_paths();
+    let mut exported = 0;
+    let mut clear = |value: &str, flag: &mut bool| {
+        if !value.is_empty() {
+            *flag = false;
+            exported += 1;
+        }
+    };
+    if let Some(sync) = plain.webdav_sync.as_mut() {
+        clear(&sync.password, &mut sync.password_in_keychain);
+    }
+    if let Some(s3) = plain.s3_sync.as_mut() {
+        clear(&s3.secret_access_key, &mut s3.secret_in_keychain);
+    }
+    if let Some(enc) = plain.sync_encryption.as_mut() {
+        clear(&enc.passphrase, &mut enc.passphrase_in_keychain);
+    }
+    write_settings_json(&plain, path)?;
+    Ok(exported)
+}
+
+/// Set by [`export_sync_credentials_to_file`]: until the app restarts, every
+/// save keeps the sync credentials in settings.json, so the exported copy is
+/// not blanked again by the next sync-status save (CCS-024). On the next start
+/// the plaintext credentials move back into the keychain as usual.
+static CREDENTIALS_EXPORTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Escape hatch before switching to a build without keychain support
+/// (CCS-024): write the WebDAV password, S3 secret and sync passphrase back
+/// into settings.json. Returns how many credentials were written.
+pub fn export_sync_credentials_to_file() -> Result<usize, AppError> {
+    let Some(path) = AppSettings::settings_path() else {
+        return Err(AppError::Config("无法获取用户主目录".to_string()));
+    };
+    let guard = settings_write_guard();
+    let exported = write_settings_with_plaintext_credentials(&guard, &path)?;
+    CREDENTIALS_EXPORTED.store(true, std::sync::atomic::Ordering::SeqCst);
+    log::info!("[Secrets] Exported {exported} sync credential(s) to settings.json on request");
+    Ok(exported)
+}
+
+/// Serialize `settings` as-is to `path`, atomically and owner-only.
+fn write_settings_json(settings: &AppSettings, path: &Path) -> Result<(), AppError> {
     let parent = path
         .parent()
         .ok_or_else(|| AppError::Config("无效的设置文件路径".to_string()))?;
     fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
 
-    let json = serde_json::to_string_pretty(&normalized)
+    let json = serde_json::to_string_pretty(settings)
         .map_err(|e| AppError::JsonSerialize { source: e })?;
 
     // 共享 config::atomic_write_private：同目录临时文件 + fsync + 原子替换（0600），
@@ -1621,6 +1680,91 @@ mod tests {
         let loaded = AppSettings::load_from_path_with(&store, &path);
         assert_eq!(loaded.webdav_sync.unwrap().password, "webdav-pass-123");
         assert_eq!(loaded.s3_sync.unwrap().secret_access_key, "s3-secret-456");
+    }
+
+    /// CCS-024: the export action puts keychain-held credentials back into
+    /// settings.json in plaintext, readable by a build without keychain
+    /// support, and keeps the keychain entries.
+    #[test]
+    fn export_restores_plaintext_credentials_into_settings_file() {
+        let backend = MemoryBackend::new();
+        let store = CredentialStore::new(&backend);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        let settings = AppSettings {
+            webdav_sync: Some(WebDavSyncSettings {
+                base_url: "https://dav.example.com".to_string(),
+                username: "alice".to_string(),
+                password: "webdav-pass-123".to_string(),
+                ..WebDavSyncSettings::default()
+            }),
+            s3_sync: Some(S3SyncSettings {
+                bucket: "bucket".to_string(),
+                region: "us-east-1".to_string(),
+                access_key_id: "AKID".to_string(),
+                secret_access_key: "s3-secret-456".to_string(),
+                ..S3SyncSettings::default()
+            }),
+            sync_encryption: Some(SyncEncryptionSettings {
+                enabled: true,
+                passphrase: "pass-789".to_string(),
+                passphrase_in_keychain: false,
+            }),
+            ..AppSettings::default()
+        };
+        save_settings_to_path_with(&store, &settings, &path).expect("save");
+        assert!(!fs::read_to_string(&path)
+            .unwrap()
+            .contains("webdav-pass-123"));
+        let loaded = AppSettings::load_from_path_with(&store, &path);
+
+        let exported = write_settings_with_plaintext_credentials(&loaded, &path).expect("export");
+        assert_eq!(exported, 3);
+        let on_disk: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(on_disk["webdavSync"]["password"], "webdav-pass-123");
+        assert_eq!(on_disk["s3Sync"]["secretAccessKey"], "s3-secret-456");
+        assert_eq!(on_disk["syncEncryption"]["passphrase"], "pass-789");
+        assert!(on_disk["webdavSync"].get("passwordInKeychain").is_none());
+        assert!(on_disk["s3Sync"].get("secretInKeychain").is_none());
+        assert!(on_disk["syncEncryption"]
+            .get("passphraseInKeychain")
+            .is_none());
+
+        // A build without keychain support reads the plaintext file as is.
+        let plain: AppSettings = serde_json::from_value(on_disk).unwrap();
+        assert_eq!(plain.webdav_sync.unwrap().password, "webdav-pass-123");
+        // The keychain still holds the entries.
+        assert_eq!(
+            backend
+                .get(crate::secrets::sync_credentials::WEBDAV_PASSWORD_ACCOUNT)
+                .unwrap()
+                .as_deref(),
+            Some("webdav-pass-123")
+        );
+    }
+
+    /// CCS-024: a credential whose keychain read failed (empty in memory) keeps
+    /// its keychain flag on export, so the stored entry is not orphaned.
+    #[test]
+    fn export_keeps_the_flag_of_an_unresolved_credential() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        let settings = AppSettings {
+            webdav_sync: Some(WebDavSyncSettings {
+                base_url: "https://dav.example.com".to_string(),
+                password_in_keychain: true,
+                ..WebDavSyncSettings::default()
+            }),
+            ..AppSettings::default()
+        };
+        assert_eq!(
+            write_settings_with_plaintext_credentials(&settings, &path).unwrap(),
+            0
+        );
+        let on_disk: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(on_disk["webdavSync"]["passwordInKeychain"], true);
     }
 
     /// CCS-010 regression: saving settings without a WebDAV section through one

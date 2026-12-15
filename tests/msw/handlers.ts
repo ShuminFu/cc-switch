@@ -464,6 +464,10 @@ export const handlers = [
     return success(true);
   }),
 
+  http.post(`${TAURI_ENDPOINT}/export_sync_credentials_to_settings_file`, () =>
+    success(0),
+  ),
+
   http.post(`${TAURI_ENDPOINT}/get_startup_warnings`, () => success([])),
 
   http.post(`${TAURI_ENDPOINT}/get_providers_health`, async ({ request }) => {

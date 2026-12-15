@@ -187,6 +187,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             super::restore_codex_unified_history,
             super::restart_app,
             super::patch_settings,
+            super::export_sync_credentials_to_settings_file,
             super::install_update_and_restart,
             super::check_app_update_available,
             super::check_app_update,

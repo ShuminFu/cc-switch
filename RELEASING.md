@@ -55,6 +55,9 @@ cancelling it. Branch dry runs name their assets after the branch with `/` repla
       `## Highlights` become the GitHub release body; `## Highlights` (plain text, about 1.5 KB)
       becomes the in-app updater notes. Preview both with
       `pnpm release:notes --tag vX.Y.Z --body /tmp/body.md --updater-notes /tmp/notes.txt`.
+- [ ] Review [docs/release/behaviour-changes.md](docs/release/behaviour-changes.md) (also before
+      every prerelease): every row the release ships has its note and named rollback in the
+      release notes' Upgrade Notes, and rows added since the last release are reviewed.
 - [ ] Add the version to `docs/release-notes/README.md`.
 - [ ] Flatpak (community): add a `<release>` entry to `flatpak/com.ccswitch.desktop.metainfo.xml`.
 
@@ -106,7 +109,8 @@ dominated by the macOS universal build and notarization.
 
 Tag `vX.Y.Z-rc.N` (or `-beta.N`). It is published as a GitHub prerelease, which the in-app
 updater ignores, so only people who download it manually get it. Release notes are still
-required (`docs/release-notes/vX.Y.Z-rc.N-en.md`).
+required (`docs/release-notes/vX.Y.Z-rc.N-en.md`), and so is the
+[behaviour-changes review](docs/release/behaviour-changes.md).
 
 ## Rollback
 

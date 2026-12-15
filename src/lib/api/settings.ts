@@ -92,6 +92,15 @@ export const settingsApi = {
     return await call(commands.patchSettings(patch as unknown as JsonValue));
   },
 
+  /**
+   * Write keychain-held sync credentials back into settings.json in
+   * plaintext, before switching to a build without keychain support
+   * (CCS-024). Returns how many credentials were written.
+   */
+  async exportSyncCredentialsToSettingsFile(): Promise<number> {
+    return await call(commands.exportSyncCredentialsToSettingsFile());
+  },
+
   /** Non-fatal startup problems to explain (corrupt settings, missing data dir, proxy restore). */
   async getStartupWarnings(): Promise<StartupWarning[]> {
     return await call(commands.getStartupWarnings());

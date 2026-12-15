@@ -650,7 +650,18 @@
         "warning": "This will overwrite existing sync data on the remote server",
         "legacyNotice": "Legacy remote data was detected. This upload will write to the new v2/db-v7 path and will not overwrite the legacy path.",
         "confirm": "Confirm Upload"
-      }
+      },
+      "deviceLocalTitle": "Some settings stay on this device",
+      "deviceLocalBody": "Sync does not carry device-specific settings: the local proxy access token and its address and port, the global proxy URL, project bindings, usage and stream-check retention and the current profile. Set them on each device.",
+      "deviceLocalDismiss": "Got it",
+      "exportCredentials": "Export sync credentials to settings.json",
+      "exportCredentialsHint": "Before switching to a CC Switch build without keychain support (for example upstream), write the WebDAV password, S3 secret and sync passphrase back into settings.json so that build can read them.",
+      "exportCredentialsConfirmTitle": "Write sync credentials in plaintext?",
+      "exportCredentialsConfirmMessage": "Your WebDAV password, S3 secret access key and sync passphrase will be written to ~/.cc-switch/settings.json in plaintext (owner-only on macOS and Linux). They stay there until CC Switch restarts, then move back into the keychain. Switch builds right after exporting.",
+      "exportCredentialsConfirm": "Export",
+      "exportCredentialsDone": "{{count}} credential(s) written to settings.json. Quit CC Switch and start the other build now.",
+      "exportCredentialsNone": "No sync credentials are configured; nothing was written.",
+      "exportCredentialsFailed": "Could not export sync credentials: {{error}}"
     },
     "syncType": {
       "label": "Sync Type",
