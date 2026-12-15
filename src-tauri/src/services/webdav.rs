@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use crate::error::AppError;
 use crate::proxy::http_client;
+use crate::services::remote_listing::{parse_propfind_members, DavMember};
 use crate::services::sync_protocol::{
     conditional_header_unsupported, ConditionalPut, PutPrecondition,
 };
@@ -17,6 +18,8 @@ use futures::StreamExt;
 const DEFAULT_TIMEOUT_SECS: u64 = 30;
 /// Timeout for large file transfers (PUT/GET of db.sql, skills.zip).
 const TRANSFER_TIMEOUT_SECS: u64 = 300;
+/// Upper bound for a `PROPFIND` listing response.
+const MAX_LISTING_BYTES: usize = 8 * 1024 * 1024;
 
 /// Auth pair: `(username, Some(password))`.
 pub type WebDavAuth = Option<(String, Option<String>)>;
@@ -372,13 +375,23 @@ pub async fn get_bytes(
     if !resp.status().is_success() {
         return Err(webdav_status_error("GET", resp.status(), url));
     }
-    ensure_content_length_within_limit(resp.headers(), max_bytes, url)?;
-
     let etag = resp
         .headers()
         .get("etag")
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
+    let bytes = read_body_limited(resp, max_bytes, url).await?;
+    Ok(Some((bytes, etag)))
+}
+
+/// Read a response body of at most `max_bytes`, checking `Content-Length`
+/// first and the streamed length as it arrives.
+async fn read_body_limited(
+    resp: reqwest::Response,
+    max_bytes: usize,
+    url: &str,
+) -> Result<Vec<u8>, AppError> {
+    ensure_content_length_within_limit(resp.headers(), max_bytes, url)?;
     let mut bytes = Vec::new();
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
@@ -394,7 +407,7 @@ pub async fn get_bytes(
         }
         bytes.extend_from_slice(&chunk);
     }
-    Ok(Some((bytes, etag)))
+    Ok(bytes)
 }
 
 /// HEAD request returning `(etag, content_length)`. Returns `None` on 404.
@@ -458,6 +471,48 @@ pub async fn delete_resource(url: &str, auth: &WebDavAuth) -> Result<(), AppErro
         return Ok(());
     }
     Err(webdav_status_error("DELETE", resp.status(), url))
+}
+
+/// List a collection with `PROPFIND` (`Depth: 1`): its members, including the
+/// collection itself, with their `href`, `getlastmodified` and whether they
+/// are collections. A missing collection (404) lists as empty.
+pub async fn list_collection(url: &str, auth: &WebDavAuth) -> Result<Vec<DavMember>, AppError> {
+    const BODY: &str = concat!(
+        r#"<?xml version="1.0" encoding="utf-8"?>"#,
+        r#"<D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/><D:getlastmodified/></D:prop></D:propfind>"#
+    );
+    let client = http_client::get();
+    let resp = apply_auth(
+        client
+            .request(method_propfind(), url)
+            .header("Depth", "1")
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                "application/xml; charset=utf-8",
+            )
+            .body(BODY)
+            .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS)),
+        auth,
+    )
+    .send()
+    .await
+    .map_err(|e| {
+        webdav_transport_error(
+            "webdav.propfind_failed",
+            "PROPFIND 请求",
+            "PROPFIND request",
+            url,
+            &e,
+        )
+    })?;
+    if resp.status() == StatusCode::NOT_FOUND {
+        return Ok(Vec::new());
+    }
+    if !resp.status().is_success() {
+        return Err(webdav_status_error("PROPFIND", resp.status(), url));
+    }
+    let body = read_body_limited(resp, MAX_LISTING_BYTES, url).await?;
+    Ok(parse_propfind_members(&String::from_utf8_lossy(&body)))
 }
 
 // ─── Internal helpers ────────────────────────────────────────

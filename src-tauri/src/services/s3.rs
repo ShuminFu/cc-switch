@@ -12,6 +12,7 @@ use crate::url_redact::redact_url_for_log;
 
 use crate::error::AppError;
 use crate::proxy::http_client;
+use crate::services::remote_listing::parse_list_objects_v2;
 use crate::services::sync_protocol::{
     conditional_header_unsupported, ConditionalPut, PutPrecondition,
 };
@@ -22,6 +23,10 @@ use reqwest::header::HeaderValue;
 const DEFAULT_TIMEOUT_SECS: u64 = 30;
 /// Timeout for large file transfers (PUT / GET of db.sql, skills.zip, etc.).
 const TRANSFER_TIMEOUT_SECS: u64 = 300;
+/// Upper bound for one `ListObjectsV2` response page (at most 1000 keys).
+const MAX_LIST_PAGE_BYTES: usize = 8 * 1024 * 1024;
+/// A listing stops after this many pages.
+const MAX_LIST_PAGES: usize = 100;
 
 // ─── Credentials ─────────────────────────────────────────────
 
@@ -251,6 +256,28 @@ fn make_target((origin, path): (String, String)) -> Result<S3Target, AppError> {
         url_str,
         canonical_uri: path,
     })
+}
+
+/// Bucket-root target of one `ListObjectsV2` page for the keys under `prefix`.
+/// The query is encoded with the SigV4 rules (in canonical order), so what is
+/// sent is exactly what [`sign_request`] signs.
+fn list_objects_target(
+    creds: &S3Credentials,
+    prefix: &str,
+    continuation_token: Option<&str>,
+) -> Result<S3Target, AppError> {
+    let mut target = make_target(bucket_url_parts(creds))?;
+    let mut query = String::new();
+    if let Some(token) = continuation_token {
+        query.push_str("continuation-token=");
+        query.push_str(&uri_encode(token, true));
+        query.push('&');
+    }
+    query.push_str("delimiter=%2F&list-type=2&prefix=");
+    query.push_str(&uri_encode(prefix, true));
+    target.url.set_query(Some(&query));
+    target.url_str = target.url.to_string();
+    Ok(target)
 }
 
 fn header_value(name: &str, value: &str) -> Result<HeaderValue, AppError> {
@@ -680,14 +707,24 @@ pub(crate) async fn get_object(
     if !resp.status().is_success() {
         return Err(s3_status_error("GET", resp.status(), &target.url_str));
     }
-    ensure_content_length_within_limit(resp.headers(), max_bytes, &target.url_str)?;
-
     let etag = resp
         .headers()
         .get("etag")
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
 
+    let bytes = read_body_limited(resp, max_bytes, &target.url_str).await?;
+    Ok(Some((bytes, etag)))
+}
+
+/// Read a response body of at most `max_bytes`, checking `Content-Length`
+/// first and the streamed length as it arrives.
+async fn read_body_limited(
+    resp: reqwest::Response,
+    max_bytes: usize,
+    url: &str,
+) -> Result<Vec<u8>, AppError> {
+    ensure_content_length_within_limit(resp.headers(), max_bytes, url)?;
     let mut bytes = Vec::new();
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
@@ -699,11 +736,11 @@ pub(crate) async fn get_object(
             )
         })?;
         if bytes.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(response_too_large_error(&target.url_str, max_bytes));
+            return Err(response_too_large_error(url, max_bytes));
         }
         bytes.extend_from_slice(&chunk);
     }
-    Ok(Some((bytes, etag)))
+    Ok(bytes)
 }
 
 /// HEAD an S3 object, returning `(etag, content_length)`. Returns `None` on 404.
@@ -782,6 +819,54 @@ pub(crate) async fn delete_object(creds: &S3Credentials, key: &str) -> Result<()
         return Ok(());
     }
     Err(s3_status_error("DELETE", resp.status(), &target.url_str))
+}
+
+/// List the objects directly under `prefix` (`ListObjectsV2` with delimiter
+/// `/`) as `(key, LastModified)`, following continuation tokens for at most
+/// [`MAX_LIST_PAGES`] pages.
+pub(crate) async fn list_objects(
+    creds: &S3Credentials,
+    prefix: &str,
+) -> Result<Vec<(String, Option<String>)>, AppError> {
+    let client = http_client::get();
+    let mut objects = Vec::new();
+    let mut continuation: Option<String> = None;
+    for _ in 0..MAX_LIST_PAGES {
+        let target = list_objects_target(creds, prefix, continuation.as_deref())?;
+        let mut headers = reqwest::header::HeaderMap::new();
+        sign_request(
+            "GET",
+            &target.url,
+            &target.canonical_uri,
+            &mut headers,
+            &sha256_hex(b""),
+            creds,
+            chrono::Utc::now(),
+        )?;
+        let resp = client
+            .get(target.url.as_str())
+            .headers(headers)
+            .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
+            .send()
+            .await
+            .map_err(|e| {
+                s3_transport_error("s3.list_failed", "列出对象请求", "list request", &e)
+            })?;
+        if !resp.status().is_success() {
+            return Err(s3_status_error("LIST", resp.status(), &target.url_str));
+        }
+        let body = read_body_limited(resp, MAX_LIST_PAGE_BYTES, &target.url_str).await?;
+        let page = parse_list_objects_v2(&String::from_utf8_lossy(&body));
+        objects.extend(page.objects);
+        match page.next_continuation_token {
+            Some(next) if continuation.as_deref() != Some(next.as_str()) => {
+                continuation = Some(next);
+            }
+            _ => return Ok(objects),
+        }
+    }
+    log::warn!("[S3] Listing of {prefix} stopped after {MAX_LIST_PAGES} pages");
+    Ok(objects)
 }
 
 // ─── Tests ───────────────────────────────────────────────────
@@ -1155,6 +1240,93 @@ mod tests {
                 "Signature=98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd"
             ),
             "signature mismatch in: {auth}"
+        );
+    }
+
+    #[test]
+    fn sig_v4_list_objects_matches_aws_reference_vector() {
+        // AWS documentation example "GET Bucket (List Objects)":
+        // GET /?max-keys=2&prefix=J (CCS-225).
+        let creds = S3Credentials {
+            access_key_id: "AKIAIOSFODNN7EXAMPLE".to_string(),
+            secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".to_string(),
+            region: "us-east-1".to_string(),
+            bucket: "examplebucket".to_string(),
+            endpoint: String::new(),
+        };
+        let url =
+            Url::parse("https://examplebucket.s3.amazonaws.com/?max-keys=2&prefix=J").unwrap();
+        let now = chrono::Utc.with_ymd_and_hms(2013, 5, 24, 0, 0, 0).unwrap();
+        let mut headers = reqwest::header::HeaderMap::new();
+        sign_request(
+            "GET",
+            &url,
+            "/",
+            &mut headers,
+            &sha256_hex(b""),
+            &creds,
+            now,
+        )
+        .unwrap();
+        let auth = headers.get("authorization").unwrap().to_str().unwrap();
+        assert!(
+            auth.contains(
+                "Signature=34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7"
+            ),
+            "signature mismatch in: {auth}"
+        );
+    }
+
+    #[test]
+    fn list_objects_page_request_is_sent_exactly_as_signed() {
+        // CCS-225: the prefix and continuation token are encoded once, in
+        // canonical order, so the query on the wire is the canonical query.
+        // The signature was computed independently from the SigV4 spec.
+        let creds = S3Credentials {
+            access_key_id: "AKIAIOSFODNN7EXAMPLE".to_string(),
+            secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".to_string(),
+            ..test_creds("http://127.0.0.1:9000", "us-east-1", "bucket")
+        };
+        let target = list_objects_target(
+            &creds,
+            "cc-switch-sync/v2/db-v6/a b+c/artifacts/",
+            Some("tok/=+"),
+        )
+        .expect("target");
+        let canonical_query = "continuation-token=tok%2F%3D%2B&delimiter=%2F&list-type=2\
+                               &prefix=cc-switch-sync%2Fv2%2Fdb-v6%2Fa%20b%2Bc%2Fartifacts%2F";
+        assert_eq!(target.canonical_uri, "/bucket/");
+        assert_eq!(target.url.path(), "/bucket/");
+        assert_eq!(target.url.query(), Some(canonical_query));
+        assert_eq!(
+            target.url_str,
+            format!("http://127.0.0.1:9000/bucket/?{canonical_query}")
+        );
+
+        let now = chrono::Utc.with_ymd_and_hms(2013, 5, 24, 0, 0, 0).unwrap();
+        let mut headers = reqwest::header::HeaderMap::new();
+        sign_request(
+            "GET",
+            &target.url,
+            &target.canonical_uri,
+            &mut headers,
+            &sha256_hex(b""),
+            &creds,
+            now,
+        )
+        .unwrap();
+        let auth = headers.get("authorization").unwrap().to_str().unwrap();
+        assert!(
+            auth.contains(
+                "Signature=f8505f7282f0bdfad1b63096719136b65967059a2c332b5d572461fdd387b0ef"
+            ),
+            "signature mismatch in: {auth}"
+        );
+
+        let first = list_objects_target(&creds, "root/artifacts/", None).expect("target");
+        assert_eq!(
+            first.url.query(),
+            Some("delimiter=%2F&list-type=2&prefix=root%2Fartifacts%2F")
         );
     }
 

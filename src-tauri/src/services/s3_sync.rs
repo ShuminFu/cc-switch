@@ -10,11 +10,12 @@ use chrono::Utc;
 use serde_json::Value;
 
 use crate::error::AppError;
+use crate::services::remote_listing::parse_iso_date;
 use crate::services::s3::{self, S3Credentials};
 use crate::settings::{update_s3_sync_status, S3SyncSettings, SyncedLiveIds, WebDavSyncStatus};
 
 use super::sync_artifacts::{
-    commit_snapshot, download_artifact, CommitOutcome, ObjectHead, SnapshotStore,
+    commit_snapshot, download_artifact, CommitOutcome, ListedObject, ObjectHead, SnapshotStore,
 };
 use super::sync_protocol::{
     apply_snapshot, build_local_snapshot, localized, pack_skills_zip,
@@ -146,6 +147,31 @@ impl SnapshotStore for S3Store<'_> {
     async fn delete(&self, name: &str) -> Result<(), AppError> {
         s3::delete_object(self.creds, &s3_key(self.settings, name)).await
     }
+
+    async fn list(&self, dir: &str) -> Result<Vec<ListedObject>, AppError> {
+        let prefix = format!("{}/", s3_key(self.settings, dir));
+        let objects = s3::list_objects(self.creds, &prefix).await?;
+        Ok(objects_in_dir(&prefix, dir, objects))
+    }
+}
+
+/// The listed `(key, LastModified)` pairs directly under `prefix`, named
+/// `{dir}/{file}`.
+fn objects_in_dir(
+    prefix: &str,
+    dir: &str,
+    objects: Vec<(String, Option<String>)>,
+) -> Vec<ListedObject> {
+    objects
+        .into_iter()
+        .filter_map(|(key, last_modified)| {
+            let file = key.strip_prefix(prefix)?;
+            (!file.is_empty() && !file.contains('/')).then(|| ListedObject {
+                name: format!("{dir}/{file}"),
+                last_modified: last_modified.as_deref().and_then(parse_iso_date),
+            })
+        })
+        .collect()
 }
 
 /// Auto-sync upload: skip (and report a conflict) when the remote manifest is not
@@ -450,5 +476,184 @@ mod tests {
         assert_eq!(creds.region, "us-west-2");
         assert_eq!(creds.bucket, "my-bucket");
         assert_eq!(creds.endpoint, "minio.local:9000");
+    }
+
+    /// CCS-225 over HTTP: an upload pages through `ListObjectsV2` for
+    /// `artifacts/` and removes what no manifest references once it is past
+    /// the grace period.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn upload_sweeps_old_orphaned_artifacts_found_by_list_objects() {
+        use crate::test_support::fake_object_store as fake_s3;
+
+        let _home = crate::test_support::TestHome::new();
+        let _no_proxy = crate::test_support::loopback::ensure_no_proxy_for_loopback();
+        let state = std::sync::Arc::new(std::sync::Mutex::new(fake_s3::State {
+            list_page_size: Some(1),
+            ..fake_s3::State::default()
+        }));
+        let (endpoint, server) =
+            fake_s3::spawn(fake_s3::Conditional::Supported, state.clone()).await;
+        let mut settings = S3SyncSettings {
+            enabled: true,
+            endpoint,
+            bucket: "bucket".to_string(),
+            region: "us-east-1".to_string(),
+            access_key_id: "AK".to_string(),
+            secret_access_key: "SK".to_string(),
+            allow_insecure_http: Some(true),
+            // Encoded in the listing prefix.
+            remote_root: "cc switch+".to_string(),
+            ..S3SyncSettings::default()
+        };
+        settings.normalize();
+        let db = crate::database::Database::memory().expect("db");
+        upload(&db, &mut settings).await.expect("first upload");
+
+        let creds = creds_for(&settings);
+        let path_of = |name: &str| {
+            url::Url::parse(&s3::object_url_for_test(&creds, &s3_key(&settings, name)))
+                .unwrap()
+                .path()
+                .to_string()
+        };
+        let grace = super::super::sync_artifacts::ORPHAN_ARTIFACT_GRACE_HOURS;
+        let old_orphan = path_of(&format!("artifacts/{}.sql", sha256_hex(b"old")));
+        let young_orphan = path_of(&format!("artifacts/{}.zip", sha256_hex(b"young")));
+        let not_ours = path_of("artifacts/notes.txt");
+        let committed: Vec<String> = {
+            let mut st = state.lock().unwrap();
+            let committed: Vec<String> = st
+                .files
+                .keys()
+                .filter(|path| path.contains("/artifacts/"))
+                .cloned()
+                .collect();
+            assert_eq!(committed.len(), 2, "{committed:?}");
+            for path in [&old_orphan, &young_orphan, &not_ours] {
+                st.put_file(path, b"leftover".to_vec());
+            }
+            for path in committed.iter().chain([&old_orphan, &not_ours]) {
+                st.backdate(path, grace + 1);
+            }
+            committed
+        };
+
+        upload(&db, &mut settings).await.expect("second upload");
+        server.abort();
+        let st = state.lock().unwrap();
+        let pages = st
+            .lists
+            .iter()
+            .filter(|path| path.contains("list-type=2"))
+            .count();
+        assert!(pages >= 5, "one key per page: {:?}", st.lists);
+        assert!(
+            st.lists
+                .iter()
+                .any(|path| path.contains("continuation-token=")),
+            "{:?}",
+            st.lists
+        );
+        assert!(!st.files.contains_key(&old_orphan), "old orphan removed");
+        for kept in committed.iter().chain([&young_orphan, &not_ours]) {
+            assert!(st.files.contains_key(kept), "{kept} kept");
+        }
+    }
+}
+
+/// Against a real S3-compatible server (CCS-225): run with `cargo test --lib
+/// -- --ignored live_s3_sync` and the `S3_TEST_*` variables of the S3
+/// client's live tests (the bucket must exist). Each test works under its own
+/// `cc-switch-it-<uuid>` root and deletes what it wrote.
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+    use crate::services::sync_artifacts::testing::{
+        exercise_conflicts, exercise_round_trip_and_sweep, remove_all,
+    };
+
+    fn env(name: &str) -> String {
+        std::env::var(name).unwrap_or_else(|_| panic!("{name} env required"))
+    }
+
+    fn live_settings(root: &str, profile: &str) -> S3SyncSettings {
+        let mut settings = S3SyncSettings {
+            enabled: true,
+            access_key_id: env("S3_TEST_AK"),
+            secret_access_key: env("S3_TEST_SK"),
+            bucket: env("S3_TEST_BUCKET"),
+            region: std::env::var("S3_TEST_REGION").unwrap_or_else(|_| "us-east-1".into()),
+            endpoint: std::env::var("S3_TEST_ENDPOINT").unwrap_or_default(),
+            remote_root: root.to_string(),
+            profile: profile.to_string(),
+            allow_insecure_http: Some(true),
+            ..S3SyncSettings::default()
+        };
+        settings.normalize();
+        settings
+    }
+
+    fn unique_root() -> String {
+        format!("cc-switch-it-{}", uuid::Uuid::new_v4())
+    }
+
+    fn live_provider() -> crate::provider::Provider {
+        crate::provider::Provider::with_id(
+            "live".to_string(),
+            "Live".to_string(),
+            serde_json::json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "live-key" } }),
+            None,
+        )
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    #[ignore = "needs an S3-compatible server: S3_TEST_*"]
+    async fn live_s3_sync_round_trip_and_orphan_sweep() {
+        let _home = crate::test_support::TestHome::new();
+        let _no_proxy = crate::test_support::loopback::ensure_no_proxy_for_loopback();
+        let root = unique_root();
+
+        // A second device downloads what the first uploaded.
+        let mut settings = live_settings(&root, "devices");
+        let db = crate::database::Database::memory().expect("db");
+        db.save_provider("claude", &live_provider())
+            .expect("save provider");
+        upload(&db, &mut settings).await.expect("upload");
+        let fresh = crate::database::Database::memory().expect("db");
+        download(&fresh, &mut settings).await.expect("download");
+        let providers = fresh.get_all_providers("claude").expect("providers");
+        assert!(providers.contains_key("live"), "{:?}", providers.keys());
+        let creds = creds_for(&settings);
+        remove_all(&S3Store {
+            settings: &settings,
+            creds: &creds,
+        })
+        .await;
+
+        let settings = live_settings(&root, "store");
+        let creds = creds_for(&settings);
+        let store = S3Store {
+            settings: &settings,
+            creds: &creds,
+        };
+        exercise_round_trip_and_sweep(&store, &root).await;
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    #[ignore = "needs an S3-compatible server with conditional writes: S3_TEST_*"]
+    async fn live_s3_sync_conflicts() {
+        let _home = crate::test_support::TestHome::new();
+        let _no_proxy = crate::test_support::loopback::ensure_no_proxy_for_loopback();
+        let root = unique_root();
+        let settings = live_settings(&root, "store");
+        let creds = creds_for(&settings);
+        let store = S3Store {
+            settings: &settings,
+            creds: &creds,
+        };
+        exercise_conflicts(&store, &root).await;
     }
 }

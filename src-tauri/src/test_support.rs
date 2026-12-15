@@ -225,8 +225,12 @@ pub(crate) mod loopback {
 }
 
 /// Minimal in-memory HTTP object store: WebDAV (CCS-137) and S3 path-style
-/// requests are both plain GET/HEAD/PUT/DELETE by path here (CCS-205).
+/// requests are both plain GET/HEAD/PUT/DELETE by path here (CCS-205), plus
+/// the two listings the orphan sweep reads: `PROPFIND` with `Depth: 1` and
+/// S3 `ListObjectsV2` (CCS-225).
 pub(crate) mod fake_object_store {
+    use crate::services::remote_listing::percent_decode;
+    use chrono::{DateTime, Utc};
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -250,6 +254,12 @@ pub(crate) mod fake_object_store {
         /// After the first manifest GET, replace the manifest with these bytes
         /// (another device uploading between fetch and PUT).
         pub replace_manifest_after_get: Option<Vec<u8>>,
+        /// Last-modified time of every file, set when it is written.
+        pub modified: HashMap<String, DateTime<Utc>>,
+        /// Keys per `ListObjectsV2` page (1000 when unset).
+        pub list_page_size: Option<usize>,
+        /// Request paths of `PROPFIND` and `ListObjectsV2` requests.
+        pub lists: Vec<String>,
     }
 
     impl State {
@@ -257,7 +267,110 @@ pub(crate) mod fake_object_store {
             self.next_version += 1;
             self.files
                 .insert(path.to_string(), (bytes, self.next_version));
+            self.modified.insert(path.to_string(), Utc::now());
             self.next_version
+        }
+
+        /// Make `path` look `hours` old.
+        pub fn backdate(&mut self, path: &str, hours: i64) {
+            let at = Utc::now() - chrono::Duration::hours(hours);
+            self.modified.insert(path.to_string(), at);
+        }
+
+        fn modified_at(&self, path: &str) -> DateTime<Utc> {
+            self.modified.get(path).copied().unwrap_or_else(Utc::now)
+        }
+
+        /// `PROPFIND` (`Depth: 1`) of `collection`: itself plus the files
+        /// directly inside it.
+        fn propfind(&self, collection: &str) -> String {
+            let collection = format!("{}/", collection.trim_end_matches('/'));
+            let mut xml = format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:multistatus xmlns:D=\"DAV:\">\
+                 <D:response><D:href>{collection}</D:href><D:propstat><D:prop>\
+                 <D:resourcetype><D:collection/></D:resourcetype></D:prop>\
+                 <D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+            );
+            let mut paths: Vec<&String> = self
+                .files
+                .keys()
+                .filter(|path| {
+                    path.strip_prefix(&collection)
+                        .is_some_and(|file| !file.is_empty() && !file.contains('/'))
+                })
+                .collect();
+            paths.sort();
+            for path in paths {
+                let modified = self.modified_at(path).format("%a, %d %b %Y %H:%M:%S GMT");
+                xml.push_str(&format!(
+                    "<D:response><D:href>{path}</D:href><D:propstat><D:prop><D:resourcetype/>\
+                     <D:getlastmodified>{modified}</D:getlastmodified></D:prop>\
+                     <D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+                ));
+            }
+            xml.push_str("</D:multistatus>");
+            xml
+        }
+
+        /// One `ListObjectsV2` page for the bucket at `bucket_path` (path
+        /// style, `/bucket/`); continuation tokens are key offsets.
+        fn list_objects(&self, bucket_path: &str, query: &str) -> String {
+            let param = |name: &str| {
+                query.split('&').find_map(|pair| {
+                    let (key, value) = pair.split_once('=')?;
+                    (key == name).then(|| percent_decode(value))
+                })
+            };
+            let prefix = param("prefix").unwrap_or_default();
+            let delimiter = param("delimiter");
+            let start: usize = param("continuation-token")
+                .and_then(|token| token.parse().ok())
+                .unwrap_or(0);
+            let page_size = self.list_page_size.unwrap_or(1000);
+            let mut keys: Vec<(String, &String)> = self
+                .files
+                .keys()
+                .filter_map(|path| Some((percent_decode(path.strip_prefix(bucket_path)?), path)))
+                .filter(|(key, _)| {
+                    key.strip_prefix(prefix.as_str()).is_some_and(|rest| {
+                        delimiter
+                            .as_deref()
+                            .is_none_or(|delimiter| !rest.contains(delimiter))
+                    })
+                })
+                .collect();
+            keys.sort();
+            let page: Vec<_> = keys.iter().skip(start).take(page_size).collect();
+            let truncated = start + page.len() < keys.len();
+            let escape = |text: &str| {
+                text.replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;")
+            };
+            let mut xml = format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ListBucketResult \
+                 xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Prefix>{}</Prefix>\
+                 <KeyCount>{}</KeyCount><IsTruncated>{truncated}</IsTruncated>",
+                escape(&prefix),
+                page.len()
+            );
+            for (key, path) in page {
+                let modified = self.modified_at(path).format("%Y-%m-%dT%H:%M:%S%.3fZ");
+                xml.push_str(&format!(
+                    "<Contents><Key>{}</Key><LastModified>{modified}</LastModified>\
+                     <Size>{}</Size></Contents>",
+                    escape(key),
+                    self.files[*path].0.len()
+                ));
+            }
+            if truncated {
+                xml.push_str(&format!(
+                    "<NextContinuationToken>{}</NextContinuationToken>",
+                    start + page_size
+                ));
+            }
+            xml.push_str("</ListBucketResult>");
+            xml
         }
     }
 
@@ -320,8 +433,22 @@ pub(crate) mod fake_object_store {
                     let mut head_len = None;
                     let (status, etag_header, resp_body) = {
                         let mut st = state.lock().unwrap();
+                        let list_query = path
+                            .split_once('?')
+                            .filter(|(_, query)| query.split('&').any(|p| p == "list-type=2"));
                         match method.as_str() {
                             "MKCOL" => ("201 Created", None, Vec::new()),
+                            "PROPFIND" if headers.get("depth").map(String::as_str) == Some("1") => {
+                                st.lists.push(path.clone());
+                                let xml = st.propfind(&path);
+                                ("207 Multi-Status", None, xml.into_bytes())
+                            }
+                            "GET" if list_query.is_some() => {
+                                let (bucket_path, query) = list_query.unwrap();
+                                st.lists.push(path.clone());
+                                let xml = st.list_objects(bucket_path, query);
+                                ("200 OK", None, xml.into_bytes())
+                            }
                             "GET" | "HEAD" => match st.files.get(&path).cloned() {
                                 Some((bytes, version)) => {
                                     if method == "GET" && path.ends_with("manifest.json") {
@@ -359,6 +486,7 @@ pub(crate) mod fake_object_store {
                             }
                             "DELETE" => {
                                 st.deletes.push(path.clone());
+                                st.modified.remove(&path);
                                 match st.files.remove(&path) {
                                     Some(_) => ("204 No Content", None, Vec::new()),
                                     None => ("404 Not Found", None, Vec::new()),
