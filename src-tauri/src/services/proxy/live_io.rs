@@ -456,7 +456,8 @@ fn env_line_key(line: &str) -> Option<(&str, &str)> {
 /// Set dotenv variables in `.env` text line by line: each line assigning one
 /// of `updates` (with or without `export`) gets the new value and keeps its
 /// prefix and line ending; a variable on no line is appended. Every other byte
-/// stays as it is.
+/// stays as it is, and so does a line that already holds its new value, with
+/// its quoting and inline comment.
 fn set_env_lines(raw: &str, updates: &[(&str, &str)]) -> Result<String, String> {
     let assignment = |key: &str, value: &str| {
         let single = std::collections::HashMap::from([(key.to_string(), value.to_string())]);
@@ -479,9 +480,14 @@ fn set_env_lines(raw: &str, updates: &[(&str, &str)]) -> Result<String, String> 
             Some((position, prefix)) => {
                 found[position] = true;
                 let (key, value) = updates[position];
-                out.push_str(prefix);
-                out.push_str(&assignment(key, value)?);
-                out.push_str(ending);
+                let current = crate::gemini_config::parse_env_file(body);
+                if current.get(key).map(String::as_str) == Some(value) {
+                    out.push_str(line);
+                } else {
+                    out.push_str(prefix);
+                    out.push_str(&assignment(key, value)?);
+                    out.push_str(ending);
+                }
             }
             None => out.push_str(line),
         }
@@ -557,6 +563,24 @@ mod env_line_tests {
         assert_eq!(
             edited,
             "# Gemini\n\nexport FOO=bar\n  export GEMINI_API_KEY=tok\nGOOGLE_GEMINI_BASE_URL=http://127.0.0.1:1\nGEMINI_API_KEYS=keep\n"
+        );
+    }
+
+    #[test]
+    fn a_line_that_already_holds_its_value_stays_as_it_is() {
+        let raw = "GEMINI_API_KEY=\"tok\" # proxy\r\nexport GOOGLE_GEMINI_BASE_URL='http://127.0.0.1:1'\nGEMINI_MODEL=pro # mine\n";
+        let edited = set_env_lines(
+            raw,
+            &[
+                ("GOOGLE_GEMINI_BASE_URL", "http://127.0.0.1:1"),
+                ("GEMINI_API_KEY", "tok"),
+                ("GEMINI_MODEL", "flash"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            edited,
+            "GEMINI_API_KEY=\"tok\" # proxy\r\nexport GOOGLE_GEMINI_BASE_URL='http://127.0.0.1:1'\nGEMINI_MODEL=flash\n"
         );
     }
 
