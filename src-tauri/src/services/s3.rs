@@ -542,9 +542,15 @@ pub(crate) async fn head_object(
     }))
 }
 
-/// Whether an S3 object exists (HEAD; 404 means no).
-pub(crate) async fn object_exists(creds: &S3Credentials, key: &str) -> Result<bool, AppError> {
-    Ok(head_headers(creds, key).await?.is_some())
+/// Size of an S3 object from the `Content-Length` of a HEAD: `None` on 404
+/// or when the server sends no length.
+pub(crate) async fn object_content_length(
+    creds: &S3Credentials,
+    key: &str,
+) -> Result<Option<u64>, AppError> {
+    Ok(head_headers(creds, key)
+        .await?
+        .and_then(|headers| crate::services::sync_transport::content_length(&headers)))
 }
 
 /// DELETE an S3 object; 404 counts as deleted. Used only to remove sync

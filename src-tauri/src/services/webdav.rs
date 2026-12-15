@@ -323,8 +323,12 @@ pub async fn head_etag(url: &str, auth: &WebDavAuth) -> Result<Option<String>, A
 }
 
 /// Whether a remote resource exists (HEAD; 404 means no).
-pub async fn head_exists(url: &str, auth: &WebDavAuth) -> Result<bool, AppError> {
-    Ok(head_headers(url, auth).await?.is_some())
+/// Size of a remote resource from the `Content-Length` of a HEAD: `None`
+/// when it is missing (404) or the server sends no length.
+pub async fn head_content_length(url: &str, auth: &WebDavAuth) -> Result<Option<u64>, AppError> {
+    Ok(head_headers(url, auth)
+        .await?
+        .and_then(|headers| crate::services::sync_transport::content_length(&headers)))
 }
 
 /// DELETE a remote resource; 404 counts as deleted. Used only to remove sync

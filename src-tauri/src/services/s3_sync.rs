@@ -193,8 +193,8 @@ impl SyncTransport for S3Transport<'_> {
     async fn head(&self, name: &str) -> Result<Option<String>, AppError> {
         s3::head_object(&self.creds, &s3_key(self.settings, name)).await
     }
-    async fn exists(&self, name: &str) -> Result<bool, AppError> {
-        s3::object_exists(&self.creds, &s3_key(self.settings, name)).await
+    async fn stored_size(&self, name: &str) -> Result<Option<u64>, AppError> {
+        s3::object_content_length(&self.creds, &s3_key(self.settings, name)).await
     }
     async fn delete(&self, name: &str) -> Result<(), AppError> {
         s3::delete_object(&self.creds, &s3_key(self.settings, name)).await

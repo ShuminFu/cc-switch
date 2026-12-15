@@ -164,8 +164,8 @@ impl SyncTransport for WebDavTransport<'_> {
     async fn head(&self, name: &str) -> Result<Option<String>, AppError> {
         head_etag(&self.url(name)?, &self.auth).await
     }
-    async fn exists(&self, name: &str) -> Result<bool, AppError> {
-        crate::services::webdav::head_exists(&self.url(name)?, &self.auth).await
+    async fn stored_size(&self, name: &str) -> Result<Option<u64>, AppError> {
+        crate::services::webdav::head_content_length(&self.url(name)?, &self.auth).await
     }
     async fn delete(&self, name: &str) -> Result<(), AppError> {
         crate::services::webdav::delete_resource(&self.url(name)?, &self.auth).await

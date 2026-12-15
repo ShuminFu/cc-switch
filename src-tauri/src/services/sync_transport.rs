@@ -70,9 +70,11 @@ pub(crate) trait SyncTransport: Sync {
     ) -> impl Future<Output = Result<PutResult, AppError>> + Send;
     /// Current ETag of an object.
     fn head(&self, name: &str) -> impl Future<Output = Result<Option<String>, AppError>> + Send;
-    /// Whether an object exists (a content-addressed blob need not be
-    /// uploaded again).
-    fn exists(&self, name: &str) -> impl Future<Output = Result<bool, AppError>> + Send;
+    /// Size of an existing object (the `Content-Length` of a HEAD), `None`
+    /// when it is missing or its size is unknown. A content-addressed blob
+    /// of the expected size need not be uploaded again.
+    fn stored_size(&self, name: &str)
+        -> impl Future<Output = Result<Option<u64>, AppError>> + Send;
     /// Delete an object; a missing object is not an error. Only used to
     /// garbage-collect blobs no manifest references any more.
     fn delete(&self, name: &str) -> impl Future<Output = Result<(), AppError>> + Send;
@@ -277,7 +279,20 @@ async fn upload_inner<T: SyncTransport>(
             .get(name)
             .and_then(|m| m.key.clone())
             .ok_or_else(|| AppError::Message(format!("artifact {name} has no key")))?;
-        if transport.exists(&key).await? {
+        // A blob is reused only when its stored size matches: a truncated
+        // object left by an interrupted PUT is replaced. A failed HEAD (some
+        // servers reject it) just means the blob is uploaded again.
+        let stored = match transport.stored_size(&key).await {
+            Ok(size) => size,
+            Err(e) => {
+                log::debug!(
+                    "[{}] HEAD of {key} failed, uploading it again: {e}",
+                    transport.label()
+                );
+                None
+            }
+        };
+        if stored == Some(bytes.len() as u64) {
             op.step(
                 "artifact_put",
                 StepOutcome::Skipped,
@@ -351,6 +366,14 @@ async fn upload_inner<T: SyncTransport>(
         etag,
         local_fingerprint: Some(local_fingerprint),
     }))
+}
+
+/// `Content-Length` of a HEAD response, `None` when absent or malformed.
+pub(crate) fn content_length(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    headers
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse().ok())
 }
 
 fn expect_stored(result: PutResult) -> Result<(), AppError> {
@@ -673,8 +696,13 @@ impl SyncTransport for InMemoryTransport {
         self.puts.lock().unwrap().push(name.to_string());
         Ok(PutResult::Stored)
     }
-    async fn exists(&self, name: &str) -> Result<bool, AppError> {
-        Ok(self.objects.lock().unwrap().contains_key(name))
+    async fn stored_size(&self, name: &str) -> Result<Option<u64>, AppError> {
+        Ok(self
+            .objects
+            .lock()
+            .unwrap()
+            .get(name)
+            .map(|(bytes, _)| bytes.len() as u64))
     }
     async fn delete(&self, name: &str) -> Result<(), AppError> {
         self.objects.lock().unwrap().remove(name);
@@ -1126,8 +1154,8 @@ mod tests {
         async fn head(&self, name: &str) -> Result<Option<String>, AppError> {
             self.inner.head(name).await
         }
-        async fn exists(&self, name: &str) -> Result<bool, AppError> {
-            self.inner.exists(name).await
+        async fn stored_size(&self, name: &str) -> Result<Option<u64>, AppError> {
+            self.inner.stored_size(name).await
         }
         async fn delete(&self, name: &str) -> Result<(), AppError> {
             self.inner.delete(name).await
@@ -1215,6 +1243,104 @@ mod tests {
         ))
         .expect("previous snapshot still downloads");
         assert_eq!(provider_url(&fresh), "https://first.example");
+    }
+
+    /// Review B07 (CCS-067): a truncated blob left under a content-addressed
+    /// key (an interrupted PUT) is uploaded again, not trusted by its key.
+    #[test]
+    #[serial_test::serial]
+    fn truncated_blob_under_the_same_key_is_repaired() {
+        let _home = TestHome::new();
+        let db = crate::database::Database::memory().expect("memory db");
+        let remote = InMemoryTransport::default();
+        save_provider(&db, "https://first.example");
+        let status = sync_status_from_baseline(uploaded(
+            block(upload(
+                &remote,
+                &db,
+                &WebDavSyncStatus::default(),
+                false,
+                false,
+            ))
+            .unwrap(),
+        ));
+        let full = remote.artifact(REMOTE_SKILLS_ZIP).expect("skills.zip");
+        remote.replace_artifact(REMOTE_SKILLS_ZIP, full[..full.len() / 2].to_vec());
+        remote.take_puts();
+
+        save_provider(&db, "https://second.example");
+        uploaded(block(upload(&remote, &db, &status, false, false)).unwrap());
+        let manifest: SyncManifest =
+            serde_json::from_slice(&remote.object(REMOTE_MANIFEST).unwrap()).unwrap();
+        let skills_key = manifest.artifacts[REMOTE_SKILLS_ZIP].key.clone().unwrap();
+        assert!(
+            remote.take_puts().contains(&skills_key),
+            "the unchanged skills.zip was uploaded again over the truncated blob"
+        );
+        assert_eq!(remote.artifact(REMOTE_SKILLS_ZIP).unwrap(), full);
+        assert_remote_consistent(&remote);
+    }
+
+    /// Review B07 (CCS-067): a server that rejects HEAD (403/405) does not
+    /// fail the upload; the blobs are simply PUT.
+    #[test]
+    #[serial_test::serial]
+    fn rejected_head_does_not_abort_the_upload() {
+        struct HeadRejected<'a>(&'a InMemoryTransport);
+        impl SyncTransport for HeadRejected<'_> {
+            fn label(&self) -> &'static str {
+                self.0.label()
+            }
+            fn keys(&self) -> &'static TransportKeys {
+                self.0.keys()
+            }
+            async fn ensure_root(&self) -> Result<(), AppError> {
+                Ok(())
+            }
+            async fn get(&self, name: &str, max_bytes: usize) -> Result<Fetched, AppError> {
+                self.0.get(name, max_bytes).await
+            }
+            async fn put(
+                &self,
+                name: &str,
+                bytes: Vec<u8>,
+                content_type: &str,
+                if_match: Option<&str>,
+            ) -> Result<PutResult, AppError> {
+                self.0.put(name, bytes, content_type, if_match).await
+            }
+            async fn head(&self, _name: &str) -> Result<Option<String>, AppError> {
+                Err(AppError::Message("405 Method Not Allowed".into()))
+            }
+            async fn stored_size(&self, _name: &str) -> Result<Option<u64>, AppError> {
+                Err(AppError::Message("405 Method Not Allowed".into()))
+            }
+            async fn delete(&self, name: &str) -> Result<(), AppError> {
+                self.0.delete(name).await
+            }
+            fn remote_path(&self) -> String {
+                self.0.remote_path()
+            }
+            fn insecure(&self) -> bool {
+                false
+            }
+        }
+
+        let _home = TestHome::new();
+        let db = crate::database::Database::memory().expect("memory db");
+        let remote = InMemoryTransport::default();
+        save_provider(&db, "https://head.example");
+        uploaded(
+            block(upload(
+                &HeadRejected(&remote),
+                &db,
+                &WebDavSyncStatus::default(),
+                false,
+                false,
+            ))
+            .expect("upload without HEAD"),
+        );
+        assert_remote_consistent(&remote);
     }
 
     /// B10-12: the auto-sync retry loop over a transport that fails twice
