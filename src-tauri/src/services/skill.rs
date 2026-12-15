@@ -557,6 +557,10 @@ pub struct SkillMutationGuard {
     _guard: MutexGuard<'static, ()>,
 }
 
+/// Test failpoint: [`SkillService::update_downloaded`] panics for this skill id.
+#[cfg(test)]
+static PANIC_WHILE_UPDATING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 /// 在阻塞线程上运行同步文件操作（目录复制、ZIP 解压、哈希），
 /// 避免在 async 方法里直接阻塞 tokio 工作线程。
 async fn run_blocking<T, F>(f: F) -> Result<T>
@@ -1402,8 +1406,14 @@ impl SkillService {
                 }
             };
 
+            // If the blocking task itself fails (a panic), this group's skills
+            // fail and the other groups still go ahead.
+            let group: Vec<(String, String)> = skills
+                .iter()
+                .map(|skill| (skill.id.clone(), skill.name.clone()))
+                .collect();
             let db = db.clone();
-            let outcomes = run_blocking(move || {
+            let outcomes = match run_blocking(move || {
                 let _temp_cleanup = RemoveDirOnDrop(temp_dir.clone());
                 Ok(skills
                     .into_iter()
@@ -1419,7 +1429,20 @@ impl SkillService {
                     })
                     .collect::<Vec<_>>())
             })
-            .await?;
+            .await
+            {
+                Ok(outcomes) => outcomes,
+                Err(e) => {
+                    log::error!("Updating the skills of {repo_label} failed: {e}");
+                    let error = e.to_string();
+                    for (id, name) in &group {
+                        result
+                            .failed
+                            .push(fail(id, name, &repo_label, error.clone()));
+                    }
+                    continue;
+                }
+            };
             for (skill, outcome) in outcomes {
                 match outcome {
                     Ok(updated) => result.updated.push(updated),
@@ -1447,6 +1470,17 @@ impl SkillService {
         repo: &SkillRepo,
         used_branch: String,
     ) -> Result<InstalledSkill> {
+        #[cfg(test)]
+        {
+            let fail_here = PANIC_WHILE_UPDATING
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_deref()
+                == Some(read_before.id.as_str());
+            if fail_here {
+                panic!("test failpoint: updating {} panicked", read_before.id);
+            }
+        }
         // 在解压的仓库中查找 Skill 源目录
         let mut remote_skills: Vec<DiscoverableSkill> = Vec::new();
         let _ = SkillService.scan_dir_recursive(temp_dir, temp_dir, repo, &mut remote_skills);
@@ -5372,6 +5406,74 @@ mod batch_update_tests {
         assert_eq!(result.failed.len(), 1, "{:?}", result.failed);
         assert_eq!(result.failed[0].skill_id, "owner/repo:missing");
         assert!(result.failed[0].error.contains("not found"));
+    }
+
+    /// Clears the update failpoint when dropped, even if the test fails.
+    struct PanicWhileUpdating;
+
+    impl PanicWhileUpdating {
+        fn on(skill_id: &str) -> Self {
+            *PANIC_WHILE_UPDATING.lock().unwrap() = Some(skill_id.to_string());
+            Self
+        }
+    }
+
+    impl Drop for PanicWhileUpdating {
+        fn drop(&mut self) {
+            *PANIC_WHILE_UPDATING
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
+    /// CCS-257 follow-up: a panic while one repository's skills are applied
+    /// fails those skills only; the next repository is still updated.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_panic_in_one_repository_fails_only_its_skills() {
+        let _env = crate::test_support::loopback::ensure_no_proxy_for_loopback();
+        let (_home, db) = setup();
+        let ssot = SkillService::get_ssot_dir().unwrap();
+        write_skill_md(&ssot.join("one"), "old");
+        db.save_skill(&skill_row("one")).unwrap();
+        write_skill_md(&ssot.join("two"), "old");
+        db.save_skill(&InstalledSkill {
+            id: "owner/other:two".into(),
+            repo_name: Some("other".into()),
+            ..skill_row("two")
+        })
+        .unwrap();
+        let (base, requests) = spawn_archive_server(repo_archive(&["one", "two"], "new"));
+        let _failpoint = PanicWhileUpdating::on("owner/repo:one");
+
+        let ids = ["owner/repo:one".to_string(), "owner/other:two".to_string()];
+        let result = SkillService::new()
+            .update_skills_from(&base, &db, &ids)
+            .await
+            .expect("a panic in one group does not fail the batch");
+
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+        let updated: Vec<&str> = result.updated.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(updated, ["owner/other:two"]);
+        assert_eq!(
+            fs::read_to_string(ssot.join("two").join("extra.txt")).unwrap(),
+            "new"
+        );
+        assert_eq!(result.failed.len(), 1, "{:?}", result.failed);
+        let failure = &result.failed[0];
+        assert_eq!(
+            (
+                failure.skill_id.as_str(),
+                failure.name.as_str(),
+                failure.repo.as_str()
+            ),
+            ("owner/repo:one", "one", "owner/repo")
+        );
+        assert!(failure.error.contains("panicked"), "{}", failure.error);
+        assert_eq!(
+            fs::read_to_string(ssot.join("one").join("extra.txt")).unwrap(),
+            "old"
+        );
     }
 
     #[test]
