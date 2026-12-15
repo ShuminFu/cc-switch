@@ -89,13 +89,18 @@ fn scan_sessions_sqlite() -> Vec<SessionMeta> {
         return Vec::new();
     }
 
+    let mut select: Vec<String> = columns
+        .iter()
+        .map(|column| format!("\"{column}\""))
+        .collect();
+    let mut row_columns = columns.clone();
+    if let Some(latest) = latest_message_select(&conn, &columns) {
+        select.push(latest);
+        row_columns.push(LAST_MESSAGE_AT.to_string());
+    }
     let query = format!(
         "SELECT {} FROM sessions ORDER BY rowid DESC",
-        columns
-            .iter()
-            .map(|column| format!("\"{column}\""))
-            .collect::<Vec<_>>()
-            .join(", ")
+        select.join(", ")
     );
     let mut stmt = match conn.prepare(&query) {
         Ok(s) => s,
@@ -103,7 +108,7 @@ fn scan_sessions_sqlite() -> Vec<SessionMeta> {
     };
 
     let mut sessions = Vec::new();
-    let rows = match stmt.query_map([], |row| Ok(row_to_json(row, &columns))) {
+    let rows = match stmt.query_map([], |row| Ok(row_to_json(row, &row_columns))) {
         Ok(r) => r,
         Err(_) => return Vec::new(),
     };
@@ -134,6 +139,43 @@ const SESSION_LIST_COLUMNS: &[&str] = &[
     "updated_at",
 ];
 
+/// Name the scan gives the latest message time of a session that has not
+/// ended.
+const LAST_MESSAGE_AT: &str = "last_message_at";
+
+/// Columns of Hermes' `messages` table that may hold a message's time: Hermes
+/// writes `timestamp`; `created_at` is the spelling this module also reads.
+const MESSAGE_TIME_COLUMNS: &[&str] = &["timestamp", "created_at"];
+
+/// SQL selecting the latest message time of each session that has no end
+/// time yet, so a session started long ago but still in use sorts by its
+/// latest activity rather than its start (CCS-233). Hermes indexes messages
+/// by `(session_id, timestamp)`, so each lookup is an index seek. `None` when
+/// the database has no messages table with a session id and a time column.
+fn latest_message_select(conn: &Connection, session_columns: &[String]) -> Option<String> {
+    let message_columns = get_table_columns(conn, "messages");
+    let has = |columns: &[String], name: &str| columns.iter().any(|column| column == name);
+    if !has(&message_columns, "session_id") {
+        return None;
+    }
+    let time_column = MESSAGE_TIME_COLUMNS
+        .iter()
+        .find(|column| has(&message_columns, column))?;
+    let latest = format!(
+        "(SELECT MAX(m.\"{time_column}\") FROM messages m WHERE m.session_id = sessions.id)"
+    );
+    // The same end-time column `sqlite_row_to_session_meta` reads.
+    let end_column = ["ended_at", "updated_at"]
+        .into_iter()
+        .find(|column| has(session_columns, column));
+    Some(match end_column {
+        Some(end) => {
+            format!("CASE WHEN \"{end}\" IS NULL THEN {latest} END AS \"{LAST_MESSAGE_AT}\"")
+        }
+        None => format!("{latest} AS \"{LAST_MESSAGE_AT}\""),
+    })
+}
+
 fn sqlite_row_to_session_meta(row: &Value, db_source: &str) -> Option<SessionMeta> {
     let obj = row.as_object()?;
 
@@ -162,6 +204,9 @@ fn sqlite_row_to_session_meta(row: &Value, db_source: &str) -> Option<SessionMet
         .or_else(|| obj.get("updated_at"))
         .and_then(parse_timestamp_to_ms);
 
+    // Set only while the session has not ended (see `latest_message_select`).
+    let last_message_at = obj.get(LAST_MESSAGE_AT).and_then(parse_timestamp_to_ms);
+
     let source_path = format!("{}#{}", db_source, session_id);
 
     Some(SessionMeta {
@@ -171,7 +216,7 @@ fn sqlite_row_to_session_meta(row: &Value, db_source: &str) -> Option<SessionMet
         summary: None,
         project_dir: cwd,
         created_at: started_at,
-        last_active_at: ended_at.or(started_at),
+        last_active_at: ended_at.or(last_message_at.max(started_at)),
         source_path: Some(source_path),
         resume_command: None,
     })
@@ -796,5 +841,47 @@ mod tests {
             .windows(2)
             .all(|pair| pair[0].last_active_at >= pair[1].last_active_at));
         assert_eq!(sessions[0].title.as_deref(), Some("Session 0"));
+    }
+
+    /// A session that has not ended sorts by its latest message, read from
+    /// the time column the database has (CCS-233).
+    fn assert_open_sessions_sort_by_latest_message(time_column: &str) {
+        let (_home, _source, conn) = hermes_state_db(false);
+        conn.execute_batch(&format!(
+            "CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT,
+                                    session_id TEXT NOT NULL, role TEXT NOT NULL,
+                                    content TEXT, {time_column} REAL NOT NULL);
+             CREATE INDEX idx_messages_session ON messages(session_id, {time_column});
+             INSERT INTO sessions (id, started_at, ended_at) VALUES
+                 ('open-old', 1700000000, NULL),
+                 ('ended', 1800000000, 1800000100),
+                 ('open-quiet', 1750000000, NULL);
+             INSERT INTO messages (session_id, role, content, {time_column}) VALUES
+                 ('open-old', 'user', 'hi', 1700000001),
+                 ('open-old', 'assistant', 'still here', 1900000000.25),
+                 ('ended', 'user', 'bye', 1800000050);"
+        ))
+        .unwrap();
+
+        let sessions = scan_sessions_sqlite();
+        let ids: Vec<&str> = sessions.iter().map(|s| s.session_id.as_str()).collect();
+        assert_eq!(ids, ["open-old", "ended", "open-quiet"]);
+        assert_eq!(sessions[0].created_at, Some(1_700_000_000_000));
+        assert_eq!(sessions[0].last_active_at, Some(1_900_000_000_000));
+        assert_eq!(sessions[1].last_active_at, Some(1_800_000_100_000));
+        assert_eq!(sessions[2].last_active_at, Some(1_750_000_000_000));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn an_open_session_sorts_by_its_latest_message() {
+        // The column Hermes itself writes.
+        assert_open_sessions_sort_by_latest_message("timestamp");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn an_open_session_sorts_by_its_latest_created_at_message() {
+        assert_open_sessions_sort_by_latest_message("created_at");
     }
 }
