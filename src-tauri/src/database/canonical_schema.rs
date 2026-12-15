@@ -81,10 +81,28 @@ pub(crate) fn canonicalize_app_tables(conn: &Connection) -> Result<(), AppError>
     let staged_indexes = objects(conn, "index")?;
     let is_app_table = |name: &str| tables.iter().any(|(t, _, _)| t.eq_ignore_ascii_case(name));
 
+    // Foreign keys must be off while tables are renamed and dropped: with
+    // them on, a rename rewrites the REFERENCES clauses of child tables and
+    // dropping the renamed parent fires ON DELETE CASCADE, wiping every child
+    // row. A genuine dump ends with `PRAGMA foreign_keys=ON;`, so they can be
+    // on here. The pragma is a no-op inside a transaction, so it is switched
+    // before the savepoint and restored after it; foreign keys are checked
+    // later (DB-01).
+    let foreign_keys: bool = conn
+        .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+        .map_err(db_err("读取外键设置失败"))?;
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")
+        .map_err(db_err("关闭外键约束失败"))?;
     // Renames must not rewrite references in other objects (they are replaced
-    // or dropped anyway), and foreign keys are enforced later (DB-01).
-    conn.execute_batch("PRAGMA legacy_alter_table = ON; SAVEPOINT canonical_schema;")
-        .map_err(db_err("开始规范化表结构失败"))?;
+    // or dropped anyway).
+    if let Err(e) =
+        conn.execute_batch("PRAGMA legacy_alter_table = ON; SAVEPOINT canonical_schema;")
+    {
+        if foreign_keys {
+            let _ = conn.execute_batch("PRAGMA foreign_keys = ON;");
+        }
+        return Err(db_err("开始规范化表结构失败")(e));
+    }
     let result = (|| -> Result<(), AppError> {
         for (name, _, sql) in &tables {
             let staged = staged_tables
@@ -123,7 +141,11 @@ pub(crate) fn canonicalize_app_tables(conn: &Connection) -> Result<(), AppError>
         Ok(()) => "RELEASE canonical_schema;",
         Err(_) => "ROLLBACK TO canonical_schema; RELEASE canonical_schema;",
     };
-    let finish = conn.execute_batch(&format!("{end} PRAGMA legacy_alter_table = OFF;"));
+    let mut finish = conn.execute_batch(&format!("{end} PRAGMA legacy_alter_table = OFF;"));
+    if foreign_keys {
+        let restore = conn.execute_batch("PRAGMA foreign_keys = ON;");
+        finish = finish.and(restore);
+    }
     result?;
     finish.map_err(db_err("完成规范化表结构失败"))
 }

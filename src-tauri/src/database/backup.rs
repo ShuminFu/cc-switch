@@ -2482,6 +2482,86 @@ mod tests {
 
     #[test]
     #[serial]
+    fn canonical_rebuild_of_providers_keeps_child_rows() -> Result<(), AppError> {
+        // Review B05: a genuine dump ends with `PRAGMA foreign_keys=ON;`, so
+        // rebuilding `providers` must not cascade-delete its child rows nor
+        // point the child DDL at the renamed table.
+        let _test_home = TestHomeGuard::new();
+        let source = Database::memory()?;
+        let providers_sql: String = {
+            let conn = crate::database::lock_conn!(source.conn);
+            conn.execute_batch(
+                "INSERT INTO providers (id, app_type, name, settings_config, meta)
+                 VALUES ('p1', 'claude', 'One', '{}', '{}');
+                 INSERT INTO provider_endpoints (provider_id, app_type, url, added_at)
+                 VALUES ('p1', 'claude', 'https://a.example', 1);
+                 INSERT INTO provider_health (provider_id, app_type, updated_at)
+                 VALUES ('p1', 'claude', 'now');",
+            )?;
+            conn.query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'providers'",
+                [],
+                |row| row.get(0),
+            )?
+        };
+        let exported = source.export_sql_string()?;
+        assert!(exported.ends_with("PRAGMA foreign_keys=ON;\n"));
+        let altered_sql = providers_sql.replacen(
+            "PRIMARY KEY (id, app_type)",
+            "PRIMARY KEY (id, app_type), CHECK (length(name) < 1000)",
+            1,
+        );
+        assert_ne!(altered_sql, providers_sql);
+        let crafted = exported.replacen(&providers_sql, &altered_sql, 1);
+        assert_ne!(crafted, exported, "the dump carries the providers DDL");
+
+        for label in ["plain", "sync"] {
+            let target = Database::memory()?;
+            if label == "plain" {
+                target.import_sql_string(&crafted)?;
+            } else {
+                target.import_sql_string_for_sync(&crafted)?;
+            }
+            let conn = crate::database::lock_conn!(target.conn);
+            let count = |table: &str| -> Result<i64, AppError> {
+                Ok(conn.query_row(
+                    &format!("SELECT COUNT(*) FROM {table} WHERE provider_id = 'p1'"),
+                    [],
+                    |row| row.get(0),
+                )?)
+            };
+            assert_eq!(
+                count("provider_endpoints")?,
+                1,
+                "{label}: endpoints survive"
+            );
+            assert_eq!(count("provider_health")?, 1, "{label}: health rows survive");
+            for child in ["provider_endpoints", "provider_health"] {
+                let ddl: String = conn.query_row(
+                    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [child],
+                    |row| row.get(0),
+                )?;
+                assert!(
+                    ddl.contains("REFERENCES providers(") && !ddl.contains("__ccs_import"),
+                    "{label}: {child} still references providers: {ddl}"
+                );
+            }
+            let providers_ddl: String = conn.query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'providers'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(
+                providers_ddl, providers_sql,
+                "{label}: canonical providers DDL"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
     fn import_still_accepts_a_genuine_export() -> Result<(), AppError> {
         let _test_home = TestHomeGuard::new();
         // 白名单收得紧，必须有一条回归防线证明它没误伤自家导出格式——
