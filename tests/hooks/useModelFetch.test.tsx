@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { act, renderHook } from "@testing-library/react";
+import { useLayoutEffect } from "react";
+import { act, render, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   useModelFetch,
@@ -178,6 +179,48 @@ describe("useModelFetch (CCS-245)", () => {
 
     rerender({ ...base });
     expect(result.current.fetchedModels).toHaveLength(1);
+  });
+
+  it("ignores a response that settles after the identity changed but before effects ran (CCS-245 follow-up)", () => {
+    // A thenable that runs its callbacks synchronously, so the response can
+    // land inside the commit of the new identity, before the passive reset
+    // effect has run.
+    let deliver!: (value: FetchedModel[]) => void;
+    const response = {
+      then(onFulfilled: (value: FetchedModel[]) => void) {
+        deliver = (value) => {
+          onFulfilled(value);
+          onSettled();
+        };
+        return response;
+      },
+      catch() {
+        return response;
+      },
+      finally(callback: () => void) {
+        onSettled = callback;
+        return response;
+      },
+    };
+    let onSettled: () => void = () => {};
+    fetchModelsForConfigMock.mockReturnValueOnce(response);
+
+    let latest!: ReturnType<typeof useModelFetch>;
+    function Harness({ apiKey }: { apiKey: string }) {
+      latest = useModelFetch({ ...base, apiKey });
+      useLayoutEffect(() => {
+        if (apiKey === "sk-b") deliver(models("old-1"));
+      }, [apiKey]);
+      return null;
+    }
+
+    const { rerender } = render(<Harness apiKey="sk-a" />);
+    act(() => latest.fetchModels());
+    rerender(<Harness apiKey="sk-b" />);
+
+    expect(anyToast()).toBe(0);
+    expect(latest.fetchedModels).toEqual([]);
+    expect(latest.isFetching).toBe(false);
   });
 
   it("does not toast after unmount", async () => {

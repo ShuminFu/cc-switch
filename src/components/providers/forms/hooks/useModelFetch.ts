@@ -36,6 +36,17 @@ export function useModelFetch({
   // Incremented by every request and by every identity change or unmount; a
   // response whose number is no longer current is dropped.
   const requestSeqRef = useRef(0);
+  // Updated during render: the reset effect below runs only after the commit,
+  // so a response that settles in between must still see the new identity.
+  const identity = JSON.stringify([
+    baseUrl,
+    apiKey,
+    isFullUrl ?? null,
+    modelsUrl ?? null,
+    customUserAgent ?? null,
+  ]);
+  const identityRef = useRef(identity);
+  identityRef.current = identity;
 
   useEffect(() => {
     setFetchedModels((prev) => (prev.length === 0 ? prev : []));
@@ -55,10 +66,12 @@ export function useModelFetch({
     }
 
     const seq = ++requestSeqRef.current;
+    const isCurrent = () =>
+      seq === requestSeqRef.current && identity === identityRef.current;
     setIsFetching(true);
     fetchModelsForConfig(baseUrl, apiKey, isFullUrl, modelsUrl, customUserAgent)
       .then((models) => {
-        if (seq !== requestSeqRef.current) return;
+        if (!isCurrent()) return;
         setFetchedModels(models);
         if (models.length === 0) {
           toast.info(t("providerForm.fetchModelsEmpty"));
@@ -69,14 +82,14 @@ export function useModelFetch({
         }
       })
       .catch((err) => {
-        if (seq !== requestSeqRef.current) return;
+        if (!isCurrent()) return;
         console.warn("[ModelFetch] Failed:", err);
         showFetchModelsError(err, t);
       })
       .finally(() => {
-        if (seq === requestSeqRef.current) setIsFetching(false);
+        if (isCurrent()) setIsFetching(false);
       });
-  }, [baseUrl, apiKey, isFullUrl, modelsUrl, customUserAgent, t]);
+  }, [baseUrl, apiKey, isFullUrl, modelsUrl, customUserAgent, identity, t]);
 
   return { fetchedModels, isFetching, fetchModels };
 }
