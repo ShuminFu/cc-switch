@@ -195,6 +195,11 @@ fn resends_function_call(previous: &[Value], current: &[Value]) -> bool {
     })
 }
 
+/// Shortest previous text whose extension counts towards proving a stream
+/// cumulative: incremental streams also start with tiny repeated chunks ("\n"
+/// then "\n\n", "1" then "1." then "1.5").
+const MIN_SNAPSHOT_EVIDENCE_CHARS: usize = 3;
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum TextStreamMode {
     #[default]
@@ -210,10 +215,12 @@ enum TextStreamMode {
 /// The first text chunk means the same either way. After it, a chunk whose text
 /// starts with the previous chunk's text is ambiguous ("**" then "**Note**" is
 /// incremental, "Hel" then "Hello" cumulative): it is held back instead of being
-/// emitted. Two such chunks in a row, with the text growing, prove the stream
-/// cumulative, and only the new suffix is emitted. A chunk that does not start
-/// with the previous text proves it incremental: held chunks are emitted
-/// verbatim, then the chunk. Held chunks left at the end are emitted verbatim.
+/// emitted. Two such chunks in a row, each extending a previous text of at
+/// least [`MIN_SNAPSHOT_EVIDENCE_CHARS`] characters, with the text growing,
+/// prove the stream cumulative, and only the new suffix is emitted. A chunk
+/// that does not start with the previous text proves it incremental: held
+/// chunks are emitted verbatim, then the chunk. Held chunks left at the end (or
+/// when the stream fails) are emitted verbatim.
 #[derive(Debug, Default)]
 struct TextSnapshots {
     mode: TextStreamMode,
@@ -244,8 +251,15 @@ impl TextSnapshots {
             TextStreamMode::Incremental => self.append(text.to_string()),
             TextStreamMode::Unknown if self.previous.is_empty() => self.append(text.to_string()),
             TextStreamMode::Unknown if text.starts_with(self.previous.as_str()) => {
-                self.extensions += 1;
-                self.grew |= text.len() > self.previous.len();
+                let evidence = self
+                    .previous
+                    .chars()
+                    .nth(MIN_SNAPSHOT_EVIDENCE_CHARS - 1)
+                    .is_some();
+                if evidence {
+                    self.extensions += 1;
+                    self.grew |= text.len() > self.previous.len();
+                }
                 if self.extensions >= 2 && self.grew {
                     self.mode = TextStreamMode::Cumulative;
                     self.snapshot_delta(text)
@@ -294,6 +308,26 @@ impl TextSnapshots {
         self.emitted.push_str(&text);
         text
     }
+}
+
+/// Events that emit the text [`TextSnapshots`] still holds back, when the
+/// stream ends or fails.
+fn flush_held_text(
+    text_snapshots: &mut TextSnapshots,
+    text_block_index: &mut Option<u32>,
+    writer: &mut AnthropicSseWriter,
+) -> Vec<Bytes> {
+    let held_text = text_snapshots.finish();
+    if held_text.is_empty() {
+        return Vec::new();
+    }
+    let index = *text_block_index.get_or_insert_with(|| writer.allocate_index());
+    let mut events = Vec::with_capacity(2);
+    if !writer.is_open(index) {
+        events.push(writer.start_text(index));
+    }
+    events.push(writer.text_delta(index, &held_text));
+    events
 }
 
 fn merge_tool_call_snapshots(
@@ -479,6 +513,9 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
 
                         if let Some(failure) = StreamFailure::from_chunk(&chunk_json) {
                             log::warn!("[Claude/Gemini] upstream error in stream chunk: {}", failure.message());
+                            for event in flush_held_text(&mut text_snapshots, &mut text_block_index, &mut writer) {
+                                yield Ok(event);
+                            }
                             yield Ok(failure.to_sse());
                             return;
                         }
@@ -569,19 +606,17 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                 }
                 Err(error) => {
                     log::error!("[Claude/Gemini] stream error: {error}");
+                    for event in flush_held_text(&mut text_snapshots, &mut text_block_index, &mut writer) {
+                        yield Ok(event);
+                    }
                     yield Ok(StreamFailure::new("api_error", format!("Stream error: {error}")).to_sse());
                     return;
                 }
             }
         }
 
-        let held_text = text_snapshots.finish();
-        if !held_text.is_empty() {
-            let index = *text_block_index.get_or_insert_with(|| writer.allocate_index());
-            if !writer.is_open(index) {
-                yield Ok(writer.start_text(index));
-            }
-            yield Ok(writer.text_delta(index, &held_text));
+        for event in flush_held_text(&mut text_snapshots, &mut text_block_index, &mut writer) {
+            yield Ok(event);
         }
         let accumulated_text = text_snapshots.emitted;
 
@@ -1398,6 +1433,85 @@ mod tests {
             text_stream_deltas(&["Hi", " there", " there", " there friend"]).concat(),
             "Hi there there there friend"
         );
+    }
+
+    /// CCS-206 follow-up: tiny repeated chunks at the start of an incremental
+    /// stream do not prove it cumulative, so nothing is dropped and later
+    /// identical id-less calls stay separate.
+    #[test]
+    fn short_repeated_chunks_do_not_prove_a_stream_cumulative() {
+        assert_eq!(
+            text_stream_deltas(&["\n", "\n", "\n\n"]).concat(),
+            "\n\n\n\n"
+        );
+        assert_eq!(
+            text_stream_deltas(&["==", "==", "===="]).concat(),
+            "========"
+        );
+        assert_eq!(text_stream_deltas(&["1", "1.", "1.5"]).concat(), "11.1.5");
+        // Three characters of evidence still prove a cumulative stream.
+        assert_eq!(
+            text_stream_deltas(&["Hel", "Hello", "Hello world"]).concat(),
+            "Hello world"
+        );
+        assert_eq!(
+            text_stream_deltas(&["H", "He", "Hel", "Hello", "Hello world"]).concat(),
+            "Hello world"
+        );
+
+        let call = "{\"functionCall\":{\"name\":\"f\",\"args\":{}}}";
+        let mut chunks: Vec<String> = ["\n", "\n", "\n\n"]
+            .iter()
+            .map(|text| text_chunk(text, false))
+            .collect();
+        chunks.push(format!(
+            "data: {{\"responseId\":\"rtext\",\"candidates\":[{{\"content\":{{\"parts\":[{call}]}}}}]}}\n\n"
+        ));
+        chunks.push(format!(
+            "data: {{\"responseId\":\"rtext\",\"candidates\":[{{\"finishReason\":\"STOP\",\"content\":{{\"parts\":[{call}]}}}}]}}\n\n"
+        ));
+        let output = collect_stream_output(chunks.iter().map(String::as_str).collect());
+        assert_eq!(text_deltas(&output).concat(), "\n\n\n\n", "{output}");
+        assert_eq!(
+            output.matches("\"type\":\"tool_use\"").count(),
+            2,
+            "{output}"
+        );
+    }
+
+    /// CCS-206 follow-up: text held back as a possible snapshot reaches the
+    /// client before an upstream error ends the stream.
+    #[test]
+    fn held_text_is_emitted_before_a_stream_failure() {
+        let error_chunk = "data: {\"error\":{\"code\":500,\"message\":\"backend failed\",\"status\":\"INTERNAL\"}}\n\n";
+        let chunks = [text_chunk("**", false), text_chunk("**Note**", false)];
+        let mut with_error: Vec<&str> = chunks.iter().map(String::as_str).collect();
+        with_error.push(error_chunk);
+        let output = collect_stream_output(with_error);
+        assert_eq!(text_deltas(&output), vec!["**", "**Note**"], "{output}");
+        assert!(
+            output.find("**Note**").unwrap() < output.find("event: error").unwrap(),
+            "{output}"
+        );
+
+        let items: Vec<Result<Bytes, std::io::Error>> = chunks
+            .iter()
+            .map(|chunk| Ok(Bytes::from(chunk.clone())))
+            .chain([Err(std::io::Error::other("connection reset"))])
+            .collect();
+        let converted = create_anthropic_sse_stream_from_gemini(
+            futures::stream::iter(items),
+            None,
+            None,
+            None,
+            None,
+        );
+        let output = futures::executor::block_on(converted.collect::<Vec<_>>())
+            .into_iter()
+            .map(|item| String::from_utf8(item.unwrap().to_vec()).unwrap())
+            .collect::<String>();
+        assert_eq!(text_deltas(&output), vec!["**", "**Note**"], "{output}");
+        assert!(output.contains("connection reset"), "{output}");
     }
 
     /// Once a chunk re-sends a previous functionCall the stream is known to be
