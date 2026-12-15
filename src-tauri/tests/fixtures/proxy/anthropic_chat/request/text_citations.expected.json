@@ -1,0 +1,19 @@
+{
+  "model": "claude-sonnet-4-5",
+  "messages": [
+    {
+      "role": "user",
+      "content": "What colour is the sky?"
+    },
+    {
+      "role": "assistant",
+      "content": "The sky is blue."
+    },
+    {
+      "role": "user",
+      "content": "Thanks."
+    }
+  ],
+  "max_tokens": 1024,
+  "stream": false
+}

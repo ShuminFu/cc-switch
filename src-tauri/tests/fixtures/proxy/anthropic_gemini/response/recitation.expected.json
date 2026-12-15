@@ -1,0 +1,18 @@
+{
+  "id": "gem-resp-recitation",
+  "type": "message",
+  "role": "assistant",
+  "content": [
+    {
+      "type": "text",
+      "text": "Once upon"
+    }
+  ],
+  "model": "gemini-2.5-pro",
+  "stop_reason": "refusal",
+  "stop_sequence": null,
+  "usage": {
+    "input_tokens": 25,
+    "output_tokens": 3
+  }
+}

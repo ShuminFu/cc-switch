@@ -1,0 +1,47 @@
+{
+  "model": "claude-sonnet-4-5",
+  "input": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "input_text",
+          "text": "Take a screenshot."
+        }
+      ]
+    },
+    {
+      "type": "function_call",
+      "call_id": "toolu_img",
+      "name": "screenshot",
+      "arguments": "{}"
+    },
+    {
+      "type": "function_call_output",
+      "call_id": "toolu_img",
+      "output": [
+        {
+          "type": "input_text",
+          "text": "Screenshot taken."
+        },
+        {
+          "type": "input_image",
+          "image_url": "data:image/png;base64,iVBORw0KGgo="
+        }
+      ]
+    }
+  ],
+  "max_output_tokens": 1024,
+  "stream": false,
+  "tools": [
+    {
+      "type": "function",
+      "name": "screenshot",
+      "description": "Take a screenshot",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      }
+    }
+  ]
+}

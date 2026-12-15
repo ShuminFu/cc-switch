@@ -526,6 +526,26 @@ pub(crate) mod golden {
         codex_chat_stream_empty_id_prelude => "codex_chat", Stream, "empty_id_prelude";
         codex_chat_stream_json_completion_body => "codex_chat", Stream, "json_completion_body";
         codex_chat_stream_tool_call_empty_id_continuation => "codex_chat", Stream, "tool_call_empty_id_continuation";
+        anthropic_chat_request_text_citations => "anthropic_chat", Request, "text_citations";
+        anthropic_chat_response_content_filter => "anthropic_chat", Response, "content_filter";
+        anthropic_chat_stream_content_filter => "anthropic_chat", Stream, "content_filter";
+        anthropic_gemini_response_safety_blocked => "anthropic_gemini", Response, "safety_blocked";
+        anthropic_gemini_response_recitation => "anthropic_gemini", Response, "recitation";
+        anthropic_gemini_response_inline_data_and_code => "anthropic_gemini", Response, "inline_data_and_code";
+        anthropic_gemini_stream_safety => "anthropic_gemini", Stream, "safety";
+        anthropic_responses_response_incomplete_content_filter => "anthropic_responses", Response, "incomplete_content_filter";
+        codex_anthropic_response_text_citations => "codex_anthropic", Response, "text_citations";
+        anthropic_chat_stream_done_only_termination => "anthropic_chat", Stream, "done_only_termination";
+        anthropic_chat_stream_huge_tool_call_index => "anthropic_chat", Stream, "huge_tool_call_index";
+        anthropic_chat_stream_indented_data_line => "anthropic_chat", Stream, "indented_data_line";
+        anthropic_chat_stream_float_created_placeholder => "anthropic_chat", Stream, "float_created_placeholder";
+        anthropic_chat_stream_object_arguments_snapshot => "anthropic_chat", Stream, "object_arguments_snapshot";
+        anthropic_chat_request_unsigned_thinking => "anthropic_chat", Request, "unsigned_thinking";
+        anthropic_responses_request_unsigned_thinking => "anthropic_responses", Request, "unsigned_thinking";
+        anthropic_gemini_request_unsigned_thinking => "anthropic_gemini", Request, "unsigned_thinking";
+        anthropic_chat_request_image_tool_result => "anthropic_chat", Request, "image_tool_result";
+        anthropic_responses_request_image_tool_result => "anthropic_responses", Request, "image_tool_result";
+        anthropic_gemini_request_image_tool_result => "anthropic_gemini", Request, "image_tool_result";
     }
 }
 

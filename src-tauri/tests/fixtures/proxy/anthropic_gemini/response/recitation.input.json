@@ -1,0 +1,23 @@
+{
+  "candidates": [
+    {
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "text": "Once upon"
+          }
+        ]
+      },
+      "index": 0,
+      "finishReason": "RECITATION"
+    }
+  ],
+  "modelVersion": "gemini-2.5-pro",
+  "responseId": "gem-resp-recitation",
+  "usageMetadata": {
+    "promptTokenCount": 25,
+    "candidatesTokenCount": 3,
+    "totalTokenCount": 28
+  }
+}

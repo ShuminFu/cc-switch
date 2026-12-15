@@ -1,0 +1,19 @@
+{
+  "model": "claude-sonnet-4-5",
+  "messages": [
+    {
+      "role": "user",
+      "content": "Add 2 and 2."
+    },
+    {
+      "role": "assistant",
+      "content": "4"
+    },
+    {
+      "role": "user",
+      "content": "And times 3?"
+    }
+  ],
+  "max_tokens": 1024,
+  "stream": false
+}

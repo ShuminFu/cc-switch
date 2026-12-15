@@ -1,0 +1,44 @@
+{
+  "candidates": [
+    {
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "text": "Here is the chart and the code."
+          },
+          {
+            "inlineData": {
+              "mimeType": "image/png",
+              "data": "iVBORw0KGgo="
+            }
+          },
+          {
+            "executableCode": {
+              "language": "PYTHON",
+              "code": "print(1 + 1)"
+            }
+          },
+          {
+            "codeExecutionResult": {
+              "outcome": "OUTCOME_OK",
+              "output": "2\n"
+            }
+          },
+          {
+            "text": "Done."
+          }
+        ]
+      },
+      "index": 0,
+      "finishReason": "STOP"
+    }
+  ],
+  "modelVersion": "gemini-2.5-pro",
+  "responseId": "gem-resp-inline",
+  "usageMetadata": {
+    "promptTokenCount": 25,
+    "candidatesTokenCount": 3,
+    "totalTokenCount": 28
+  }
+}

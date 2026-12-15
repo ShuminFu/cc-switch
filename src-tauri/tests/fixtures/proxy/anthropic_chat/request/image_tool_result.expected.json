@@ -1,0 +1,58 @@
+{
+  "model": "claude-sonnet-4-5",
+  "messages": [
+    {
+      "role": "user",
+      "content": "Take a screenshot."
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "toolu_img",
+          "type": "function",
+          "function": {
+            "name": "screenshot",
+            "arguments": "{}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "toolu_img",
+      "content": "[{\"text\":\"Screenshot taken.\",\"type\":\"text\"},{\"text\":\"[cc-switch: tool result media moved to the following user message]\",\"type\":\"text\"}]"
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "[cc-switch: media output of tool call toolu_img]"
+        },
+        {
+          "type": "image_url",
+          "image_url": {
+            "url": "data:image/png;base64,iVBORw0KGgo="
+          }
+        }
+      ]
+    }
+  ],
+  "max_tokens": 1024,
+  "stream": false,
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "screenshot",
+        "description": "Take a screenshot",
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        }
+      }
+    }
+  ]
+}

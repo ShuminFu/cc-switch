@@ -1,0 +1,22 @@
+{
+  "id": "chatcmpl-cf",
+  "object": "chat.completion",
+  "created": 1700000000,
+  "model": "gpt-4o-2024-08-06",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "I can help with part of"
+      },
+      "finish_reason": "content_filter",
+      "logprobs": null
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 25,
+    "completion_tokens": 4,
+    "total_tokens": 29
+  }
+}

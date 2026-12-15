@@ -1,0 +1,4 @@
+data: {"candidates": [{"content": {"role": "model", "parts": [{"text": "Partial "}]}, "index": 0}], "modelVersion": "gemini-2.5-pro", "responseId": "gem-resp-safety"}
+
+data: {"candidates": [{"content": {"role": "model", "parts": []}, "index": 0, "finishReason": "SAFETY"}], "modelVersion": "gemini-2.5-pro", "responseId": "gem-resp-safety", "usageMetadata": {"promptTokenCount": 25, "candidatesTokenCount": 3, "totalTokenCount": 28}}
+

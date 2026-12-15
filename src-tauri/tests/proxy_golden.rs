@@ -75,8 +75,16 @@ fn every_case_has_parseable_input_and_expected() {
                         .unwrap_or_else(|e| panic!("{}: invalid JSON body: {e}", input.display()));
                     continue;
                 }
+                // C4: an `indented_*` case tests a gateway that indents its
+                // `data:` lines; every other case must be well-formed.
+                let indented_quirk = case.starts_with("indented_");
                 for block in sse.split("\n\n").filter(|b| !b.trim().is_empty()) {
                     for line in block.lines() {
+                        let line = if indented_quirk {
+                            line.trim_start()
+                        } else {
+                            line
+                        };
                         assert!(
                             line.starts_with("data:")
                                 || line.starts_with("event:")
@@ -122,6 +130,25 @@ fn corpus_keeps_minimum_coverage() {
         "anthropic_gemini/stream/parallel_no_id_calls",
         "codex_chat/stream/tool_calls_without_index",
         "codex_anthropic/stream/error_event",
+        // CCS-059: lossy IR edges and quirks without another fixture.
+        "anthropic_chat/response/content_filter",
+        "anthropic_chat/stream/content_filter",
+        "anthropic_chat/stream/done_only_termination",
+        "anthropic_chat/stream/huge_tool_call_index",
+        "anthropic_chat/stream/indented_data_line",
+        "anthropic_chat/stream/float_created_placeholder",
+        "anthropic_chat/stream/object_arguments_snapshot",
+        "anthropic_chat/stream/unterminated_final_event",
+        "anthropic_chat/stream/json_completion_body",
+        "anthropic_chat/request/text_citations",
+        "anthropic_chat/request/unsigned_thinking",
+        "anthropic_chat/request/image_tool_result",
+        "anthropic_gemini/response/safety_blocked",
+        "anthropic_gemini/response/recitation",
+        "anthropic_gemini/response/inline_data_and_code",
+        "anthropic_gemini/stream/safety",
+        "anthropic_responses/response/incomplete_content_filter",
+        "codex_anthropic/response/text_citations",
     ] {
         let mut parts = required.split('/');
         let key = (

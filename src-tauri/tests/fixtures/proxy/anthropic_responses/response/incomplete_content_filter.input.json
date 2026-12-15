@@ -1,0 +1,36 @@
+{
+  "id": "resp_cf",
+  "object": "response",
+  "created_at": 1700000000,
+  "status": "incomplete",
+  "incomplete_details": {
+    "reason": "content_filter"
+  },
+  "model": "gpt-5",
+  "output": [
+    {
+      "type": "message",
+      "id": "msg_cf",
+      "status": "incomplete",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "output_text",
+          "text": "I can help with part of",
+          "annotations": []
+        }
+      ]
+    }
+  ],
+  "usage": {
+    "input_tokens": 25,
+    "input_tokens_details": {
+      "cached_tokens": 10
+    },
+    "output_tokens": 6,
+    "output_tokens_details": {
+      "reasoning_tokens": 0
+    },
+    "total_tokens": 31
+  }
+}

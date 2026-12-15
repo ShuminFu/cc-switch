@@ -1,0 +1,64 @@
+{
+  "contents": [
+    {
+      "role": "user",
+      "parts": [
+        {
+          "text": "Take a screenshot."
+        }
+      ]
+    },
+    {
+      "role": "model",
+      "parts": [
+        {
+          "functionCall": {
+            "name": "screenshot",
+            "args": {},
+            "id": "toolu_img"
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "parts": [
+        {
+          "functionResponse": {
+            "name": "screenshot",
+            "response": {
+              "content": "Screenshot taken.\n[cc-switch: tool result media attached as native media]"
+            },
+            "id": "toolu_img"
+          }
+        },
+        {
+          "text": "[cc-switch: media output of tool call toolu_img]"
+        },
+        {
+          "inlineData": {
+            "mimeType": "image/png",
+            "data": "iVBORw0KGgo="
+          }
+        }
+      ]
+    }
+  ],
+  "generationConfig": {
+    "maxOutputTokens": 1024
+  },
+  "tools": [
+    {
+      "functionDeclarations": [
+        {
+          "name": "screenshot",
+          "description": "Take a screenshot",
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ]
+    }
+  ]
+}

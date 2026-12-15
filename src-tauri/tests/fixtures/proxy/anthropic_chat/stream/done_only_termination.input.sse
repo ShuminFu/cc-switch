@@ -1,0 +1,6 @@
+data: {"id": "chatcmpl-q", "object": "chat.completion.chunk", "created": 1700000000, "model": "gpt-4o", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Bonjour"}, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-q", "object": "chat.completion.chunk", "created": 1700000000, "model": "gpt-4o", "choices": [{"index": 0, "delta": {"content": " !"}, "finish_reason": null}]}
+
+data: [DONE]
+

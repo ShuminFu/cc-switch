@@ -1,0 +1,34 @@
+{
+  "id": "msg_cit",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-sonnet-4-5",
+  "content": [
+    {
+      "type": "text",
+      "text": "The sky is blue",
+      "citations": [
+        {
+          "type": "char_location",
+          "cited_text": "The sky is blue.",
+          "document_index": 0,
+          "document_title": "Facts",
+          "start_char_index": 0,
+          "end_char_index": 16
+        }
+      ]
+    },
+    {
+      "type": "text",
+      "text": " according to the document."
+    }
+  ],
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "usage": {
+    "input_tokens": 25,
+    "output_tokens": 6,
+    "cache_read_input_tokens": 10,
+    "cache_creation_input_tokens": 0
+  }
+}

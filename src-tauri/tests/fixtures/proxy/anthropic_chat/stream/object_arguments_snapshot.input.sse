@@ -1,0 +1,6 @@
+data: {"id": "chatcmpl-q", "object": "chat.completion.chunk", "created": 1700000000, "model": "gpt-4o", "choices": [{"index": 0, "message": {"role": "assistant", "content": null, "tool_calls": [{"id": "call_obj", "type": "function", "function": {"name": "get_weather", "arguments": {"city": "Paris"}}}]}, "finish_reason": "tool_calls"}]}
+
+data: {"id":"chatcmpl-q","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o","choices":[],"usage":{"prompt_tokens":25,"completion_tokens":4,"total_tokens":29}}
+
+data: [DONE]
+
