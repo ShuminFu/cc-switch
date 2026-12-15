@@ -533,8 +533,11 @@ jobs:
           command: check bans licenses sources
 
       # Report-only until the existing advisories are triaged; flip
-      # continue-on-error to false once the baseline is clean.
+      # continue-on-error to false once the baseline is clean. The advisory and
+      # audit steps run even when the license check failed, so every run
+      # carries a vulnerability signal (CCS-012).
       - name: cargo-deny (RustSec advisories)
+        if: ${{ !cancelled() }}
         continue-on-error: true
         uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
         with:
@@ -542,9 +545,11 @@ jobs:
           command: check advisories
 
       - name: Setup Node.js and pnpm
+        if: ${{ !cancelled() }}
         uses: ./.github/actions/setup-pnpm
         with:
           install: "false"
 
       - name: pnpm audit (production dependencies)
+        if: ${{ !cancelled() }}
         run: pnpm audit --prod --audit-level=high

@@ -5177,6 +5177,65 @@ mod tests {
         );
     }
 
+    /// CCS-012: zip is built with Deflate/Deflate64 only (no bzip2/lzma/zstd
+    /// codecs, which pulled a license cargo-deny rejects). A skill ZIP that uses
+    /// another codec must fail with an error and leave nothing behind, not panic.
+    #[test]
+    fn extract_local_zip_reads_deflate_and_rejects_codecs_that_are_not_built_in() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let build = |method: zip::CompressionMethod| {
+            let mut buf = Vec::new();
+            {
+                let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+                let opts = SimpleFileOptions::default().compression_method(method);
+                zip.start_file("s/SKILL.md", opts).unwrap();
+                zip.write_all(b"# skill").unwrap();
+                zip.finish().unwrap();
+            }
+            buf
+        };
+
+        let holder = tempdir().expect("tempdir");
+        let scratch = tempdir().expect("tempdir");
+
+        let deflated = holder.path().join("deflated.zip");
+        fs::write(&deflated, build(zip::CompressionMethod::Deflated)).expect("write zip");
+        let extracted = SkillService::extract_local_zip_in(&deflated, scratch.path())
+            .expect("a Deflate skill ZIP must extract");
+        assert_eq!(
+            fs::read_to_string(extracted.path().join("s").join("SKILL.md")).unwrap(),
+            "# skill"
+        );
+        drop(extracted);
+
+        // Re-label a stored entry as bzip2 (method 12) in the local header
+        // (offset 8) and the central directory record (offset 10).
+        let mut bytes = build(zip::CompressionMethod::Stored);
+        assert_eq!(&bytes[..4], b"PK\x03\x04");
+        bytes[8..10].copy_from_slice(&12u16.to_le_bytes());
+        let central = bytes
+            .windows(4)
+            .position(|w| w == b"PK\x01\x02")
+            .expect("central directory record");
+        bytes[central + 10..central + 12].copy_from_slice(&12u16.to_le_bytes());
+        let bzip2 = holder.path().join("bzip2.zip");
+        fs::write(&bzip2, bytes).expect("write zip");
+
+        let result = SkillService::extract_local_zip_in(&bzip2, scratch.path());
+        assert!(
+            result.is_err(),
+            "a codec that is not compiled in must be reported as an error"
+        );
+        let leftovers: Vec<_> = fs::read_dir(scratch.path())
+            .expect("read scratch")
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .collect();
+        assert!(leftovers.is_empty(), "nothing may be left: {leftovers:?}");
+    }
+
     #[test]
     fn extract_local_zip_rejects_dot_dot_entries() {
         use std::io::Write;

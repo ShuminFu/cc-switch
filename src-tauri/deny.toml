@@ -15,11 +15,11 @@ targets = [
 all-features = false
 
 [advisories]
-# Vulnerabilities are always errors. Unmaintained / unsound / yanked crates are
-# reported for the whole dependency graph; add an `ignore` entry (with a
-# reason) only after triage.
+# Vulnerabilities and unsound advisories are always errors (cargo-deny 0.16+
+# removed the `vulnerability`/`unsound` keys; setting them fails config
+# validation for every check). Unmaintained crates are reported for the whole
+# dependency graph; add an `ignore` entry (with a reason) only after triage.
 unmaintained = "all"
-unsound = "all"
 yanked = "warn"
 ignore = []
 
@@ -41,11 +41,15 @@ allow = [
   "Unlicense",
   "MPL-2.0",
   "Unicode-3.0",
-  "Unicode-DFS-2016",
   "BSL-1.0",
   "CDLA-Permissive-2.0",
-  # aws-lc-sys (rustls crypto backend) carries the permissive OpenSSL license.
-  "OpenSSL",
+  # Not listed on purpose (CCS-012):
+  # - "OpenSSL" and "Unicode-DFS-2016": no crate in the graph uses them any more
+  #   (rustls uses ring, unicode-ident moved to Unicode-3.0); unused entries
+  #   only produce license-not-encountered warnings.
+  # - "bzip2-1.0.6": zip is built without its default codecs, so
+  #   libbz2-rs-sys is not in the graph. Re-adding a bzip2 codec needs a
+  #   decision recorded in docs/dev/supply-chain.md first.
 ]
 confidence-threshold = 0.8
 

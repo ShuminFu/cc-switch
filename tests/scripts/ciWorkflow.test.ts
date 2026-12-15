@@ -77,4 +77,54 @@ describe(".github/workflows/ci.yml", () => {
     expect(keyring).toContain("gnome-keyring-daemon --unlock");
     expect(keyring).toContain("keyring_backend_round_trip_when_available");
   });
+
+  it("runs the advisory and audit steps even when the license check fails", () => {
+    const supply = job("supply-chain");
+    for (const name of [
+      "cargo-deny (RustSec advisories)",
+      "Setup Node.js and pnpm",
+      "pnpm audit (production dependencies)",
+    ]) {
+      expect(step(supply, name)).toContain("if: ${{ !cancelled() }}");
+    }
+    expect(step(supply, "pnpm audit (production dependencies)")).toContain(
+      "pnpm audit --prod --audit-level=high",
+    );
+  });
+});
+
+// cargo-deny configuration (CCS-012).
+describe("src-tauri/deny.toml", () => {
+  const DENY = fs.readFileSync(
+    path.resolve(__dirname, "../../src-tauri/deny.toml"),
+    "utf8",
+  );
+  const CARGO = fs.readFileSync(
+    path.resolve(__dirname, "../../src-tauri/Cargo.toml"),
+    "utf8",
+  );
+  const allowList = (DENY.match(/\nallow = \[([\s\S]*?)\n\]/)?.[1] ?? "")
+    .split("\n")
+    .map((line) => line.replace(/#.*/, "").trim())
+    .filter(Boolean)
+    .map((line) => line.replace(/^"|",?$/g, ""));
+
+  it("uses only keys current cargo-deny accepts", () => {
+    // `unsound`/`vulnerability`/`notice` were removed in cargo-deny 0.16; any
+    // of them fails config validation and with it every check in the job.
+    expect(DENY).not.toMatch(/^\s*(unsound|vulnerability|notice)\s*=/m);
+  });
+
+  it("does not allow licenses no dependency uses", () => {
+    expect(allowList).toContain("MIT");
+    expect(allowList).not.toContain("OpenSSL");
+    expect(allowList).not.toContain("Unicode-DFS-2016");
+    expect(allowList).not.toContain("bzip2-1.0.6");
+  });
+
+  it("builds zip without its default (bzip2/lzma/zstd) codecs", () => {
+    const zip = CARGO.match(/^zip = (.*)$/m)?.[1] ?? "";
+    expect(zip).toContain("default-features = false");
+    expect(zip).toContain('"deflate"');
+  });
 });
