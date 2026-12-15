@@ -346,7 +346,8 @@ async fn stop_if_no_takeover_keeps_a_server_with_an_enabled_app() {
 }
 
 /// CCS-072: one app's failing restore (an unreadable Codex backup) leaves the
-/// other apps released; Codex keeps its backup and flag and the error names it.
+/// other apps (Claude, Gemini, Grok) released; Codex keeps its backup and flag
+/// and the error names it.
 async fn seed_partial_restore_failure(db: &Arc<Database>, service: &ProxyService) -> Vec<u8> {
     seed_claude(db, service);
     let claude_path = crate::config::get_claude_settings_path();
@@ -365,6 +366,15 @@ async fn seed_partial_restore_failure(db: &Arc<Database>, service: &ProxyService
         .await
         .expect("seed gemini backup");
     db.set_app_takeover_flag("gemini", true).await.unwrap();
+    let grok_backup = serde_json::to_string(&grok_provider_config(
+        "https://grok.example.com/v1",
+        "grok-key",
+    ))
+    .expect("serialize grok backup");
+    db.save_live_backup("grokbuild", &grok_backup)
+        .await
+        .expect("seed grok backup");
+    db.set_app_takeover_flag("grokbuild", true).await.unwrap();
     original_claude
 }
 
@@ -386,7 +396,7 @@ async fn stop_with_restore_commits_each_app_and_names_the_failing_one() {
     assert!(err.to_string().contains("codex"), "{err}");
     assert!(!err.to_string().contains("claude"), "{err}");
 
-    for app in ["claude", "gemini"] {
+    for app in ["claude", "gemini", "grokbuild"] {
         assert!(!enabled(&db, app).await, "{app} flag cleared");
         assert!(db.get_live_backup(app).await.unwrap().is_none(), "{app}");
     }
@@ -394,6 +404,9 @@ async fn stop_with_restore_commits_each_app_and_names_the_failing_one() {
         std::fs::read(crate::config::get_claude_settings_path()).unwrap(),
         original_claude
     );
+    let grok_live = std::fs::read_to_string(crate::grok_config::get_grok_config_path())
+        .expect("grok live restored");
+    assert!(grok_live.contains("grok-key"), "{grok_live}");
     assert!(enabled(&db, "codex").await);
     assert!(db.get_live_backup("codex").await.unwrap().is_some());
     assert!(!service.is_running().await);
@@ -418,7 +431,7 @@ async fn recover_from_crash_commits_each_app_and_names_the_failing_one() {
     assert_eq!(err.kind(), TakeoverErrorKind::PartialRestore);
     assert!(err.to_string().contains("codex"), "{err}");
 
-    for app in ["claude", "gemini"] {
+    for app in ["claude", "gemini", "grokbuild"] {
         assert!(db.get_live_backup(app).await.unwrap().is_none(), "{app}");
         // Takeover intent is kept for the startup restore.
         assert!(enabled(&db, app).await, "{app}");
