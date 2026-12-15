@@ -285,6 +285,29 @@ mod tests {
         assert!(validate_settings(&settings).is_err());
     }
 
+    /// CCS-083: '#', '?' and '%' are rejected on save (they cut the key short
+    /// or turn into escapes); '.'/'..' segments and control characters too.
+    /// Sub-delims and spaces are fine: keys are percent-encoded.
+    #[test]
+    fn save_validation_rejects_fragment_query_and_escape_characters() {
+        let mut settings = test_settings();
+        settings.bucket = "b".into();
+        settings.region = "r".into();
+        settings.access_key_id = "a".into();
+        settings.secret_access_key = "s".into();
+        for bad in ["work#home", "a?b", "50%", "..", "a\u{1}b"] {
+            settings.profile = bad.into();
+            assert!(settings.validate().is_err(), "profile {bad:?}");
+            settings.profile = "default".into();
+            settings.remote_root = format!("root/{bad}");
+            assert!(settings.validate().is_err(), "remote_root {bad:?}");
+            settings.remote_root = "cc-switch-sync".into();
+        }
+        settings.profile = "a+b (c)".into();
+        settings.remote_root = "my root/it's".into();
+        assert!(settings.validate().is_ok());
+    }
+
     #[test]
     fn s3_key_with_custom_profile() {
         let settings = S3SyncSettings {

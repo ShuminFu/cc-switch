@@ -31,9 +31,73 @@ pub(crate) struct S3Credentials {
 
 // ─── URL construction ────────────────────────────────────────
 
-/// Returns `true` for AWS official endpoints (empty or contains `amazonaws.com`).
+/// Returns `true` for AWS official endpoints: empty (the default regional
+/// endpoint) or a host under `amazonaws.com` / `amazonaws.com.cn` (CCS-083:
+/// matched on the host, not as a substring of the whole endpoint).
 fn is_aws_endpoint(endpoint: &str) -> bool {
-    endpoint.is_empty() || endpoint.contains("amazonaws.com")
+    if endpoint.is_empty() {
+        return true;
+    }
+    let host = endpoint_host(endpoint);
+    ["amazonaws.com", "amazonaws.com.cn"]
+        .iter()
+        .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
+}
+
+/// Lowercase host of an endpoint, without scheme, port or path.
+fn endpoint_host(endpoint: &str) -> String {
+    let (_, rest) = split_scheme_host(endpoint);
+    let host = rest.split('/').next().unwrap_or_default();
+    let host = host.rsplit_once(':').map_or(host, |(h, _)| h);
+    host.to_ascii_lowercase()
+}
+
+/// Host and scheme for virtual-hosted-style requests to AWS.
+///
+/// - empty endpoint: the regional endpoint, `s3.{region}.amazonaws.com`
+///   (`.amazonaws.com.cn` for China regions);
+/// - the legacy global `s3.amazonaws.com`: the regional endpoint as well, as
+///   before, so requests are signed for the bucket's region;
+/// - any other AWS host (China, FIPS, dual-stack, VPC endpoints such as
+///   `s3-fips.us-east-1.amazonaws.com` or
+///   `vpce-1a2b.s3.us-east-1.vpce.amazonaws.com`) is used as entered
+///   (CCS-083: it was rewritten to the global commercial host).
+fn aws_bucket_host(creds: &S3Credentials) -> (&str, String) {
+    let regional = || {
+        let suffix = if creds.region.starts_with("cn-") {
+            "amazonaws.com.cn"
+        } else {
+            "amazonaws.com"
+        };
+        format!("{}.s3.{}.{suffix}", creds.bucket, creds.region)
+    };
+    if creds.endpoint.is_empty() {
+        return ("https", regional());
+    }
+    let (scheme, rest) = split_scheme_host(&creds.endpoint);
+    let host = rest.split('/').next().unwrap_or_default();
+    if host.eq_ignore_ascii_case("s3.amazonaws.com") {
+        return (scheme, regional());
+    }
+    // A VPC endpoint can be entered with the bucket already in front.
+    if host
+        .to_ascii_lowercase()
+        .starts_with(&format!("{}.", creds.bucket.to_ascii_lowercase()))
+    {
+        return (scheme, host.to_string());
+    }
+    (scheme, format!("{}.{host}", creds.bucket))
+}
+
+/// SigV4-encode an object key: every byte outside the RFC 3986 unreserved
+/// set is percent-encoded, per segment, `/` kept (CCS-083). The request path
+/// is then already in canonical form, and `'`, `(`, `+`, `#`, `?`, ... can no
+/// longer break the signature or cut the key short.
+fn encode_object_key(key: &str) -> String {
+    key.split('/')
+        .map(|segment| uri_encode(segment, true))
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// Split an endpoint into its scheme and host-with-port parts.
@@ -62,12 +126,10 @@ fn split_scheme_host(endpoint: &str) -> (&str, &str) {
 /// - AWS endpoints use virtual-hosted style: `https://{bucket}.s3.{region}.amazonaws.com/{key}`
 /// - Custom endpoints use path style:       `https://{endpoint}/{bucket}/{key}`
 fn build_object_url(creds: &S3Credentials, key: &str) -> String {
-    let key = key.trim_start_matches('/');
+    let key = encode_object_key(key.trim_start_matches('/'));
     if is_aws_endpoint(&creds.endpoint) {
-        format!(
-            "https://{}.s3.{}.amazonaws.com/{}",
-            creds.bucket, creds.region, key
-        )
+        let (scheme, host) = aws_bucket_host(creds);
+        format!("{scheme}://{host}/{key}")
     } else {
         let (scheme, host) = split_scheme_host(&creds.endpoint);
         format!("{}://{}/{}/{}", scheme, host, creds.bucket, key)
@@ -77,10 +139,8 @@ fn build_object_url(creds: &S3Credentials, key: &str) -> String {
 /// Build the bucket-level URL (for HEAD bucket / test connection).
 fn build_bucket_url(creds: &S3Credentials) -> String {
     if is_aws_endpoint(&creds.endpoint) {
-        format!(
-            "https://{}.s3.{}.amazonaws.com/",
-            creds.bucket, creds.region
-        )
+        let (scheme, host) = aws_bucket_host(creds);
+        format!("{scheme}://{host}/")
     } else {
         let (scheme, host) = split_scheme_host(&creds.endpoint);
         format!("{}://{}/{}/", scheme, host, creds.bucket)
@@ -104,8 +164,12 @@ fn sha256_hex(data: &[u8]) -> String {
 
 /// Percent-encode following AWS Sig V4 rules (RFC 3986 unreserved characters only).
 fn uri_encode(input: &str, encode_slash: bool) -> String {
+    uri_encode_bytes(input.as_bytes(), encode_slash)
+}
+
+fn uri_encode_bytes(input: &[u8], encode_slash: bool) -> String {
     let mut out = String::with_capacity(input.len());
-    for byte in input.bytes() {
+    for &byte in input {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
                 out.push(byte as char);
@@ -118,6 +182,39 @@ fn uri_encode(input: &str, encode_slash: bool) -> String {
         }
     }
     out
+}
+
+/// Decode `%XX` escapes (invalid escapes are kept literally).
+fn percent_decode(input: &str) -> Vec<u8> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+            if let Some(value) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(value);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+/// SigV4 canonical URI of a request path: each segment decoded and encoded
+/// once with the unreserved set (S3 uses single encoding). For paths built by
+/// [`build_object_url`] this is the path itself (CCS-083).
+fn canonical_uri_path(path: &str) -> String {
+    if path.is_empty() {
+        return "/".to_string();
+    }
+    path.split('/')
+        .map(|segment| uri_encode_bytes(&percent_decode(segment), true))
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 // ─── AWS Signature V4 signing ────────────────────────────────
@@ -151,13 +248,9 @@ fn sign_request(
 
     // ── Step 2: Build canonical request ──
 
-    // Canonical URI (already percent-encoded by the url crate).
-    let canonical_uri = url.path();
-    let canonical_uri = if canonical_uri.is_empty() {
-        "/"
-    } else {
-        canonical_uri
-    };
+    // Canonical URI: the url crate leaves `!$&'()*+,;=:@` unencoded, but
+    // SigV4 requires every byte outside the unreserved set to be encoded.
+    let canonical_uri = canonical_uri_path(url.path());
 
     // Canonical query string — sorted, re-encoded per Sig V4 rules.
     let mut query_pairs: Vec<(String, String)> = url
@@ -291,10 +384,82 @@ fn s3_transport_error(
     )
 }
 
+/// The `<Code>` of an S3 XML error body (`<Error><Code>…</Code>…`).
+fn s3_error_code(body: &str) -> Option<&str> {
+    let start = body.find("<Code>")? + "<Code>".len();
+    let len = body[start..].find("</Code>")?;
+    let code = body[start..start + len].trim();
+    (!code.is_empty()).then_some(code)
+}
+
+/// Largest error body read to find the S3 error code.
+const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
+
+/// [`s3_status_error`] for a failed response, with the error code from its
+/// XML body (CCS-083 / B10-22).
+async fn s3_response_error(op: &str, resp: reqwest::Response, url: &str) -> AppError {
+    let status = resp.status();
+    let mut body = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(Ok(chunk)) = stream.next().await {
+        body.extend_from_slice(&chunk);
+        if body.len() >= MAX_ERROR_BODY_BYTES {
+            break;
+        }
+    }
+    let text = String::from_utf8_lossy(&body);
+    s3_status_error_with_code(op, status, url, s3_error_code(&text))
+}
+
 fn s3_status_error(op: &str, status: StatusCode, url: &str) -> AppError {
+    s3_status_error_with_code(op, status, url, None)
+}
+
+/// Status error with a hint chosen from the S3 error code when there is one:
+/// a 403 is not always a wrong key (CCS-083).
+fn s3_status_error_with_code(
+    op: &str,
+    status: StatusCode,
+    url: &str,
+    code: Option<&str>,
+) -> AppError {
     let safe_url = redact_url(url);
     let mut zh = format!("S3 {op} 失败: {status} ({safe_url})");
     let mut en = format!("S3 {op} failed: {status} ({safe_url})");
+
+    let coded: Option<(&'static str, &str, &str)> = match code {
+        Some("SignatureDoesNotMatch") => Some((
+            "s3.http.signature_mismatch",
+            "。请求签名不匹配：请检查 Secret Access Key；若密钥无误，请检查端点是否会改写请求路径。",
+            ". The request signature does not match: check the Secret Access Key; if it is correct, check that the endpoint does not rewrite the request path.",
+        )),
+        Some("RequestTimeTooSkewed") => Some((
+            "s3.http.clock_skew",
+            "。本机时间与服务器相差过大，请同步系统时钟后重试。",
+            ". This computer's clock differs too much from the server's; synchronize the system clock and retry.",
+        )),
+        Some("AuthorizationHeaderMalformed") => Some((
+            "s3.http.region_mismatch",
+            "。授权头无效，通常是区域填写错误：请检查区域是否与存储桶所在区域一致。",
+            ". The authorization header is malformed, usually because of a wrong region: check that the region matches the bucket's.",
+        )),
+        Some("InvalidAccessKeyId") => Some((
+            "s3.http.invalid_access_key",
+            "。Access Key ID 不存在，请检查 Access Key ID。",
+            ". The Access Key ID does not exist; check the Access Key ID.",
+        )),
+        Some("AccessDenied") => Some((
+            "s3.http.access_denied",
+            "。访问被拒绝：请检查该密钥对此存储桶和路径的权限。",
+            ". Access denied: check this key's permissions for the bucket and path.",
+        )),
+        _ => None,
+    };
+    if let Some((key, zh_hint, en_hint)) = coded {
+        zh.push_str(zh_hint);
+        en.push_str(en_hint);
+        return AppError::localized(key, zh, en);
+    }
 
     if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
         zh.push_str("。请检查 Access Key ID 和 Secret Access Key。");
@@ -457,7 +622,7 @@ pub(crate) async fn put_object_if_match(
     {
         return Ok(PutOutcome::PreconditionFailed);
     }
-    Err(s3_status_error("PUT", status, &url_str))
+    Err(s3_response_error("PUT", resp, &url_str).await)
 }
 
 /// Download an S3 object. Returns `None` if the object does not exist (404).
@@ -501,7 +666,7 @@ pub(crate) async fn get_object(
         return Ok(None);
     }
     if !resp.status().is_success() {
-        return Err(s3_status_error("GET", resp.status(), &url_str));
+        return Err(s3_response_error("GET", resp, &url_str).await);
     }
     ensure_content_length_within_limit(resp.headers(), max_bytes, &url_str)?;
 
@@ -585,7 +750,7 @@ pub(crate) async fn delete_object(creds: &S3Credentials, key: &str) -> Result<()
     if resp.status().is_success() || resp.status() == StatusCode::NOT_FOUND {
         return Ok(());
     }
-    Err(s3_status_error("DELETE", resp.status(), &url_str))
+    Err(s3_response_error("DELETE", resp, &url_str).await)
 }
 
 async fn head_headers(
@@ -981,6 +1146,192 @@ mod tests {
         assert!(ensure_content_length_within_limit(&empty, 1024, "https://example.com").is_ok());
     }
 
+    // ── CCS-083: key encoding ──
+
+    /// AWS documentation example "GET Object" (examplebucket/test.txt with a
+    /// Range header): the path goes through the canonical request unchanged.
+    #[test]
+    fn sig_v4_get_object_matches_aws_reference_signature() {
+        let creds = S3Credentials {
+            access_key_id: "AKIAIOSFODNN7EXAMPLE".to_string(),
+            secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".to_string(),
+            region: "us-east-1".to_string(),
+            bucket: "examplebucket".to_string(),
+            endpoint: String::new(),
+        };
+        let now = chrono::Utc.with_ymd_and_hms(2013, 5, 24, 0, 0, 0).unwrap();
+        let url = Url::parse("https://examplebucket.s3.amazonaws.com/test.txt").unwrap();
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("range", "bytes=0-9".parse().unwrap());
+        sign_request("GET", &url, &mut headers, &sha256_hex(b""), &creds, now).unwrap();
+        let auth = headers.get("authorization").unwrap().to_str().unwrap();
+        assert!(
+            auth.ends_with(
+                "Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
+            ),
+            "{auth}"
+        );
+    }
+
+    /// Every sub-delim the url crate leaves raw in paths is percent-encoded in
+    /// the request path, and that path is exactly the SigV4 canonical URI.
+    #[test]
+    fn object_keys_with_reserved_characters_are_sigv4_encoded() {
+        let creds = test_creds("minio.example.com:9000", "us-east-1", "b");
+        for (c, encoded) in [
+            ('\'', "%27"),
+            ('(', "%28"),
+            (')', "%29"),
+            ('!', "%21"),
+            ('*', "%2A"),
+            ('@', "%40"),
+            (':', "%3A"),
+            ('+', "%2B"),
+            (',', "%2C"),
+            (';', "%3B"),
+            ('=', "%3D"),
+            ('$', "%24"),
+            ('&', "%26"),
+        ] {
+            let key = format!("root/a{c}b/db.sql");
+            let url = Url::parse(&build_object_url(&creds, &key)).unwrap();
+            let expected = format!("/b/root/a{encoded}b/db.sql");
+            assert_eq!(url.path(), expected, "request path for {c:?}");
+            assert_eq!(
+                canonical_uri_path(url.path()),
+                expected,
+                "canonical URI for {c:?}"
+            );
+        }
+
+        let url = Url::parse(&build_object_url(&creds, "my root/it's (1)/db.sql")).unwrap();
+        assert_eq!(url.path(), "/b/my%20root/it%27s%20%281%29/db.sql");
+        assert!(url.query().is_none() && url.fragment().is_none());
+        // '#' and '?' stay in the key instead of starting a fragment/query.
+        let url = Url::parse(&build_object_url(&creds, "root/a#b?c/db.sql")).unwrap();
+        assert_eq!(url.path(), "/b/root/a%23b%3Fc/db.sql");
+    }
+
+    /// The canonical URI is computed from the path, so a path that was not
+    /// pre-encoded still signs as S3 will verify it.
+    #[test]
+    fn canonical_uri_encodes_raw_sub_delims_once() {
+        let url = Url::parse("https://b.s3.us-east-1.amazonaws.com/it's(1)/a%20b").unwrap();
+        assert_eq!(canonical_uri_path(url.path()), "/it%27s%281%29/a%20b");
+        assert_eq!(canonical_uri_path(""), "/");
+        assert_eq!(canonical_uri_path("/"), "/");
+    }
+
+    // ── CCS-083: AWS partitions and special endpoints ──
+
+    #[test]
+    fn aws_china_fips_dualstack_and_vpc_endpoints_keep_their_host() {
+        let cases = [
+            (
+                "s3.cn-north-1.amazonaws.com.cn",
+                "cn-north-1",
+                "https://mybucket.s3.cn-north-1.amazonaws.com.cn/k",
+            ),
+            (
+                "s3-fips.us-east-1.amazonaws.com",
+                "us-east-1",
+                "https://mybucket.s3-fips.us-east-1.amazonaws.com/k",
+            ),
+            (
+                "s3.dualstack.eu-west-1.amazonaws.com",
+                "eu-west-1",
+                "https://mybucket.s3.dualstack.eu-west-1.amazonaws.com/k",
+            ),
+            (
+                "https://vpce-1a2b3c4d-5e6f.s3.us-east-1.vpce.amazonaws.com",
+                "us-east-1",
+                "https://mybucket.vpce-1a2b3c4d-5e6f.s3.us-east-1.vpce.amazonaws.com/k",
+            ),
+            (
+                "https://mybucket.vpce-1a2b3c4d-5e6f.s3.us-east-1.vpce.amazonaws.com",
+                "us-east-1",
+                "https://mybucket.vpce-1a2b3c4d-5e6f.s3.us-east-1.vpce.amazonaws.com/k",
+            ),
+            // Legacy global endpoint: regional host, as before.
+            (
+                "s3.amazonaws.com",
+                "us-west-2",
+                "https://mybucket.s3.us-west-2.amazonaws.com/k",
+            ),
+            // Default endpoint in a China region.
+            (
+                "",
+                "cn-northwest-1",
+                "https://mybucket.s3.cn-northwest-1.amazonaws.com.cn/k",
+            ),
+        ];
+        for (endpoint, region, expected) in cases {
+            let creds = test_creds(endpoint, region, "mybucket");
+            assert_eq!(build_object_url(&creds, "k"), expected, "{endpoint}");
+            assert!(supports_conditional_put(&creds), "{endpoint} is AWS");
+        }
+        let creds = test_creds("s3.cn-north-1.amazonaws.com.cn", "cn-north-1", "mybucket");
+        assert_eq!(
+            build_bucket_url(&creds),
+            "https://mybucket.s3.cn-north-1.amazonaws.com.cn/"
+        );
+    }
+
+    #[test]
+    fn hosts_that_only_mention_amazonaws_are_not_aws() {
+        assert!(!is_aws_endpoint("amazonaws.com.example.org"));
+        assert!(!is_aws_endpoint("https://notamazonaws.com"));
+        assert!(!is_aws_endpoint("minio.local/amazonaws.com"));
+        assert!(is_aws_endpoint("https://S3.EU-WEST-1.AMAZONAWS.COM:443"));
+    }
+
+    // ── CCS-083 / B10-22: error codes from the response body ──
+
+    #[test]
+    fn s3_error_codes_map_to_distinct_messages() {
+        let body = |code: &str| {
+            format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>{code}</Code><Message>m</Message></Error>"
+            )
+        };
+        let mut keys = Vec::new();
+        for code in [
+            "SignatureDoesNotMatch",
+            "RequestTimeTooSkewed",
+            "AuthorizationHeaderMalformed",
+        ] {
+            let text = body(code);
+            let err = s3_status_error_with_code(
+                "PUT",
+                StatusCode::FORBIDDEN,
+                "https://b.s3.us-east-1.amazonaws.com/k",
+                s3_error_code(&text),
+            );
+            let AppError::Localized { key, zh, en } = err else {
+                panic!("localized error expected");
+            };
+            assert!(!en.contains("Access Key ID and Secret"), "{code}: {en}");
+            assert!(!zh.is_empty());
+            keys.push(key);
+        }
+        assert_eq!(
+            keys,
+            vec![
+                "s3.http.signature_mismatch",
+                "s3.http.clock_skew",
+                "s3.http.region_mismatch"
+            ]
+        );
+        assert_eq!(s3_error_code("no xml"), None);
+        assert_eq!(s3_error_code("<Code></Code>"), None);
+        let AppError::Localized { key, .. } =
+            s3_status_error("HEAD bucket", StatusCode::FORBIDDEN, "https://x/b/")
+        else {
+            panic!("localized error expected");
+        };
+        assert_eq!(key, "s3.http.status");
+    }
+
     // ── Helper ──
 
     fn test_creds(endpoint: &str, region: &str, bucket: &str) -> S3Credentials {
@@ -1053,5 +1404,26 @@ mod integration_tests {
         println!("PASS: get_object(404) returned None");
 
         println!("ALL LIVE S3 TESTS PASSED");
+    }
+
+    /// CCS-083: a profile with sub-delims and spaces round-trips against a
+    /// real S3/MinIO/R2 endpoint (it used to fail with SignatureDoesNotMatch).
+    #[tokio::test]
+    #[ignore]
+    async fn live_s3_roundtrip_with_special_profile() {
+        crate::proxy::http_client::init(None).ok();
+        let creds = test_creds();
+        let key = "cc-switch-sync/v2/db-v7/a+b (c)/_integration_test.json";
+        let data = br#"{"profile":"a+b (c)"}"#;
+        put_object_if_match(&creds, key, data.to_vec(), "application/json", None)
+            .await
+            .expect("PUT with special profile");
+        let (body, _) = get_object(&creds, key, 1 << 20)
+            .await
+            .expect("GET with special profile")
+            .expect("object exists");
+        assert_eq!(body, data);
+        assert!(head_object(&creds, key).await.expect("HEAD").is_some());
+        delete_object(&creds, key).await.expect("DELETE");
     }
 }

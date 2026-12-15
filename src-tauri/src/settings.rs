@@ -288,6 +288,24 @@ impl S3SyncSettings {
                 "S3 Secret Access Key is required.",
             ));
         }
+        // CCS-083: the remote root and profile become part of every object
+        // key. '.'/'..' segments, control characters and backslashes are
+        // rejected for every transport; '#', '?' and '%' are rejected here
+        // because they used to cut the S3 key short (all artifacts landed on
+        // one object) or turn into escapes.
+        crate::services::sync_protocol::validate_remote_layout(&self.remote_root, &self.profile)?;
+        for (field, value) in [
+            ("remote_root", &self.remote_root),
+            ("profile", &self.profile),
+        ] {
+            if value.contains(['#', '?', '%']) {
+                return Err(crate::error::AppError::localized(
+                    "s3.remote_path.invalid_char",
+                    format!("S3 同步路径 {field} 不能包含 #、? 或 %: {value}"),
+                    format!("The S3 sync {field} must not contain '#', '?' or '%': \"{value}\""),
+                ));
+            }
+        }
         Ok(())
     }
 
