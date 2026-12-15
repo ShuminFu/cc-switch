@@ -30,7 +30,7 @@
 //!     args: ["-y", "@modelcontextprotocol/server-filesystem"]
 //! ```
 
-use crate::config::atomic_write;
+use crate::config::{atomic_write, atomic_write_private};
 use crate::error::AppError;
 use crate::settings::get_hermes_override_dir;
 use serde::{Deserialize, Serialize};
@@ -437,7 +437,10 @@ fn write_yaml_section_to_config_locked(
         fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
     }
 
-    atomic_write(&config_path, new_raw.as_bytes())?;
+    // config.yaml holds the custom providers' api_key values: owner-only, like
+    // the other live configs (CCS-035/CCS-133). An existing file is tightened
+    // to min(current, 0600), never widened (CCS-229).
+    atomic_write_private(&config_path, new_raw.as_bytes())?;
 
     log::debug!(
         "Hermes config section '{}' written to {:?}",
@@ -1175,6 +1178,74 @@ mod tests {
             let mode = |p: &std::path::Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode(&backup), 0o600);
             assert_eq!(mode(backup.parent().unwrap()), 0o700);
+        });
+    }
+
+    // ---- config.yaml holds api keys: owner-only (CCS-229) ----
+
+    #[cfg(unix)]
+    fn file_mode(path: &std::path::Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn adding_a_provider_creates_config_yaml_owner_only() {
+        with_test_home(|| {
+            let config_path = get_hermes_config_path();
+            assert!(!config_path.exists());
+
+            set_provider(
+                "openrouter",
+                serde_json::json!({ "base_url": "https://openrouter.ai/api/v1", "api_key": "sk-or-test" }),
+            )
+            .unwrap();
+
+            assert_eq!(file_mode(&config_path), 0o600);
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn provider_write_tightens_an_existing_0644_config_yaml() {
+        use std::os::unix::fs::PermissionsExt;
+        with_test_home(|| {
+            let config_path = get_hermes_config_path();
+            fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+            fs::write(&config_path, "model:\n  default: old\n").unwrap();
+            fs::set_permissions(&config_path, fs::Permissions::from_mode(0o644)).unwrap();
+
+            set_provider(
+                "acme",
+                serde_json::json!({ "base_url": "https://acme.example/v1", "api_key": "sk-acme" }),
+            )
+            .unwrap();
+
+            assert_eq!(file_mode(&config_path), 0o600);
+            // A stricter mode is never widened.
+            fs::set_permissions(&config_path, fs::Permissions::from_mode(0o400)).unwrap();
+            remove_provider("acme").unwrap();
+            assert_eq!(file_mode(&config_path), 0o400);
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn memory_files_keep_their_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        with_test_home(|| {
+            write_memory(MemoryKind::Memory, "first").unwrap();
+            let path = memories_dir().join("MEMORY.md");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+
+            write_memory(MemoryKind::Memory, "second").unwrap();
+
+            assert_eq!(fs::read_to_string(&path).unwrap(), "second");
+            assert_eq!(file_mode(&path), 0o644);
         });
     }
 
