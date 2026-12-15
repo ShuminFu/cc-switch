@@ -75,7 +75,7 @@ const UnifiedSkillsPanel = React.forwardRef<
     message: string;
     confirmText?: string;
     variant?: "destructive" | "info";
-    onConfirm: () => void;
+    onConfirm: () => Promise<void>;
   } | null>(null);
   const [importDialogOpen, setImportDialogOpen] = useState(false);
   const [restoreDialogOpen, setRestoreDialogOpen] = useState(false);

@@ -28,7 +28,7 @@ const PromptPanel = React.forwardRef<PromptPanelHandle, PromptPanelProps>(
       titleKey: string;
       messageKey: string;
       messageParams?: Record<string, unknown>;
-      onConfirm: () => void;
+      onConfirm: () => Promise<void>;
     } | null>(null);
 
     const {

@@ -1,4 +1,10 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -238,5 +244,74 @@ describe("Prompts view app switch (CCS-275)", () => {
       codexOnly: prompt("codexOnly", "Codex prompt", true),
     });
     expect(await screen.findByText("Codex prompt")).toBeInTheDocument();
+  });
+});
+
+describe("PromptPanel delete confirm (CCS-278)", () => {
+  const confirmTitle = "prompts.confirm.deleteTitle";
+
+  beforeEach(() => {
+    responses = {};
+    getPromptsCalls = [];
+    vi.mocked(toast.success).mockReset();
+    vi.mocked(toast.error).mockReset();
+    useGetPromptsHandler();
+    queuePrompts("claude", { alpha: prompt("alpha", "Alpha", false) });
+  });
+
+  const openDeleteConfirm = async () => {
+    render(<PromptPanel open onOpenChange={() => {}} appId="claude" />);
+    await screen.findByText("Alpha");
+    fireEvent.click(screen.getByTitle("common.delete"));
+    const dialog = screen.getByRole("dialog", { name: confirmTitle });
+    return {
+      dialog,
+      confirm: within(dialog).getByRole("button", { name: "common.confirm" }),
+    };
+  };
+
+  it("deletes once on a double click and closes on success", async () => {
+    const response = deferred<void>();
+    const deleteCalls: string[] = [];
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/delete_prompt`, async ({ request }) => {
+        const { id } = (await request.json()) as { id: string };
+        deleteCalls.push(id);
+        await response.promise;
+        return HttpResponse.json(null);
+      }),
+    );
+    const { confirm } = await openDeleteConfirm();
+
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+
+    await waitFor(() => expect(deleteCalls).toEqual(["alpha"]));
+    expect(confirm).toBeDisabled();
+
+    response.resolve();
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: confirmTitle }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(deleteCalls).toEqual(["alpha"]);
+    expect(toast.success).toHaveBeenCalledWith(
+      "prompts.deleteSuccess",
+      expect.anything(),
+    );
+  });
+
+  it("keeps the dialog open with the button enabled when the delete fails", async () => {
+    mockInvokeError("delete_prompt", "file locked");
+    const { dialog, confirm } = await openDeleteConfirm();
+
+    fireEvent.click(confirm);
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("prompts.deleteFailed"),
+    );
+    expect(dialog).toBeInTheDocument();
+    await waitFor(() => expect(confirm).toBeEnabled());
   });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Dialog,
   DialogContent,
@@ -25,7 +25,11 @@ interface ConfirmDialogProps {
   checkboxDefaultChecked?: boolean;
   /** Disables the confirm button while the confirmed action is running. */
   pending?: boolean;
-  onConfirm: (checkboxChecked: boolean) => void;
+  /**
+   * If this returns a promise, the confirm button stays disabled and further
+   * clicks are ignored until the promise settles.
+   */
+  onConfirm: (checkboxChecked: boolean) => void | Promise<unknown>;
   onCancel: () => void;
 }
 
@@ -47,12 +51,28 @@ export function ConfirmDialog({
   const [checkboxChecked, setCheckboxChecked] = useState(
     checkboxDefaultChecked,
   );
+  const [confirming, setConfirming] = useState(false);
+  // The ref blocks a second click that arrives before the disabled state renders.
+  const confirmingRef = useRef(false);
 
   useEffect(() => {
     if (isOpen) {
       setCheckboxChecked(checkboxDefaultChecked);
     }
   }, [isOpen, checkboxDefaultChecked]);
+
+  const handleConfirm = () => {
+    if (pending || confirmingRef.current) return;
+    // 未渲染勾选框时不得回传 defaultChecked 残留值
+    const result = onConfirm(checkboxLabel ? checkboxChecked : false);
+    if (!(result instanceof Promise)) return;
+    confirmingRef.current = true;
+    setConfirming(true);
+    void result.finally(() => {
+      confirmingRef.current = false;
+      setConfirming(false);
+    });
+  };
 
   const IconComponent = variant === "info" ? Info : AlertTriangle;
   const iconClass =
@@ -93,11 +113,8 @@ export function ConfirmDialog({
           </Button>
           <Button
             variant={variant === "info" ? "default" : "destructive"}
-            disabled={pending}
-            onClick={() =>
-              // 未渲染勾选框时不得回传 defaultChecked 残留值
-              onConfirm(checkboxLabel ? checkboxChecked : false)
-            }
+            disabled={pending || confirming}
+            onClick={handleConfirm}
           >
             {confirmText || t("common.confirm")}
           </Button>

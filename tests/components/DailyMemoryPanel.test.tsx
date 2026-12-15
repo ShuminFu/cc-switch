@@ -4,7 +4,9 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
+import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import DailyMemoryPanel from "@/components/workspace/DailyMemoryPanel";
 import type {
@@ -36,6 +38,7 @@ const api = vi.hoisted(() => ({
   readDailyMemoryFile: vi.fn(),
   writeDailyMemoryFile: vi.fn(),
   searchDailyMemoryFiles: vi.fn(),
+  deleteDailyMemoryFile: vi.fn(),
 }));
 
 vi.mock("@/lib/api/workspace", () => ({
@@ -47,7 +50,8 @@ vi.mock("@/lib/api/workspace", () => ({
       api.writeDailyMemoryFile(filename, content),
     searchDailyMemoryFiles: (query: string) =>
       api.searchDailyMemoryFiles(query),
-    deleteDailyMemoryFile: vi.fn(async () => {}),
+    deleteDailyMemoryFile: (filename: string) =>
+      api.deleteDailyMemoryFile(filename),
     openDirectory: vi.fn(async () => {}),
     getDirectories: vi.fn(async () => ({
       workspace: "/home/test/.openclaw/workspace",
@@ -106,6 +110,7 @@ describe("DailyMemoryPanel (CCS-265)", () => {
     api.readDailyMemoryFile.mockReset();
     api.writeDailyMemoryFile.mockReset().mockResolvedValue(undefined);
     api.searchDailyMemoryFiles.mockReset();
+    api.deleteDailyMemoryFile.mockReset().mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -317,5 +322,73 @@ describe("DailyMemoryPanel (CCS-265)", () => {
       expect(screen.getByText("2026-12-02")).toBeInTheDocument();
       expect(screen.queryByText("2026-12-01")).not.toBeInTheDocument();
     });
+  });
+});
+
+describe("DailyMemoryPanel delete confirm (CCS-278)", () => {
+  const confirmTitle = "workspace.dailyMemory.confirmDeleteTitle";
+
+  beforeEach(() => {
+    api.listDailyMemoryFiles
+      .mockReset()
+      .mockResolvedValue([fileInfo("2026-12-14")]);
+    api.deleteDailyMemoryFile.mockReset();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const openDeleteConfirm = async () => {
+    render(<DailyMemoryPanel isOpen onClose={vi.fn()} />);
+    const row = (await screen.findByText("2026-12-14")).closest("button")!;
+    fireEvent.click(row.querySelector(".lucide-trash-2")!);
+    const dialog = screen.getByRole("dialog", { name: confirmTitle });
+    return {
+      dialog,
+      confirm: within(dialog).getByRole("button", { name: "common.confirm" }),
+    };
+  };
+
+  it("deletes once on a double click and closes on success", async () => {
+    const request = deferred<void>();
+    api.deleteDailyMemoryFile.mockReturnValue(request.promise);
+    const { confirm } = await openDeleteConfirm();
+
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+
+    expect(api.deleteDailyMemoryFile).toHaveBeenCalledTimes(1);
+    expect(api.deleteDailyMemoryFile).toHaveBeenCalledWith("2026-12-14.md");
+    expect(confirm).toBeDisabled();
+
+    api.listDailyMemoryFiles.mockResolvedValue([]);
+    await act(async () => {
+      request.resolve();
+    });
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: confirmTitle }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(toast.success).toHaveBeenCalledWith(
+      "workspace.dailyMemory.deleteSuccess",
+    );
+  });
+
+  it("keeps the dialog open with the button enabled when the delete fails", async () => {
+    api.deleteDailyMemoryFile.mockRejectedValue(new Error("file locked"));
+    const { dialog, confirm } = await openDeleteConfirm();
+
+    fireEvent.click(confirm);
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "workspace.dailyMemory.deleteFailed",
+      ),
+    );
+    expect(dialog).toBeInTheDocument();
+    expect(confirm).toBeEnabled();
   });
 });

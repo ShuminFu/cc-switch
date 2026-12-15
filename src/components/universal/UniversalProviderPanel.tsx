@@ -114,11 +114,16 @@ export function UniversalProviderPanel() {
   );
 
   // 删除供应商
+  // Closes the dialog only on success; on failure it stays open for a retry.
   const handleDelete = useCallback(async () => {
-    if (!deleteConfirm.id) return;
+    const id = deleteConfirm.id;
+    if (!id) return;
 
     try {
-      await universalProvidersApi.delete(deleteConfirm.id);
+      await universalProvidersApi.delete(id);
+      setDeleteConfirm((current) =>
+        current.id === id ? { open: false, id: "", name: "" } : current,
+      );
       toast.success(
         t("universalProvider.deleted", { defaultValue: "统一供应商已删除" }),
       );
@@ -131,17 +136,20 @@ export function UniversalProviderPanel() {
             defaultValue: "删除统一供应商失败",
           }),
       );
-    } finally {
-      setDeleteConfirm({ open: false, id: "", name: "" });
     }
   }, [deleteConfirm.id, loadProviders, t]);
 
   // 同步供应商
+  // Closes the dialog only on success; on failure it stays open for a retry.
   const handleSync = useCallback(async () => {
-    if (!syncConfirm.id) return;
+    const id = syncConfirm.id;
+    if (!id) return;
 
     try {
-      await universalProvidersApi.sync(syncConfirm.id);
+      await universalProvidersApi.sync(id);
+      setSyncConfirm((current) =>
+        current.id === id ? { open: false, id: "", name: "" } : current,
+      );
       toast.success(
         t("universalProvider.synced", { defaultValue: "已同步到所有应用" }),
       );
@@ -153,8 +161,6 @@ export function UniversalProviderPanel() {
             defaultValue: "同步统一供应商失败",
           }),
       );
-    } finally {
-      setSyncConfirm({ open: false, id: "", name: "" });
     }
   }, [syncConfirm.id, t]);
 

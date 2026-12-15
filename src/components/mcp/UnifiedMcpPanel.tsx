@@ -42,7 +42,7 @@ const UnifiedMcpPanel = React.forwardRef<
     isOpen: boolean;
     title: string;
     message: string;
-    onConfirm: () => void;
+    onConfirm: () => Promise<void>;
   } | null>(null);
 
   const { data: serversMap, isLoading } = useAllMcpServers();

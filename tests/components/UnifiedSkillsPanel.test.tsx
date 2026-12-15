@@ -4,8 +4,8 @@ import {
   screen,
   waitFor,
   act,
-  fireEvent,
   within,
+  fireEvent,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi, beforeEach } from "vitest";
@@ -14,8 +14,8 @@ import { toast } from "sonner";
 import UnifiedSkillsPanel, {
   type UnifiedSkillsPanelHandle,
 } from "@/components/skills/UnifiedSkillsPanel";
-import type { InstalledSkill } from "@/hooks/useSkills";
 import { VIEW_STORAGE_KEY, useAppNavigation } from "@/hooks/useAppNavigation";
+import type { InstalledSkill, SkillBackupEntry } from "@/lib/api/skills";
 import type { VisibleApps } from "@/types";
 
 const scanUnmanagedMock = vi.fn();
@@ -26,7 +26,6 @@ const installFromZipMock = vi.fn();
 const deleteSkillBackupMock = vi.fn();
 const restoreSkillBackupMock = vi.fn();
 const checkUpdatesMock = vi.fn();
-let mockInstalledSkills: InstalledSkill[] = [];
 
 const SHARED_SKILL = {
   directory: "shared-skill",
@@ -38,6 +37,16 @@ const SHARED_SKILL = {
 // What useScanUnmanagedSkills currently holds; tests swap it to simulate a
 // new scan result.
 let unmanagedSkillsData = [SHARED_SKILL];
+let installedSkillsData: InstalledSkill[] = [];
+let skillBackupsData: SkillBackupEntry[] = [];
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
 
 vi.mock("sonner", () => ({
   toast: {
@@ -50,11 +59,11 @@ vi.mock("sonner", () => ({
 
 vi.mock("@/hooks/useSkills", () => ({
   useInstalledSkills: () => ({
-    data: mockInstalledSkills,
+    data: installedSkillsData,
     isLoading: false,
   }),
   useSkillBackups: () => ({
-    data: [],
+    data: skillBackupsData,
     refetch: vi.fn(),
     isFetching: false,
   }),
@@ -96,6 +105,8 @@ vi.mock("@/hooks/useSkills", () => ({
 describe("UnifiedSkillsPanel", () => {
   beforeEach(() => {
     unmanagedSkillsData = [SHARED_SKILL];
+    installedSkillsData = [];
+    skillBackupsData = [];
     scanUnmanagedMock.mockResolvedValue({
       data: [
         {
@@ -114,7 +125,6 @@ describe("UnifiedSkillsPanel", () => {
     deleteSkillBackupMock.mockReset();
     restoreSkillBackupMock.mockReset();
     checkUpdatesMock.mockReset();
-    mockInstalledSkills = [];
     vi.mocked(toast.success).mockReset();
     vi.mocked(toast.error).mockReset();
     vi.mocked(toast.info).mockReset();
@@ -255,7 +265,7 @@ describe("UnifiedSkillsPanel", () => {
   });
 
   it("disables a skill's app toggles until its pending toggle finishes", async () => {
-    mockInstalledSkills = [
+    installedSkillsData = [
       {
         id: "owner/repo:demo",
         name: "Demo",
@@ -450,6 +460,149 @@ describe("UnifiedSkillsPanel", () => {
           },
         ]);
       });
+    });
+  });
+
+  describe("confirm dialogs (CCS-278)", () => {
+    const SKILL: InstalledSkill = {
+      id: "local:pdf-tools",
+      name: "PDF Tools",
+      directory: "pdf-tools",
+      apps: {
+        claude: true,
+        codex: false,
+        gemini: false,
+        opencode: false,
+        openclaw: false,
+        hermes: false,
+      },
+      installedAt: 1,
+      updatedAt: 1,
+    };
+    const BACKUP: SkillBackupEntry = {
+      backupId: "backup-1",
+      backupPath: "/backups/pdf-tools",
+      createdAt: 1_700_000_000,
+      skill: SKILL,
+    };
+    const UNINSTALL_TITLE = "skills.uninstall";
+    const DELETE_BACKUP_TITLE = "skills.restoreFromBackup.deleteConfirmTitle";
+
+    const confirmDialog = (title: string) =>
+      screen.getByRole("dialog", { name: title });
+
+    const openUninstallConfirm = () => {
+      installedSkillsData = [SKILL];
+      render(
+        <UnifiedSkillsPanel onOpenDiscovery={() => {}} currentApp="claude" />,
+      );
+      fireEvent.click(screen.getByTitle("skills.uninstall"));
+      return within(confirmDialog(UNINSTALL_TITLE)).getByRole("button", {
+        name: "common.confirm",
+      });
+    };
+
+    const openDeleteBackupConfirm = async () => {
+      skillBackupsData = [BACKUP];
+      const ref = createRef<UnifiedSkillsPanelHandle>();
+      render(
+        <UnifiedSkillsPanel
+          ref={ref}
+          onOpenDiscovery={() => {}}
+          currentApp="claude"
+        />,
+      );
+      await act(async () => {
+        await ref.current?.openRestoreFromBackup();
+      });
+      fireEvent.click(
+        within(
+          screen.getByRole("dialog", {
+            name: "skills.restoreFromBackup.title",
+          }),
+        ).getByRole("button", { name: "skills.restoreFromBackup.delete" }),
+      );
+      return within(confirmDialog(DELETE_BACKUP_TITLE)).getByRole("button", {
+        name: "skills.restoreFromBackup.delete",
+      });
+    };
+
+    it("uninstalls once on a double click and closes on success", async () => {
+      const request = deferred<{ backupPath?: string }>();
+      uninstallSkillMock.mockReturnValue(request.promise);
+      const confirm = openUninstallConfirm();
+
+      fireEvent.click(confirm);
+      fireEvent.click(confirm);
+
+      expect(uninstallSkillMock).toHaveBeenCalledTimes(1);
+      expect(confirm).toBeDisabled();
+
+      await act(async () => {
+        request.resolve({});
+      });
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("dialog", { name: UNINSTALL_TITLE }),
+        ).not.toBeInTheDocument(),
+      );
+      expect(toast.success).toHaveBeenCalledWith(
+        "skills.uninstallSuccess",
+        expect.anything(),
+      );
+    });
+
+    it("keeps the uninstall dialog open with the button enabled after a failure", async () => {
+      uninstallSkillMock.mockRejectedValue(new Error("skill in use"));
+      const confirm = openUninstallConfirm();
+
+      fireEvent.click(confirm);
+
+      await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+      expect(confirmDialog(UNINSTALL_TITLE)).toBeInTheDocument();
+      expect(confirm).toBeEnabled();
+    });
+
+    it("deletes a backup once on a double click and closes on success", async () => {
+      const request = deferred<void>();
+      deleteSkillBackupMock.mockReturnValue(request.promise);
+      const confirm = await openDeleteBackupConfirm();
+
+      fireEvent.click(confirm);
+      fireEvent.click(confirm);
+
+      expect(deleteSkillBackupMock).toHaveBeenCalledTimes(1);
+      expect(deleteSkillBackupMock).toHaveBeenCalledWith("backup-1");
+      expect(confirm).toBeDisabled();
+
+      await act(async () => {
+        request.resolve();
+      });
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("dialog", { name: DELETE_BACKUP_TITLE }),
+        ).not.toBeInTheDocument(),
+      );
+      expect(toast.success).toHaveBeenCalledWith(
+        "skills.restoreFromBackup.deleteSuccess",
+        expect.anything(),
+      );
+    });
+
+    it("keeps the backup delete dialog open with the button enabled after a failure", async () => {
+      deleteSkillBackupMock.mockRejectedValue(new Error("backup locked"));
+      const confirm = await openDeleteBackupConfirm();
+
+      fireEvent.click(confirm);
+
+      await waitFor(() =>
+        expect(toast.error).toHaveBeenCalledWith(
+          "skills.restoreFromBackup.deleteFailed",
+          expect.anything(),
+        ),
+      );
+      expect(confirmDialog(DELETE_BACKUP_TITLE)).toBeInTheDocument();
+      expect(confirm).toBeEnabled();
     });
   });
 });

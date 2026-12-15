@@ -269,9 +269,9 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
         void executeSearch(searchTerm);
       }
     } catch (err) {
+      // Keep the confirm dialog open so the user can retry or cancel.
       console.error("Failed to delete daily memory file:", err);
       toast.error(t("workspace.dailyMemory.deleteFailed"));
-      setDeletingFile(null);
     }
   }, [
     deletingFile,

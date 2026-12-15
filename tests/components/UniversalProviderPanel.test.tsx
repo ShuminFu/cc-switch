@@ -1,9 +1,11 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import i18n from "i18next";
 import {
@@ -19,6 +21,7 @@ import {
 import { UniversalProviderPanel } from "@/components/universal/UniversalProviderPanel";
 import { UniversalProviderFormModal } from "@/components/universal/UniversalProviderFormModal";
 import { universalProvidersApi } from "@/lib/api/providers";
+import { toast } from "sonner";
 import en from "@/i18n/locales/en.json";
 import ja from "@/i18n/locales/ja.json";
 import zh from "@/i18n/locales/zh.json";
@@ -213,4 +216,77 @@ describe("card order (CCS-231)", () => {
     render(<UniversalProviderPanel />);
     await waitFor(() => expect(renderedNames()).toEqual(expectedOrder));
   });
+});
+
+describe("universal provider confirm dialogs (CCS-278)", () => {
+  const actions = [
+    {
+      action: "delete",
+      openTitle: zh.common.delete,
+      confirmName: zh.common.delete,
+    },
+    {
+      action: "sync",
+      openTitle: zh.universalProvider.sync,
+      confirmName: zh.universalProvider.syncConfirm,
+    },
+  ] as const;
+
+  const openConfirm = async (openTitle: string, confirmName: string) => {
+    vi.spyOn(universalProvidersApi, "getAll").mockResolvedValue({
+      [gateway.id]: gateway,
+    });
+    render(<UniversalProviderPanel />);
+    fireEvent.click(await screen.findByTitle(openTitle));
+    const dialog = screen.getByRole("dialog");
+    return {
+      dialog,
+      confirm: within(dialog).getByRole("button", { name: confirmName }),
+    };
+  };
+
+  it.each(actions)(
+    "$action runs once while the confirm button is disabled and closes on success",
+    async ({ action, openTitle, confirmName }) => {
+      let finish!: (value: boolean) => void;
+      const request = vi
+        .spyOn(universalProvidersApi, action)
+        .mockReturnValue(new Promise<boolean>((res) => (finish = res)));
+      const { dialog, confirm } = await openConfirm(openTitle, confirmName);
+
+      fireEvent.click(confirm);
+      fireEvent.click(confirm);
+
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(request).toHaveBeenCalledWith(gateway.id);
+      expect(confirm).toBeDisabled();
+      expect(dialog).toBeInTheDocument();
+
+      await act(async () => {
+        finish(true);
+      });
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+      );
+      expect(toast.success).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(actions)(
+    "$action keeps the dialog open with the button enabled after a failure",
+    async ({ action, openTitle, confirmName }) => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const request = vi
+        .spyOn(universalProvidersApi, action)
+        .mockRejectedValue(new Error("backend busy"));
+      const { dialog, confirm } = await openConfirm(openTitle, confirmName);
+
+      fireEvent.click(confirm);
+
+      await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+      expect(dialog).toBeInTheDocument();
+      expect(confirm).toBeEnabled();
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
 });
