@@ -1,8 +1,9 @@
 use crate::deeplink::{
     import_mcp_from_deeplink, import_prompt_from_deeplink,
     import_provider_from_deeplink_with_consent, import_skill_from_deeplink, parse_deeplink_url,
-    preview_mcp_deeplink as preview_mcp, DeepLinkImportRequest, DeepLinkProviderConsent,
-    McpDeeplinkPreview, PendingDeeplink, PendingDeeplinks,
+    preview_mcp_deeplink as preview_mcp, preview_provider_deeplink as preview_provider,
+    DeepLinkImportRequest, DeepLinkProviderConsent, McpDeeplinkPreview, PendingDeeplink,
+    PendingDeeplinks, ProviderDeeplinkPreview,
 };
 use crate::store::AppState;
 use crate::url_redact::redact_url_for_log;
@@ -41,6 +42,17 @@ pub fn preview_mcp_deeplink(
     request: DeepLinkImportRequest,
 ) -> Result<McpDeeplinkPreview, String> {
     preview_mcp(&state, &request).map_err(|e| e.to_string())
+}
+
+/// What a provider deep link writes, built by the import code with the
+/// consent given so far (CCS-201): the complete Codex config.toml or Gemini
+/// env, and the Codex entries that read local env and need confirmation.
+#[tauri::command]
+pub async fn preview_provider_deeplink(
+    request: DeepLinkImportRequest,
+    consent: Option<DeepLinkProviderConsent>,
+) -> Result<ProviderDeeplinkPreview, String> {
+    preview_provider(&request, &consent.unwrap_or_default()).map_err(|e| e.to_string())
 }
 
 /// Import resource from a deep link request (unified handler)

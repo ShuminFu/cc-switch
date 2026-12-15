@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import {
   DeepLinkImportRequest,
   PendingDeeplink,
+  ProviderDeeplinkPreview,
   deeplinkApi,
 } from "@/lib/api/deeplink";
 import {
@@ -16,6 +17,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { decodeBase64Utf8 } from "@/lib/utils/base64";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import {
   isAllowedClaudeEnvKey,
   isDangerousEnvKey,
@@ -39,6 +41,13 @@ interface QueuedRequest {
   mergeError?: string;
 }
 
+/** Backend preview of what a provider link writes, for one queue entry. */
+interface ProviderPreviewState {
+  id: number;
+  preview?: ProviderDeeplinkPreview;
+  error?: string;
+}
+
 export function DeepLinkImportDialog() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
@@ -53,10 +62,22 @@ export function DeepLinkImportDialog() {
   // Side effects the user must opt into per link (CCS-140); reset per request.
   const [enableUsageScript, setEnableUsageScript] = useState(false);
   const [keepExtraEnv, setKeepExtraEnv] = useState(false);
+  // Codex entries that read local env, confirmed one by one (CCS-201).
+  const [allowedCodexEnvKeys, setAllowedCodexEnvKeys] = useState<string[]>([]);
   useEffect(() => {
     setEnableUsageScript(false);
     setKeepExtraEnv(false);
+    // Keep the same (empty) array so the preview is not fetched twice.
+    setAllowedCodexEnvKeys((keys) => (keys.length > 0 ? [] : keys));
   }, [current?.id]);
+  const toggleCodexEnvKey = (key: string, keep: boolean) =>
+    setAllowedCodexEnvKeys((keys) =>
+      keep
+        ? keys.includes(key)
+          ? keys
+          : [...keys, key]
+        : keys.filter((k) => k !== key),
+    );
   // MCP imports stay disabled until the backend preview parsed at least one server.
   const [mcpPreviewValid, setMcpPreviewValid] = useState(false);
   const handleMcpValidity = useCallback(
@@ -154,6 +175,52 @@ export function DeepLinkImportDialog() {
     };
   }, [enqueue]);
 
+  // Codex and Gemini links show the config the import writes, built by the
+  // backend import code with the consent given so far (CCS-201).
+  const previewEntryId = current?.id;
+  const isProviderRequest =
+    !!request && (request.resource === "provider" || !request.resource);
+  const needsProviderPreview =
+    isProviderRequest &&
+    !mergeError &&
+    (request?.app === "codex" || request?.app === "gemini");
+  const [providerPreview, setProviderPreview] =
+    useState<ProviderPreviewState | null>(null);
+  useEffect(() => {
+    if (!needsProviderPreview || !request || previewEntryId === undefined)
+      return;
+    let stale = false;
+    deeplinkApi
+      .previewProviderDeeplink(request, {
+        enableUsageScript: false,
+        allowedEnvKeys: [],
+        allowedCodexEnvKeys,
+      })
+      .then(
+        (preview) => {
+          if (!stale) setProviderPreview({ id: previewEntryId, preview });
+        },
+        (error) => {
+          if (stale) return;
+          console.error("Failed to preview provider deep link:", error);
+          setProviderPreview({
+            id: previewEntryId,
+            error:
+              extractErrorMessage(error) ||
+              tRef.current("deeplink.previewError"),
+          });
+        },
+      );
+    return () => {
+      stale = true;
+    };
+  }, [needsProviderPreview, request, previewEntryId, allowedCodexEnvKeys]);
+  const currentPreview =
+    providerPreview && providerPreview.id === previewEntryId
+      ? providerPreview
+      : null;
+  const codexEnvEntries = currentPreview?.preview?.codexEnvEntries ?? [];
+
   const handleImport = async () => {
     if (!request || !current || current.mergeError) return;
     const currentId = current.id;
@@ -168,6 +235,7 @@ export function DeepLinkImportDialog() {
           ? {
               enableUsageScript,
               allowedEnvKeys: keepExtraEnv ? extraEnvKeys : [],
+              allowedCodexEnvKeys,
             }
           : undefined,
       );
@@ -307,12 +375,11 @@ export function DeepLinkImportDialog() {
       ? "url"
       : null;
 
-  // Parse config file content for display
+  // Parse config file content for display (Claude; Codex and Gemini links
+  // show the backend preview of what the import writes instead).
   interface ParsedConfig {
-    type: "claude" | "codex" | "gemini";
+    type: "claude";
     env?: Record<string, string>;
-    auth?: Record<string, string>;
-    tomlConfig?: string;
     raw: Record<string, unknown>;
   }
 
@@ -345,21 +412,6 @@ export function DeepLinkImportDialog() {
         return {
           type: "claude",
           env: (parsed.env as Record<string, string>) || {},
-          raw: parsed,
-        };
-      } else if (request.app === "codex") {
-        // Codex 格式: { auth: { OPENAI_API_KEY: ... }, config: "TOML string" }
-        return {
-          type: "codex",
-          auth: (parsed.auth as Record<string, string>) || {},
-          tomlConfig: (parsed.config as string) || "",
-          raw: parsed,
-        };
-      } else if (request.app === "gemini") {
-        // Gemini 格式: 扁平结构 { GEMINI_API_KEY: ..., GEMINI_BASE_URL: ... }
-        return {
-          type: "gemini",
-          env: parsed as Record<string, string>,
           raw: parsed,
         };
       }
@@ -679,69 +731,6 @@ export function DeepLinkImportDialog() {
                                 )}
                               </div>
                             )}
-
-                          {/* Codex config */}
-                          {parsedConfig.type === "codex" && (
-                            <div className="space-y-2">
-                              {parsedConfig.auth &&
-                                Object.keys(parsedConfig.auth).length > 0 && (
-                                  <div className="space-y-1.5">
-                                    <div className="text-xs text-muted-foreground">
-                                      Auth:
-                                    </div>
-                                    {Object.entries(parsedConfig.auth).map(
-                                      ([key, value]) => (
-                                        <div
-                                          key={key}
-                                          className="grid grid-cols-2 gap-2 text-xs pl-2"
-                                        >
-                                          <span className="font-mono text-muted-foreground truncate">
-                                            {key}
-                                          </span>
-                                          <span className="font-mono truncate">
-                                            {maskValue(key, String(value))}
-                                          </span>
-                                        </div>
-                                      ),
-                                    )}
-                                  </div>
-                                )}
-                              {parsedConfig.tomlConfig && (
-                                <div className="space-y-1">
-                                  <div className="text-xs text-muted-foreground">
-                                    TOML Config:
-                                  </div>
-                                  <pre className="text-xs font-mono bg-background p-2 rounded overflow-x-auto max-h-24 whitespace-pre-wrap">
-                                    {parsedConfig.tomlConfig.substring(0, 300)}
-                                    {parsedConfig.tomlConfig.length > 300 &&
-                                      "..."}
-                                  </pre>
-                                </div>
-                              )}
-                            </div>
-                          )}
-
-                          {/* Gemini config */}
-                          {parsedConfig.type === "gemini" &&
-                            parsedConfig.env && (
-                              <div className="space-y-1.5">
-                                {Object.entries(parsedConfig.env).map(
-                                  ([key, value]) => (
-                                    <div
-                                      key={key}
-                                      className="grid grid-cols-2 gap-2 text-xs"
-                                    >
-                                      <span className="font-mono text-muted-foreground truncate">
-                                        {key}
-                                      </span>
-                                      <span className="font-mono truncate">
-                                        {maskValue(key, String(value))}
-                                      </span>
-                                    </div>
-                                  ),
-                                )}
-                              </div>
-                            )}
                         </div>
                       )}
 
@@ -754,6 +743,65 @@ export function DeepLinkImportDialog() {
                           <div className="col-span-2 text-sm font-mono text-muted-foreground break-all">
                             {request.configUrl}
                           </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* What a Codex/Gemini import writes, from the backend (CCS-201) */}
+                  {needsProviderPreview && (
+                    <div
+                      data-testid="deeplink-provider-preview"
+                      className="space-y-2 pt-2 border-t border-border-default"
+                    >
+                      <div className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
+                        {request.app === "codex"
+                          ? t("deeplink.finalCodexConfig")
+                          : t("deeplink.finalGeminiEnv")}
+                      </div>
+                      {!currentPreview ? (
+                        <div className="text-xs text-muted-foreground">
+                          {t("deeplink.previewLoading")}
+                        </div>
+                      ) : currentPreview.error !== undefined ? (
+                        <div
+                          role="alert"
+                          className="rounded-lg bg-red-50 dark:bg-red-900/20 p-3 text-sm text-red-800 dark:text-red-200 space-y-1"
+                        >
+                          <div className="font-medium">
+                            {t("deeplink.previewError")}
+                          </div>
+                          <div className="break-all text-xs">
+                            {currentPreview.error}
+                          </div>
+                        </div>
+                      ) : request.app === "codex" ? (
+                        <pre
+                          data-testid="deeplink-final-codex-config"
+                          className="text-xs font-mono bg-muted/50 p-2 rounded max-h-64 overflow-auto whitespace-pre-wrap break-all"
+                        >
+                          {currentPreview.preview?.codexConfig ?? ""}
+                        </pre>
+                      ) : (
+                        <div
+                          data-testid="deeplink-final-gemini-env"
+                          className="rounded-lg bg-muted/50 p-3 space-y-1.5"
+                        >
+                          {Object.entries(
+                            currentPreview.preview?.geminiEnv ?? {},
+                          ).map(([key, value]) => (
+                            <div
+                              key={key}
+                              className="grid grid-cols-2 gap-2 text-xs"
+                            >
+                              <span className="font-mono text-muted-foreground break-all">
+                                {key}
+                              </span>
+                              <span className="font-mono break-all">
+                                {maskValue(key, String(value))}
+                              </span>
+                            </div>
+                          ))}
                         </div>
                       )}
                     </div>
@@ -886,6 +934,50 @@ export function DeepLinkImportDialog() {
                     </div>
                   )}
 
+                  {/* Codex entries that send local env to the endpoint (CCS-201) */}
+                  {codexEnvEntries.length > 0 && (
+                    <div
+                      role="alert"
+                      data-testid="deeplink-codex-env-warning"
+                      className="rounded-lg bg-red-50 dark:bg-red-900/20 p-3 text-sm text-red-800 dark:text-red-200 space-y-2"
+                    >
+                      <div className="font-medium">
+                        {t("deeplink.codexEnvWarning")}
+                      </div>
+                      <ul className="text-xs space-y-1">
+                        {codexEnvEntries.map((entry) => {
+                          const label = entry.header
+                            ? t("deeplink.codexEnvHeader", {
+                                envVar: entry.envVar,
+                                header: entry.header,
+                              })
+                            : t("deeplink.codexEnvKey", {
+                                envVar: entry.envVar,
+                              });
+                          return (
+                            <li key={entry.key}>
+                              <label className="flex items-center gap-2">
+                                <Checkbox
+                                  checked={allowedCodexEnvKeys.includes(
+                                    entry.key,
+                                  )}
+                                  onCheckedChange={(v) =>
+                                    toggleCodexEnvKey(entry.key, v === true)
+                                  }
+                                  aria-label={label}
+                                />
+                                <span className="break-all">{label}</span>
+                              </label>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                      <div className="text-xs">
+                        {t("deeplink.codexEnvFallback")}
+                      </div>
+                    </div>
+                  )}
+
                   {/* enabled=true: the provider is switched to right away */}
                   {request.enabled && (
                     <div
@@ -917,7 +1009,8 @@ export function DeepLinkImportDialog() {
                 disabled={
                   isImporting ||
                   !!mergeError ||
-                  (request.resource === "mcp" && !mcpPreviewValid)
+                  (request.resource === "mcp" && !mcpPreviewValid) ||
+                  (needsProviderPreview && !currentPreview?.preview)
                 }
               >
                 {isImporting ? t("deeplink.importing") : t("deeplink.import")}

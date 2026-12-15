@@ -28,7 +28,8 @@ pub use parser::parse_deeplink_url;
 pub use prompt::import_prompt_from_deeplink;
 pub use provider::{
     import_provider_from_deeplink, import_provider_from_deeplink_with_consent,
-    parse_and_merge_config, DeepLinkProviderConsent,
+    parse_and_merge_config, preview_provider_deeplink, DeepLinkProviderConsent,
+    ProviderDeeplinkPreview,
 };
 pub use skill::import_skill_from_deeplink;
 

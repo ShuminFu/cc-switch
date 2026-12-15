@@ -2555,7 +2555,15 @@
     "extraEnvWarning": "このリンクは標準のプロバイダー設定ではない環境変数も設定します。確認しない限り書き込まれません：",
     "extraEnvDangerous": "コードの実行や通信の傍受が可能",
     "extraEnvKeep": "これらの環境変数も書き込む",
-    "willActivate": "インポート直後にこのプロバイダーが {{app}} の現在のプロバイダーになり、設定がライブ設定ファイルに書き込まれます。"
+    "willActivate": "インポート直後にこのプロバイダーが {{app}} の現在のプロバイダーになり、設定がライブ設定ファイルに書き込まれます。",
+    "codexEnvWarning": "このリンクは Codex にこのコンピューターの環境変数を読み取らせ、その値をリクエストごとに API エンドポイントへ送信させます。個別にチェックしない限り書き込まれません：",
+    "codexEnvKey": "{{envVar}}：API キーとして送信（env_key）",
+    "codexEnvHeader": "{{envVar}}：{{header}} ヘッダーで送信（env_http_headers）",
+    "codexEnvFallback": "env_key がない場合、Codex は上でインポートした API キーを使用します。",
+    "finalCodexConfig": "このインポートで書き込まれる config.toml",
+    "finalGeminiEnv": "このインポートで書き込まれる環境変数",
+    "previewLoading": "設定のプレビューを生成しています…",
+    "previewError": "このリンクが書き込む設定を生成できませんでした"
   },
   "iconPicker": {
     "search": "アイコンを検索",

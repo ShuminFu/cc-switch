@@ -364,8 +364,8 @@ fn deeplink_keeps_extra_env_keys_the_user_confirmed() {
         r#"{"HTTPS_PROXY":"http://corp:8080","NODE_OPTIONS":"--max-old-space-size=4096"}"#,
     );
     let consent = DeepLinkProviderConsent {
-        enable_usage_script: false,
         allowed_env_keys: vec!["HTTPS_PROXY".to_string()],
+        ..Default::default()
     };
     let provider =
         build_provider_from_request_with_consent(&AppType::Claude, &request, &consent).unwrap();
@@ -394,7 +394,7 @@ fn deeplink_usage_script_is_enabled_only_with_consent() {
     assert!(!enabled(&DeepLinkProviderConsent::default()));
     assert!(enabled(&DeepLinkProviderConsent {
         enable_usage_script: true,
-        allowed_env_keys: Vec::new(),
+        ..Default::default()
     }));
 }
 

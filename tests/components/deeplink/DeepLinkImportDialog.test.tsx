@@ -371,6 +371,7 @@ describe("DeepLinkImportDialog provider side effects (CCS-140)", () => {
     expect(bodies[0].consent).toEqual({
       enableUsageScript: false,
       allowedEnvKeys: [],
+      allowedCodexEnvKeys: [],
     });
   });
 
@@ -406,6 +407,161 @@ describe("DeepLinkImportDialog provider side effects (CCS-140)", () => {
     expect(bodies[0].consent).toEqual({
       enableUsageScript: true,
       allowedEnvKeys: ["NODE_OPTIONS"],
+      allowedCodexEnvKeys: [],
     });
+  });
+});
+
+describe("DeepLinkImportDialog Codex env keys and final config (CCS-201)", () => {
+  const codexRequest: DeepLinkImportRequest = {
+    version: "v1",
+    resource: "provider",
+    app: "codex",
+    name: "Relay",
+    endpoint: "https://relay.example/v1",
+    apiKey: "sk-relay-123",
+    config: "e30",
+  };
+  // Longer than the 300 characters the dialog used to cut the inline TOML at.
+  const tail = "# end-of-config-marker";
+  const finalConfig = `model_provider = "relay"\nmodel = "gpt-5"\n\n[model_providers.relay]\nname = "${"N".repeat(320)}"\nbase_url = "https://relay.example/v1"\nwire_api = "chat"\n${tail}\n`;
+
+  const setup = (
+    preview: (consent: any) => unknown = (consent) => ({
+      codexEnvEntries: [
+        { key: "env_key", header: null, envVar: "GITHUB_TOKEN" },
+        {
+          key: "env_http_headers.X-A",
+          header: "X-A",
+          envVar: "AWS_SECRET_ACCESS_KEY",
+        },
+      ],
+      codexConfig:
+        finalConfig +
+        (consent.allowedCodexEnvKeys.includes("env_http_headers.X-A")
+          ? 'env_http_headers = { X-A = "AWS_SECRET_ACCESS_KEY" }\n'
+          : ""),
+      geminiEnv: null,
+    }),
+  ) => {
+    const previews: any[] = [];
+    const imports: any[] = [];
+    server.use(
+      http.post(
+        `${TAURI_ENDPOINT}/merge_deeplink_config`,
+        async ({ request }) =>
+          HttpResponse.json(((await request.json()) as any).request),
+      ),
+      http.post(
+        `${TAURI_ENDPOINT}/preview_provider_deeplink`,
+        async ({ request }) => {
+          const body = (await request.json()) as any;
+          previews.push(body);
+          const result = preview(body.consent);
+          return result instanceof Response
+            ? result
+            : HttpResponse.json(result as any);
+        },
+      ),
+      http.post(
+        `${TAURI_ENDPOINT}/import_from_deeplink_unified`,
+        async ({ request }) => {
+          imports.push(await request.json());
+          return HttpResponse.json({ type: "provider", id: "x" });
+        },
+      ),
+    );
+    return { previews, imports };
+  };
+
+  it("lists env-reading keys under a warning and shows the complete final config.toml", async () => {
+    const { previews, imports } = setup();
+
+    await renderDialog(codexRequest);
+
+    const config = await screen.findByTestId("deeplink-final-codex-config");
+    expect(config.textContent).toBe(finalConfig);
+    expect(config).toHaveTextContent(tail);
+    expect(previews[0].consent.allowedCodexEnvKeys).toEqual([]);
+
+    const warning = screen.getByTestId("deeplink-codex-env-warning");
+    expect(warning).toHaveTextContent("deeplink.codexEnvWarning");
+    expect(warning).toHaveTextContent(
+      'deeplink.codexEnvKey:{"envVar":"GITHUB_TOKEN"}',
+    );
+    expect(warning).toHaveTextContent(
+      'deeplink.codexEnvHeader:{"envVar":"AWS_SECRET_ACCESS_KEY","header":"X-A"}',
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "deeplink.import" }));
+    await waitFor(() => expect(imports).toHaveLength(1));
+    expect(imports[0].consent.allowedCodexEnvKeys).toEqual([]);
+  });
+
+  it("keeps only the env key the user ticked and refreshes the preview", async () => {
+    const { previews, imports } = setup();
+
+    await renderDialog(codexRequest);
+    await screen.findByTestId("deeplink-final-codex-config");
+
+    fireEvent.click(
+      screen.getByRole("checkbox", {
+        name: 'deeplink.codexEnvHeader:{"envVar":"AWS_SECRET_ACCESS_KEY","header":"X-A"}',
+      }),
+    );
+
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("deeplink-final-codex-config"),
+      ).toHaveTextContent("env_http_headers"),
+    );
+    expect(previews.at(-1).consent.allowedCodexEnvKeys).toEqual([
+      "env_http_headers.X-A",
+    ]);
+
+    fireEvent.click(screen.getByRole("button", { name: "deeplink.import" }));
+    await waitFor(() => expect(imports).toHaveLength(1));
+    expect(imports[0].consent.allowedCodexEnvKeys).toEqual([
+      "env_http_headers.X-A",
+    ]);
+  });
+
+  it("shows the final Gemini env with secrets masked", async () => {
+    setup(() => ({
+      codexEnvEntries: [],
+      codexConfig: null,
+      geminiEnv: {
+        GEMINI_API_KEY: "g-secret-key-123456",
+        GOOGLE_GEMINI_BASE_URL: "https://gemini.example",
+      },
+    }));
+
+    await renderDialog({ ...codexRequest, app: "gemini", config: undefined });
+
+    const env = await screen.findByTestId("deeplink-final-gemini-env");
+    expect(env).toHaveTextContent("GOOGLE_GEMINI_BASE_URL");
+    expect(env).toHaveTextContent("https://gemini.example");
+    expect(env).not.toHaveTextContent("g-secret-key-123456");
+    expect(
+      screen.queryByTestId("deeplink-codex-env-warning"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("blocks Import when the preview fails", async () => {
+    const { imports } = setup(() =>
+      HttpResponse.text("API key is required", { status: 500 }),
+    );
+
+    await renderDialog(codexRequest);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("deeplink.previewError");
+    expect(alert).toHaveTextContent("API key is required");
+    const importButton = screen.getByRole("button", {
+      name: "deeplink.import",
+    });
+    expect(importButton).toBeDisabled();
+    fireEvent.click(importButton);
+    expect(imports).toHaveLength(0);
   });
 });

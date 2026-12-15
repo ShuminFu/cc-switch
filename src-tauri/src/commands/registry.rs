@@ -132,6 +132,7 @@ pub(crate) fn invoke_handler(
         crate::commands::take_pending_deeplinks,
         crate::commands::merge_deeplink_config,
         crate::commands::preview_mcp_deeplink,
+        crate::commands::preview_provider_deeplink,
         crate::commands::import_from_deeplink_unified,
         crate::bootstrap::tray::update_tray_menu,
         // Environment variable management

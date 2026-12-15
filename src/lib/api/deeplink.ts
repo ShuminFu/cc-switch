@@ -9,6 +9,31 @@ export interface DeepLinkProviderConsent {
   enableUsageScript: boolean;
   /** Non-allowlisted Claude env keys from `config` to keep. */
   allowedEnvKeys: string[];
+  /** Codex entries that read local env to keep, by {@link CodexEnvEntry.key} (CCS-201). */
+  allowedCodexEnvKeys: string[];
+}
+
+/**
+ * A Codex provider entry of the link that makes Codex read a local environment
+ * variable and send its value to the endpoint (CCS-201).
+ */
+export interface CodexEnvEntry {
+  /** Consent id: `env_key` or `env_http_headers.<header>`. */
+  key: string;
+  /** Header the value is sent in; null for `env_key` (the bearer token). */
+  header?: string | null;
+  /** The local environment variable Codex reads. */
+  envVar: string;
+}
+
+/** What a provider link writes, built by the backend import code (CCS-201). */
+export interface ProviderDeeplinkPreview {
+  /** Codex entries that read local env; each is left out unless confirmed. */
+  codexEnvEntries: CodexEnvEntry[];
+  /** Codex: the complete config.toml the import stores. */
+  codexConfig?: string | null;
+  /** Gemini: the complete env the import stores. */
+  geminiEnv?: Record<string, unknown> | null;
 }
 
 export interface DeepLinkImportRequest {
@@ -156,6 +181,17 @@ export const deeplinkApi = {
     request: DeepLinkImportRequest,
   ): Promise<McpDeeplinkPreview> => {
     return invoke("preview_mcp_deeplink", { request });
+  },
+
+  /**
+   * What a provider link would write with `consent`: the complete Codex
+   * config.toml or Gemini env, and the Codex entries that read local env.
+   */
+  previewProviderDeeplink: async (
+    request: DeepLinkImportRequest,
+    consent: DeepLinkProviderConsent,
+  ): Promise<ProviderDeeplinkPreview> => {
+    return invoke("preview_provider_deeplink", { request, consent });
   },
 
   /**

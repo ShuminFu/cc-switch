@@ -2555,7 +2555,15 @@
     "extraEnvWarning": "此链接还会设置非标准供应商配置的环境变量。除非你确认，否则不会写入：",
     "extraEnvDangerous": "可执行代码或拦截流量",
     "extraEnvKeep": "同时写入这些环境变量",
-    "willActivate": "导入后此供应商将立即成为 {{app}} 的当前供应商，其配置会写入 live 配置文件。"
+    "willActivate": "导入后此供应商将立即成为 {{app}} 的当前供应商，其配置会写入 live 配置文件。",
+    "codexEnvWarning": "此链接会让 Codex 读取本机的环境变量，并在每次请求时把它们的值发送到 API 端点。除非你逐项勾选，否则不会写入：",
+    "codexEnvKey": "{{envVar}}：作为 API Key 发送（env_key）",
+    "codexEnvHeader": "{{envVar}}：通过 {{header}} 请求头发送（env_http_headers）",
+    "codexEnvFallback": "不写入 env_key 时，Codex 使用上方导入的 API Key。",
+    "finalCodexConfig": "本次导入将写入的 config.toml",
+    "finalGeminiEnv": "本次导入将写入的环境变量",
+    "previewLoading": "正在生成配置预览…",
+    "previewError": "无法生成此链接将写入的配置"
   },
   "iconPicker": {
     "search": "搜索图标",
