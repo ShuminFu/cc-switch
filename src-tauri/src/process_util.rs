@@ -11,6 +11,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// How long a finished command's output is still read when something it left
+/// running in the background keeps the pipes open (never past the deadline).
+const OUTPUT_GRACE_AFTER_EXIT: Duration = Duration::from_secs(2);
+
 /// Windows `CREATE_NO_WINDOW`：GUI 子系统应用启动控制台程序时不弹出黑框。
 #[cfg(target_os = "windows")]
 pub const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -36,11 +40,12 @@ pub enum DeadlineError {
 
 /// Run `cmd` like `Command::output()`, but give up after `timeout`: the
 /// process and everything it started (on Unix its whole process group, on
-/// Windows its process tree) is killed and [`DeadlineError::TimedOut`] is
-/// returned. Output is read only until the deadline as well: when the process
-/// exits but something it left running in the background keeps the pipes
-/// open, that process group is killed at the deadline and the output read so
-/// far is returned.
+/// Windows its job object or process tree) is killed and
+/// [`DeadlineError::TimedOut`] is returned. When the process exits but
+/// something it left running in the background keeps the pipes open, the
+/// output is read for [`OUTPUT_GRACE_AFTER_EXIT`] more (at most until the
+/// deadline), then what is left is killed and the output read so far is
+/// returned.
 ///
 /// stdin is null, so the command never waits for input. This blocks: call it
 /// from `spawn_blocking` in async code.
@@ -69,6 +74,7 @@ pub fn output_with_deadline(cmd: &mut Command, timeout: Duration) -> Result<Outp
         .stderr(Stdio::piped())
         .spawn()
         .map_err(DeadlineError::Io)?;
+    let tree = ProcessTree::new(&child);
 
     let stdout = PipeReader::spawn(
         child
@@ -88,14 +94,14 @@ pub fn output_with_deadline(cmd: &mut Command, timeout: Duration) -> Result<Outp
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() >= deadline => {
-                kill_process_tree(&mut child);
+                tree.kill(&mut child);
                 let _ = child.wait();
                 // Reader threads finish once the killed processes close the pipes.
                 return Err(DeadlineError::TimedOut);
             }
             Ok(None) => thread::sleep(Duration::from_millis(25)),
             Err(e) => {
-                kill_process_tree(&mut child);
+                tree.kill(&mut child);
                 let _ = child.wait();
                 return Err(DeadlineError::Io(e));
             }
@@ -103,10 +109,11 @@ pub fn output_with_deadline(cmd: &mut Command, timeout: Duration) -> Result<Outp
     };
     // A background process the child started can hold the pipes open after
     // the child exited, and the caller may hold a lock while it waits: read
-    // until the deadline, then kill what is left of the process group.
-    if !(stdout.wait_for_eof(deadline) && stderr.wait_for_eof(deadline)) {
+    // for a short grace only, then kill what is left.
+    let read_until = deadline.min(Instant::now() + OUTPUT_GRACE_AFTER_EXIT);
+    if !(stdout.wait_for_eof(read_until) && stderr.wait_for_eof(read_until)) {
         log::warn!("a process left running by a command kept its output open; killing it");
-        kill_process_tree(&mut child);
+        tree.kill_leftovers();
         let grace = Instant::now() + Duration::from_millis(500);
         stdout.wait_for_eof(grace);
         stderr.wait_for_eof(grace);
@@ -164,28 +171,138 @@ impl PipeReader {
     }
 }
 
-fn kill_process_tree(child: &mut Child) {
-    #[cfg(unix)]
-    {
-        // The child leads its own session and process group (setsid above).
-        let _ = Command::new("kill")
-            .args(["-9", "--", &format!("-{}", child.id())])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+/// The child and everything it starts, killable together: on Unix the process
+/// group the child leads (`setsid` above), on Windows a job object, or the
+/// process tree `taskkill /T` finds when the child could not join one.
+struct ProcessTree {
+    /// The child's PID, which is also its process group ID on Unix.
+    pid: u32,
+    #[cfg(windows)]
+    job: Option<job::Job>,
+}
+
+impl ProcessTree {
+    fn new(child: &Child) -> Self {
+        Self {
+            pid: child.id(),
+            #[cfg(windows)]
+            job: job::Job::adopt(child),
+        }
     }
-    #[cfg(target_os = "windows")]
-    {
-        let mut taskkill = Command::new("taskkill");
-        taskkill.args(["/PID", &child.id().to_string(), "/T", "/F"]);
-        let _ = hide_console_window(&mut taskkill)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+
+    /// Kill the child and everything it started. The child has not been
+    /// reaped yet, so its PID (and on Unix its process group ID) is still its.
+    fn kill(&self, child: &mut Child) {
+        #[cfg(unix)]
+        {
+            // SAFETY: kill(2) on the child's own process group.
+            unsafe { libc::kill(-(self.pid as libc::pid_t), libc::SIGKILL) };
+        }
+        #[cfg(windows)]
+        {
+            match &self.job {
+                Some(job) => job.terminate(),
+                None => taskkill_tree(self.pid),
+            }
+        }
+        let _ = child.kill();
     }
-    let _ = child.kill();
+
+    /// Kill what the child left running after it exited and was reaped.
+    fn kill_leftovers(&self) {
+        #[cfg(unix)]
+        {
+            // The group ID is the reaped child's PID. A group with members
+            // left keeps that number taken, but once its last member exits the
+            // system may hand the number out again, so signal only while a
+            // group of that ID still exists. A process that moved to a group of
+            // its own (a daemon) is not reached, and the output reader threads
+            // then end only when it closes the pipes.
+            let pgid = -(self.pid as libc::pid_t);
+            // SAFETY: kill(2); signal 0 only checks that the group exists.
+            unsafe {
+                if libc::kill(pgid, 0) == 0 {
+                    libc::kill(pgid, libc::SIGKILL);
+                }
+            }
+        }
+        #[cfg(windows)]
+        {
+            // The job holds exactly what the child started. Without one there
+            // is nothing safe to do: `taskkill /T` walks the tree from a
+            // running root only, so what the child left behind keeps running
+            // and the output reader threads end only when it exits.
+            if let Some(job) = &self.job {
+                job.terminate();
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn taskkill_tree(pid: u32) {
+    let mut taskkill = Command::new("taskkill");
+    taskkill.args(["/PID", &pid.to_string(), "/T", "/F"]);
+    let _ = hide_console_window(&mut taskkill)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(windows)]
+mod job {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::process::Child;
+
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject,
+    };
+
+    /// An unnamed job object holding a child process and every process it
+    /// starts afterwards (they inherit the job). Closing the handle does not
+    /// kill them: only [`Job::terminate`] does.
+    pub(super) struct Job(OwnedHandle);
+
+    impl Job {
+        /// `None` when no job could be created or the child could not join it.
+        /// A process the child started before it joined is not in the job.
+        pub(super) fn adopt(child: &Child) -> Option<Self> {
+            // SAFETY: default security attributes and no name.
+            let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if raw.is_null() {
+                log::warn!(
+                    "CreateJobObjectW failed: {}",
+                    std::io::Error::last_os_error()
+                );
+                return None;
+            }
+            // SAFETY: `raw` is a valid job handle that nothing else owns.
+            let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+            // SAFETY: both handles are valid for the duration of the call.
+            let joined =
+                unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) };
+            if joined == 0 {
+                log::warn!(
+                    "AssignProcessToJobObject failed: {}",
+                    std::io::Error::last_os_error()
+                );
+                return None;
+            }
+            Some(Self(job))
+        }
+
+        /// Kill every process in the job.
+        pub(super) fn terminate(&self) {
+            // SAFETY: the handle stays valid while `self` lives.
+            if unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) } == 0 {
+                log::warn!(
+                    "TerminateJobObject failed: {}",
+                    std::io::Error::last_os_error()
+                );
+            }
+        }
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -249,6 +366,29 @@ mod tests {
         assert!(wait_until_gone(&pid), "the background sleep must be killed");
     }
 
+    /// CCS-261/299 follow-up: once the command has exited, a background
+    /// process holding its output delays the call by the short grace only,
+    /// not until a long deadline, and is killed.
+    #[test]
+    fn exited_command_returns_after_a_short_grace_despite_a_long_timeout() {
+        let started = Instant::now();
+        let output = output_with_deadline(
+            Command::new("sh").arg("-c").arg("sleep 60 & echo $!"),
+            Duration::from_secs(30),
+        )
+        .expect("the command itself finished");
+        let elapsed = started.elapsed();
+
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            elapsed < OUTPUT_GRACE_AFTER_EXIT + Duration::from_secs(3),
+            "{elapsed:?}"
+        );
+        let pid = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        assert!(pid.parse::<u32>().is_ok(), "{output:?}");
+        assert!(wait_until_gone(&pid), "the background sleep must be killed");
+    }
+
     #[test]
     fn missing_program_is_an_io_error() {
         let result = output_with_deadline(
@@ -256,5 +396,31 @@ mod tests {
             Duration::from_secs(1),
         );
         assert!(matches!(result, Err(DeadlineError::Io(_))), "{result:?}");
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    /// The Windows side of the test above: `start /B` leaves `ping` running
+    /// with the command's output handles after `cmd` exits. The call returns
+    /// after the short grace rather than at the deadline (the job object then
+    /// kills `ping`; that part is not asserted here).
+    #[test]
+    fn exited_command_returns_after_a_short_grace_despite_a_long_timeout() {
+        let started = Instant::now();
+        let output = output_with_deadline(
+            Command::new("cmd").args(["/C", "start /B ping -n 30 127.0.0.1 & echo started"]),
+            Duration::from_secs(20),
+        )
+        .expect("cmd itself finished");
+        let elapsed = started.elapsed();
+
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            elapsed < OUTPUT_GRACE_AFTER_EXIT + Duration::from_secs(5),
+            "{elapsed:?}"
+        );
     }
 }
