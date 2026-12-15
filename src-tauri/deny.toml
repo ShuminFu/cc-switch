@@ -48,7 +48,7 @@ ignore = [
     { id = "RUSTSEC-2025-0081", reason = "unic-* is unmaintained (via urlpattern 0.3 in tauri-utils)" },
     { id = "RUSTSEC-2025-0098", reason = "unic-* is unmaintained (via urlpattern 0.3 in tauri-utils)" },
     { id = "RUSTSEC-2025-0100", reason = "unic-* is unmaintained (via urlpattern 0.3 in tauri-utils)" },
-    { id = "RUSTSEC-2026-0097", reason = "rand 0.7.3 (via phf_generator 0.8 in tauri-utils, no 0.7 fix) and 0.8.5 (fixed in 0.8.6, `cargo update -p rand@0.8.5`): unsound only when a custom logger calls rand::rng()" },
+    { id = "RUSTSEC-2026-0097", reason = "rand 0.7.3 (via phf_generator 0.8 in tauri-utils; no 0.7 fix): unsound only when a custom logger calls rand::thread_rng()" },
     { id = "RUSTSEC-2026-0205", reason = "scc 2.4 (via the serial_test dev-dependency; not in the app): unsound Array::insert when a comparator panics; fixed in scc 3.8.4, which serial_test 3.4 does not use" },
     { id = "RUSTSEC-2026-0370", reason = "zvariant, zbus_names and zvariant_derive are unmaintained since they merged into zbus 6 (via zbus 5 in tauri-plugin-opener and tauri-plugin-single-instance, Linux D-Bus)" },
     { id = "RUSTSEC-2026-0371", reason = "zvariant, zbus_names and zvariant_derive are unmaintained since they merged into zbus 6 (via zbus 5 in tauri-plugin-opener and tauri-plugin-single-instance, Linux D-Bus)" },
