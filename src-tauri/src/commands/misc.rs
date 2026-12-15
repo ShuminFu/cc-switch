@@ -3694,14 +3694,15 @@ fn launch_linux_terminal(
             || which_command(terminal);
 
         if terminal_exists {
-            let result = Command::new(terminal)
-                .args(&args)
-                .arg("sh")
-                .arg(script_file.to_string_lossy().as_ref())
-                .spawn();
+            let result = spawn_detached(
+                Command::new(terminal)
+                    .args(&args)
+                    .arg("sh")
+                    .arg(script_file.to_string_lossy().as_ref()),
+            );
 
             match result {
-                Ok(_) => return Ok(()),
+                Ok(()) => return Ok(()),
                 Err(e) => {
                     last_error = format!("执行 {} 失败: {}", terminal, e);
                 }
@@ -3713,6 +3714,25 @@ fn launch_linux_terminal(
     let _ = std::fs::remove_file(&script_file);
     let _ = std::fs::remove_file(config_file);
     Err(last_error)
+}
+
+/// Start a terminal and reap it on a background thread once it exits
+/// (CCS-271). gnome-terminal, konsole and xfce4-terminal hand the window to a
+/// server process and exit at once; a dropped `Child` is never waited for, so
+/// each launch left a zombie until CC Switch quit. Every Linux terminal launch
+/// goes through here.
+#[cfg(target_os = "linux")]
+fn spawn_detached(cmd: &mut std::process::Command) -> std::io::Result<()> {
+    let mut child = cmd.spawn()?;
+    let reaper = std::thread::Builder::new()
+        .name("terminal-reaper".to_string())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+    if let Err(e) = reaper {
+        log::warn!("启动终端进程回收线程失败: {e}");
+    }
+    Ok(())
 }
 
 /// Check if a command exists using `which`
@@ -3975,13 +3995,14 @@ read -r _
                     .any(|dir| std::path::Path::new(&format!("{}/{}", dir, terminal)).exists());
 
             if terminal_exists {
-                let spawn_result = Command::new(terminal)
-                    .args(&args)
-                    .arg("sh")
-                    .arg(script_file.to_string_lossy().as_ref())
-                    .spawn();
+                let spawn_result = spawn_detached(
+                    Command::new(terminal)
+                        .args(&args)
+                        .arg("sh")
+                        .arg(script_file.to_string_lossy().as_ref()),
+                );
                 match spawn_result {
-                    Ok(_) => return Ok(()),
+                    Ok(()) => return Ok(()),
                     Err(e) => {
                         last_error = format!("执行 {} 失败: {}", terminal, e);
                     }
@@ -4301,6 +4322,60 @@ mod tests {
 
         let logged = std::fs::read_to_string(&log).expect("the search-path npm ran");
         assert_eq!(logged.trim(), "i -g @openai/codex@latest");
+    }
+
+    /// CCS-271: a terminal that exits right away (gnome-terminal hands the
+    /// window to its server) is reaped instead of staying a zombie. The check
+    /// reads `/proc/<pid>` rather than calling `waitpid(-1, WNOHANG)`, which
+    /// would reap it itself and could steal children of tests running in
+    /// parallel.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[serial_test::serial]
+    fn linux_terminal_launch_reaps_a_terminal_that_exits_at_once() {
+        let mut home = crate::test_support::TestHome::new();
+        let bin = home.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let pid_file = home.path().join("terminal.pid");
+        write_executable(
+            &bin.join("gnome-terminal"),
+            &format!("#!/bin/sh\necho $$ > '{}'\nexit 0\n", pid_file.display()),
+        );
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path =
+            std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&path)))
+                .unwrap();
+        home.env().set("PATH", path);
+
+        let result = launch_terminal_running("true", "ccs271");
+        let _ = std::fs::remove_file(
+            std::env::temp_dir().join(format!("cc_switch_ccs271_{}.sh", std::process::id())),
+        );
+        result.expect("the fake terminal starts");
+
+        let mut pid = None;
+        for _ in 0..100 {
+            pid = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|raw| raw.trim().parse::<u32>().ok());
+            if pid.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let pid = pid.expect("the fake terminal ran");
+
+        let proc_entry = PathBuf::from(format!("/proc/{pid}"));
+        for _ in 0..100 {
+            if !proc_entry.exists() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!(
+            "the terminal was not reaped: {:?}",
+            std::fs::read_to_string(proc_entry.join("stat"))
+        );
     }
 
     #[cfg(unix)]
