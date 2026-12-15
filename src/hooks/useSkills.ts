@@ -365,10 +365,11 @@ export function useSearchSkillsSh(query: string, limit: number) {
       skillsApi.searchSkillsSh(query, limit, pageParam),
     initialPageParam: 0,
     getNextPageParam: (lastPage, _allPages, lastPageParam) => {
-      const nextOffset = lastPageParam + lastPage.skills.length;
-      return lastPage.skills.length > 0 && nextOffset < lastPage.totalCount
-        ? nextOffset
-        : undefined;
+      // `offset` counts skills.sh results before the backend drops the ones
+      // not on GitHub, so a page can come back short or even empty with more
+      // to come: step by the page size asked for, not by what came back.
+      const nextOffset = lastPageParam + limit;
+      return nextOffset < lastPage.totalCount ? nextOffset : undefined;
     },
     enabled: query.length >= 2,
     staleTime: 5 * 60 * 1000,

@@ -54,16 +54,21 @@ const setSearchResult = (
   searchReplies.set(`${query}:${offset}`, result);
 };
 
-/** Serves every page of `query` from `catalog`, like the skills.sh API. */
+/**
+ * Serves every page of `query` from `catalog`, like the skills.sh API. The
+ * backend drops results that are not on GitHub after paging, so `keep` can
+ * shrink a page, or empty it, while `totalCount` still counts every result.
+ */
 const serveCatalog = (
   query: string,
   catalog: () => SkillsShDiscoverableSkill[] | string,
+  keep: (skill: SkillsShDiscoverableSkill) => boolean = () => true,
 ) => {
   searchReplies.set(query, (offset, limit) => {
     const skills = catalog();
     if (typeof skills === "string") return skills;
     return {
-      skills: skills.slice(offset, offset + limit),
+      skills: skills.slice(offset, offset + limit).filter(keep),
       totalCount: skills.length,
       query,
     };
@@ -426,9 +431,9 @@ describe("SkillsPage - skills.sh pages and failures (CCS-287)", () => {
     skillReposMock = [];
   });
 
-  // A full first page (20) and 5 more results.
-  const makeCatalog = () =>
-    Array.from({ length: 25 }, (_, i) =>
+  // By default a full first page (20) and 5 more results.
+  const makeCatalog = (length = 25) =>
+    Array.from({ length }, (_, i) =>
       makeSkillsShSkill({
         key: `skill-${i}:owner:repo`,
         name: `Skill ${i}`,
@@ -466,6 +471,41 @@ describe("SkillsPage - skills.sh pages and failures (CCS-287)", () => {
     await waitFor(() => expect(shownSkills()).toHaveLength(25));
     expect(shownSkills()).toEqual(catalog.map((skill) => skill.name));
     expect(loadMoreButton()).not.toBeInTheDocument();
+  });
+
+  it("pages by offset when the backend drops results from a page (CCS-287 follow-up)", async () => {
+    // Two results on the first page and the whole second page are not on
+    // GitHub, so the backend leaves them out after paging.
+    const catalog = makeCatalog(50);
+    const onGitHub = (skill: SkillsShDiscoverableSkill) => {
+      const i = Number(skill.directory.slice("skill-".length));
+      return i !== 3 && i !== 7 && (i < 20 || i >= 40);
+    };
+    serveCatalog("agent", () => catalog, onGitHub);
+    const expected = catalog.filter(onGitHub).map((skill) => skill.name);
+    const user = await searchFor("agent");
+    await waitFor(() => expect(shownSkills()).toHaveLength(18));
+
+    // The second page is empty after filtering, but more results remain.
+    await user.click(loadMoreButton()!);
+    await waitFor(() => expect(searchRequests).toHaveLength(2));
+    await waitFor(() => expect(loadMoreButton()).toBeEnabled());
+    expect(shownSkills()).toHaveLength(18);
+
+    await user.click(loadMoreButton()!);
+    await waitFor(() => expect(shownSkills()).toHaveLength(28));
+    expect(shownSkills()).toEqual(expected);
+    expect(loadMoreButton()).not.toBeInTheDocument();
+
+    // A refetch reloads the same pages, the empty one included.
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: skillKeys.all });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(shownSkills()).toEqual(expected);
+    expect(searchRequests.map((request) => request.offset)).toEqual([
+      0, 20, 40, 0, 20, 40,
+    ]);
   });
 
   it("keeps each loaded result once when a refetch returns changed data", async () => {
