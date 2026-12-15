@@ -17,6 +17,20 @@ fn get_unix_timestamp() -> Result<i64, AppError> {
         .map_err(|e| AppError::Message(format!("Failed to get system time: {e}")))
 }
 
+/// A prompt ID that cannot collide within one second:
+/// `{prefix}-{millis}-{8 random hex chars}` (CCS-023, from cray 67b225ead).
+/// `{prefix}-{seconds}` IDs collided when two imports or backups happened in
+/// the same second, and the second upsert silently replaced the first. IDs
+/// are opaque, so existing second-resolution IDs keep working.
+fn unique_prompt_id(prefix: &str) -> String {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    format!("{prefix}-{millis}-{}", &nonce[..8])
+}
+
 pub struct PromptService;
 
 fn project_prompt_set_to_path(
@@ -210,7 +224,7 @@ impl PromptService {
                                 .duration_since(std::time::UNIX_EPOCH)
                                 .unwrap_or_default()
                                 .as_secs() as i64;
-                            let backup_id = format!("backup-{timestamp}");
+                            let backup_id = unique_prompt_id("backup");
                             let backup_prompt = Prompt {
                                 id: backup_id.clone(),
                                 name: format!(
@@ -270,7 +284,7 @@ impl PromptService {
         };
         let timestamp = get_unix_timestamp()?;
 
-        let id = format!("imported-{timestamp}");
+        let id = unique_prompt_id("imported");
         let prompt = Prompt {
             id: id.clone(),
             name: format!(
@@ -405,7 +419,7 @@ impl PromptService {
 
         // 创建提示词对象
         let timestamp = get_unix_timestamp()?;
-        let id = format!("auto-imported-{timestamp}");
+        let id = unique_prompt_id("auto-imported");
         let prompt = Prompt {
             id: id.clone(),
             name: format!(
