@@ -3247,7 +3247,9 @@ impl SkillService {
 
     /// Copy `dest`, a plain file where a cloud restore is about to put a skill
     /// directory, next to the skill backups (CCS-207 follow-up). Not being a
-    /// skill, the copy is neither listed for restore nor pruned.
+    /// skill, the copy is neither listed for restore nor pruned. The caller
+    /// makes sure `dest` is a plain file: copying opens it, and opening a
+    /// FIFO blocks until something writes to it.
     pub(crate) fn back_up_displaced_file(dest: &Path, install_name: &str) -> Result<PathBuf> {
         let backup_path = Self::new_backup_path(&Self::get_backup_dir()?, install_name);
         fs::copy(dest, &backup_path).with_context(|| {

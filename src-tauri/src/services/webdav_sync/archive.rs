@@ -249,11 +249,12 @@ pub(crate) fn restore_managed_skills<T>(
     }
     // Checked once the snapshot's directories are in: where the filesystem
     // ignores case (macOS, Windows), the snapshot's `Foo` has then replaced
-    // the local `foo`, which is the same directory and must stay.
+    // the local `foo`, which is the same directory and must stay. So must a
+    // local entry the filesystem cannot tell from a snapshot one.
     let mut removed = local_skills.iter().filter(|local| {
         !snapshot_skills
             .iter()
-            .any(|name| same_entry(&root, name, local))
+            .any(|name| same_entry(&root, name, local) != Some(false))
     });
     let swapped = staged
         .into_iter()
@@ -295,9 +296,11 @@ pub(crate) fn restore_managed_skills<T>(
 /// Copy `<root>/<name>` to skill-backups before `incoming`, the snapshot's
 /// copy, replaces it, and return the backup. Nothing is copied when the entry
 /// is missing or managed (a row of `local_skills` names it), when it holds
-/// the incoming content already, or when it is a link that leads to no
-/// directory: replacing a link deletes only the link. A plain file is copied
-/// as it is (CCS-207 follow-up).
+/// the incoming content already, when it is a link that leads to no
+/// directory (replacing a link deletes only the link), or when it is neither
+/// a file nor a directory: a FIFO, socket or device node holds nothing to
+/// copy, and opening a FIFO blocks until something writes to it. A plain
+/// file is copied as it is (CCS-207 follow-up).
 fn back_up_unmanaged(
     root: &Path,
     incoming: &Path,
@@ -305,15 +308,18 @@ fn back_up_unmanaged(
     local_skills: &BTreeSet<String>,
 ) -> Result<Option<PathBuf>, AppError> {
     let dest = root.join(name);
+    // An entry the filesystem cannot tell from a managed one counts as
+    // unmanaged: a needless backup loses nothing.
     if local_skills
         .iter()
-        .any(|local| same_entry(root, local, name))
+        .any(|local| same_entry(root, local, name) == Some(true))
     {
         return Ok(None);
     }
     let Ok(meta) = fs::symlink_metadata(&dest) else {
         return Ok(None);
     };
+    let file_type = meta.file_type();
     let backup = if dest.is_dir() {
         if let (Ok(existing), Ok(new)) = (
             SkillService::compute_dir_hash(&dest),
@@ -324,15 +330,21 @@ fn back_up_unmanaged(
             }
         }
         SkillService::back_up_displaced_dir_unpruned(&dest, name)
-    } else if meta.file_type().is_symlink() {
+    } else if file_type.is_symlink() {
         log::warn!(
             "[Sync] {} links to {}, which is no directory; replacing the link",
             dest.display(),
             fs::read_link(&dest).map_or_else(|e| e.to_string(), |to| to.display().to_string())
         );
         return Ok(None);
-    } else {
+    } else if file_type.is_file() {
         SkillService::back_up_displaced_file(&dest, name)
+    } else {
+        log::warn!(
+            "[Sync] {} is neither a file nor a directory; replacing it without a backup",
+            dest.display()
+        );
+        return Ok(None);
     };
     let backup = backup.map_err(|e| {
         localized(
@@ -351,32 +363,50 @@ fn back_up_unmanaged(
 
 /// Whether `a` and `b` name the same entry of `root`: the same name, or names
 /// that differ in case only, where the filesystem ignores case (by default on
-/// macOS and Windows) and both lead to one entry.
-fn same_entry(root: &Path, a: &str, b: &str) -> bool {
+/// macOS and Windows) and both lead to one entry. Where a name leads to
+/// nothing, the answer is no (where case is ignored, so does the other); any
+/// other failure to look a name up gives `None`, and each caller then takes
+/// the answer that loses nothing (CCS-207 follow-up).
+fn same_entry(root: &Path, a: &str, b: &str) -> Option<bool> {
     if a == b {
-        return true;
+        return Some(true);
     }
     if a.to_lowercase() != b.to_lowercase() {
-        return false;
+        return Some(false);
     }
     let (a, b) = (root.join(a), root.join(b));
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        matches!(
-            (fs::symlink_metadata(&a), fs::symlink_metadata(&b)),
-            (Ok(a), Ok(b)) if a.dev() == b.dev() && a.ino() == b.ino()
-        )
+    let (a_id, b_id) = (entry_id(&a), entry_id(&b));
+    let missing =
+        |id: &std::io::Result<_>| matches!(id, Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    if missing(&a_id) || missing(&b_id) {
+        return Some(false);
     }
-    #[cfg(not(unix))]
-    {
-        // std has no file IDs here; the final paths agree when both names
-        // lead to one entry.
-        matches!(
-            (fs::canonicalize(&a), fs::canonicalize(&b)),
-            (Ok(a), Ok(b)) if a == b
-        )
+    match (a_id, b_id) {
+        (Ok(a_id), Ok(b_id)) => Some(a_id == b_id),
+        (Err(e), _) | (_, Err(e)) => {
+            log::warn!(
+                "[Sync] Cannot tell whether {} and {} are one entry: {e}",
+                a.display(),
+                b.display()
+            );
+            None
+        }
     }
+}
+
+/// What two names of one entry share: its device and inode numbers on Unix
+/// (of a link itself, not of what it leads to).
+#[cfg(unix)]
+fn entry_id(path: &Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    fs::symlink_metadata(path).map(|meta| (meta.dev(), meta.ino()))
+}
+
+/// What two names of one entry share: std has no file IDs here, but the
+/// final paths agree when both names lead to one entry.
+#[cfg(not(unix))]
+fn entry_id(path: &Path) -> std::io::Result<PathBuf> {
+    fs::canonicalize(path)
 }
 
 /// The directory swaps of one restore, and the backups taken before them.
@@ -1255,6 +1285,87 @@ mod tests {
         assert_eq!(copies, ["the user's notes"]);
         // Not a skill: the restore list does not offer the copy.
         assert!(SkillService::list_backups().unwrap().is_empty());
+    }
+
+    /// CCS-207 follow-up: a FIFO with a snapshot skill's name is replaced
+    /// without a backup. Copying it would open it, and opening a FIFO blocks
+    /// until something writes to it, with the skill and sync locks held.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn a_fifo_named_like_a_snapshot_skill_is_replaced_without_opening_it() {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        let (_home, root) = unified_home();
+        let db = Database::memory().unwrap();
+        fs::create_dir_all(&root).unwrap();
+        let fifo = root.join("pipe");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("run mkfifo");
+        assert!(status.success(), "mkfifo failed");
+        let (sql, zip) = snapshot(&["pipe"], &[("pipe/SKILL.md", "remote pipe")]);
+
+        // Should the restore open the FIFO after all, a writer lets it go on
+        // after a while: the test then fails instead of hanging.
+        let (done, wait) = mpsc::channel::<()>();
+        let unblocker = std::thread::spawn(move || {
+            let mut patience = Duration::from_secs(10);
+            while let Err(mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(patience) {
+                patience = Duration::from_millis(100);
+                let _ = fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&fifo);
+            }
+        });
+        let started = Instant::now();
+        let applied = apply_snapshot(&db, &sql, &zip);
+        let elapsed = started.elapsed();
+        drop(done);
+        unblocker.join().unwrap();
+
+        applied.unwrap();
+        assert!(
+            elapsed < Duration::from_secs(10),
+            "the restore waited {elapsed:?} on the FIFO"
+        );
+        assert_eq!(
+            read_skill(&root.join("pipe")).as_deref(),
+            Some("remote pipe")
+        );
+        assert_eq!(skill_dirs(&db), ["pipe"]);
+        assert_eq!(hidden_entries(&root), Vec::<String>::new());
+        let backup_dir = crate::config::get_app_config_dir().join("skill-backups");
+        let backups = fs::read_dir(&backup_dir).map_or(0, |dir| dir.count());
+        assert_eq!(backups, 0, "a FIFO has nothing to back up");
+    }
+
+    /// CCS-207 follow-up: [`same_entry`] cannot tell only when looking a name
+    /// up fails for another reason than a missing entry.
+    #[test]
+    fn same_entry_cannot_tell_only_when_a_lookup_fails() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        assert_eq!(same_entry(root, "foo", "foo"), Some(true));
+        assert_eq!(same_entry(root, "foo", "bar"), Some(false));
+        assert_eq!(
+            same_entry(root, "Foo", "foo"),
+            Some(false),
+            "neither is there"
+        );
+        fs::create_dir(root.join("foo")).unwrap();
+        let case_ignored = root.join("FOO").exists();
+        assert_eq!(same_entry(root, "Foo", "foo"), Some(case_ignored));
+        // Longer than any name a Unix filesystem takes (ENAMETOOLONG).
+        #[cfg(unix)]
+        {
+            let long = "x".repeat(300);
+            assert_eq!(same_entry(root, &long, &long.to_uppercase()), None);
+        }
     }
 
     /// CCS-207: a restore cut short at any step leaves each skill directory
