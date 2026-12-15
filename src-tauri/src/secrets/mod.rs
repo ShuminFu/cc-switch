@@ -9,6 +9,8 @@
 //! - [`provider_vault`]: the provider API-key vault (placeholders in
 //!   `settings_config`, values in the keychain), used by the provider DAO;
 //!   [`provider_vault_admin`] switches it on/off. See `docs/secrets-vault.md`.
+//! - [`oauth_tokens`]: Copilot GitHub tokens and Codex refresh tokens in the
+//!   keychain instead of their JSON auth files (CCS-038).
 //!
 //! All keychain access goes through the [`SecretBackend`] trait so tests never
 //! touch the developer's real keychain: unit tests and any process with
@@ -17,6 +19,7 @@
 
 pub mod commands;
 pub mod envelope;
+pub mod oauth_tokens;
 pub mod provider_vault;
 pub mod provider_vault_admin;
 pub mod sync_credentials;

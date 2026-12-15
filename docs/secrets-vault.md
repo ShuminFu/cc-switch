@@ -6,13 +6,14 @@ already in place, and how the opt-in provider API-key vault works
 
 ## Threat model
 
-| Threat                                                                                 | Covered by                                                                                                                                                                                                            |
-| -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Another local account reads `~/.cc-switch` (shared Linux box, permissive umask)        | Owner-only permissions (Unix)                                                                                                                                                                                         |
-| A WebDAV/S3 operator, a shared or leaked bucket, or a weak NAS reads the sync snapshot | End-to-end sync encryption (opt-in)                                                                                                                                                                                   |
-| Someone tampers with the remote snapshot                                               | AEAD authentication of every encrypted artifact and of the manifest (hashes, sequence); with encryption on, a plaintext, unauthenticated or older remote snapshot is only applied after the user confirms (CCS-036)   |
-| `settings.json` is copied by a backup or dotfile sync                                  | WebDAV password, S3 secret and sync passphrase are kept in the OS keychain                                                                                                                                            |
-| Malware running as the same user                                                       | **Not covered.** Same-user processes can read the keychain items this app can read, and the CLI configs that CC Switch writes (`~/.claude/settings.json`, `~/.codex/auth.json`, ...) hold keys in plaintext by design |
+| Threat                                                                                      | Covered by                                                                                                                                                                                                            |
+| ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Another local account reads `~/.cc-switch` (shared Linux box, permissive umask)             | Owner-only permissions (Unix)                                                                                                                                                                                         |
+| A WebDAV/S3 operator, a shared or leaked bucket, or a weak NAS reads the sync snapshot      | End-to-end sync encryption (opt-in)                                                                                                                                                                                   |
+| Someone tampers with the remote snapshot                                                    | AEAD authentication of every encrypted artifact and of the manifest (hashes, sequence); with encryption on, a plaintext, unauthenticated or older remote snapshot is only applied after the user confirms (CCS-036)   |
+| `settings.json` is copied by a backup or dotfile sync                                       | WebDAV password, S3 secret and sync passphrase are kept in the OS keychain                                                                                                                                            |
+| `copilot_auth.json` / `codex_oauth_auth.json` are copied by a backup or a synced config dir | The Copilot GitHub token and the Codex refresh token are kept in the OS keychain (CCS-038)                                                                                                                            |
+| Malware running as the same user                                                            | **Not covered.** Same-user processes can read the keychain items this app can read, and the CLI configs that CC Switch writes (`~/.claude/settings.json`, `~/.codex/auth.json`, ...) hold keys in plaintext by design |
 
 ## 1. File permissions (SEC-05)
 
@@ -34,6 +35,24 @@ Helpers: `config::ensure_private_dir`, `config::prepare_private_file`,
 profile's ACL, which by default grants access to the user, `SYSTEM` and Administrators only.
 Exports saved elsewhere inherit the ACL of the chosen folder. Explicit DACL hardening
 (`SetNamedSecurityInfoW`) is not implemented.
+
+## 1b. OAuth tokens (CCS-038, PROV-10)
+
+The GitHub token of each Copilot account and the ChatGPT refresh token of each Codex account
+are stored in the OS keychain as `oauth/copilot/<namespace>/<account id>` and
+`oauth/codex/<namespace>/<account id>` (`secrets::oauth_tokens`). The JSON stores keep an empty
+token, `token_in_keychain` / `refresh_token_in_keychain: true` and a random
+`keychain_namespace`, so two config directories (a config-dir override) never share or delete
+each other's items. The Codex `id_token` (a JWT that can exceed the Windows 2,560-byte credential
+limit) and short-lived access tokens are not vaulted.
+
+- The keychain is written first, then the JSON without the token.
+- Tokens that older versions left in the JSON are moved on the first load.
+- When no keychain is available the token stays in the JSON (`0600` on Unix) and a warning is
+  logged once.
+- A keychain read that fails at load (locked keychain) keeps the flag and is retried before the
+  token is next used; the entry is never deleted or overwritten.
+- Removing an account, or signing out of all accounts, deletes its keychain items.
 
 ## 2. End-to-end sync encryption (SEC-06, SVC-04)
 

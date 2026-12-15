@@ -426,9 +426,14 @@ pub struct CopilotAuthStatus {
 struct GitHubAccountData {
     /// GitHub OAuth Token
     ///
-    /// 安全说明：为了复用登录状态，本地会持久化该令牌。
-    /// 当前实现未接入系统钥匙串，依赖私有文件权限（Unix 下 0600）保护。
+    /// Kept in the OS keychain (CCS-038): the JSON file holds an empty string
+    /// and `token_in_keychain: true`. Only when no keychain is available is
+    /// the token written to the file (0600 on Unix), with a warning.
+    #[serde(default)]
     pub github_token: String,
+    /// `github_token` lives in the keychain (CCS-038).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub token_in_keychain: bool,
     /// 用户信息
     pub user: GitHubUser,
     /// 认证时间戳
@@ -438,7 +443,7 @@ struct GitHubAccountData {
     pub github_domain: String,
 }
 
-crate::secrets::debug_redacted!(GitHubAccountData { user, authenticated_at, github_domain } secret { github_token });
+crate::secrets::debug_redacted!(GitHubAccountData { user, authenticated_at, github_domain, token_in_keychain } secret { github_token });
 
 /// 持久化存储结构（v3 多账号 + 默认账号格式）
 #[derive(Clone, Serialize, Deserialize, Default)]
@@ -457,9 +462,12 @@ struct CopilotAuthStore {
     github_token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     authenticated_at: Option<i64>,
+    /// Keychain namespace of this file's tokens (CCS-038).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    keychain_namespace: Option<String>,
 }
 
-crate::secrets::debug_redacted!(CopilotAuthStore { version, accounts, default_account_id, authenticated_at } secret { github_token });
+crate::secrets::debug_redacted!(CopilotAuthStore { version, accounts, default_account_id, authenticated_at, keychain_namespace } secret { github_token });
 
 /// Copilot 认证管理器（支持多账号）
 pub struct CopilotAuthManager {
@@ -489,6 +497,8 @@ pub struct CopilotAuthManager {
     /// Serializes "snapshot + write" of the store file (CCS-060), so a save
     /// holding an older snapshot never overwrites a newer one.
     storage_lock: Arc<Mutex<()>>,
+    /// GitHub tokens in the OS keychain (CCS-038).
+    token_vault: crate::secrets::oauth_tokens::OAuthTokenVault,
 }
 
 /// How long a GitHub token rejected with 401/403 is not retried (PROV-09).
@@ -497,6 +507,16 @@ const GITHUB_TOKEN_FAILURE_BACKOFF: std::time::Duration = std::time::Duration::f
 impl CopilotAuthManager {
     /// 创建新的认证管理器
     pub fn new(data_dir: PathBuf) -> Self {
+        Self::with_token_vault(
+            data_dir,
+            crate::secrets::oauth_tokens::OAuthTokenVault::new("copilot"),
+        )
+    }
+
+    fn with_token_vault(
+        data_dir: PathBuf,
+        token_vault: crate::secrets::oauth_tokens::OAuthTokenVault,
+    ) -> Self {
         let storage_path = data_dir.join("copilot_auth.json");
 
         let manager = Self {
@@ -512,6 +532,7 @@ impl CopilotAuthManager {
             migration_error: Arc::new(RwLock::new(None)),
             token_failures: Arc::new(RwLock::new(HashMap::new())),
             storage_lock: Arc::new(Mutex::new(())),
+            token_vault,
         };
 
         // 尝试从磁盘加载（同步，不发起网络请求）
@@ -550,6 +571,7 @@ impl CopilotAuthManager {
                 return Err(CopilotAuthError::AccountNotFound(account_id.to_string()));
             }
         }
+        self.token_vault.forget(account_id);
 
         // 同时移除缓存的 Copilot token
         {
@@ -600,6 +622,7 @@ impl CopilotAuthManager {
 
         let account_data = GitHubAccountData {
             github_token,
+            token_in_keychain: false,
             user: user.clone(),
             authenticated_at: now,
             github_domain: github_domain.clone(),
@@ -1089,6 +1112,7 @@ impl CopilotAuthManager {
         &self,
         account_id: &str,
     ) -> Result<CopilotUsageResponse, CopilotAuthError> {
+        self.resolve_keychain_tokens().await;
         let (github_token, domain) = {
             let accounts = self.accounts.read().await;
             let account = accounts
@@ -1319,6 +1343,9 @@ impl CopilotAuthManager {
         // 先清理内存状态，确保即使文件删除失败用户也能看到已登出
         {
             let mut accounts = self.accounts.write().await;
+            for account_id in accounts.keys() {
+                self.token_vault.forget(account_id);
+            }
             accounts.clear();
         }
         {
@@ -1544,8 +1571,18 @@ impl CopilotAuthManager {
 
         if store.version >= 2 {
             // v2 多账号格式
+            self.token_vault.set_namespace(store.keychain_namespace);
+            let mut loaded = store.accounts;
+            let mut plaintext = false;
+            for (account_id, account) in loaded.iter_mut() {
+                plaintext |= self.token_vault.internalize(
+                    account_id,
+                    &mut account.github_token,
+                    &mut account.token_in_keychain,
+                ) == crate::secrets::oauth_tokens::LoadedToken::Plaintext;
+            }
             if let Ok(mut accounts) = self.accounts.try_write() {
-                *accounts = store.accounts;
+                *accounts = loaded;
                 log::info!("[CopilotAuth] 从磁盘加载 {} 个账号", accounts.len());
             }
             if let Ok(mut default_account_id) = self.default_account_id.try_write() {
@@ -1554,6 +1591,13 @@ impl CopilotAuthManager {
                     if let Ok(accounts) = self.accounts.try_read() {
                         *default_account_id = Self::fallback_default_account_id(&accounts);
                     }
+                }
+            }
+            if plaintext {
+                // One-time migration (CCS-038): move tokens left in the file
+                // by older versions to the keychain and rewrite the file.
+                if let Err(e) = self.persist_snapshot_sync() {
+                    log::warn!("[CopilotAuth] 迁移令牌到钥匙串失败: {e}");
                 }
             }
         } else if store.github_token.is_some() {
@@ -1569,6 +1613,7 @@ impl CopilotAuthManager {
 
     /// 确保迁移完成
     async fn ensure_migration_complete(&self) -> Result<(), CopilotAuthError> {
+        self.resolve_keychain_tokens().await;
         let pending = {
             let guard = self.pending_migration.read().await;
             guard.clone()
@@ -1627,6 +1672,69 @@ impl CopilotAuthManager {
         Ok(())
     }
 
+    /// Retry keychain reads that failed at load (CCS-038), so a keychain
+    /// unlocked after start is used without a restart.
+    async fn resolve_keychain_tokens(&self) {
+        let mut accounts = self.accounts.write().await;
+        for (account_id, account) in accounts.iter_mut() {
+            self.token_vault.resolve(
+                account_id,
+                &mut account.github_token,
+                &mut account.token_in_keychain,
+            );
+        }
+    }
+
+    /// Write `accounts` to disk: tokens go to the keychain first, then the
+    /// JSON without them (CCS-038).
+    fn write_store(
+        &self,
+        mut accounts: HashMap<String, GitHubAccountData>,
+        default_account_id: Option<String>,
+    ) -> Result<usize, CopilotAuthError> {
+        for (account_id, account) in accounts.iter_mut() {
+            self.token_vault.externalize(
+                account_id,
+                &mut account.github_token,
+                &mut account.token_in_keychain,
+            );
+        }
+        let keychain_namespace = accounts
+            .values()
+            .any(|a| a.token_in_keychain)
+            .then(|| self.token_vault.namespace());
+        let store = CopilotAuthStore {
+            version: 3,
+            accounts,
+            default_account_id,
+            github_token: None,
+            authenticated_at: None,
+            keychain_namespace,
+        };
+
+        let content = serde_json::to_string_pretty(&store)
+            .map_err(|e| CopilotAuthError::ParseError(e.to_string()))?;
+
+        self.write_store_atomic(&content)?;
+        Ok(store.accounts.len())
+    }
+
+    /// Synchronous save used by the load-time migration (no other task can
+    /// hold the locks yet).
+    fn persist_snapshot_sync(&self) -> Result<(), CopilotAuthError> {
+        let accounts = self
+            .accounts
+            .try_read()
+            .map_err(|e| CopilotAuthError::IoError(e.to_string()))?
+            .clone();
+        let default_account_id = self
+            .default_account_id
+            .try_read()
+            .map_err(|e| CopilotAuthError::IoError(e.to_string()))?
+            .clone();
+        self.write_store(accounts, default_account_id).map(|_| ())
+    }
+
     /// 保存到磁盘
     async fn save_to_disk(&self) -> Result<(), CopilotAuthError> {
         // Take the snapshot under the persistence lock: concurrent saves
@@ -1635,23 +1743,9 @@ impl CopilotAuthManager {
         let accounts = self.accounts.read().await.clone();
         let default_account_id = self.resolve_default_account_id().await;
 
-        let store = CopilotAuthStore {
-            version: 3,
-            accounts,
-            default_account_id,
-            github_token: None,
-            authenticated_at: None,
-        };
+        let count = self.write_store(accounts, default_account_id)?;
 
-        let content = serde_json::to_string_pretty(&store)
-            .map_err(|e| CopilotAuthError::ParseError(e.to_string()))?;
-
-        self.write_store_atomic(&content)?;
-
-        log::info!(
-            "[CopilotAuth] 保存到磁盘成功（{} 个账号）",
-            store.accounts.len()
-        );
+        log::info!("[CopilotAuth] 保存到磁盘成功（{count} 个账号）");
 
         Ok(())
     }
@@ -1667,6 +1761,7 @@ mod tests {
         let secret = "ghu_secret_value_123";
         let account = GitHubAccountData {
             github_token: secret.into(),
+            token_in_keychain: false,
             user: GitHubUser {
                 login: "octo".into(),
                 id: 1,
@@ -1686,6 +1781,7 @@ mod tests {
                     accounts,
                     default_account_id: None,
                     github_token: Some(secret.into()),
+                    keychain_namespace: None,
                     authenticated_at: None,
                 }
             ),
@@ -1775,6 +1871,7 @@ mod tests {
             "12345".to_string(),
             GitHubAccountData {
                 github_token: "gho_test_token".to_string(),
+                token_in_keychain: false,
                 user: GitHubUser {
                     login: "alice".to_string(),
                     id: 12345,
@@ -1788,6 +1885,7 @@ mod tests {
             "67890".to_string(),
             GitHubAccountData {
                 github_token: "gho_test_token_2".to_string(),
+                token_in_keychain: false,
                 user: GitHubUser {
                     login: "bob".to_string(),
                     id: 67890,
@@ -1803,6 +1901,7 @@ mod tests {
             accounts,
             default_account_id: Some("67890".to_string()),
             github_token: None,
+            keychain_namespace: None,
             authenticated_at: None,
         };
 
@@ -1836,6 +1935,7 @@ mod tests {
     fn test_github_account_from_data() {
         let data = GitHubAccountData {
             github_token: "gho_test".to_string(),
+            token_in_keychain: false,
             user: GitHubUser {
                 login: "testuser".to_string(),
                 id: 99999,
@@ -1862,6 +1962,7 @@ mod tests {
             "12345".to_string(),
             GitHubAccountData {
                 github_token: "gho_test_token".to_string(),
+                token_in_keychain: false,
                 user: GitHubUser {
                     login: "alice".to_string(),
                     id: 12345,
@@ -1875,6 +1976,7 @@ mod tests {
             "67890".to_string(),
             GitHubAccountData {
                 github_token: "gho_test_token_2".to_string(),
+                token_in_keychain: false,
                 user: GitHubUser {
                     login: "bob".to_string(),
                     id: 67890,
@@ -1906,6 +2008,7 @@ mod tests {
                 "12345".to_string(),
                 GitHubAccountData {
                     github_token: "gho_test".to_string(),
+                    token_in_keychain: false,
                     user: GitHubUser {
                         login: "alice".to_string(),
                         id: 12345,
@@ -2090,6 +2193,7 @@ mod tests {
                 "12345".to_string(),
                 GitHubAccountData {
                     github_token: "gho_test".to_string(),
+                    token_in_keychain: false,
                     user: GitHubUser {
                         login: "alice".to_string(),
                         id: 12345,
@@ -2125,6 +2229,7 @@ mod tests {
                 "12345".to_string(),
                 GitHubAccountData {
                     github_token: "gho_test".to_string(),
+                    token_in_keychain: false,
                     user: GitHubUser {
                         login: "alice".to_string(),
                         id: 12345,
@@ -2197,6 +2302,7 @@ mod tests {
     fn stress_account(id: u64, token: &str) -> GitHubAccountData {
         GitHubAccountData {
             github_token: token.to_string(),
+            token_in_keychain: false,
             user: GitHubUser {
                 login: format!("user{id}"),
                 id,
@@ -2205,6 +2311,226 @@ mod tests {
             authenticated_at: 1700000000,
             github_domain: DEFAULT_GITHUB_DOMAIN.to_string(),
         }
+    }
+
+    fn leaked_memory_backend() -> &'static crate::secrets::MemoryBackend {
+        Box::leak(Box::new(crate::secrets::MemoryBackend::new()))
+    }
+
+    fn vault_over(
+        backend: &'static dyn crate::secrets::SecretBackend,
+    ) -> crate::secrets::oauth_tokens::OAuthTokenVault {
+        crate::secrets::oauth_tokens::OAuthTokenVault::with_backend("copilot", backend)
+    }
+
+    /// Every byte written under `dir` (the config dir, possibly an override).
+    fn dir_bytes(dir: &std::path::Path) -> Vec<u8> {
+        let mut all = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            if entry.path().is_file() {
+                all.extend(std::fs::read(entry.path()).unwrap());
+            }
+        }
+        all
+    }
+
+    fn contains(haystack: &[u8], needle: &str) -> bool {
+        haystack
+            .windows(needle.len())
+            .any(|w| w == needle.as_bytes())
+    }
+
+    /// CCS-038: a plaintext v3 store written by an older version is migrated
+    /// at load: the token moves to the keychain, the file keeps no token, and
+    /// a restart reads it back.
+    #[tokio::test]
+    async fn plaintext_tokens_migrate_to_the_keychain_at_load() {
+        let backend = leaked_memory_backend();
+        let temp_dir = tempdir().unwrap();
+        std::fs::write(
+            temp_dir.path().join("copilot_auth.json"),
+            serde_json::json!({
+                "version": 3,
+                "accounts": { "1": stress_account(1, "gho_plaintext_secret") },
+                "default_account_id": "1"
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let manager = CopilotAuthManager::with_token_vault(
+            temp_dir.path().to_path_buf(),
+            vault_over(backend),
+        );
+        assert_eq!(
+            manager.accounts.read().await["1"].github_token,
+            "gho_plaintext_secret"
+        );
+        assert!(!contains(
+            &dir_bytes(temp_dir.path()),
+            "gho_plaintext_secret"
+        ));
+        let on_disk: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(temp_dir.path().join("copilot_auth.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(on_disk["accounts"]["1"]["token_in_keychain"], true);
+        assert!(on_disk["keychain_namespace"].is_string());
+
+        let restarted = CopilotAuthManager::with_token_vault(
+            temp_dir.path().to_path_buf(),
+            vault_over(backend),
+        );
+        assert_eq!(
+            restarted.accounts.read().await["1"].github_token,
+            "gho_plaintext_secret"
+        );
+
+        // A new sign-in for the same account replaces the stored token.
+        restarted
+            .accounts
+            .write()
+            .await
+            .insert("1".into(), stress_account(1, "gho_rotated"));
+        restarted.save_to_disk().await.unwrap();
+        let again = CopilotAuthManager::with_token_vault(
+            temp_dir.path().to_path_buf(),
+            vault_over(backend),
+        );
+        assert_eq!(again.accounts.read().await["1"].github_token, "gho_rotated");
+        assert!(!contains(&dir_bytes(temp_dir.path()), "gho_rotated"));
+
+        // Removing the account deletes its keychain item.
+        again.remove_account("1").await.unwrap();
+        let ns = on_disk["keychain_namespace"].as_str().unwrap();
+        assert_eq!(
+            crate::secrets::SecretBackend::get(backend, &format!("oauth/copilot/{ns}/1")).unwrap(),
+            None
+        );
+    }
+
+    /// CCS-038: without a keychain the token stays in the file (explicit
+    /// fallback, warning logged) and still survives a restart.
+    #[tokio::test]
+    async fn unavailable_keychain_keeps_the_token_in_the_file() {
+        static NONE: crate::secrets::UnavailableBackend = crate::secrets::UnavailableBackend;
+        let temp_dir = tempdir().unwrap();
+        let manager =
+            CopilotAuthManager::with_token_vault(temp_dir.path().to_path_buf(), vault_over(&NONE));
+        manager
+            .accounts
+            .write()
+            .await
+            .insert("1".into(), stress_account(1, "gho_fallback"));
+        manager.save_to_disk().await.unwrap();
+        let on_disk: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(temp_dir.path().join("copilot_auth.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(on_disk["accounts"]["1"]["github_token"], "gho_fallback");
+        assert!(on_disk["accounts"]["1"].get("token_in_keychain").is_none());
+
+        let restarted =
+            CopilotAuthManager::with_token_vault(temp_dir.path().to_path_buf(), vault_over(&NONE));
+        assert_eq!(
+            restarted.accounts.read().await["1"].github_token,
+            "gho_fallback"
+        );
+    }
+
+    /// CCS-038: with a config-dir override (any data dir), saving an account
+    /// writes no token material under that directory.
+    #[tokio::test]
+    async fn override_dir_receives_no_token_material() {
+        let backend = leaked_memory_backend();
+        let override_dir = tempdir().unwrap();
+        let manager = CopilotAuthManager::with_token_vault(
+            override_dir.path().to_path_buf(),
+            vault_over(backend),
+        );
+        manager
+            .add_account_internal(
+                "gho_override_secret".into(),
+                GitHubUser {
+                    login: "octo".into(),
+                    id: 7,
+                    avatar_url: None,
+                },
+                DEFAULT_GITHUB_DOMAIN.to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(!contains(
+            &dir_bytes(override_dir.path()),
+            "gho_override_secret"
+        ));
+    }
+
+    /// CCS-038: a keychain read that fails at load is retried before the next
+    /// use; the entry is not lost and no restart is needed.
+    #[tokio::test]
+    async fn unresolved_token_is_read_again_before_use() {
+        struct FailFirstGet {
+            inner: crate::secrets::MemoryBackend,
+            failures: std::sync::atomic::AtomicUsize,
+        }
+        impl crate::secrets::SecretBackend for FailFirstGet {
+            fn name(&self) -> &'static str {
+                "flaky"
+            }
+            fn get(&self, account: &str) -> Result<Option<String>, crate::secrets::SecretError> {
+                use std::sync::atomic::Ordering::SeqCst;
+                if self
+                    .failures
+                    .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+                    .is_ok()
+                {
+                    return Err(crate::secrets::SecretError::Unavailable("locked".into()));
+                }
+                self.inner.get(account)
+            }
+            fn set(&self, account: &str, value: &str) -> Result<(), crate::secrets::SecretError> {
+                self.inner.set(account, value)
+            }
+            fn delete(&self, account: &str) -> Result<(), crate::secrets::SecretError> {
+                self.inner.delete(account)
+            }
+        }
+        let backend: &'static FailFirstGet = Box::leak(Box::new(FailFirstGet {
+            inner: crate::secrets::MemoryBackend::new(),
+            failures: std::sync::atomic::AtomicUsize::new(0),
+        }));
+        let temp_dir = tempdir().unwrap();
+        let manager = CopilotAuthManager::with_token_vault(
+            temp_dir.path().to_path_buf(),
+            vault_over(backend),
+        );
+        manager
+            .accounts
+            .write()
+            .await
+            .insert("1".into(), stress_account(1, "gho_locked"));
+        manager.save_to_disk().await.unwrap();
+
+        backend
+            .failures
+            .store(1, std::sync::atomic::Ordering::SeqCst);
+        let restarted = CopilotAuthManager::with_token_vault(
+            temp_dir.path().to_path_buf(),
+            vault_over(backend),
+        );
+        {
+            let accounts = restarted.accounts.read().await;
+            assert!(accounts["1"].github_token.is_empty());
+            assert!(accounts["1"].token_in_keychain);
+        }
+        // A save while unresolved keeps pointing at the entry.
+        restarted.save_to_disk().await.unwrap();
+        restarted.ensure_migration_complete().await.unwrap();
+        assert_eq!(
+            restarted.accounts.read().await["1"].github_token,
+            "gho_locked"
+        );
     }
 
     /// CCS-060: two accounts updated and saved concurrently always leave
@@ -2232,11 +2558,13 @@ mod tests {
             for t in tasks {
                 t.await.unwrap();
             }
-            let on_disk: serde_json::Value =
-                serde_json::from_str(&std::fs::read_to_string(&manager.storage_path).unwrap())
-                    .unwrap();
-            assert_eq!(on_disk["accounts"]["1"]["github_token"], "gho_1_39");
-            assert_eq!(on_disk["accounts"]["2"]["github_token"], "gho_2_39");
+            // Tokens live in the keychain (CCS-038): read them back through
+            // a restarted manager.
+            let reloaded = CopilotAuthManager::new(temp_dir.path().to_path_buf());
+            let accounts = reloaded.accounts.read().await;
+            assert_eq!(accounts["1"].github_token, "gho_1_39");
+            assert_eq!(accounts["2"].github_token, "gho_2_39");
+            drop(accounts);
             let leftovers: Vec<_> = std::fs::read_dir(temp_dir.path())
                 .unwrap()
                 .filter_map(|e| e.ok())
@@ -2276,6 +2604,7 @@ mod tests {
                 "12345".to_string(),
                 GitHubAccountData {
                     github_token: "gho_test".to_string(),
+                    token_in_keychain: false,
                     user: GitHubUser {
                         login: "alice".to_string(),
                         id: 12345,
@@ -2437,6 +2766,7 @@ mod tests {
     fn test_github_account_from_data_ghes_uses_composite_id() {
         let data = GitHubAccountData {
             github_token: "gho_test".to_string(),
+            token_in_keychain: false,
             user: GitHubUser {
                 login: "testuser".to_string(),
                 id: 99999,

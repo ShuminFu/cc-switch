@@ -258,8 +258,14 @@ struct CodexAccountData {
     /// 账号邮箱（如果可获取）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
-    /// Refresh Token（持久化）
+    /// Refresh Token. Kept in the OS keychain (CCS-038): the JSON file holds
+    /// an empty string and `refresh_token_in_keychain: true`, unless no
+    /// keychain is available (then the file keeps it, 0600 on Unix).
+    #[serde(default)]
     pub refresh_token: String,
+    /// `refresh_token` lives in the keychain (CCS-038).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refresh_token_in_keychain: bool,
     /// 认证时间戳（秒）
     pub authenticated_at: i64,
     /// ChatGPT id_token（JWT，持久化）。用于让托管写入的 Codex auth.json
@@ -272,7 +278,7 @@ struct CodexAccountData {
     pub token_updated_at_ms: i64,
 }
 
-crate::secrets::debug_redacted!(CodexAccountData { account_id, chatgpt_account_id, email, authenticated_at, token_updated_at_ms } secret { refresh_token, id_token });
+crate::secrets::debug_redacted!(CodexAccountData { account_id, chatgpt_account_id, email, authenticated_at, token_updated_at_ms, refresh_token_in_keychain } secret { refresh_token, id_token });
 
 /// 公开的账号信息（返回给前端，复用 GitHubAccount 结构）
 impl From<&CodexAccountData> for GitHubAccount {
@@ -342,6 +348,9 @@ struct CodexOAuthStore {
     accounts: HashMap<String, CodexAccountData>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     default_account_id: Option<String>,
+    /// Keychain namespace of this file's refresh tokens (CCS-038).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    keychain_namespace: Option<String>,
 }
 
 /// 写入托管 Codex `auth.json` 所需的完整可刷新 token 束。
@@ -401,10 +410,22 @@ pub struct CodexOAuthManager {
     /// OAuth token endpoint; overridable so the networked flows can be tested
     /// against a local mock server (PROV-28).
     token_url: String,
+    /// Refresh tokens in the OS keychain (CCS-038).
+    token_vault: crate::secrets::oauth_tokens::OAuthTokenVault,
 }
 
 impl CodexOAuthManager {
     pub fn new(data_dir: PathBuf) -> Self {
+        Self::with_token_vault(
+            data_dir,
+            crate::secrets::oauth_tokens::OAuthTokenVault::new("codex"),
+        )
+    }
+
+    fn with_token_vault(
+        data_dir: PathBuf,
+        token_vault: crate::secrets::oauth_tokens::OAuthTokenVault,
+    ) -> Self {
         let storage_path = data_dir.join("codex_oauth_auth.json");
 
         let manager = Self {
@@ -421,6 +442,7 @@ impl CodexOAuthManager {
             storage_path,
             storage_lock: Arc::new(Mutex::new(())),
             token_url: OAUTH_TOKEN_URL.to_string(),
+            token_vault,
         };
 
         if let Err(e) = manager.load_from_disk_sync() {
@@ -786,6 +808,7 @@ impl CodexOAuthManager {
     }
 
     async fn ensure_account_ready_for_use(&self, account_id: &str) -> Result<(), CodexOAuthError> {
+        self.resolve_keychain_tokens().await;
         let accounts = self.accounts.read().await;
         let account = accounts
             .get(account_id)
@@ -1516,6 +1539,7 @@ impl CodexOAuthManager {
             accounts.remove(account_id);
             self.access_tokens.write().await.remove(account_id);
         }
+        self.token_vault.forget(account_id);
         {
             let mut locks = self.refresh_locks.write().await;
             locks.remove(account_id);
@@ -1591,6 +1615,9 @@ impl CodexOAuthManager {
             // 在 accounts 写锁内原子清除 accounts 与 token 缓存（accounts ->
             // access_tokens 顺序），杜绝「账号已清但缓存仍在」及并发 refresh 回填。
             let mut accounts = self.accounts.write().await;
+            for account_id in accounts.keys() {
+                self.token_vault.forget(account_id);
+            }
             accounts.clear();
             self.access_tokens.write().await.clear();
         }
@@ -1683,6 +1710,7 @@ impl CodexOAuthManager {
             chatgpt_account_id: Some(chatgpt_account_id.to_string()),
             email: Some(format!("{account_id}@example.test")),
             refresh_token: "test-refresh-token".to_string(),
+            refresh_token_in_keychain: false,
             authenticated_at: chrono::Utc::now().timestamp(),
             id_token: id_token.map(|token| token.to_string()),
             token_updated_at_ms: obtained_at_ms,
@@ -1824,6 +1852,7 @@ impl CodexOAuthManager {
             chatgpt_account_id: Some(chatgpt_account_id),
             email,
             refresh_token,
+            refresh_token_in_keychain: false,
             authenticated_at: now,
             id_token,
             token_updated_at_ms: now_ms,
@@ -1903,14 +1932,7 @@ impl CodexOAuthManager {
             .resolve_default_account_id()
             .await
             .or_else(|| Some(account_id.clone()));
-        let store = CodexOAuthStore {
-            version: 2,
-            accounts: persisted_accounts,
-            default_account_id: persisted_default,
-        };
-        let content = serde_json::to_string_pretty(&store)
-            .map_err(|error| CodexOAuthError::ParseError(error.to_string()))?;
-        self.write_store_atomic(&content)?;
+        self.write_store(persisted_accounts, persisted_default)?;
 
         {
             let mut accounts = self.accounts.write().await;
@@ -2002,8 +2024,18 @@ impl CodexOAuthManager {
         let store: CodexOAuthStore = serde_json::from_str(&content)
             .map_err(|e| CodexOAuthError::ParseError(e.to_string()))?;
 
+        self.token_vault.set_namespace(store.keychain_namespace);
+        let mut loaded = store.accounts;
+        let mut plaintext = false;
+        for (account_id, account) in loaded.iter_mut() {
+            plaintext |= self.token_vault.internalize(
+                account_id,
+                &mut account.refresh_token,
+                &mut account.refresh_token_in_keychain,
+            ) == crate::secrets::oauth_tokens::LoadedToken::Plaintext;
+        }
         if let Ok(mut accounts) = self.accounts.try_write() {
-            *accounts = store.accounts;
+            *accounts = loaded;
             log::info!("[CodexOAuth] 从磁盘加载 {} 个账号", accounts.len());
         }
         if let Ok(mut default) = self.default_account_id.try_write() {
@@ -2014,8 +2046,66 @@ impl CodexOAuthManager {
                 }
             }
         }
+        if plaintext {
+            // One-time migration (CCS-038): move refresh tokens left in the
+            // file by older versions to the keychain and rewrite the file.
+            let snapshot = (
+                self.accounts.try_read().map(|a| a.clone()),
+                self.default_account_id.try_read().map(|d| d.clone()),
+            );
+            if let (Ok(accounts), Ok(default)) = snapshot {
+                if let Err(e) = self.write_store(accounts, default) {
+                    log::warn!("[CodexOAuth] 迁移 refresh_token 到钥匙串失败: {e}");
+                }
+            }
+        }
 
         Ok(())
+    }
+
+    /// Retry keychain reads that failed at load (CCS-038), so a keychain
+    /// unlocked after start is used without a restart.
+    async fn resolve_keychain_tokens(&self) {
+        let mut accounts = self.accounts.write().await;
+        for (account_id, account) in accounts.iter_mut() {
+            self.token_vault.resolve(
+                account_id,
+                &mut account.refresh_token,
+                &mut account.refresh_token_in_keychain,
+            );
+        }
+    }
+
+    /// Write `accounts` to disk: refresh tokens go to the keychain first,
+    /// then the JSON without them (CCS-038).
+    fn write_store(
+        &self,
+        mut accounts: HashMap<String, CodexAccountData>,
+        default_account_id: Option<String>,
+    ) -> Result<usize, CodexOAuthError> {
+        for (account_id, account) in accounts.iter_mut() {
+            self.token_vault.externalize(
+                account_id,
+                &mut account.refresh_token,
+                &mut account.refresh_token_in_keychain,
+            );
+        }
+        let keychain_namespace = accounts
+            .values()
+            .any(|a| a.refresh_token_in_keychain)
+            .then(|| self.token_vault.namespace());
+        let store = CodexOAuthStore {
+            version: 2,
+            accounts,
+            default_account_id,
+            keychain_namespace,
+        };
+
+        let content = serde_json::to_string_pretty(&store)
+            .map_err(|e| CodexOAuthError::ParseError(e.to_string()))?;
+
+        self.write_store_atomic(&content)?;
+        Ok(store.accounts.len())
     }
 
     async fn save_to_disk(&self) -> Result<(), CodexOAuthError> {
@@ -2025,21 +2115,9 @@ impl CodexOAuthManager {
         let accounts = self.accounts.read().await.clone();
         let default = self.resolve_default_account_id().await;
 
-        let store = CodexOAuthStore {
-            version: 2,
-            accounts,
-            default_account_id: default,
-        };
+        let count = self.write_store(accounts, default)?;
 
-        let content = serde_json::to_string_pretty(&store)
-            .map_err(|e| CodexOAuthError::ParseError(e.to_string()))?;
-
-        self.write_store_atomic(&content)?;
-
-        log::info!(
-            "[CodexOAuth] 保存到磁盘成功（{} 个账号）",
-            store.accounts.len()
-        );
+        log::info!("[CodexOAuth] 保存到磁盘成功（{count} 个账号）");
 
         Ok(())
     }
@@ -2174,6 +2252,7 @@ mod tests {
                     chatgpt_account_id: None,
                     email: None,
                     refresh_token: secret.into(),
+                    refresh_token_in_keychain: false,
                     authenticated_at: 0,
                     id_token: Some(secret.into()),
                     token_updated_at_ms: 0,
@@ -2226,6 +2305,129 @@ mod tests {
         (format!("http://{addr}/oauth/token"), hits)
     }
 
+    fn file_contains(dir: &std::path::Path, needle: &str) -> bool {
+        std::fs::read_dir(dir).unwrap().flatten().any(|entry| {
+            entry.path().is_file()
+                && std::fs::read(entry.path())
+                    .unwrap()
+                    .windows(needle.len())
+                    .any(|w| w == needle.as_bytes())
+        })
+    }
+
+    /// CCS-038: a refresh token left in the file by an older version moves to
+    /// the keychain at load; a refresh rotates the stored token; the file
+    /// never holds it; removing the account deletes the keychain item.
+    #[tokio::test]
+    async fn refresh_tokens_live_in_the_keychain() {
+        let backend: &'static crate::secrets::MemoryBackend =
+            Box::leak(Box::new(crate::secrets::MemoryBackend::new()));
+        let vault =
+            || crate::secrets::oauth_tokens::OAuthTokenVault::with_backend("codex", backend);
+        let temp_dir = tempfile::tempdir().unwrap();
+        let path = temp_dir.path().to_path_buf();
+        std::fs::write(
+            path.join("codex_oauth_auth.json"),
+            serde_json::json!({
+                "version": 2,
+                "accounts": { "acct": {
+                    "account_id": "acct",
+                    "chatgpt_account_id": "ws-1",
+                    "refresh_token": "rt-plaintext-secret",
+                    "authenticated_at": 0
+                }},
+                "default_account_id": "acct"
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let manager = CodexOAuthManager::with_token_vault(path.clone(), vault());
+        assert_eq!(
+            manager
+                .test_refresh_token_for_account("acct")
+                .await
+                .as_deref(),
+            Some("rt-plaintext-secret")
+        );
+        assert!(!file_contains(&path, "rt-plaintext-secret"));
+        let on_disk: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path.join("codex_oauth_auth.json")).unwrap())
+                .unwrap();
+        assert_eq!(on_disk["accounts"]["acct"]["refresh_token"], "");
+        assert_eq!(
+            on_disk["accounts"]["acct"]["refresh_token_in_keychain"],
+            true
+        );
+        let ns = on_disk["keychain_namespace"].as_str().unwrap().to_string();
+
+        // A refresh that rotates the token updates the keychain item.
+        {
+            let mut accounts = manager.accounts.write().await;
+            assert!(accounts.get_mut("acct").unwrap().apply_refreshed_tokens(
+                &OAuthTokenResponse {
+                    access_token: "at".into(),
+                    refresh_token: Some("rt-rotated-secret".into()),
+                    id_token: None,
+                    expires_in: Some(3600),
+                }
+            ));
+        }
+        manager.save_to_disk().await.unwrap();
+        assert!(!file_contains(&path, "rt-rotated-secret"));
+        let account = format!("oauth/codex/{ns}/acct");
+        assert_eq!(
+            crate::secrets::SecretBackend::get(backend, &account)
+                .unwrap()
+                .as_deref(),
+            Some("rt-rotated-secret")
+        );
+        drop(manager);
+
+        let restarted = CodexOAuthManager::with_token_vault(path.clone(), vault());
+        assert_eq!(
+            restarted
+                .test_refresh_token_for_account("acct")
+                .await
+                .as_deref(),
+            Some("rt-rotated-secret")
+        );
+        {
+            let _persist = restarted.storage_lock.lock().await;
+            let mut accounts = restarted.accounts.write().await;
+            restarted.token_vault.forget("acct");
+            accounts.remove("acct");
+        }
+        assert_eq!(
+            crate::secrets::SecretBackend::get(backend, &account).unwrap(),
+            None
+        );
+    }
+
+    /// CCS-038: without a keychain the refresh token stays in the file
+    /// (explicit fallback with a warning) and survives a restart.
+    #[tokio::test]
+    async fn refresh_token_falls_back_to_the_file_without_a_keychain() {
+        static NONE: crate::secrets::UnavailableBackend = crate::secrets::UnavailableBackend;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let path = temp_dir.path().to_path_buf();
+        let vault = || crate::secrets::oauth_tokens::OAuthTokenVault::with_backend("codex", &NONE);
+        let manager = CodexOAuthManager::with_token_vault(path.clone(), vault());
+        manager
+            .add_test_account_with_access_token("acct", "at", None)
+            .await
+            .unwrap();
+        assert!(file_contains(&path, "test-refresh-token"));
+        let restarted = CodexOAuthManager::with_token_vault(path, vault());
+        assert_eq!(
+            restarted
+                .test_refresh_token_for_account("acct")
+                .await
+                .as_deref(),
+            Some("test-refresh-token")
+        );
+    }
+
     /// CCS-060: refreshing two accounts concurrently always leaves both
     /// latest refresh tokens on disk.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2246,6 +2448,7 @@ mod tests {
                                     chatgpt_account_id: Some(format!("ws-{id}")),
                                     email: None,
                                     refresh_token: format!("rt-{id}-{i}"),
+                                    refresh_token_in_keychain: false,
                                     authenticated_at: 0,
                                     id_token: None,
                                     token_updated_at_ms: i,
@@ -2292,6 +2495,7 @@ mod tests {
                 chatgpt_account_id: Some("ws-1".to_string()),
                 email: None,
                 refresh_token: "rt-old".to_string(),
+                refresh_token_in_keychain: false,
                 authenticated_at: 0,
                 id_token: Some(crate::codex_config::test_codex_id_token("user-1")),
                 token_updated_at_ms: 0,
@@ -2398,6 +2602,7 @@ mod tests {
                 chatgpt_account_id: Some("ws-1".to_string()),
                 email: None,
                 refresh_token: "rt-old".to_string(),
+                refresh_token_in_keychain: false,
                 authenticated_at: 0,
                 id_token: Some(crate::codex_config::test_codex_id_token("user-1")),
                 token_updated_at_ms: 0,
