@@ -20,7 +20,8 @@ const OPUS_4_MAX_OUTPUT_TOKENS: u64 = 32_000;
 /// - adaptive: current adaptive-thinking Claude models use adaptive thinking
 /// - legacy: 其他模型注入 enabled thinking + budget_tokens
 ///
-/// An explicit `thinking: {"type": "disabled"}` is kept (CCS-213).
+/// An explicit `thinking: {"type": "disabled"}` is kept (CCS-213), except on
+/// models that reject it: those get adaptive thinking at low effort.
 pub fn optimize(body: &mut Value, config: &OptimizerConfig) {
     if !config.thinking_optimizer {
         return;
@@ -44,16 +45,20 @@ pub fn optimize(body: &mut Value, config: &OptimizerConfig) {
 
     if uses_adaptive_thinking(&model) {
         log::info!("[OPT] thinking: adaptive({model})");
-        if thinking_type.as_deref() != Some("disabled") {
+        let opted_out = thinking_type.as_deref() == Some("disabled");
+        if !opted_out || thinking_cannot_be_disabled(&model) {
             body["thinking"] = json!({"type": "adaptive"});
+            // An opt-out the model cannot honor gets the least thinking it
+            // accepts, as the Codex bridge does.
+            let effort = if opted_out { "low" } else { "max" };
             // Merge into the client's output_config (a format, its own effort).
             match body.get_mut("output_config").and_then(Value::as_object_mut) {
                 Some(output_config) => {
                     output_config
                         .entry("effort")
-                        .or_insert_with(|| json!("max"));
+                        .or_insert_with(|| json!(effort));
                 }
-                None => body["output_config"] = json!({"effort": "max"}),
+                None => body["output_config"] = json!({"effort": effort}),
             }
         }
         append_beta(body, "context-1m-2025-08-07");
@@ -347,12 +352,17 @@ mod tests {
         assert_eq!(count, 1);
     }
 
-    /// CCS-213: an explicit opt-out is not re-enabled, on either path.
+    /// CCS-213: an explicit opt-out is not re-enabled on models that accept
+    /// it: legacy, adaptive, and adaptive-by-default models (and haiku, which
+    /// the optimizer skips).
     #[test]
     fn test_disabled_thinking_is_kept() {
         for model in [
             "anthropic.claude-sonnet-4-5-20250514-v1:0",
             "anthropic.claude-opus-4-6-20250514-v1:0",
+            "claude-sonnet-5",
+            "claude-mythos-preview",
+            "claude-haiku-4-5",
         ] {
             let mut body = json!({
                 "model": model,
@@ -365,6 +375,42 @@ mod tests {
 
             assert_eq!(body["thinking"], json!({"type": "disabled"}), "{model}");
             assert!(body.get("output_config").is_none(), "{model}");
+        }
+    }
+
+    /// CCS-213 follow-up: models that reject `disabled` get adaptive thinking at
+    /// low effort instead of a request the upstream refuses; a client effort stays.
+    #[test]
+    fn test_disabled_thinking_on_models_that_require_thinking() {
+        for model in ["anthropic/claude-fable-5", "claude-mythos-5"] {
+            let mut body = json!({
+                "model": model,
+                "max_tokens": 8192,
+                "thinking": {"type": "disabled"},
+                "messages": [{"role": "user", "content": "hello"}]
+            });
+
+            optimize(&mut body, &enabled_config());
+
+            assert_eq!(body["thinking"], json!({"type": "adaptive"}), "{model}");
+            assert_eq!(body["output_config"], json!({"effort": "low"}), "{model}");
+
+            let mut body = json!({
+                "model": model,
+                "max_tokens": 8192,
+                "thinking": {"type": "disabled"},
+                "output_config": {"effort": "medium"},
+                "messages": [{"role": "user", "content": "hello"}]
+            });
+
+            optimize(&mut body, &enabled_config());
+
+            assert_eq!(body["thinking"], json!({"type": "adaptive"}), "{model}");
+            assert_eq!(
+                body["output_config"],
+                json!({"effort": "medium"}),
+                "{model}"
+            );
         }
     }
 
