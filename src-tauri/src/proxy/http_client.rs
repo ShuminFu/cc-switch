@@ -387,17 +387,20 @@ fn proxy_points_to_loopback(value: &str) -> bool {
     loopback_proxy_port(value) == Some(get_proxy_port())
 }
 
-/// The port of a proxy address whose host is loopback (127.0.0.0/8, ::1 or
-/// localhost), or None for any other host. The scheme is optional.
+/// The port of a proxy address whose host reaches this machine: loopback
+/// (127.0.0.0/8, ::1 or localhost) or unspecified (0.0.0.0 or ::, which reach
+/// the local host on Linux and macOS); None for any other host. The scheme is
+/// optional.
 pub(crate) fn loopback_proxy_port(value: &str) -> Option<u16> {
     let parsed = url::Url::parse(value)
         .ok()
         .filter(|parsed| parsed.host().is_some())
         .or_else(|| url::Url::parse(&format!("http://{value}")).ok())?;
+    let is_local_v4 = |ip: std::net::Ipv4Addr| ip.is_loopback() || ip.is_unspecified();
     let is_loopback_ip = |ip: IpAddr| match ip {
-        IpAddr::V4(ip) => ip.is_loopback(),
+        IpAddr::V4(ip) => is_local_v4(ip),
         IpAddr::V6(ip) => {
-            ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+            ip.is_loopback() || ip.is_unspecified() || ip.to_ipv4_mapped().is_some_and(is_local_v4)
         }
     };
     let loopback = match parsed.host()? {
@@ -451,6 +454,8 @@ mod tests {
         assert!(proxy_points_to_loopback("http://127.0.0.1:15721"));
         assert!(proxy_points_to_loopback("socks5://localhost:15721"));
         assert!(proxy_points_to_loopback("127.0.0.1:15721"));
+        assert!(proxy_points_to_loopback("http://0.0.0.0:15721"));
+        assert!(proxy_points_to_loopback("http://[::]:15721"));
 
         // 其他 loopback 端口不应该被跳过（允许使用其他本地代理工具）
         assert!(!proxy_points_to_loopback("http://127.0.0.1:7890"));
@@ -474,6 +479,12 @@ mod tests {
             ("localhost:15721", Some(15721)),
             ("127.0.0.1:15721", Some(15721)),
             ("http://localhost", Some(80)),
+            // Unspecified addresses reach the local listener too (CCS-216 follow-up).
+            ("http://0.0.0.0:15721", Some(15721)),
+            ("0.0.0.0:15721", Some(15721)),
+            ("socks5://0.0.0.0:1080", Some(1080)),
+            ("http://[::]:15721", Some(15721)),
+            ("http://[::ffff:0.0.0.0]:15721", Some(15721)),
             ("http://192.168.1.10:15721", None),
             ("http://example.com:15721", None),
         ] {
