@@ -170,29 +170,24 @@ pub(crate) fn synced_live_ids(
     })
 }
 
-/// Pack the skills `db` manages into the snapshot's deterministic ZIP on a
-/// blocking thread, holding the skill mutation lock so that an install,
-/// migration or restore running at the same time cannot leave half its files
-/// in the snapshot (CCS-230). Other entries of the skills root, such as other
-/// tools' skills in the Unified root, are not packed (CCS-207).
-pub(crate) async fn pack_skills_zip(
+/// Build the local snapshot on a blocking thread: the skills `db` manages,
+/// packed into the snapshot's deterministic ZIP, and the database export.
+/// Both are taken while holding the skill mutation lock, so an install,
+/// migration or restore running at the same time can neither leave half its
+/// files in the ZIP (CCS-230) nor change the skills table between the ZIP and
+/// the export. Other entries of the skills root, such as other tools' skills
+/// in the Unified root, are not packed (CCS-207).
+pub(crate) async fn pack_local_snapshot(
     db: &Arc<crate::database::Database>,
-) -> Result<Vec<u8>, AppError> {
+) -> Result<LocalSnapshot, AppError> {
     let db = Arc::clone(db);
     tokio::task::spawn_blocking(move || {
         let _skills_lock = crate::services::skill::SkillService::lock_mutations();
-        let managed = managed_skill_dirs(&db)?;
-        let tmp = tempdir().map_err(|e| {
-            io_context_localized(
-                "sync.snapshot_tmpdir_failed",
-                "创建快照临时目录失败",
-                "Failed to create temporary directory for snapshot",
-                e,
-            )
-        })?;
-        let skills_zip_path = tmp.path().join(REMOTE_SKILLS_ZIP);
-        zip_skills_ssot(&skills_zip_path, &managed)?;
-        fs::read(&skills_zip_path).map_err(|e| AppError::io(&skills_zip_path, e))
+        let skills_zip = pack_managed_skills(&db)?;
+        #[cfg(test)]
+        test_hooks::after_skills_zip(&db);
+        let db_sql = db.export_sql_string_for_sync()?.into_bytes();
+        Ok(build_local_snapshot(db_sql, skills_zip))
     })
     .await
     .map_err(|e| {
@@ -204,17 +199,24 @@ pub(crate) async fn pack_skills_zip(
     })?
 }
 
-/// The local snapshot: the database export and `skills_zip` from
-/// [`pack_skills_zip`].
-pub(crate) fn build_local_snapshot(
-    db: &crate::database::Database,
-    skills_zip: Vec<u8>,
-) -> Result<LocalSnapshot, AppError> {
-    // Export database to SQL string
-    let sql_string = db.export_sql_string_for_sync()?;
-    let db_sql = sql_string.into_bytes();
+/// The ZIP of the skills `db` manages. The caller holds the skill lock.
+fn pack_managed_skills(db: &crate::database::Database) -> Result<Vec<u8>, AppError> {
+    let managed = managed_skill_dirs(db)?;
+    let tmp = tempdir().map_err(|e| {
+        io_context_localized(
+            "sync.snapshot_tmpdir_failed",
+            "创建快照临时目录失败",
+            "Failed to create temporary directory for snapshot",
+            e,
+        )
+    })?;
+    let skills_zip_path = tmp.path().join(REMOTE_SKILLS_ZIP);
+    zip_skills_ssot(&skills_zip_path, &managed)?;
+    fs::read(&skills_zip_path).map_err(|e| AppError::io(&skills_zip_path, e))
+}
 
-    // Build artifact map and compute hashes
+/// The snapshot of `db_sql` and `skills_zip`, with its manifest.
+fn build_local_snapshot(db_sql: Vec<u8>, skills_zip: Vec<u8>) -> LocalSnapshot {
     let mut artifacts = BTreeMap::new();
     artifacts.insert(
         REMOTE_DB_SQL.to_string(),
@@ -243,11 +245,48 @@ pub(crate) fn build_local_snapshot(
         history: Vec::new(),
     };
 
-    Ok(LocalSnapshot {
+    LocalSnapshot {
         db_sql,
         skills_zip,
         manifest,
-    })
+    }
+}
+
+/// A test can run code between the skills ZIP and the database export of
+/// [`pack_local_snapshot`] for one database.
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use std::sync::Mutex;
+
+    type Hook = Box<dyn FnOnce() + Send>;
+
+    /// `(database address, hook)`: other tests' databases are left alone.
+    static AFTER_SKILLS_ZIP: Mutex<Option<(usize, Hook)>> = Mutex::new(None);
+
+    pub(crate) fn set_after_skills_zip(
+        db: &crate::database::Database,
+        hook: impl FnOnce() + Send + 'static,
+    ) {
+        let key = db as *const _ as usize;
+        *AFTER_SKILLS_ZIP.lock().unwrap() = Some((key, Box::new(hook)));
+    }
+
+    pub(super) fn after_skills_zip(db: &crate::database::Database) {
+        let key = db as *const _ as usize;
+        let hook = {
+            let mut slot = AFTER_SKILLS_ZIP.lock().unwrap();
+            match slot.take() {
+                Some((owner, hook)) if owner == key => Some(hook),
+                other => {
+                    *slot = other;
+                    None
+                }
+            }
+        };
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
 }
 
 pub(crate) fn serialize_manifest(manifest: &SyncManifest) -> Result<Vec<u8>, AppError> {
@@ -716,7 +755,11 @@ mod tests {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .build()
                 .expect("runtime");
-            let _ = packed_tx.send(runtime.block_on(pack_skills_zip(&db)).map(|zip| zip.len()));
+            let _ = packed_tx.send(
+                runtime
+                    .block_on(pack_local_snapshot(&db))
+                    .map(|snapshot| snapshot.skills_zip.len()),
+            );
         });
         let packed_while_locked = packed_rx.recv_timeout(Duration::from_millis(300)).ok();
         drop(guard);

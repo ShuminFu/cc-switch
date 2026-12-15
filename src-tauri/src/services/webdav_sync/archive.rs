@@ -766,7 +766,7 @@ mod tests {
     use super::*;
     use crate::app_config::{AppType, InstalledSkill, McpServer, SkillApps};
     use crate::services::skill::SkillStorageLocation;
-    use crate::services::sync_protocol::{apply_snapshot, pack_skills_zip};
+    use crate::services::sync_protocol::{apply_snapshot, pack_local_snapshot, test_hooks};
     use crate::test_support::TestHome;
     use std::io::Cursor;
     use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -936,7 +936,7 @@ mod tests {
         fs::write(root.join("mine/notes.md"), "notes").unwrap();
         write_skill(&root.join("foo"), "another tool's foo");
 
-        let zip = pack_skills_zip(&db).await.unwrap();
+        let zip = pack_local_snapshot(&db).await.unwrap().skills_zip;
 
         let archive = zip::ZipArchive::new(Cursor::new(zip)).unwrap();
         let mut names: Vec<&str> = archive.file_names().collect();
@@ -967,6 +967,51 @@ mod tests {
             assert_eq!(read_skill(&root.join(name)).as_deref(), Some(name));
         }
         assert_eq!(hidden_entries(&root), Vec::<String>::new());
+    }
+
+    /// CCS-230 follow-up: a skill install that waits for the skill lock while
+    /// a snapshot is built lands in neither its ZIP nor its database export,
+    /// so the two always describe the same skills.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[serial_test::serial]
+    async fn a_skill_install_waiting_on_the_lock_is_in_neither_half_of_the_snapshot() {
+        let (_home, root) = unified_home();
+        let db = Arc::new(Database::memory().unwrap());
+        db.save_skill(&skill_row("mine")).unwrap();
+        write_skill(&root.join("mine"), "mine");
+
+        let (zipped_tx, zipped_rx) = std::sync::mpsc::channel::<()>();
+        let (installed_tx, installed_rx) = std::sync::mpsc::channel::<()>();
+        test_hooks::set_after_skills_zip(&db, move || {
+            zipped_tx.send(()).unwrap();
+            // Give the install a chance to run before the export.
+            let _ = installed_rx.recv_timeout(std::time::Duration::from_millis(300));
+        });
+        let installer = {
+            let (db, root) = (Arc::clone(&db), root.clone());
+            std::thread::spawn(move || {
+                zipped_rx.recv().unwrap();
+                let _lock = SkillService::lock_mutations();
+                write_skill(&root.join("added-mid-snapshot"), "late");
+                db.save_skill(&skill_row("added-mid-snapshot")).unwrap();
+                let _ = installed_tx.send(());
+            })
+        };
+
+        let snapshot = pack_local_snapshot(&db).await.unwrap();
+        installer.join().unwrap();
+
+        let sql = String::from_utf8(snapshot.db_sql).unwrap();
+        let archive = zip::ZipArchive::new(Cursor::new(snapshot.skills_zip)).unwrap();
+        let zipped = archive
+            .file_names()
+            .any(|name| name.starts_with("added-mid-snapshot/"));
+        assert!(!zipped, "the ZIP was packed before the install");
+        assert!(
+            !sql.contains("added-mid-snapshot"),
+            "the export must match the ZIP"
+        );
+        assert!(sql.contains("owner/repo:mine"));
     }
 
     /// CCS-207 follow-up: a skill the snapshot names but this device does not

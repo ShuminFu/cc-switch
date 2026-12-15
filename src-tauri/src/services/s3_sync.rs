@@ -18,11 +18,11 @@ use super::sync_artifacts::{
     commit_snapshot, download_artifact, CommitOutcome, ListedObject, ObjectHead, SnapshotStore,
 };
 use super::sync_protocol::{
-    apply_downloaded_snapshot, build_local_snapshot, localized, pack_skills_zip,
-    persist_sync_success_best_effort, remote_snapshot_dir_segments, sha256_hex, synced_live_ids,
-    upload_unless_remote_diverged, validate_manifest_compat, AutoUploadOutcome, ConditionalPut,
-    GuardedUpload, PutPrecondition, RemoteLayout, RemoteManifest, SyncManifest, MAX_MANIFEST_BYTES,
-    REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    apply_downloaded_snapshot, localized, pack_local_snapshot, persist_sync_success_best_effort,
+    remote_snapshot_dir_segments, sha256_hex, synced_live_ids, upload_unless_remote_diverged,
+    validate_manifest_compat, AutoUploadOutcome, ConditionalPut, GuardedUpload, PutPrecondition,
+    RemoteLayout, RemoteManifest, SyncManifest, MAX_MANIFEST_BYTES, REMOTE_DB_SQL, REMOTE_MANIFEST,
+    REMOTE_SKILLS_ZIP,
 };
 
 // ─── Sync lock ───────────────────────────────────────────────
@@ -73,8 +73,7 @@ async fn upload_snapshot(
     let creds = creds_for(settings);
 
     let synced_ids = synced_live_ids(db);
-    let skills_zip = pack_skills_zip(db).await?;
-    let snapshot = build_local_snapshot(db, skills_zip)?;
+    let snapshot = pack_local_snapshot(db).await?;
     let store = S3Store {
         settings,
         creds: &creds,
