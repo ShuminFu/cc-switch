@@ -39,7 +39,10 @@ describe(".github/workflows/ci.yml", () => {
       // A Rust-only PR still runs it: gated on the backend path filter.
       expect(text).toContain("needs.changes.outputs.backend == 'true'");
     }
-    expect(job("frontend")).not.toContain("outputs.backend");
+    // Frontend Checks still runs on Rust-only PRs: it holds the version,
+    // command-registry and tauri.conf.json contract checks (review B01).
+    expect(job("frontend")).toContain("needs.changes.outputs.backend == 'true'");
+    expect(job("frontend")).not.toContain("needs.frontend");
   });
 
   it("reports test results even when fmt or clippy fail", () => {

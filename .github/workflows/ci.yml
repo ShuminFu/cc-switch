@@ -112,11 +112,13 @@ jobs:
     runs-on: ubuntu-latest
     needs: changes
     # Pushes to main always run everything: they keep the caches that PRs restore from warm.
-    # The backend jobs do not wait for this one (they use an empty dist/), so
-    # backend-only PRs skip it (CCS-032).
+    # The backend jobs do not wait for this one (they use an empty dist/, CCS-032),
+    # but it still runs on backend-only PRs: its version, repo and command-registry
+    # contract checks and the tauri.conf.json CSP test read the Rust side.
     if: >-
       !cancelled() && (github.event_name != 'pull_request'
-      || needs.changes.outputs.frontend == 'true')
+      || needs.changes.outputs.frontend == 'true'
+      || needs.changes.outputs.backend == 'true')
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
