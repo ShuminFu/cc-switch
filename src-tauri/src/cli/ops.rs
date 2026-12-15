@@ -882,6 +882,51 @@ mod tests {
             .contains("no providers"));
     }
 
+    /// CCS-062 review (B18): taking the CLI writer lock recovers an
+    /// interrupted Codex switch before any command reads the live files.
+    #[test]
+    #[serial_test::serial]
+    fn acquire_writer_recovers_an_interrupted_codex_switch() {
+        let home = crate::test_support::isolated_home();
+        let codex = home.path().join(".codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        let auth = codex.join("auth.json");
+        let config = codex.join("config.toml");
+        // crash between the two renames: new auth, old config
+        std::fs::write(&auth, r#"{"OPENAI_API_KEY":"new"}"#).unwrap();
+        std::fs::write(&config, "model = \"old\"\n").unwrap();
+        let journal_path = crate::config::get_app_config_dir()
+            .join("journal")
+            .join("codex-live.json");
+        std::fs::create_dir_all(journal_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &journal_path,
+            json!({
+                "auth_path": auth,
+                "config_path": config,
+                "auth": r#"{"OPENAI_API_KEY":"old"}"#,
+                "config": "model = \"old\"\n",
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let ctx = Context {
+            config_dir: crate::config::get_app_config_dir(),
+        };
+        let lock = acquire_writer(&ctx, LockOwner::Cli).expect("writer lock");
+        assert!(!journal_path.exists(), "journal consumed");
+        assert_eq!(
+            std::fs::read_to_string(&auth).unwrap(),
+            r#"{"OPENAI_API_KEY":"old"}"#
+        );
+        assert_eq!(
+            std::fs::read_to_string(&config).unwrap(),
+            "model = \"old\"\n"
+        );
+        drop(lock);
+    }
+
     #[test]
     fn probe_host_maps_wildcards_to_loopback() {
         assert_eq!(probe_host("0.0.0.0"), "127.0.0.1");
