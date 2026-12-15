@@ -86,7 +86,9 @@ const EnvPanel: React.FC = () => {
 
       <JsonEditor
         value={editorValue}
-        onChange={setDraft}
+        // Text edited back to what the file holds is not a draft, so the
+        // editor follows the file again.
+        onChange={(value) => setDraft(value === savedValue ? undefined : value)}
         darkMode={isDarkMode}
         rows={18}
         showValidation={true}

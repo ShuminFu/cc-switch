@@ -132,6 +132,21 @@ describe("EnvPanel refetch (CCS-286)", () => {
     expect(envEditor()).toHaveValue('{ "draft": true }');
   });
 
+  it("follows the file again once a draft is edited back to it (CCS-286 follow-up)", async () => {
+    const queryClient = renderWithClient(EnvPanel);
+    const saved = JSON.stringify(env, null, 2);
+    await waitFor(() => expect(envEditor()).toHaveValue(saved));
+    fireEvent.change(envEditor(), { target: { value: '{ "draft": true }' } });
+    fireEvent.change(envEditor(), { target: { value: saved } });
+
+    env = { vars: { API_KEY: "two" } };
+    await refetch(queryClient, openclawKeys.env, "get_openclaw_env");
+
+    await waitFor(() =>
+      expect(envEditor()).toHaveValue(JSON.stringify(env, null, 2)),
+    );
+  });
+
   it("shows the refetched env while there is no draft", async () => {
     const queryClient = renderWithClient(EnvPanel);
     await waitFor(() =>
