@@ -202,6 +202,10 @@ pub struct Database {
     /// un-namespaced accounts (vault never enabled since CCS-046, or the
     /// namespace migration has not run yet).
     vault_namespace: std::sync::RwLock<Option<String>>,
+    /// Serialises vault writes (provider saves, live backups) with the
+    /// namespace switch in `provider_vault_admin::ensure_namespace`, so no
+    /// keychain write lands between its copy and the switch (review B11).
+    vault_admin_lock: Mutex<()>,
 }
 
 /// Settings key of this database's keychain namespace (CCS-046): a random
@@ -430,6 +434,7 @@ impl Database {
             universal_providers_lock: Mutex::new(()),
             publishes_model_catalog: false,
             vault_namespace: std::sync::RwLock::new(vault_namespace),
+            vault_admin_lock: Mutex::new(()),
         }
     }
 
@@ -499,6 +504,14 @@ impl Database {
         )
         .ok()
         .filter(|ns| !ns.trim().is_empty())
+    }
+
+    /// Held while vault entries of this database are written or while its
+    /// namespace is switched (review B11). Never nest it.
+    pub(crate) fn lock_vault_admin(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.vault_admin_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     /// This database's keychain namespace (CCS-046), if it has one.

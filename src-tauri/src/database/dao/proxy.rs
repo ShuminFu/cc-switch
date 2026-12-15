@@ -988,6 +988,7 @@ impl Database {
         config_json: &str,
     ) -> Result<(), AppError> {
         // Keychain work happens outside the DB lock.
+        let _vault_guard = self.lock_vault_admin();
         let (stored, stored_value) = self.live_backup_for_storage(app_type, config_json);
         let now = chrono::Utc::now().to_rfc3339();
         let previous: Option<String> = {

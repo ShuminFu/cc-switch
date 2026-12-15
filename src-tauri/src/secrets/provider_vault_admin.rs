@@ -162,6 +162,14 @@ pub fn ensure_namespace(db: &Database, create: bool) -> Result<Option<usize>, Ap
     if db.vault_namespace().is_some() {
         return Ok(None);
     }
+    // Review B11: this runs in the background while the window may already
+    // be up. Holding the vault-admin lock from the collection to the switch
+    // keeps every provider save and live backup out of that window; they
+    // write the legacy account before it or the namespace after it.
+    let _vault_guard = db.lock_vault_admin();
+    if db.vault_namespace().is_some() {
+        return Ok(None);
+    }
     let refs = vault_refs(db)?;
     if refs.is_empty() && !create {
         return Ok(None);
@@ -180,18 +188,7 @@ pub fn ensure_namespace(db: &Database, create: bool) -> Result<Option<usize>, Ap
         }
     });
     db.set_vault_namespace(&namespace)?;
-    // Review B09: this runs in the background while the window may already
-    // be up. A provider save or live backup taken between the collection
-    // above and the switch went to the legacy account; copy those
-    // stragglers too (the copy skips entries that are already there). Saves
-    // from now on use the namespace.
-    let stragglers = provider_vault::copy_refs_into_namespace(
-        provider_vault::vault_backend(),
-        &namespace,
-        &vault_refs(db)?,
-    )
-    .map_err(|e| keychain_unavailable(&e))?;
-    Ok(Some(copied + stragglers))
+    Ok(Some(copied))
 }
 
 /// Every vault reference held by provider rows and live-config backups.
@@ -774,26 +771,56 @@ mod tests {
         provider_vault::set_enabled_for_test(None);
     }
 
+    /// Saves from another thread while the namespace is being created
+    /// (between the ref collection and the switch). Each save waits for the
+    /// switch; the hook gives it 300 ms to land inside the window.
+    fn save_during_namespace_switch(db: &std::sync::Arc<Database>, saved: Provider) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let db_for_save = std::sync::Arc::clone(db);
+        let handle = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let handle_slot = std::sync::Arc::clone(&handle);
+        BEFORE_NAMESPACE_SWITCH.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |_db: &Database| {
+                let join = std::thread::spawn(move || {
+                    provider_vault::set_enabled_for_test(Some(true));
+                    db_for_save.save_provider("claude", &saved).unwrap();
+                    let _ = tx.send(());
+                });
+                let _ = rx.recv_timeout(std::time::Duration::from_millis(300));
+                *handle_slot.lock().unwrap() = Some(join);
+            }));
+        });
+        assert!(ensure_namespace(db, false).unwrap().is_some());
+        let join = handle.lock().unwrap().take().expect("save thread");
+        join.join().unwrap();
+        assert!(db.vault_namespace().is_some());
+    }
+
     /// Review B09: a provider saved while the namespace is being created
-    /// (between the ref collection and the switch) writes the legacy
-    /// account; it is copied too, so its key still resolves afterwards.
+    /// keeps its key after the switch.
     #[test]
     fn provider_saved_during_namespace_creation_keeps_its_key() {
-        let db = Database::memory().unwrap();
+        let db = std::sync::Arc::new(Database::memory().unwrap());
         provider_vault::set_enabled_for_test(Some(true));
         db.save_provider("claude", &provider("ns-early", "sk-ns-early"))
             .unwrap();
-        BEFORE_NAMESPACE_SWITCH.with(|hook| {
-            *hook.borrow_mut() = Some(Box::new(|db: &Database| {
-                db.save_provider("claude", &provider("ns-straggler", "sk-ns-straggler"))
-                    .unwrap();
-            }));
-        });
-
-        assert_eq!(ensure_namespace(&db, false).unwrap(), Some(2));
-        assert!(db.vault_namespace().is_some());
+        save_during_namespace_switch(&db, provider("ns-straggler", "sk-ns-straggler"));
         assert_eq!(key_of(&db, "ns-early"), "sk-ns-early");
         assert_eq!(key_of(&db, "ns-straggler"), "sk-ns-straggler");
+        provider_vault::set_enabled_for_test(None);
+    }
+
+    /// Review B11: an existing provider whose key is edited while the
+    /// namespace is being created resolves to the new key afterwards, not
+    /// to the copy taken before the edit.
+    #[test]
+    fn key_edited_during_namespace_creation_is_not_stale() {
+        let db = std::sync::Arc::new(Database::memory().unwrap());
+        provider_vault::set_enabled_for_test(Some(true));
+        db.save_provider("claude", &provider("ns-edited", "sk-ns-old"))
+            .unwrap();
+        save_during_namespace_switch(&db, provider("ns-edited", "sk-ns-new"));
+        assert_eq!(key_of(&db, "ns-edited"), "sk-ns-new");
         provider_vault::set_enabled_for_test(None);
     }
 

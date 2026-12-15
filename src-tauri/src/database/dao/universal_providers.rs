@@ -95,6 +95,7 @@ impl Database {
         let mut raw = self.load_raw_universal_providers()?;
         let value = serde_json::to_value(provider)
             .map_err(|e| AppError::Database(format!("序列化统一供应商失败: {e}")))?;
+        let _vault_guard = self.lock_vault_admin();
         let stored = provider_vault::for_storage_with(
             provider_vault::enabled(),
             &self.vault_backend(),

@@ -276,6 +276,7 @@ impl Database {
     pub fn save_provider(&self, app_type: &str, provider: &Provider) -> Result<(), AppError> {
         // DB-02: with the vault on, secrets go to the keychain and the row keeps
         // placeholders. Keychain writes happen before the row is written.
+        let _vault_guard = self.lock_vault_admin();
         let stored_config = provider_vault::for_storage_with(
             provider_vault::enabled(),
             &self.vault_backend(),
@@ -419,6 +420,8 @@ impl Database {
             return self.save_provider(app_type, provider);
         }
 
+        // Taken before the connection lock, like every vault writer.
+        let _vault_guard = self.lock_vault_admin();
         let mut conn = lock_conn!(self.conn);
         let tx = conn
             .transaction()
@@ -713,6 +716,7 @@ impl Database {
         provider_id: &str,
         settings_config: &serde_json::Value,
     ) -> Result<(), AppError> {
+        let _vault_guard = self.lock_vault_admin();
         let stored_config = provider_vault::for_storage_with(
             provider_vault::enabled(),
             &self.vault_backend(),
