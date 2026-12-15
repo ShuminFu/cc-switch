@@ -17,14 +17,19 @@ use chrono::{Duration, Local, TimeZone};
 /// the cutoff falls mid-day, leaving the day half-rolled-up and half-pruned —
 /// which would silently under-count any range query that touches that day
 /// after `compute_rollup_date_bounds` trims partial-coverage rollup days.
-fn compute_local_midnight_cutoff(
-    now: chrono::DateTime<Local>,
+///
+/// Retention counts calendar days (CCS-023, from cray 8639fe19e): stepping
+/// back `retain_days * 24h` lands on the neighbouring local date across a DST
+/// change, which moved the cutoff by a whole day.
+fn compute_local_midnight_cutoff<Tz: TimeZone>(
+    now: chrono::DateTime<Tz>,
     retain_days: i64,
 ) -> Result<i64, AppError> {
     let target_day = now
+        .date_naive()
         .checked_sub_signed(Duration::days(retain_days))
-        .ok_or_else(|| AppError::Database("rollup cutoff overflow".to_string()))?
-        .date_naive();
+        .ok_or_else(|| AppError::Database("rollup cutoff overflow".to_string()))?;
+    let tz = now.timezone();
 
     // Use the *next* day's midnight so anything before it has fully been bucketed.
     let next_day = target_day
@@ -34,13 +39,13 @@ fn compute_local_midnight_cutoff(
         .and_hms_opt(0, 0, 0)
         .ok_or_else(|| AppError::Database("rollup cutoff midnight overflow".to_string()))?;
 
-    let local_dt = match Local.from_local_datetime(&naive_midnight) {
+    let local_dt = match tz.from_local_datetime(&naive_midnight) {
         chrono::LocalResult::Single(dt) => dt,
         chrono::LocalResult::Ambiguous(earliest, _) => earliest,
         chrono::LocalResult::None => {
             // DST gap: fall back to one hour later, which always exists.
             let bumped = naive_midnight + Duration::hours(1);
-            match Local.from_local_datetime(&bumped) {
+            match tz.from_local_datetime(&bumped) {
                 chrono::LocalResult::Single(dt) => dt,
                 chrono::LocalResult::Ambiguous(earliest, _) => earliest,
                 chrono::LocalResult::None => {
@@ -346,6 +351,116 @@ mod tests {
         let cutoff_dt = Local.timestamp_opt(cutoff_ts, 0).single().unwrap();
         let expected = local_dt(2026, 3, 18, 0, 0, 0);
         assert_eq!(cutoff_dt, expected);
+        Ok(())
+    }
+
+    /// US Eastern rules for 2026 only (ported from cray 8639fe19e): EDT
+    /// (UTC-4) from 2026-03-08 07:00Z until 2026-11-01 06:00Z, EST (UTC-5)
+    /// otherwise. A fixed test zone, so the DST tests do not depend on the
+    /// machine's time zone or a tz database.
+    mod eastern {
+        use chrono::{FixedOffset, LocalResult, NaiveDate, NaiveDateTime, Offset, TimeZone};
+
+        #[derive(Debug, Clone, Copy)]
+        pub struct Eastern2026;
+
+        #[derive(Debug, Clone, Copy)]
+        pub struct EasternOffset(FixedOffset);
+
+        impl Offset for EasternOffset {
+            fn fix(&self) -> FixedOffset {
+                self.0
+            }
+        }
+
+        fn est() -> EasternOffset {
+            EasternOffset(FixedOffset::west_opt(5 * 3600).unwrap())
+        }
+        fn edt() -> EasternOffset {
+            EasternOffset(FixedOffset::west_opt(4 * 3600).unwrap())
+        }
+        fn at(y: i32, m: u32, d: u32, h: u32) -> NaiveDateTime {
+            NaiveDate::from_ymd_opt(y, m, d)
+                .unwrap()
+                .and_hms_opt(h, 0, 0)
+                .unwrap()
+        }
+
+        impl TimeZone for Eastern2026 {
+            type Offset = EasternOffset;
+
+            fn from_offset(_: &EasternOffset) -> Self {
+                Eastern2026
+            }
+
+            fn offset_from_local_date(&self, local: &NaiveDate) -> LocalResult<EasternOffset> {
+                self.offset_from_local_datetime(&local.and_hms_opt(12, 0, 0).unwrap())
+            }
+
+            fn offset_from_local_datetime(
+                &self,
+                local: &NaiveDateTime,
+            ) -> LocalResult<EasternOffset> {
+                let (gap_start, gap_end) = (at(2026, 3, 8, 2), at(2026, 3, 8, 3));
+                let (overlap_start, overlap_end) = (at(2026, 11, 1, 1), at(2026, 11, 1, 2));
+                if *local >= gap_start && *local < gap_end {
+                    LocalResult::None
+                } else if *local >= overlap_start && *local < overlap_end {
+                    LocalResult::Ambiguous(edt(), est())
+                } else if *local >= gap_end && *local < overlap_start {
+                    LocalResult::Single(edt())
+                } else {
+                    LocalResult::Single(est())
+                }
+            }
+
+            fn offset_from_utc_date(&self, utc: &NaiveDate) -> EasternOffset {
+                self.offset_from_utc_datetime(&utc.and_hms_opt(0, 0, 0).unwrap())
+            }
+
+            fn offset_from_utc_datetime(&self, utc: &NaiveDateTime) -> EasternOffset {
+                if *utc >= at(2026, 3, 8, 7) && *utc < at(2026, 11, 1, 6) {
+                    edt()
+                } else {
+                    est()
+                }
+            }
+        }
+    }
+
+    fn utc_ts(s: &str) -> i64 {
+        chrono::DateTime::parse_from_rfc3339(s).unwrap().timestamp()
+    }
+
+    fn eastern(s: &str) -> chrono::DateTime<eastern::Eastern2026> {
+        eastern::Eastern2026
+            .timestamp_opt(utc_ts(s), 0)
+            .single()
+            .unwrap()
+    }
+
+    /// CCS-023 (cray 8639fe19e): now = 2026-11-02 23:30 EST, retain 2 days
+    /// keeps 11-01 and 11-02, so the cutoff is 11-01 00:00 EDT. Stepping back
+    /// 48h across the 25-hour fall-back day pruned 11-01 a day early.
+    #[test]
+    fn cutoff_counts_calendar_days_across_fall_back() -> Result<(), AppError> {
+        let now = eastern("2026-11-03T04:30:00Z");
+        assert_eq!(
+            compute_local_midnight_cutoff(now, 2)?,
+            utc_ts("2026-11-01T04:00:00Z")
+        );
+        Ok(())
+    }
+
+    /// CCS-023 (cray 8639fe19e): now = 2026-03-09 00:30 EDT, retain 2 days
+    /// keeps 03-08 and 03-09, cutoff 03-08 00:00 EST (one extra day was kept).
+    #[test]
+    fn cutoff_counts_calendar_days_across_spring_forward() -> Result<(), AppError> {
+        let now = eastern("2026-03-09T04:30:00Z");
+        assert_eq!(
+            compute_local_midnight_cutoff(now, 2)?,
+            utc_ts("2026-03-08T05:00:00Z")
+        );
         Ok(())
     }
 
