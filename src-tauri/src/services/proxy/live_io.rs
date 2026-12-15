@@ -358,8 +358,8 @@ impl ProxyService {
     }
 
     /// Restore the Gemini .env from a takeover backup: its `envRaw` text byte for
-    /// byte, or the env map for backups written before it existed (and for those
-    /// rebuilt from a provider by a hot switch).
+    /// byte (a hot switch carries it over to the new provider), or the env map
+    /// for backups without it (written before it existed, or rebuilt from one).
     pub(super) fn restore_gemini_live(&self, backup: &Value) -> Result<(), String> {
         match backup.get("envRaw").and_then(Value::as_str) {
             Some(raw) => crate::gemini_config::write_gemini_env_text_atomic(raw)
@@ -497,9 +497,35 @@ fn set_env_lines(raw: &str, updates: &[(&str, &str)]) -> Result<String, String> 
     Ok(out)
 }
 
+/// Move a takeover backup's `.env` text from the outgoing provider's variables
+/// to the incoming provider's (CCS-222 follow-up): each variable of `new_env`
+/// is set on its lines (appended in key order when it is on none), the lines
+/// of a variable `previous_env` set and `new_env` lacks are dropped, and every
+/// other line stays as it is: comments, blank lines, `export` prefixes and the
+/// user's own variables.
+pub(super) fn carry_env_text_to_provider(
+    raw: &str,
+    previous_env: &std::collections::HashMap<String, String>,
+    new_env: &std::collections::HashMap<String, String>,
+) -> Result<String, String> {
+    let dropped = |key: &str| previous_env.contains_key(key) && !new_env.contains_key(key);
+    let kept: String = raw
+        .split_inclusive('\n')
+        .filter(|line| {
+            env_line_key(line.trim_end_matches(['\r', '\n'])).is_none_or(|(key, _)| !dropped(key))
+        })
+        .collect();
+    let mut updates: Vec<(&str, &str)> = new_env
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    updates.sort_unstable();
+    set_env_lines(&kept, &updates)
+}
+
 #[cfg(test)]
 mod env_line_tests {
-    use super::set_env_lines;
+    use super::{carry_env_text_to_provider, set_env_lines};
 
     #[test]
     fn only_the_assigned_lines_change() {
@@ -527,6 +553,35 @@ mod env_line_tests {
         assert_eq!(
             set_env_lines("", &[("A", "1"), ("B", "two words")]).unwrap(),
             "A=1\nB='two words'\n"
+        );
+    }
+
+    #[test]
+    fn carrying_the_text_to_another_provider_keeps_the_users_lines() {
+        let env = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect()
+        };
+        let carried = carry_env_text_to_provider(
+            "# mine\nexport FOO=bar\nGEMINI_MODEL=pro # a\nexport GEMINI_API_KEY=a\nGOOGLE_GEMINI_BASE_URL=https://a",
+            &env(&[
+                ("GEMINI_MODEL", "pro"),
+                ("GEMINI_API_KEY", "a"),
+                ("GOOGLE_GEMINI_BASE_URL", "https://a"),
+            ]),
+            &env(&[
+                ("GEMINI_API_KEY", "b"),
+                ("GOOGLE_GEMINI_BASE_URL", "https://b"),
+                ("GOOGLE_CLOUD_PROJECT", "p"),
+                ("A_FIRST", "1"),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(
+            carried,
+            "# mine\nexport FOO=bar\nexport GEMINI_API_KEY=b\nGOOGLE_GEMINI_BASE_URL=https://b\nA_FIRST=1\nGOOGLE_CLOUD_PROJECT=p\n"
         );
     }
 }

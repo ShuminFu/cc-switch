@@ -266,11 +266,9 @@ impl ProxyService {
                 .map_err(|e| format!("序列化 Grok Build 配置失败: {e}"))?,
             AppType::Gemini => {
                 // Gemini takeover 仅修改 .env；settings.json（含 mcpServers）保持原样。
-                let env_backup = if let Some(env) = effective_settings.get("env") {
-                    json!({ "env": env })
-                } else {
-                    json!({ "env": {} })
-                };
+                let env_backup = self
+                    .gemini_backup_from_provider(&effective_settings)
+                    .await?;
                 serde_json::to_string(&env_backup)
                     .map_err(|e| format!("序列化 Gemini 配置失败: {e}"))?
             }
@@ -284,6 +282,72 @@ impl ProxyService {
 
         log::info!("已更新 {app_type} Live 备份（热切换）");
         Ok(())
+    }
+
+    /// The Gemini backup rebuilt for a provider's `effective_settings`
+    /// (CCS-222 follow-up). A backup holding the user's .env text (`envRaw`)
+    /// keeps that text instead of being rebuilt from the env map: the new
+    /// provider's variables are set on their lines, the variables the outgoing
+    /// provider set and the new one lacks are dropped, and every other line
+    /// (comments, blank lines, `export` prefixes, the user's own variables) is
+    /// left alone. The outgoing provider is the current one: callers rebuild
+    /// the backup before they commit a switch or save an edited provider. A
+    /// backup without `envRaw`, or an env the text cannot hold, keeps the env
+    /// map only, as before.
+    async fn gemini_backup_from_provider(
+        &self,
+        effective_settings: &Value,
+    ) -> Result<Value, String> {
+        let env_only = json!({
+            "env": effective_settings.get("env").cloned().unwrap_or_else(|| json!({}))
+        });
+        let previous_text = self
+            .db
+            .get_live_backup(AppType::Gemini.as_str())
+            .await
+            .map_err(|e| format!("读取 gemini 现有备份失败: {e}"))?
+            .and_then(|backup| serde_json::from_str::<Value>(&backup.original_config).ok())
+            .and_then(|backup| {
+                backup
+                    .get("envRaw")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            });
+        let Some(previous_text) = previous_text else {
+            return Ok(env_only);
+        };
+
+        let to_env = |settings: &Value| {
+            crate::gemini_config::json_to_env(settings)
+                .map_err(|e| format!("转换 Gemini 配置失败: {e}"))
+        };
+        let previous_env = match self.get_current_provider_for_app(&AppType::Gemini)? {
+            Some(outgoing) => to_env(
+                &build_effective_settings_with_common_config(
+                    self.db.as_ref(),
+                    &AppType::Gemini,
+                    &outgoing,
+                )
+                .map_err(|e| format!("构建 gemini 有效配置失败: {e}"))?,
+            )?,
+            None => Default::default(),
+        };
+        match super::live_io::carry_env_text_to_provider(
+            &previous_text,
+            &previous_env,
+            &to_env(effective_settings)?,
+        ) {
+            Ok(text) => {
+                let mut backup =
+                    crate::gemini_config::env_to_json(&crate::gemini_config::parse_env_file(&text));
+                backup["envRaw"] = json!(text);
+                Ok(backup)
+            }
+            Err(e) => {
+                log::warn!("Gemini 备份无法沿用原 .env 文本，改按供应商 env 重建: {e}");
+                Ok(env_only)
+            }
+        }
     }
 
     /// Switch the proxy target of `app_type` to `provider_id` under the switch

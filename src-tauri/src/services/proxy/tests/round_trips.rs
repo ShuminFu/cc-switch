@@ -491,6 +491,68 @@ async fn gemini_takeover_round_trip_keeps_the_env_file_byte_identical() {
     let _ = service.stop().await;
 }
 
+/// CCS-222 follow-up: a hot switch during a Gemini takeover carries the .env
+/// text over to the new provider. Enable → hot switch → disable keeps the
+/// comment, the `export` prefixes and the user's own variable, puts the new
+/// provider's values in, and drops the variable only the old provider set.
+#[tokio::test]
+#[serial]
+async fn gemini_hot_switch_keeps_the_users_env_lines() {
+    let (_home, db, service) = takeover_fixture().await;
+    let gemini = |id: &str, env: Value| {
+        Provider::with_id(id.to_string(), id.to_string(), json!({ "env": env }), None)
+    };
+    let provider_a = gemini(
+        "gemini-a",
+        json!({
+            "GOOGLE_GEMINI_BASE_URL": "https://a.example.com",
+            "GEMINI_API_KEY": "a-key",
+            "GEMINI_MODEL": "gemini-2.5-pro"
+        }),
+    );
+    let provider_b = gemini(
+        "gemini-b",
+        json!({
+            "GOOGLE_GEMINI_BASE_URL": "https://b.example.com",
+            "GEMINI_API_KEY": "b-key",
+            "GOOGLE_CLOUD_PROJECT": "b-project"
+        }),
+    );
+    std::fs::create_dir_all(crate::gemini_config::get_gemini_dir()).expect("gemini dir");
+    std::fs::write(
+        crate::gemini_config::get_gemini_env_path(),
+        "# Gemini CLI\n\nexport FOO=bar\nGEMINI_MODEL=gemini-2.5-pro # pinned\nUSER_FLAG=1\nexport GEMINI_API_KEY=a-key\nGOOGLE_GEMINI_BASE_URL=https://a.example.com\n",
+    )
+    .expect("seed gemini env");
+    save_current(&db, AppType::Gemini, &provider_a);
+    db.save_provider("gemini", &provider_b)
+        .expect("save provider b");
+
+    service
+        .set_takeover_for_app("gemini", true)
+        .await
+        .expect("enable gemini takeover");
+    service
+        .hot_switch_provider("gemini", "gemini-b")
+        .await
+        .expect("hot switch to b");
+    assert!(
+        service.detect_takeover_in_live_config_for_app(&AppType::Gemini),
+        "live stays taken over"
+    );
+    service
+        .set_takeover_for_app("gemini", false)
+        .await
+        .expect("disable gemini takeover");
+
+    assert_eq!(
+        gemini_env_text(),
+        "# Gemini CLI\n\nexport FOO=bar\nUSER_FLAG=1\nexport GEMINI_API_KEY=b-key\nGOOGLE_GEMINI_BASE_URL=https://b.example.com\nGOOGLE_CLOUD_PROJECT=b-project\n"
+    );
+    assert_takeover_cleared(&db, "gemini").await;
+    let _ = service.stop().await;
+}
+
 /// CCS-222: a backup written before the verbatim copy existed (the env map
 /// only) still restores.
 #[tokio::test]
