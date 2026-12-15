@@ -916,11 +916,18 @@ pub fn get_settings_load_failure() -> Option<SettingsLoadFailure> {
 
 /// 用户确认后重置设置：解除写保护，并把当前（默认）设置写回 settings.json。
 /// 损坏文件的副本保留在 `settings.json.corrupt-*`。
-pub fn reset_settings_after_load_failure() -> Result<(), AppError> {
-    let guard = settings_store().write().unwrap_or_else(|e| {
+///
+/// `launch_on_startup` is the OS autostart state when it could be read: the OS
+/// entry is the source of truth (CCS-175), and the defaults' `false` would
+/// make the next startup reconcile delete the user's entry (CCS-281).
+pub fn reset_settings_after_load_failure(launch_on_startup: Option<bool>) -> Result<(), AppError> {
+    let mut guard = settings_store().write().unwrap_or_else(|e| {
         log::warn!("设置锁已毒化，使用恢复值: {e}");
         e.into_inner()
     });
+    if let Some(enabled) = launch_on_startup {
+        guard.launch_on_startup = enabled;
+    }
     set_settings_load_failure(None);
     save_settings_file(&guard)?;
     log::info!("用户已确认重置设置，settings.json 已写入默认设置");
@@ -1038,9 +1045,11 @@ where
 }
 
 /// Persist `launch_on_startup`; the OS autostart entry is the source of truth
-/// and callers only record what the OS accepted (CCS-175).
+/// and callers only record what the OS accepted (CCS-175). While a settings
+/// load failure blocks writes the value is kept in memory, so the setting
+/// still matches the OS entry the caller already changed (CCS-281).
 pub fn set_launch_on_startup(enabled: bool) -> Result<(), AppError> {
-    mutate_settings(|s| s.launch_on_startup = enabled)
+    mutate_settings_in_memory_if_blocked(|s| s.launch_on_startup = enabled)
 }
 
 fn mutate_settings<F>(mutator: F) -> Result<(), AppError>
@@ -1060,10 +1069,11 @@ where
 }
 
 /// Like [`mutate_settings`], but for device-local runtime state (current
-/// provider) that must keep working while a settings.json load failure is
-/// pending: the change is applied in memory and the file write is skipped
-/// (the corrupt file stays byte-identical). Once the user resets the settings,
-/// `reset_settings_after_load_failure` persists the in-memory value.
+/// provider, launch on startup) that must keep working while a settings.json
+/// load failure is pending: the change is applied in memory and the file write
+/// is skipped (the corrupt file stays byte-identical). Once the user resets
+/// the settings, `reset_settings_after_load_failure` persists the in-memory
+/// value.
 fn mutate_settings_in_memory_if_blocked<F>(mutator: F) -> Result<(), AppError>
 where
     F: FnOnce(&mut AppSettings),
@@ -1080,7 +1090,7 @@ where
         .unwrap_or_else(|e| e.into_inner())
         .is_some();
     if blocked {
-        log::warn!("settings.json 加载失败且尚未重置，当前供应商仅保存在内存中");
+        log::warn!("settings.json 加载失败且尚未重置，此更改仅保存在内存中");
     } else {
         save_settings_file(&next)?;
     }

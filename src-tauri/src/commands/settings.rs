@@ -877,6 +877,46 @@ mod tests {
             serde_json::to_value(&memory).unwrap()
         );
     }
+
+    /// CCS-281: while settings.json failed to load, toggling autostart
+    /// returns what the OS entry now is and the setting follows it in memory;
+    /// the corrupt file is left alone.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[serial_test::serial]
+    fn auto_launch_toggle_matches_the_os_during_a_settings_load_failure() {
+        use crate::auto_launch::is_auto_launch_enabled;
+        use crate::settings::get_settings;
+
+        let home = crate::test_support::TestHome::new();
+        let mut env = crate::test_support::EnvVarGuard::new();
+        env.set("APPIMAGE", "/home/u/CC Switch.AppImage");
+        let settings_path = home.path().join(".cc-switch").join("settings.json");
+        std::fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
+        std::fs::write(&settings_path, "{broken").unwrap();
+        crate::settings::reload_settings().unwrap();
+        assert!(crate::settings::get_settings_load_failure().is_some());
+
+        assert_eq!(super::apply_auto_launch(true), Ok(true));
+        assert!(is_auto_launch_enabled().unwrap());
+        assert!(get_settings().launch_on_startup);
+
+        assert_eq!(super::apply_auto_launch(false), Ok(true));
+        assert!(!is_auto_launch_enabled().unwrap());
+        assert!(!get_settings().launch_on_startup);
+
+        // The OS refuses: an error, and the setting still matches the OS.
+        let autostart_dir = home.path().join(".config").join("autostart");
+        std::fs::remove_dir_all(&autostart_dir).unwrap();
+        std::fs::write(&autostart_dir, "not a directory").unwrap();
+        assert!(super::apply_auto_launch(true).is_err());
+        assert!(!is_auto_launch_enabled().unwrap());
+        assert!(!get_settings().launch_on_startup);
+
+        assert_eq!(std::fs::read(&settings_path).unwrap(), b"{broken");
+        std::fs::remove_file(&settings_path).unwrap();
+        crate::settings::reload_settings().unwrap();
+    }
 }
 
 /// 获取开机自启状态

@@ -288,10 +288,14 @@ pub async fn get_settings_load_failure(
     Ok(crate::settings::get_settings_load_failure())
 }
 
-/// 用户确认后重置 settings.json 为默认设置（损坏文件的副本保留为 settings.json.corrupt-*）。
+/// 用户确认后重置 settings.json 为默认设置（损坏文件的副本保留为 settings.json.corrupt-*）；
+/// 开机自启沿用系统中的实际状态（CCS-281）。
 #[tauri::command]
 pub async fn reset_settings_after_load_failure() -> Result<(), String> {
-    crate::settings::reset_settings_after_load_failure().map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(crate::auto_launch::reset_settings_after_load_failure)
+        .await
+        .map_err(|e| format!("重置设置失败: {e}"))?
+        .map_err(|e| e.to_string())
 }
 
 #[derive(serde::Serialize)]

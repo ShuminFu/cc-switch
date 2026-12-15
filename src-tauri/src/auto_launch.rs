@@ -137,6 +137,20 @@ pub fn reconcile_with_settings() {
     }
 }
 
+/// Reset settings.json after a load failure with `launch_on_startup` taken
+/// from the OS entry, so the next reconcile keeps the user's autostart entry
+/// instead of acting on the defaults' `false` (CCS-281).
+pub fn reset_settings_after_load_failure() -> Result<(), AppError> {
+    let enabled = match is_auto_launch_enabled() {
+        Ok(enabled) => Some(enabled),
+        Err(e) => {
+            log::warn!("[AutoLaunch] 无法读取开机自启状态，重置时使用默认值: {e}");
+            None
+        }
+    };
+    crate::settings::reset_settings_after_load_failure(enabled)
+}
+
 /// Persist `launch_on_startup` (the OS state is the source of truth).
 pub fn persist_launch_on_startup(enabled: bool) {
     if let Err(e) = crate::settings::set_launch_on_startup(enabled) {
@@ -322,6 +336,30 @@ mod tests {
             crate::settings::reload_settings().unwrap();
             crate::auto_launch::reconcile_with_settings();
             assert!(!autostart_file().unwrap().exists());
+        }
+
+        /// CCS-281: with autostart enabled, resetting the settings after a
+        /// load failure records the entry, so the next reconcile keeps it.
+        #[test]
+        #[serial_test::serial]
+        fn reset_after_a_load_failure_keeps_the_entry() {
+            let home = crate::test_support::TestHome::new();
+            let mut env = crate::test_support::EnvVarGuard::new();
+            env.set("APPIMAGE", "/home/u/CC Switch.AppImage");
+            enable().expect("write entry");
+
+            let dir = home.path().join(".cc-switch");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("settings.json"), "{broken").unwrap();
+            crate::settings::reload_settings().unwrap();
+            assert!(crate::settings::get_settings_load_failure().is_some());
+
+            crate::auto_launch::reset_settings_after_load_failure().expect("reset");
+            crate::settings::reload_settings().unwrap();
+            assert!(crate::settings::get_settings_load_failure().is_none());
+            assert!(crate::settings::get_settings().launch_on_startup);
+            crate::auto_launch::reconcile_with_settings();
+            assert!(autostart_file().unwrap().exists(), "entry kept");
         }
 
         #[test]

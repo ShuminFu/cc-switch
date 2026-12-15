@@ -1233,7 +1233,7 @@ command = "legacy-cmd"
         assert_eq!(fs::read(&settings_path).unwrap(), corrupt.to_vec());
 
         // Reset persists the in-memory current provider.
-        crate::settings::reset_settings_after_load_failure().expect("reset");
+        crate::settings::reset_settings_after_load_failure(None).expect("reset");
         crate::settings::reload_settings().expect("reload after reset");
         assert_eq!(
             crate::settings::get_current_provider(&AppType::Claude).as_deref(),
