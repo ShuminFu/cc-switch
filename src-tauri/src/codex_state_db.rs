@@ -6,7 +6,7 @@
 //! when set, a second DB lives there. Both history migration and the session
 //! list's title lookup need the same resolution, so it lives here once.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use toml_edit::DocumentMut;
 
@@ -71,7 +71,7 @@ pub(crate) fn codex_state_db_paths(config_dir: &Path, config_text: &str) -> Vec<
     let mut paths = Vec::new();
     push_unique_path(&mut paths, state_db_in(config_dir));
     // Codex lets SQLite state move away from CODEX_HOME; config takes precedence.
-    if let Some(sqlite_home) = sqlite_home_from_codex_config(config_text) {
+    if let Some(sqlite_home) = sqlite_home_from_codex_config(config_dir, config_text) {
         push_unique_path(&mut paths, state_db_in(&sqlite_home));
     } else if let Some(sqlite_home) = sqlite_home_from_env() {
         push_unique_path(&mut paths, state_db_in(&sqlite_home));
@@ -85,13 +85,40 @@ fn push_unique_path(paths: &mut Vec<PathBuf>, path: PathBuf) {
     }
 }
 
-fn sqlite_home_from_codex_config(config_text: &str) -> Option<PathBuf> {
+/// `sqlite_home` from `config.toml`. Like Codex, a relative value is resolved
+/// against `config_dir` (the directory holding `config.toml`), not the process
+/// cwd, and normalized lexically so `sqlite_home = "."` dedupes with the
+/// config-dir DB (CCS-023, from cray 7cae7351a).
+fn sqlite_home_from_codex_config(config_dir: &Path, config_text: &str) -> Option<PathBuf> {
     let doc = config_text.parse::<DocumentMut>().ok()?;
     let raw = doc.get("sqlite_home")?.as_str()?.trim();
     if raw.is_empty() {
         return None;
     }
-    Some(resolve_user_path(raw))
+    let expanded = resolve_user_path(raw);
+    let absolute = if expanded.is_absolute() {
+        expanded
+    } else {
+        config_dir.join(expanded)
+    };
+    Some(normalize_lexically(&absolute))
+}
+
+/// Drop `.` and resolve `..` without touching the filesystem.
+fn normalize_lexically(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
+                normalized.push(component.as_os_str());
+            }
+        }
+    }
+    normalized
 }
 
 fn sqlite_home_from_env() -> Option<PathBuf> {
@@ -120,6 +147,38 @@ fn resolve_user_path(raw: &str) -> PathBuf {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    /// CCS-023 (cray 7cae7351a): a relative `sqlite_home` is resolved against
+    /// the Codex home, not cc-switch's process cwd.
+    #[test]
+    fn relative_config_sqlite_home_resolves_against_config_dir() {
+        let config_dir = std::env::temp_dir().join("codex-home");
+        assert_eq!(
+            sqlite_home_from_codex_config(&config_dir, "sqlite_home = 'state'\n"),
+            Some(config_dir.join("state"))
+        );
+        assert_eq!(
+            sqlite_home_from_codex_config(&config_dir, "sqlite_home = './a/../b'\n"),
+            Some(config_dir.join("b"))
+        );
+        assert_eq!(
+            sqlite_home_from_codex_config(&config_dir, "sqlite_home = '../shared'\n"),
+            Some(std::env::temp_dir().join("shared"))
+        );
+        let absolute = std::env::temp_dir().join("elsewhere");
+        let text = format!("sqlite_home = '{}'\n", absolute.display());
+        assert_eq!(
+            sqlite_home_from_codex_config(&config_dir, &text),
+            Some(absolute)
+        );
+    }
+
+    #[test]
+    fn dot_sqlite_home_dedupes_with_the_config_dir_db() {
+        let temp = tempdir().expect("tempdir");
+        let paths = codex_state_db_paths(temp.path(), "sqlite_home = '.'\n");
+        assert_eq!(paths, vec![temp.path().join(CODEX_STATE_DB_FILENAME)]);
+    }
 
     /// DB-41: a newer Codex state DB is picked up without a code change.
     #[test]
