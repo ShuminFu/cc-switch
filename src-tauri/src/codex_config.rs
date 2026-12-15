@@ -3585,7 +3585,10 @@ pub(crate) fn align_codex_requires_openai_auth_with_login_preservation(
     Ok(doc.to_string())
 }
 
-fn set_codex_experimental_bearer_token(config_text: &str, token: &str) -> Result<String, AppError> {
+pub(crate) fn set_codex_experimental_bearer_token(
+    config_text: &str,
+    token: &str,
+) -> Result<String, AppError> {
     if config_text.trim().is_empty() {
         return Err(AppError::localized(
             "provider.codex.config.missing",

@@ -3950,5 +3950,21 @@
   },
   "helpLink": {
     "open": "Open the manual"
+  },
+  "validation": {
+    "codex": {
+      "wireApi": {
+        "invalid": "wire_api \"{{value}}\" is not supported; use one of: {{allowed}}"
+      },
+      "modelProvider": {
+        "undefined": "model_provider \"{{value}}\" has no [model_providers.{{value}}] table"
+      }
+    },
+    "env": {
+      "keyCase": "\"{{value}}\" should be written as \"{{expected}}\""
+    },
+    "toml": {
+      "syntax": "TOML syntax error: {{message}}"
+    }
   }
 }
