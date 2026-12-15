@@ -1165,3 +1165,198 @@ async fn teardown_waits_for_the_app_switch_lock() {
     assert!(db.get_live_backup("claude").await.unwrap().is_none());
     assert!(!service.detect_takeover_in_live_config_for_app(&AppType::Claude));
 }
+
+// ==================== CCS-251: MCP toggles survive takeover start, cleanup and restore ====================
+
+/// CCS-251 follow-up: run `rmw`, a read-modify-write of the config.toml at
+/// `path`, on another thread while this thread holds that file's lock. It
+/// must still be waiting after 300 ms; `toggle` then turns an MCP server on
+/// (re-entering the lock) before the lock is released. A read-modify-write
+/// that reads under the lock sees the toggle. One that reads first and locks
+/// only around its write also waits, but then writes back the servers it read
+/// and drops the toggled one.
+fn rmw_with_an_mcp_toggle_while_the_file_is_locked(
+    path: &std::path::Path,
+    rmw: impl FnOnce() -> Result<(), String> + Send + 'static,
+    toggle: impl FnOnce(),
+) {
+    let lock = crate::config::lock_config_file(path);
+    let (done, finished) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let _ = done.send(rmw());
+    });
+    let early = finished.recv_timeout(std::time::Duration::from_millis(300));
+    assert!(
+        matches!(early, Err(std::sync::mpsc::RecvTimeoutError::Timeout)),
+        "the read-modify-write waits for the config.toml lock, got {early:?}"
+    );
+    toggle();
+    drop(lock);
+    finished
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("the read-modify-write finishes once the lock is released")
+        .expect("read-modify-write");
+    worker.join().expect("join the worker thread");
+}
+
+/// Runs `future` on a runtime of the calling thread's own.
+fn block_on_own_runtime<F: std::future::Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("worker runtime")
+        .block_on(future)
+}
+
+fn toggle_codex_mcp_server() {
+    crate::mcp::sync_single_server_to_codex(
+        &Default::default(),
+        "toggled",
+        &json!({ "type": "stdio", "command": "toggled-cmd" }),
+    )
+    .expect("turn the MCP server on for Codex");
+}
+
+fn toggle_grok_mcp_server() {
+    crate::mcp::sync_single_server_to_grokbuild(
+        &Default::default(),
+        "toggled",
+        &json!({ "type": "stdio", "command": "toggled-cmd" }),
+    )
+    .expect("turn the MCP server on for Grok Build");
+}
+
+fn assert_toggled_mcp_server_kept(path: &std::path::Path) {
+    let live = std::fs::read_to_string(path).expect("read config.toml");
+    let doc: toml::Value = toml::from_str(&live).expect("parse config.toml");
+    assert_eq!(
+        doc.get("mcp_servers")
+            .and_then(|servers| servers.get("toggled"))
+            .and_then(|server| server.get("command"))
+            .and_then(toml::Value::as_str),
+        Some("toggled-cmd"),
+        "the toggled MCP server must survive: {live}"
+    );
+}
+
+/// A test home, database and service with the default proxy port kept: no
+/// server runs in these tests, so the takeover address comes from that port.
+fn fixed_port_fixture() -> (TestHome, Arc<Database>, ProxyService) {
+    let home = TestHome::new();
+    crate::settings::reload_settings().expect("reload settings");
+    let db = Arc::new(Database::memory().expect("init db"));
+    let service = ProxyService::new(db.clone());
+    (home, db, service)
+}
+
+/// [`fixed_port_fixture`] with a Codex relay provider current and its config live.
+fn codex_relay_fixture() -> (TestHome, Arc<Database>, ProxyService) {
+    let (home, db, service) = fixed_port_fixture();
+    let config = r#"model_provider = "relay"
+model = "gpt-5.4"
+
+[model_providers.relay]
+name = "Relay"
+base_url = "https://relay.example/v1"
+wire_api = "responses"
+"#;
+    let provider = Provider::with_id(
+        "relay".to_string(),
+        "Relay".to_string(),
+        json!({ "auth": { "OPENAI_API_KEY": "sk-relay" }, "config": config }),
+        None,
+    );
+    save_current(&db, AppType::Codex, &provider);
+    crate::codex_config::write_codex_live_atomic(
+        &json!({ "OPENAI_API_KEY": "sk-relay" }),
+        Some(config),
+    )
+    .expect("seed codex live");
+    (home, db, service)
+}
+
+#[tokio::test]
+#[serial]
+async fn an_mcp_toggle_while_a_codex_takeover_start_waits_survives_it() {
+    let (_home, _db, service) = codex_relay_fixture();
+    let path = crate::codex_config::get_codex_config_path();
+
+    let worker = service.clone();
+    rmw_with_an_mcp_toggle_while_the_file_is_locked(
+        &path,
+        move || block_on_own_runtime(worker.takeover_live_config_strict(&AppType::Codex)),
+        toggle_codex_mcp_server,
+    );
+
+    assert_toggled_mcp_server_kept(&path);
+    assert!(service.detect_takeover_in_live_config_for_app(&AppType::Codex));
+}
+
+#[tokio::test]
+#[serial]
+async fn an_mcp_toggle_while_a_grok_takeover_start_waits_survives_it() {
+    let (_home, _db, service) = fixed_port_fixture();
+    let settings = grok_provider_config("https://grok.example.com/v1", "grok-real-key");
+    let path = crate::grok_config::get_grok_config_path();
+    std::fs::create_dir_all(path.parent().unwrap()).expect("grok dir");
+    std::fs::write(&path, settings["config"].as_str().unwrap()).expect("seed grok config");
+
+    let worker = service.clone();
+    rmw_with_an_mcp_toggle_while_the_file_is_locked(
+        &path,
+        move || block_on_own_runtime(worker.takeover_live_config_strict(&AppType::GrokBuild)),
+        toggle_grok_mcp_server,
+    );
+
+    assert_toggled_mcp_server_kept(&path);
+    assert!(service.detect_takeover_in_live_config_for_app(&AppType::GrokBuild));
+}
+
+#[tokio::test]
+#[serial]
+async fn an_mcp_toggle_while_a_codex_placeholder_cleanup_waits_survives_it() {
+    let (_home, _db, service) = codex_relay_fixture();
+    let path = crate::codex_config::get_codex_config_path();
+    service
+        .takeover_live_config_strict(&AppType::Codex)
+        .await
+        .expect("take over codex live");
+    assert!(service.detect_takeover_in_live_config_for_app(&AppType::Codex));
+
+    let worker = service.clone();
+    rmw_with_an_mcp_toggle_while_the_file_is_locked(
+        &path,
+        move || worker.cleanup_codex_takeover_placeholders_in_live(),
+        toggle_codex_mcp_server,
+    );
+
+    assert_toggled_mcp_server_kept(&path);
+    assert!(!service.detect_takeover_in_live_config_for_app(&AppType::Codex));
+}
+
+#[tokio::test]
+#[serial]
+async fn an_mcp_toggle_while_a_codex_restore_waits_survives_it() {
+    let (_home, _db, service) = codex_relay_fixture();
+    let path = crate::codex_config::get_codex_config_path();
+    service
+        .backup_live_config_strict(&AppType::Codex)
+        .await
+        .expect("back up codex live");
+    service
+        .takeover_live_config_strict(&AppType::Codex)
+        .await
+        .expect("take over codex live");
+
+    let worker = service.clone();
+    rmw_with_an_mcp_toggle_while_the_file_is_locked(
+        &path,
+        move || block_on_own_runtime(worker.restore_live_config_for_app_inner(&AppType::Codex)),
+        toggle_codex_mcp_server,
+    );
+
+    assert_toggled_mcp_server_kept(&path);
+    let live = std::fs::read_to_string(&path).expect("read codex live");
+    assert!(live.contains("https://relay.example/v1"), "{live}");
+    assert!(!service.detect_takeover_in_live_config_for_app(&AppType::Codex));
+}

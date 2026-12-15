@@ -21,6 +21,11 @@ impl ProxyService {
                 if let Ok(Some(backup)) = self.db.get_live_backup("codex").await {
                     let config: Value = serde_json::from_str(&backup.original_config)
                         .map_err(|e| format!("解析 Codex 备份失败: {e}"))?;
+                    // capture_live_edits reads config.toml: hold its lock
+                    // through the write, as MCP sync does (CCS-251).
+                    let _guard = crate::config::lock_config_file(
+                        &crate::codex_config::get_codex_config_path(),
+                    );
                     let config = self.capture_live_edits(app_type, &config);
                     self.write_codex_live(&config)?;
                     log::info!("Codex Live 配置已恢复");
@@ -528,6 +533,8 @@ impl ProxyService {
     }
 
     pub(super) fn cleanup_codex_takeover_placeholders_in_live(&self) -> Result<(), String> {
+        // Read-modify-write of config.toml, shared with MCP sync (CCS-251).
+        let _guard = crate::config::lock_config_file(&crate::codex_config::get_codex_config_path());
         let mut config = self.read_codex_live()?;
 
         if let Some(auth) = config.get_mut("auth").and_then(|v| v.as_object_mut()) {

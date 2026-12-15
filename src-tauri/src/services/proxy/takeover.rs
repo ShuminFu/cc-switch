@@ -744,6 +744,9 @@ impl ProxyService {
                 log::info!("Claude Live 配置已接管，代理地址: {proxy_url}");
             }
             AppType::Codex => {
+                // Read-modify-write of config.toml, shared with MCP sync (CCS-251).
+                let _guard =
+                    crate::config::lock_config_file(&crate::codex_config::get_codex_config_path());
                 let mut live_config = self.read_codex_live()?;
                 let codex_provider = self.require_current_provider_for_app(&AppType::Codex)?;
                 Self::apply_codex_takeover_fields_for_provider(
@@ -762,6 +765,9 @@ impl ProxyService {
                 log::info!("Gemini Live 配置已接管，代理地址: {proxy_url}");
             }
             AppType::GrokBuild => {
+                // Read-modify-write of config.toml, shared with MCP sync (CCS-251).
+                let _guard =
+                    crate::config::lock_config_file(&crate::grok_config::get_grok_config_path());
                 let mut live_config = self.read_grok_live()?;
                 Self::apply_grok_takeover_fields(&mut live_config, &proxy_grok_base_url)?;
                 self.write_grok_live(&live_config)?;
