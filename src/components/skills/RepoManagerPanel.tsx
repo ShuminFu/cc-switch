@@ -28,6 +28,8 @@ export function RepoManagerPanel({
   const { t } = useTranslation();
   const [repoUrl, setRepoUrl] = useState("");
   const [branch, setBranch] = useState("");
+  // The Branch field holds what the URL gave, not something typed there.
+  const [branchFromUrl, setBranchFromUrl] = useState(false);
   const [error, setError] = useState("");
   const [adding, setAdding] = useState(false);
   const addingRef = useRef(false);
@@ -42,29 +44,49 @@ export function RepoManagerPanel({
 
   // Accepts `owner/name` or a GitHub URL as copied from the browser: a
   // trailing slash, a `.git` suffix and a `/tree/<branch>` path are fine.
-  // Everything after `tree` is the branch, as branch names may contain `/`;
-  // the branch field overrides it.
+  // `/tree/a/b` is a folder on branch `a` or a branch named `a/b`, so the
+  // first segment is used and `moreAfterBranch` asks the user to check it.
   const parseRepoUrl = (
     url: string,
-  ): { owner: string; name: string; branch?: string } | null => {
+  ): {
+    owner: string;
+    name: string;
+    branch?: string;
+    moreAfterBranch?: boolean;
+  } | null => {
     let cleaned = url.trim();
     cleaned = cleaned.replace(/^https?:\/\/github\.com\//, "");
     cleaned = cleaned.replace(/\/+$/, "");
 
     const parts = cleaned.split("/");
     let urlBranch: string | undefined;
+    let moreAfterBranch = false;
     if (parts.length >= 4 && parts[2] === "tree" && parts[3]) {
-      urlBranch = parts.slice(3).join("/");
+      urlBranch = parts[3];
+      moreAfterBranch = parts.length > 4;
       parts.length = 2;
     }
     if (parts.length === 2) {
       const owner = parts[0];
       const name = parts[1].replace(/\.git$/, "");
-      if (owner && name) return { owner, name, branch: urlBranch };
+      if (owner && name) {
+        return { owner, name, branch: urlBranch, moreAfterBranch };
+      }
     }
 
     return null;
   };
+
+  // A `/tree/` URL fills the Branch field unless a branch was typed there.
+  const handleUrlChange = (value: string) => {
+    setRepoUrl(value);
+    if (branch && !branchFromUrl) return;
+    const urlBranch = parseRepoUrl(value)?.branch ?? "";
+    setBranch(urlBranch);
+    setBranchFromUrl(urlBranch !== "");
+  };
+  const showBranchFromUrlHint =
+    branchFromUrl && !!parseRepoUrl(repoUrl)?.moreAfterBranch;
 
   const handleAdd = async () => {
     if (addingRef.current) return;
@@ -88,6 +110,7 @@ export function RepoManagerPanel({
 
       setRepoUrl("");
       setBranch("");
+      setBranchFromUrl(false);
     } catch (e) {
       setError(extractErrorMessage(e) || t("skills.repo.addFailed"));
     } finally {
@@ -124,7 +147,7 @@ export function RepoManagerPanel({
               id="repo-url"
               placeholder={t("skills.repo.urlPlaceholder")}
               value={repoUrl}
-              onChange={(e) => setRepoUrl(e.target.value)}
+              onChange={(e) => handleUrlChange(e.target.value)}
               className="mt-2"
             />
           </div>
@@ -136,9 +159,23 @@ export function RepoManagerPanel({
               id="branch"
               placeholder={t("skills.repo.branchPlaceholder")}
               value={branch}
-              onChange={(e) => setBranch(e.target.value)}
+              onChange={(e) => {
+                setBranch(e.target.value);
+                setBranchFromUrl(false);
+              }}
+              aria-describedby={
+                showBranchFromUrlHint ? "branch-from-url" : undefined
+              }
               className="mt-2"
             />
+            {showBranchFromUrlHint && (
+              <p
+                id="branch-from-url"
+                className="mt-1 text-xs text-muted-foreground"
+              >
+                {t("skills.repo.branchFromUrl")}
+              </p>
+            )}
           </div>
           {error && (
             <p className="text-sm text-red-600 dark:text-red-400">{error}</p>

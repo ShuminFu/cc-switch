@@ -2401,6 +2401,7 @@
       "urlPlaceholder": "owner/name または https://github.com/owner/name",
       "branch": "ブランチ",
       "branchPlaceholder": "main",
+      "branchFromUrl": "URL から読み取りました。ブランチ名に「/」が含まれる場合は、完全な名前を入力してください。",
       "path": "スキルパス",
       "pathPlaceholder": "skills（任意。空欄はルート）",
       "add": "リポジトリを追加",

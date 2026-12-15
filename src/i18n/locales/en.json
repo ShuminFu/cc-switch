@@ -2438,6 +2438,7 @@
       "urlPlaceholder": "owner/name or https://github.com/owner/name",
       "branch": "Branch",
       "branchPlaceholder": "main",
+      "branchFromUrl": "Read from the URL. If the branch name contains \"/\", enter the full name.",
       "path": "Skills Path",
       "pathPlaceholder": "skills (optional, leave empty for root)",
       "add": "Add Repository",

@@ -733,7 +733,8 @@ describe("SkillsPage - adding a repository (CCS-280)", () => {
     ["https://github.com/owner-b/repo-b/", "main"],
     ["https://github.com/owner-b/repo-b.git", "main"],
     ["https://github.com/owner-b/repo-b/tree/dev", "dev"],
-    ["https://github.com/owner-b/repo-b/tree/feature/x", "feature/x"],
+    // A folder URL: the folder is not part of the branch.
+    ["https://github.com/owner-b/repo-b/tree/main/skills", "main"],
   ])("accepts %s", async (input, expectedBranch) => {
     const { url, add } = openRepoManager();
     fireEvent.change(url, { target: { value: input } });
@@ -751,5 +752,49 @@ describe("SkillsPage - adding a repository (CCS-280)", () => {
     expect(
       screen.queryByText("skills.repo.invalidUrl"),
     ).not.toBeInTheDocument();
+  });
+
+  it("fills the branch from a /tree/ URL and takes a corrected one with a slash (CCS-280 follow-up)", async () => {
+    const { url, branch, add } = openRepoManager();
+
+    fireEvent.change(url, {
+      target: { value: "https://github.com/owner-b/repo-b/tree/feature/x" },
+    });
+
+    // The first segment is shown, with a note that the rest may belong to it.
+    expect(branch).toHaveValue("feature");
+    expect(branch).toHaveAccessibleDescription("skills.repo.branchFromUrl");
+
+    fireEvent.change(branch, { target: { value: "feature/x" } });
+    expect(
+      screen.queryByText("skills.repo.branchFromUrl"),
+    ).not.toBeInTheDocument();
+    fireEvent.click(add);
+
+    await waitFor(() =>
+      expect(addRepoMutateAsyncMock).toHaveBeenCalledWith({
+        owner: "owner-b",
+        name: "repo-b",
+        branch: "feature/x",
+        enabled: true,
+      }),
+    );
+  });
+
+  it("keeps a typed branch when a /tree/ URL is pasted (CCS-280 follow-up)", async () => {
+    const { url, branch, add } = openRepoManager();
+    fireEvent.change(branch, { target: { value: "dev" } });
+
+    fireEvent.change(url, {
+      target: { value: "https://github.com/owner-b/repo-b/tree/main/skills" },
+    });
+    expect(branch).toHaveValue("dev");
+    fireEvent.click(add);
+
+    await waitFor(() =>
+      expect(addRepoMutateAsyncMock).toHaveBeenCalledWith(
+        expect.objectContaining({ branch: "dev" }),
+      ),
+    );
   });
 });

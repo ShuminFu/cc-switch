@@ -2401,6 +2401,7 @@
       "urlPlaceholder": "owner/name 或 https://github.com/owner/name",
       "branch": "分支",
       "branchPlaceholder": "main",
+      "branchFromUrl": "已從 URL 讀取。如果分支名稱包含「/」，請填寫完整名稱。",
       "path": "技能路徑",
       "pathPlaceholder": "skills (選填，留空掃描根目錄)",
       "add": "新增儲存庫",

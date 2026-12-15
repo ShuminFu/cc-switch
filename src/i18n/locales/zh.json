@@ -2401,6 +2401,7 @@
       "urlPlaceholder": "owner/name 或 https://github.com/owner/name",
       "branch": "分支",
       "branchPlaceholder": "main",
+      "branchFromUrl": "已从 URL 读取。如果分支名包含“/”，请填写完整名称。",
       "path": "技能路径",
       "pathPlaceholder": "skills (可选，留空扫描根目录)",
       "add": "添加仓库",
