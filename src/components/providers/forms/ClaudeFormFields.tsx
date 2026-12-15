@@ -818,7 +818,9 @@ export function ClaudeFormFields({
             {category !== "cloud_provider" && !isXaiOauthPreset && (
               <div className="space-y-2">
                 <FormLabel htmlFor="apiFormat">
-                  {t("providerForm.apiFormat", { defaultValue: "Upstream Format" })}
+                  {t("providerForm.apiFormat", {
+                    defaultValue: "Upstream Format",
+                  })}
                 </FormLabel>
                 <Select value={apiFormat} onValueChange={onApiFormatChange}>
                   <SelectTrigger id="apiFormat" className="w-full">

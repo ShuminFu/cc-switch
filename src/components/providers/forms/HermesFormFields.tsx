@@ -454,7 +454,8 @@ export function HermesFormFields({
         />
         <p className="text-xs text-muted-foreground">
           {t("hermes.form.rateLimitDelayHint", {
-            defaultValue: "Minimum delay in seconds between consecutive requests (optional). Leave empty for no limit.",
+            defaultValue:
+              "Minimum delay in seconds between consecutive requests (optional). Leave empty for no limit.",
           })}
         </p>
       </div>

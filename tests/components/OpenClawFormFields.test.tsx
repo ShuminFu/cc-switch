@@ -57,10 +57,10 @@ describe("OpenClawFormFields model editor", () => {
   it("uses the family model-row layout without inferred model roles", () => {
     renderForm();
 
-    expect(screen.getByText("模型配置")).toBeInTheDocument();
-    expect(screen.getAllByText("模型 ID")).toHaveLength(1);
-    expect(screen.getAllByText("显示名称")).toHaveLength(1);
-    expect(screen.queryByText("默认模型")).not.toBeInTheDocument();
+    expect(screen.getByText("Model Configuration")).toBeInTheDocument();
+    expect(screen.getAllByText("Model ID")).toHaveLength(1);
+    expect(screen.getAllByText("Display Name")).toHaveLength(1);
+    expect(screen.queryByText("Default Model")).not.toBeInTheDocument();
     expect(screen.queryByText("回退模型")).not.toBeInTheDocument();
     expect(screen.getByDisplayValue("gpt-5.6-sol")).toBeInTheDocument();
     expect(screen.getByDisplayValue("GPT-5.6 Luna")).toBeInTheDocument();
@@ -71,15 +71,15 @@ describe("OpenClawFormFields model editor", () => {
     renderForm();
 
     const toggles = screen.getAllByRole("button", {
-      name: "展开或收起模型详情",
+      name: "Expand or collapse model details",
     });
     await user.click(toggles[0]);
 
-    expect(screen.getByText("支持扩展思考")).toBeInTheDocument();
-    expect(screen.getByText("输入类型")).toBeInTheDocument();
-    expect(screen.getByText("上下文长度")).toBeInTheDocument();
-    expect(screen.getByText("最大输出 Token 数")).toBeInTheDocument();
-    expect(screen.getByText("成本（$/百万 Token）")).toBeInTheDocument();
+    expect(screen.getByText("Supports Extended Thinking")).toBeInTheDocument();
+    expect(screen.getByText("Input Types")).toBeInTheDocument();
+    expect(screen.getByText("Context Length")).toBeInTheDocument();
+    expect(screen.getByText("Max Output Tokens")).toBeInTheDocument();
+    expect(screen.getByText("Cost ($/million tokens)")).toBeInTheDocument();
   });
 
   it("keeps model name composition local until the IME commits", () => {

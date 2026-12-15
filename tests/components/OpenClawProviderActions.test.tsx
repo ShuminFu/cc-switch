@@ -26,7 +26,7 @@ describe("ProviderActions OpenClaw default model selection", () => {
       />,
     );
 
-    await user.click(screen.getByRole("button", { name: /设为默认/ }));
+    await user.click(screen.getByRole("button", { name: /Set Default/ }));
     await user.click(screen.getByText("GPT-5.6 Luna"));
 
     expect(onSetAsDefault).toHaveBeenCalledWith("gpt-5.6-luna");
@@ -51,7 +51,7 @@ describe("ProviderActions OpenClaw default model selection", () => {
       />,
     );
 
-    await user.click(screen.getByRole("button", { name: "设为默认" }));
+    await user.click(screen.getByRole("button", { name: "Set Default" }));
 
     expect(onSetAsDefault).toHaveBeenCalledWith("claude-opus-5");
   });

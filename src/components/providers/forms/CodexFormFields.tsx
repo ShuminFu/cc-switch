@@ -769,7 +769,8 @@ export function CodexFormFields({
               defaultValue: "Official does not require API Key, save directly",
             }),
             thirdParty: t("providerForm.codexApiKeyAutoFill", {
-              defaultValue: "Just fill in here, auth.json below will be auto-filled",
+              defaultValue:
+                "Just fill in here, auth.json below will be auto-filled",
             }),
           }}
         />

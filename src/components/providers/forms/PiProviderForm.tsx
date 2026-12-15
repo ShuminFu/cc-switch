@@ -58,10 +58,7 @@ import {
   type PiThinkingLevel,
   type PiThinkingLevelMap,
 } from "@/config/piThinkingProfiles";
-import {
-  fetchModelsForConfig,
-  type FetchedModel,
-} from "@/lib/api/model-fetch";
+import { fetchModelsForConfig, type FetchedModel } from "@/lib/api/model-fetch";
 import { showFetchModelsError } from "./shared/showFetchModelsError";
 import { useDarkMode } from "@/hooks/useDarkMode";
 import { providerSchema, type ProviderFormData } from "@/lib/schemas/provider";

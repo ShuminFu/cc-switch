@@ -70,7 +70,7 @@ describe("ProviderActions Pi provider switching", () => {
     const user = userEvent.setup();
     const { onSwitch } = renderPiActions({});
 
-    await user.click(screen.getByRole("button", { name: "启用" }));
+    await user.click(screen.getByRole("button", { name: "Enable" }));
 
     expect(onSwitch).toHaveBeenCalledTimes(1);
     expect(
@@ -84,13 +84,13 @@ describe("ProviderActions Pi provider switching", () => {
       isInConfig: true,
     });
 
-    await user.click(screen.getByRole("button", { name: "移除" }));
+    await user.click(screen.getByRole("button", { name: "Remove" }));
 
     expect(onRemoveFromConfig).toHaveBeenCalledTimes(1);
     expect(onSetAsDefault).not.toHaveBeenCalled();
     expect(onSwitch).not.toHaveBeenCalled();
     expect(
-      screen.queryByRole("button", { name: "设为默认" }),
+      screen.queryByRole("button", { name: "Set Default" }),
     ).not.toBeInTheDocument();
   });
 
@@ -100,9 +100,9 @@ describe("ProviderActions Pi provider switching", () => {
       isInConfig: true,
     });
 
-    expect(screen.getByRole("button", { name: "移除" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Remove" })).toBeEnabled();
     expect(
-      screen.queryByRole("button", { name: "当前默认" }),
+      screen.queryByRole("button", { name: "Current Default" }),
     ).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "common.delete" })).toBeEnabled();
   });
@@ -113,7 +113,7 @@ describe("ProviderActions Pi provider switching", () => {
       isStateChangeProtected: true,
     });
 
-    const enableButton = screen.getByRole("button", { name: "启用" });
+    const enableButton = screen.getByRole("button", { name: "Enable" });
     const deleteButton = screen.getByRole("button", {
       name: "common.delete",
     });
@@ -139,7 +139,7 @@ describe("ProviderActions Pi provider switching", () => {
       onToggleFailover,
     });
 
-    await user.click(screen.getByRole("button", { name: "启用" }));
+    await user.click(screen.getByRole("button", { name: "Enable" }));
 
     expect(onSwitch).toHaveBeenCalledTimes(1);
     expect(onToggleFailover).not.toHaveBeenCalled();

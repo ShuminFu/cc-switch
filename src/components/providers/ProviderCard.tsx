@@ -477,7 +477,8 @@ function ProviderCardImpl({
                 <span
                   className="inline-flex items-center rounded-md bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:bg-slate-700/60 dark:text-slate-200"
                   title={t("provider.managedByHermesHint", {
-                    defaultValue: "Defined in Hermes' providers: dict. Edit or remove it via Hermes Web UI.",
+                    defaultValue:
+                      "Defined in Hermes' providers: dict. Edit or remove it via Hermes Web UI.",
                   })}
                 >
                   {t("provider.managedByHermes", {
@@ -493,7 +494,8 @@ function ProviderCardImpl({
                   <span className="min-w-0 truncate" title={manualNote}>
                     {manualNote ??
                       t("codex.followCodexLoginDescription", {
-                        defaultValue: "The account changes with the current Codex CLI login",
+                        defaultValue:
+                          "The account changes with the current Codex CLI login",
                       })}
                   </span>
                 ) : managedCodexAccount ? (

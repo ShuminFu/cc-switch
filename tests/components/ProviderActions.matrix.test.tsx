@@ -65,6 +65,9 @@ describe("ProviderActions state matrix", () => {
       appId: "openclaw",
       isInConfig: true,
       isDefaultModel: true,
+      // Upstream passes removal protection explicitly (ProviderList sets it
+      // for OpenClaw's default-model provider).
+      isRemovalProtected: true,
       onRemoveFromConfig: vi.fn(),
     });
     expect(mainButton()).toBeDisabled();

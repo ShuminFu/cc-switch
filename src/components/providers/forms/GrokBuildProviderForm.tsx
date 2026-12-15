@@ -177,7 +177,9 @@ export function GrokBuildProviderForm({
   // Grok Build 预设已不含 cn_official（国产官方直连无法在 Grok CLI 使用）
   const presetCategoryLabels = useMemo(
     () => ({
-      official: t("providerForm.categoryOfficial", { defaultValue: "Official" }),
+      official: t("providerForm.categoryOfficial", {
+        defaultValue: "Official",
+      }),
       aggregator: t("providerForm.categoryAggregation", {
         defaultValue: "Aggregation",
       }),
@@ -499,7 +501,9 @@ export function GrokBuildProviderForm({
 
             <FormItem>
               <FormLabel htmlFor="grokbuild-context-window">
-                {t("grokBuild.contextWindow", { defaultValue: "Context window" })}
+                {t("grokBuild.contextWindow", {
+                  defaultValue: "Context window",
+                })}
               </FormLabel>
               <Input
                 id="grokbuild-context-window"

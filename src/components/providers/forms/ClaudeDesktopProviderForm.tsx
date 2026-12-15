@@ -674,7 +674,8 @@ export function ClaudeDesktopProviderForm({
     if (managedAuthState && !selectedManagedAccountIsUsable) {
       toast.error(
         t("managedAuth.selectedAccountUnavailable", {
-          defaultValue: "The linked account is missing or needs you to sign in again. Select another account.",
+          defaultValue:
+            "The linked account is missing or needs you to sign in again. Select another account.",
         }),
       );
       return;
@@ -1039,7 +1040,8 @@ export function ClaudeDesktopProviderForm({
                           </SelectItem>
                           <SelectItem value="openai_responses">
                             {t("providerForm.apiFormatOpenAIResponses", {
-                              defaultValue: "OpenAI Responses API (Requires routing)",
+                              defaultValue:
+                                "OpenAI Responses API (Requires routing)",
                             })}
                           </SelectItem>
                           <SelectItem value="gemini_native">
