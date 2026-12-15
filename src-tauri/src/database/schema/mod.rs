@@ -225,8 +225,9 @@ mod tests {
 
     /// CCS-221: Grok Build usage that the cost backfill billed with the old
     /// rule (all of input_tokens at the input price) is re-priced; usage priced
-    /// live, other apps, rows priced at another price and rollups that match
-    /// neither rule are left alone, and a second run changes nothing.
+    /// live, other apps, rows priced at another price, rollups that match
+    /// neither rule and rollups that fit at several multipliers are left alone,
+    /// and a second run changes nothing.
     #[test]
     fn migrate_v17_to_v18_reprices_grokbuild_usage_overbilled_by_backfill() -> Result<(), AppError>
     {
@@ -245,6 +246,11 @@ mod tests {
         conn.execute(
             "INSERT INTO providers (id, app_type, name, settings_config, meta)
              VALUES ('p2', 'grokbuild', 'P2', '{}', '{\"costMultiplier\":\"1.5\"}')",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO providers (id, app_type, name, settings_config, meta)
+             VALUES ('p3', 'grokbuild', 'P3', '{}', '{\"costMultiplier\":\"1.0001\"}')",
             [],
         )?;
         // 1000 input tokens including 600 cache reads and 100 cache writes,
@@ -289,6 +295,9 @@ mod tests {
         insert_rollup("2026-01-03", "p1", "0.0123")?;
         // p2's multiplier 1.5 comes from its provider settings.
         insert_rollup("2026-01-01", "p2", "0.020475")?;
+        // p3's old-rule total fits at both 1 and 1.0001 within the tolerance:
+        // which multiplier was billed is unknown, so it is not re-priced.
+        insert_rollup("2026-01-01", "p3", "0.01365")?;
 
         let logs = |conn: &Connection| -> Result<Vec<(String, [String; 5])>, AppError> {
             let mut stmt = conn.prepare(
@@ -338,6 +347,7 @@ mod tests {
             vec![
                 rollup("2026-01-01", "p1", "0.009450"),
                 rollup("2026-01-01", "p2", "0.014175"),
+                rollup("2026-01-01", "p3", "0.01365"),
                 rollup("2026-01-02", "p1", "0.00945"),
                 rollup("2026-01-03", "p1", "0.0123"),
             ]

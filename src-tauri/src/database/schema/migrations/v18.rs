@@ -355,9 +355,10 @@ fn known_multipliers(
 
 /// Daily rollups keep only the total and the fresh input. A rollup is
 /// re-priced when its total is the old backfill result for all of its
-/// requests at one of the provider's known multipliers, and the corrected
-/// total at none of them. Rollups that mix live-priced and backfilled
-/// requests match neither and are left as they are.
+/// requests at exactly one of the provider's known multipliers, and the
+/// corrected total at none of them. Rollups that mix live-priced and
+/// backfilled requests match neither, and a total that fits at several
+/// multipliers cannot tell which one was billed: both are left as they are.
 fn reprice_grokbuild_rollups(
     conn: &Connection,
     sources: &MultiplierSources,
@@ -428,8 +429,9 @@ fn reprice_grokbuild_rollups(
         let Some(stored) = rollup.total_cost else {
             continue;
         };
-        // 明细行成本各自保留 6 位小数后再累加，容差按请求数放宽
-        let tolerance = rollup.request_count.max(1) as f64 * 1e-6;
+        // 明细行成本各自保留 6 位小数后再累加，容差按请求数放宽；
+        // 另加相对容差，吸收大额总计在浮点比较中的误差
+        let tolerance = rollup.request_count.max(1) as f64 * 1e-6 + stored.abs() * 1e-9;
         let matches = |amount: Decimal| {
             amount
                 .to_f64()
@@ -470,10 +472,10 @@ fn reprice_grokbuild_rollups(
         {
             continue;
         }
-        let Some(multiplier) = multipliers
+        let mut fitting = multipliers
             .iter()
-            .find(|multiplier| matches(old.total_cost * **multiplier))
-        else {
+            .filter(|multiplier| matches(old.total_cost * **multiplier));
+        let (Some(multiplier), None) = (fitting.next(), fitting.next()) else {
             continue;
         };
         conn.execute(
