@@ -127,6 +127,15 @@ export function EnvWarningBanner({
     }
   };
 
+  const getReadOnlyHint = (conflict: EnvConflict): string => {
+    if (conflict.sourceType === "file") {
+      return t("env.source.readOnlyFileHint");
+    }
+    return conflict.sourcePath.includes("HKEY_LOCAL_MACHINE")
+      ? t("env.source.adminRequiredHint")
+      : t("env.source.inheritedHint");
+  };
+
   const getSourceDescription = (conflict: EnvConflict): string => {
     if (conflict.sourceType === "system") {
       if (conflict.sourcePath.includes("HKEY_CURRENT_USER")) {
@@ -242,11 +251,7 @@ export function EnvWarningBanner({
                             </p>
                             {!deletable && (
                               <p className="text-xs text-yellow-800 dark:text-yellow-200 mt-1">
-                                {conflict.sourcePath.includes(
-                                  "HKEY_LOCAL_MACHINE",
-                                )
-                                  ? t("env.source.adminRequiredHint")
-                                  : t("env.source.inheritedHint")}
+                                {getReadOnlyHint(conflict)}
                               </p>
                             )}
                           </div>

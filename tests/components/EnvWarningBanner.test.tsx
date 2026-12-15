@@ -142,6 +142,32 @@ describe("EnvWarningBanner", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("tells the user to edit rc files CC Switch cannot rewrite (CCS-290)", () => {
+    const readOnly: EnvConflict = {
+      varName: "ANTHROPIC_BASE_URL",
+      varValue: "https://example.invalid",
+      sourceType: "file",
+      sourcePath: "/etc/zshenv:4",
+      deletable: false,
+      app: "claude",
+    };
+    render(
+      <EnvWarningBanner
+        conflicts={[conflict, readOnly]}
+        onDismiss={() => {}}
+        onDeleted={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByText("env.actions.expand"));
+
+    expect(screen.getByLabelText("ANTHROPIC_BASE_URL")).toBeDisabled();
+    expect(screen.getByLabelText("ANTHROPIC_API_KEY")).not.toBeDisabled();
+    expect(screen.getByText("env.source.readOnlyFileHint")).toBeInTheDocument();
+    expect(
+      screen.queryByText("env.source.inheritedHint"),
+    ).not.toBeInTheDocument();
+  });
+
   it("sends each conflict back with the app it was scanned for (CCS-285)", async () => {
     const deleteBodies: unknown[] = [];
     server.use(

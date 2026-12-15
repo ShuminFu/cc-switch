@@ -2330,7 +2330,8 @@
       "systemRegistry": "System Environment Variable (Registry)",
       "systemEnv": "System Environment Variable",
       "inheritedHint": "This variable is inherited from your login session (shell profile, launchd or systemd) and cannot be deleted here. Remove it where it is set, then restart your terminal or sign in again.",
-      "adminRequiredHint": "This is a system-wide variable that only an administrator can delete. Run CC Switch as administrator, or remove it under System Properties > Environment Variables."
+      "adminRequiredHint": "This is a system-wide variable that only an administrator can delete. Run CC Switch as administrator, or remove it under System Properties > Environment Variables.",
+      "readOnlyFileHint": "CC Switch cannot edit this file (it is not writable for your account, or it is a fish config). Remove or comment out this line yourself, then restart your terminal."
     },
     "delete": {
       "success": "Environment variables deleted successfully",

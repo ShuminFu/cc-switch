@@ -2300,7 +2300,8 @@
       "systemRegistry": "系统环境变量 (注册表)",
       "systemEnv": "系统环境变量",
       "inheritedHint": "该变量继承自登录会话（shell 配置、launchd 或 systemd），无法在此删除。请在设置它的位置移除，然后重启终端或重新登录。",
-      "adminRequiredHint": "这是系统级环境变量，只有管理员才能删除。请以管理员身份运行 CC Switch，或在“系统属性 > 环境变量”中移除。"
+      "adminRequiredHint": "这是系统级环境变量，只有管理员才能删除。请以管理员身份运行 CC Switch，或在“系统属性 > 环境变量”中移除。",
+      "readOnlyFileHint": "CC Switch 无法修改此文件（当前账户没有写入权限，或它是 fish 配置文件）。请手动删除或注释掉这一行，然后重启终端。"
     },
     "delete": {
       "success": "环境变量已成功删除",
