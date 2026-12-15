@@ -1,7 +1,9 @@
 id: com.ccswitch.desktop
 
 runtime: org.gnome.Platform
-runtime-version: '46'
+# GNOME 46 and 48 are end-of-life on Flathub (CI-23, CCS-025). Keep this in
+# step with the gnome-<N> image in .github/workflows/flatpak.yml.
+runtime-version: '50'
 sdk: org.gnome.Sdk
 
 command: cc-switch
@@ -15,6 +17,13 @@ finish-args:
   # Tray icon permissions (required by Tauri tray-icon)
   - --talk-name=org.kde.StatusNotifierWatcher
   - --filesystem=xdg-run/tray-icon:create
+  # Lets the app run host programs via `flatpak-spawn --host` (CLI version
+  # detection, opening a terminal). The app does not use it yet (CI-44): until
+  # then, tool detection and "open terminal" do not work inside the sandbox.
+  - --talk-name=org.freedesktop.Flatpak
+  # Secret Service (gnome-keyring/KWallet) so sync credentials and the vault key
+  # go to the keychain instead of staying in settings.json (CCS-025, SEC-19).
+  - --talk-name=org.freedesktop.secrets
   # GitHub Releases scenario: Users download and install manually.
   # For "download and run" convenience (needs read/write access to ~/.cc-switch, ~/.claude, ~/.claude.json, ~/.codex, ~/.gemini,
   # and supports custom directory overrides), we grant full Home access by default.
@@ -40,16 +49,26 @@ modules:
       - type: git
         url: https://github.com/AyatanaIndicators/ayatana-ido.git
         tag: 0.10.4
+        # Tags are mutable: pin the commit the tag pointed at (CI-23).
+        commit: f968079b09e2310fefc3fc307359025f1c74b3eb
 
   - name: libdbusmenu-gtk3
     buildsystem: autotools
     build-options:
-      cflags: -Wno-error
+      # 16.04 predates C23 (the GCC 15 default in the 25.08 SDK).
+      cflags: -Wno-error -std=gnu17
     config-opts:
       - --with-gtk=3
       - --disable-dumper
       - --disable-static
       - --disable-nls
+      # Without these the build installs Dbusmenu-0.4.typelib/.vapi into the
+      # read-only SDK prefix (/usr/lib/.../girepository-1.0) and fails (CCS-025).
+      # Nothing in the app uses the GObject introspection or Vala bindings.
+      - --enable-introspection=no
+      - --disable-vala
+      - --disable-tests
+      - --disable-gtk-doc
     sources:
       - type: archive
         url: https://launchpad.net/libdbusmenu/16.04/16.04.0/+download/libdbusmenu-16.04.0.tar.gz
@@ -64,6 +83,8 @@ modules:
       - type: git
         url: https://github.com/AyatanaIndicators/libayatana-indicator.git
         tag: 0.9.4
+        # Tags are mutable: pin the commit the tag pointed at (CI-23).
+        commit: 611bb384b73fa6311777ba4c41381a06f5b99dad
 
   - name: libayatana-appindicator
     buildsystem: cmake-ninja
@@ -74,6 +95,8 @@ modules:
       - type: git
         url: https://github.com/AyatanaIndicators/libayatana-appindicator.git
         tag: 0.5.93
+        # Tags are mutable: pin the commit the tag pointed at (CI-23).
+        commit: 238c8b02718fa5b4af95ede72beeed762094f4cc
 
   - name: cc-switch
     buildsystem: simple

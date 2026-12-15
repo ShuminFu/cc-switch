@@ -1,0 +1,24 @@
+# CodeQL configuration (CCS-026), referenced by .github/workflows/codeql.yml.
+#
+# Scan product code only. The ignored paths are test code and generated,
+# static roadmap artifacts whose alerts are false positives for a desktop
+# app (hard-coded test keys, fixture URLs, static HTML data).
+#
+# paths-ignore cannot exclude Rust inline `#[cfg(test)]` modules inside
+# production files; alerts there are triaged and dismissed in the Security
+# tab until a SARIF filter step is added.
+name: cc-switch CodeQL config
+
+queries:
+  - uses: security-extended
+
+paths-ignore:
+  - docs/roadmap/**
+  - docs/next-phase/**
+  - tests/**
+  - src-tauri/tests/**
+  - "**/*.test.ts"
+  - "**/*.test.tsx"
+  - node_modules/**
+  - dist/**
+  - src-tauri/target/**

@@ -500,33 +500,21 @@ fn provider_share_fields(
             )
         }
         "codex" => {
-            let config = settings
-                .get("config")
-                .and_then(Value::as_str)
-                .and_then(|text| toml::from_str::<toml::Value>(text).ok());
-            let provider_key = config
-                .as_ref()
-                .and_then(|c| c.get("model_provider"))
-                .and_then(toml::Value::as_str)
-                .map(str::to_string);
-            let base_url = config.as_ref().and_then(|c| {
-                provider_key
-                    .as_deref()
-                    .and_then(|k| c.get("model_providers")?.get(k)?.get("base_url"))
-                    .or_else(|| c.get("base_url"))
-                    .and_then(toml::Value::as_str)
-                    .map(str::to_string)
-            });
-            let model = config
-                .as_ref()
-                .and_then(|c| c.get("model"))
-                .and_then(toml::Value::as_str)
-                .map(str::to_string);
-            (
-                base_url,
-                s(settings.get("auth").and_then(|a| a.get("OPENAI_API_KEY"))),
-                model,
-            )
+            // Use the same resolvers as the rest of the app so config-only
+            // (Codex 0.149) providers whose key lives in config.toml as
+            // `experimental_bearer_token` are shared correctly.
+            let config_text = settings.get("config").and_then(Value::as_str);
+            let base_url = config_text.and_then(crate::codex_config::extract_codex_base_url);
+            let api_key =
+                crate::codex_config::extract_codex_api_key(settings.get("auth"), config_text);
+            let model = config_text
+                .and_then(|text| toml::from_str::<toml::Value>(text).ok())
+                .and_then(|c| {
+                    c.get("model")
+                        .and_then(toml::Value::as_str)
+                        .map(str::to_string)
+                });
+            (base_url, api_key, model)
         }
         "gemini" => {
             let env = settings.get("env");
@@ -552,6 +540,28 @@ fn provider_share_fields(
 #[cfg(test)]
 mod pending_tests {
     use super::*;
+
+    #[test]
+    fn codex_share_fields_read_config_only_bearer_token() {
+        let settings = serde_json::json!({
+            "auth": {},
+            "config": "model_provider = \"acme\"\nmodel = \"gpt-5\"\n\n[model_providers.acme]\nname = \"acme\"\nbase_url = \"https://api.acme.test/v1\"\nexperimental_bearer_token = \"sk-config-only\"\n"
+        });
+        let (base_url, api_key, model) = provider_share_fields("codex", &settings);
+        assert_eq!(base_url.as_deref(), Some("https://api.acme.test/v1"));
+        assert_eq!(api_key.as_deref(), Some("sk-config-only"));
+        assert_eq!(model.as_deref(), Some("gpt-5"));
+    }
+
+    #[test]
+    fn codex_share_fields_prefer_auth_json_key() {
+        let settings = serde_json::json!({
+            "auth": { "OPENAI_API_KEY": "sk-auth" },
+            "config": "model_provider = \"acme\"\n[model_providers.acme]\nbase_url = \"https://api.acme.test/v1\"\n"
+        });
+        let (_, api_key, _) = provider_share_fields("codex", &settings);
+        assert_eq!(api_key.as_deref(), Some("sk-auth"));
+    }
 
     fn request(resource: &str) -> DeepLinkImportRequest {
         DeepLinkImportRequest {

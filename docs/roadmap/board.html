@@ -325,11 +325,11 @@ input:focus-visible, select:focus-visible, button:focus-visible, .idlink:focus-v
     var btn = document.createElement('button');
     btn.type = 'button'; btn.setAttribute('aria-expanded', 'false');
     btn.innerHTML = '<span class="id">' + esc(f.id) + '</span><span class="title">' + esc(f.title) + '</span>' +
-      '<span class="badges"><span class="pill ' + f.priority.toLowerCase() + '">' + f.priority + '</span>' +
+      '<span class="badges"><span class="pill ' + esc(String(f.priority).toLowerCase()) + '">' + esc(f.priority) + '</span>' +
       (f.original_priority && f.original_priority !== f.priority ? '<span class="pill plain" title="Rating given by the first-pass reviewer before verification">first pass ' + esc(f.original_priority) + '</span>' : '') +
       '<span class="pill plain">' + esc(f.type) + '</span><span class="pill plain">effort ' + esc(f.effort) + '</span>' +
       '<span class="pill plain">' + esc(f.confidence) + ' confidence</span>' +
-      (v !== 'not-verified' ? '<span class="pill v-' + v + '">' + esc(v.replace('-', ' ')) + '</span>' : '') +
+      (v !== 'not-verified' ? '<span class="pill v-' + esc(v) + '">' + esc(v.replace('-', ' ')) + '</span>' : '') +
       '<span class="pill plain">' + esc(f.area) + '</span></span>';
     var body = null;
     btn.addEventListener('click', function () {
