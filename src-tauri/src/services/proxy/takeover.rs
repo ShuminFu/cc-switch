@@ -504,14 +504,14 @@ impl ProxyService {
                         if let Some(token) =
                             crate::grok_config::extract_inline_api_key(live_config_toml)
                         {
-                            if usable_live_token(&token).is_some() {
+                            if let Some(token) = usable_live_token(&token) {
                                 if let Some(provider_config) = provider
                                     .settings_config
                                     .get("config")
                                     .and_then(Value::as_str)
                                 {
                                     let updated =
-                                        crate::grok_config::update_api_key(provider_config, &token)
+                                        crate::grok_config::update_api_key(provider_config, token)
                                             .map_err(|e| {
                                                 format!("更新 Grok Build API Key 失败: {e}")
                                             })?;

@@ -1150,3 +1150,56 @@ async fn sync_claude_token_keeps_single_key_and_placeholder_behavior() {
         );
     }
 }
+
+/// CCS-215 follow-up: the Grok Build sync writes the trimmed live key and
+/// skips takeover tokens, by the same rule as the other apps.
+#[tokio::test]
+#[serial]
+async fn sync_grokbuild_token_writes_the_trimmed_key_and_skips_placeholders() {
+    let _home = TestHome::new();
+    crate::settings::reload_settings().expect("reload settings");
+    let db = Arc::new(Database::memory().expect("init db"));
+    let service = ProxyService::new(db.clone());
+    let provider_api_key = || {
+        let provider = db
+            .get_provider_by_id("grok-a", "grokbuild")
+            .expect("get provider")
+            .expect("provider exists");
+        let config = provider.settings_config["config"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        crate::grok_config::extract_inline_api_key(&config)
+    };
+    let sync = |api_key: String| {
+        let service = service.clone();
+        async move {
+            let live = grok_provider_config("https://grok.example.com/v1", &api_key);
+            service
+                .sync_live_config_to_provider(&AppType::GrokBuild, &live)
+                .await
+                .expect("sync");
+        }
+    };
+    let provider = Provider::with_id(
+        "grok-a".to_string(),
+        "Grok A".to_string(),
+        grok_provider_config("https://grok.example.com/v1", "grok-old"),
+        None,
+    );
+    db.save_provider("grokbuild", &provider)
+        .expect("save provider");
+    db.set_current_provider("grokbuild", "grok-a")
+        .expect("set current provider");
+
+    sync("  grok-new  ".to_string()).await;
+    assert_eq!(provider_api_key().as_deref(), Some("grok-new"));
+
+    for placeholder in [
+        PROXY_TOKEN_PLACEHOLDER.to_string(),
+        format!("{PROXY_TOKEN_PLACEHOLDER}_0123abcd"),
+    ] {
+        sync(placeholder).await;
+        assert_eq!(provider_api_key().as_deref(), Some("grok-new"));
+    }
+}
