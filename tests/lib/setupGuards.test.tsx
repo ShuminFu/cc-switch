@@ -1,6 +1,7 @@
 import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { unknownDomPropName } from "../unknownDomProps";
+import { drainHygieneProblems } from "../hygieneQueues";
 
 // CCS-028: the global setup (tests/setupTests.ts) turns React's
 // unknown-DOM-prop warning into a test failure via unknownDomPropName.
@@ -28,5 +29,21 @@ describe("unknownDomPropName", () => {
     ).toBe("darkMode");
     expect(unknownDomPropName(["Warning: something else"])).toBeNull();
     expect(unknownDomPropName([new Error("x")])).toBeNull();
+  });
+});
+
+describe("drainHygieneProblems", () => {
+  it("drains both queues and reports every problem at once", () => {
+    const props = ["showValidation", "showValidation"];
+    const invokes = ["get_settings"];
+    const message = drainHygieneProblems(props, invokes);
+    expect(message).toContain(
+      "Unknown DOM prop(s) forwarded to an element: showValidation.",
+    );
+    expect(message).toContain("Unmocked Tauri invoke(s): get_settings.");
+    // Nothing is left behind to fail the next test in the file.
+    expect(props).toEqual([]);
+    expect(invokes).toEqual([]);
+    expect(drainHygieneProblems(props, invokes)).toBeNull();
   });
 });

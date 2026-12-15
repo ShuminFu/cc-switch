@@ -8,6 +8,7 @@ import { server } from "./msw/server";
 import { resetProviderState } from "./msw/state";
 import "./msw/tauriMocks";
 import { unknownDomPropName } from "./unknownDomProps";
+import { drainHygieneProblems } from "./hygieneQueues";
 
 // Every invoke that reaches MSW without a handler fails the test that made it
 // (TEST-40). With `"warn"` the invoke merely rejected and components rendered
@@ -55,20 +56,8 @@ afterEach(() => {
   resetProviderState();
   server.resetHandlers();
   vi.clearAllMocks();
-  const unknownProps = unknownDomProps.splice(0);
-  if (unknownProps.length > 0) {
-    throw new Error(
-      `Unknown DOM prop(s) forwarded to an element: ${[...new Set(unknownProps)].join(", ")}. ` +
-        "Destructure them out before spreading props onto a DOM element.",
-    );
-  }
-  const unhandled = unhandledInvokes.splice(0);
-  if (unhandled.length > 0) {
-    throw new Error(
-      `Unmocked Tauri invoke(s): ${[...new Set(unhandled)].join(", ")}. ` +
-        "Add a handler in tests/msw/handlers.ts or mock it in the test.",
-    );
-  }
+  const problem = drainHygieneProblems(unknownDomProps, unhandledInvokes);
+  if (problem !== null) throw new Error(problem);
 });
 
 afterAll(() => {
