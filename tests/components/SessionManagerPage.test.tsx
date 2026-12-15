@@ -27,7 +27,26 @@ vi.mock("sonner", () => ({
 }));
 
 vi.mock("@/components/sessions/SessionToc", () => ({
-  SessionTocSidebar: () => null,
+  // Lists the entries so tests can jump to (and highlight) a message.
+  SessionTocSidebar: ({
+    items,
+    onItemClick,
+  }: {
+    items: Array<{ index: number; preview: string }>;
+    onItemClick: (index: number) => void;
+  }) => (
+    <div>
+      {items.map((item) => (
+        <button
+          key={item.index}
+          type="button"
+          onClick={() => onItemClick(item.index)}
+        >
+          {`toc: ${item.preview}`}
+        </button>
+      ))}
+    </div>
+  ),
   SessionTocDialog: () => null,
 }));
 
@@ -310,6 +329,71 @@ describe("SessionManagerPage", () => {
     ).not.toBeInTheDocument();
     expect(toastErrorMock).not.toHaveBeenCalled();
     expect(toastSuccessMock).toHaveBeenCalled();
+  });
+
+  it("clears the message highlight timer on unmount (CCS-282)", async () => {
+    const view = renderPage();
+    const tocItem = await screen.findByRole("button", { name: "toc: alpha" });
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+
+    try {
+      fireEvent.click(tocItem);
+      const highlightCall = setTimeoutSpy.mock.calls.findIndex(
+        ([, delay]) => delay === 2000,
+      );
+      expect(highlightCall).toBeGreaterThanOrEqual(0);
+      const highlightTimer = setTimeoutSpy.mock.results[highlightCall].value;
+      expect(clearTimeoutSpy).not.toHaveBeenCalledWith(highlightTimer);
+
+      view.unmount();
+
+      // The timer that would reset the highlight no longer fires.
+      expect(clearTimeoutSpy).toHaveBeenCalledWith(highlightTimer);
+    } finally {
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
+    }
+  });
+
+  it("closes the dialog and clears the selection when a single delete fails (CCS-282)", async () => {
+    const deleteSpy = vi
+      .spyOn(sessionsApi, "delete")
+      .mockRejectedValueOnce(new Error("disk busy"));
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+
+    try {
+      renderPage();
+      await waitFor(() =>
+        expect(
+          screen.getByRole("heading", { name: "Alpha Session" }),
+        ).toBeInTheDocument(),
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: /批量管理/i }));
+      fireEvent.click(screen.getAllByRole("checkbox", { name: "选择会话" })[0]);
+      expect(screen.getByText("已选 1 项")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: /批量删除/i }));
+
+      const dialog = screen.getByTestId("confirm-dialog");
+      fireEvent.click(within(dialog).getByRole("button", { name: "删除会话" }));
+
+      await waitFor(() =>
+        expect(toastErrorMock).toHaveBeenCalledWith("删除会话失败: disk busy"),
+      );
+      expect(deleteSpy).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId("confirm-dialog")).not.toBeInTheDocument();
+      await waitFor(() =>
+        expect(screen.getByText("已选 0 项")).toBeInTheDocument(),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      deleteSpy.mockRestore();
+    }
   });
 
   it("restores batch delete controls when deleteMany rejects", async () => {

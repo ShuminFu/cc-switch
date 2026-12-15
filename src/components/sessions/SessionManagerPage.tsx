@@ -191,6 +191,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   const [activeMessageIndex, setActiveMessageIndex] = useState<number | null>(
     null,
   );
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [tocDialogOpen, setTocDialogOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [deleteTargets, setDeleteTargets] = useState<SessionMeta[] | null>(
@@ -378,11 +379,24 @@ export function SessionManagerPage({ appId }: { appId: string }) {
       });
   }, [isCodexSession, messages]);
 
+  useEffect(
+    () => () => {
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    },
+    [],
+  );
+
   const scrollToMessage = (index: number) => {
     virtualizer.scrollToIndex(index, { align: "center", behavior: "smooth" });
     setActiveMessageIndex(index);
     setTocDialogOpen(false);
-    setTimeout(() => setActiveMessageIndex(null), 2000);
+    // A new highlight restarts the 2 s window instead of being cut short by
+    // the previous one's timer.
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = setTimeout(() => {
+      highlightTimerRef.current = null;
+      setActiveMessageIndex(null);
+    }, 2000);
   };
 
   const handleCopy = useCallback(
@@ -440,16 +454,21 @@ export function SessionManagerPage({ appId }: { appId: string }) {
 
     if (targets.length === 1) {
       const [target] = targets;
-      await deleteSessionMutation.mutateAsync({
-        providerId: target.providerId,
-        sessionId: target.sessionId,
-        sourcePath: target.sourcePath!,
-      });
-      setSelectedSessionKeys((current) => {
-        const next = new Set(current);
-        next.delete(getSessionKey(target));
-        return next;
-      });
+      try {
+        await deleteSessionMutation.mutateAsync({
+          providerId: target.providerId,
+          sessionId: target.sessionId,
+          sourcePath: target.sourcePath!,
+        });
+      } catch {
+        // The mutation's onError already reports the failure.
+      } finally {
+        setSelectedSessionKeys((current) => {
+          const next = new Set(current);
+          next.delete(getSessionKey(target));
+          return next;
+        });
+      }
       return;
     }
 
