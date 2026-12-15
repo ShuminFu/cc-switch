@@ -4436,26 +4436,20 @@ mod tests {
         );
         result.expect("the fake terminal starts");
 
-        let mut pid = None;
-        for _ in 0..100 {
-            pid = std::fs::read_to_string(&pid_file)
+        // A busy machine can take seconds to start the fake terminal and to
+        // reap it; each wait ends as soon as the step is seen.
+        let wait = std::time::Duration::from_secs(30);
+        let pid = crate::test_support::poll_until(wait, || {
+            std::fs::read_to_string(&pid_file)
                 .ok()
-                .and_then(|raw| raw.trim().parse::<u32>().ok());
-            if pid.is_some() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        let pid = pid.expect("the fake terminal ran");
+                .and_then(|raw| raw.trim().parse::<u32>().ok())
+        })
+        .unwrap_or_else(|| panic!("the fake terminal did not run within {wait:?}"));
 
         let proc_entry = PathBuf::from(format!("/proc/{pid}"));
-        for _ in 0..100 {
-            if !proc_entry.exists() {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        panic!(
+        let reaped = crate::test_support::poll_until(wait, || (!proc_entry.exists()).then_some(()));
+        assert!(
+            reaped.is_some(),
             "the terminal was not reaped: {:?}",
             std::fs::read_to_string(proc_entry.join("stat"))
         );
