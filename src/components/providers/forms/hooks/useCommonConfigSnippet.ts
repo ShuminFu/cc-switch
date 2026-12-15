@@ -98,12 +98,16 @@ export function useCommonConfigSnippet({
   const hasInitializedNewMode = useRef(false);
   // 用于跟踪编辑模式是否已初始化显式开关/预览
   const hasInitializedEditMode = useRef(false);
+  // A stored flag (initialEnabled) or a user toggle is an explicit choice that
+  // config-based inference must not override (CCS-244).
+  const hasUserToggled = useRef(false);
 
   // 当预设变化时，重置初始化标记，使新预设能够重新触发初始化逻辑
   useEffect(() => {
     if (!enabled) return;
     hasInitializedNewMode.current = false;
     hasInitializedEditMode.current = false;
+    hasUserToggled.current = false;
   }, [selectedPresetId, enabled, initialEnabled]);
 
   // 初始化：从 config.json 加载，支持从 localStorage 迁移
@@ -249,6 +253,7 @@ export function useCommonConfigSnippet({
   // 处理通用配置开关
   const handleCommonConfigToggle = useCallback(
     (checked: boolean) => {
+      hasUserToggled.current = true;
       const { updatedConfig, error: snippetError } = updateCommonConfigSnippet(
         readSettingsConfig(),
         commonConfigSnippet,
@@ -368,12 +373,14 @@ export function useCommonConfigSnippet({
     if (isUpdatingFromCommonConfig.current || isLoading) {
       return;
     }
+    // Only providers without a stored flag (and not toggled) infer it.
+    if (initialEnabled !== undefined || hasUserToggled.current) return;
     const hasCommon = hasCommonConfigSnippet(
       settingsConfig,
       commonConfigSnippet,
     );
     setUseCommonConfig(hasCommon);
-  }, [enabled, settingsConfig, commonConfigSnippet, isLoading]);
+  }, [enabled, settingsConfig, commonConfigSnippet, isLoading, initialEnabled]);
 
   // 从编辑器当前内容提取通用配置片段
   const handleExtract = useCallback(async () => {

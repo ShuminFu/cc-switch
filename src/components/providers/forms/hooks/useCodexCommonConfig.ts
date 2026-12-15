@@ -73,6 +73,9 @@ export function useCodexCommonConfig({
   const hasInitializedNewMode = useRef(false);
   // 用于跟踪编辑模式是否已初始化显式开关/预览
   const hasInitializedEditMode = useRef(false);
+  // A stored flag (initialEnabled) or a user toggle is an explicit choice that
+  // config-based inference must not override (CCS-244).
+  const hasUserToggled = useRef(false);
   // 后端 TOML 合并是异步的：连续操作（快速点开关、连点保存）可能乱序
   // 返回。每个写 config 的异步操作在发起时领取递增序号，结果落地前
   // 校验自己仍是最新一次；过期结果直接丢弃，保证最后一次操作胜出。
@@ -98,6 +101,7 @@ export function useCodexCommonConfig({
   useEffect(() => {
     hasInitializedNewMode.current = false;
     hasInitializedEditMode.current = false;
+    hasUserToggled.current = false;
   }, [selectedPresetId, initialEnabled]);
 
   const parseCommonConfigSnippet = useCallback((snippetString: string) => {
@@ -320,6 +324,7 @@ export function useCodexCommonConfig({
   // 处理通用配置开关
   const handleCommonConfigToggle = useCallback(
     async (checked: boolean) => {
+      hasUserToggled.current = true;
       // 在同步校验之前领号：即使本次走同步早退分支，也要让更早发出、
       // 仍在飞的异步结果作废，避免它晚到后把开关翻回去。
       const seq = ++tomlOpSeqRef.current;
@@ -497,6 +502,8 @@ export function useCodexCommonConfig({
     if (isUpdatingFromCommonConfig.current || isLoading) {
       return;
     }
+    // Only providers without a stored flag (and not toggled) infer it.
+    if (initialEnabled !== undefined || hasUserToggled.current) return;
     const parsedSnippet = parseCommonConfigSnippet(commonConfigSnippet);
     if (parsedSnippet.error) {
       setUseCommonConfig(false);
@@ -507,7 +514,13 @@ export function useCodexCommonConfig({
       commonConfigSnippet,
     );
     setUseCommonConfig(hasCommon);
-  }, [codexConfig, commonConfigSnippet, isLoading, parseCommonConfigSnippet]);
+  }, [
+    codexConfig,
+    commonConfigSnippet,
+    initialEnabled,
+    isLoading,
+    parseCommonConfigSnippet,
+  ]);
 
   // 从编辑器当前内容提取通用配置片段
   const handleExtract = useCallback(async () => {

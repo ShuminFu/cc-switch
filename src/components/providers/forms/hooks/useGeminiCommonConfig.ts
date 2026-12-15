@@ -69,11 +69,15 @@ export function useGeminiCommonConfig({
   const hasInitializedNewMode = useRef(false);
   // 用于跟踪编辑模式是否已初始化显式开关/预览
   const hasInitializedEditMode = useRef(false);
+  // A stored flag (initialEnabled) or a user toggle is an explicit choice that
+  // config-based inference must not override (CCS-244).
+  const hasUserToggled = useRef(false);
 
   // 当预设变化时，重置初始化标记，使新预设能够重新触发初始化逻辑
   useEffect(() => {
     hasInitializedNewMode.current = false;
     hasInitializedEditMode.current = false;
+    hasUserToggled.current = false;
   }, [selectedPresetId, initialEnabled]);
 
   const parseSnippetEnv = useCallback(
@@ -344,6 +348,7 @@ export function useGeminiCommonConfig({
   // 处理通用配置开关
   const handleCommonConfigToggle = useCallback(
     (checked: boolean) => {
+      hasUserToggled.current = true;
       const parsed = parseSnippetEnv(commonConfigSnippet);
       if (parsed.error) {
         setCommonConfigError(parsed.error);
@@ -481,6 +486,8 @@ export function useGeminiCommonConfig({
     if (isUpdatingFromCommonConfig.current || isLoading) {
       return;
     }
+    // Only providers without a stored flag (and not toggled) infer it.
+    if (initialEnabled !== undefined || hasUserToggled.current) return;
     const parsed = parseSnippetEnv(commonConfigSnippet);
     if (parsed.error) return;
     const envObj = envStringToObj(envValue);
@@ -492,6 +499,7 @@ export function useGeminiCommonConfig({
     commonConfigSnippet,
     envStringToObj,
     hasEnvCommonConfigSnippet,
+    initialEnabled,
     isLoading,
     parseSnippetEnv,
   ]);

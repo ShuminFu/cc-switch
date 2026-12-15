@@ -261,7 +261,7 @@ exports[`ProviderForm submit payload snapshots (CCS-098) > codex > edit anthropi
     "authBinding": undefined,
     "claudeDesktopMode": undefined,
     "codexChatReasoning": undefined,
-    "commonConfigEnabled": true,
+    "commonConfigEnabled": false,
     "costMultiplier": "1.5",
     "customUserAgent": "my-agent/1.0",
     "endpointAutoSelect": false,
