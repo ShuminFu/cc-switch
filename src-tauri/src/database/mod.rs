@@ -32,6 +32,7 @@
 //! ```
 
 pub(crate) mod backup;
+mod canonical_schema;
 pub(crate) mod cost_nanos;
 mod dao;
 mod migration;

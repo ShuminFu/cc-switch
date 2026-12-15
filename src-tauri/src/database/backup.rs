@@ -688,6 +688,9 @@ impl Database {
         // 补齐缺失表/索引并执行迁移
         Self::create_tables_on_conn(&temp_conn)?;
         Self::apply_schema_migrations_on_conn(&temp_conn)?;
+        // CCS-033: the file's own definitions of the app tables (extra CHECK
+        // constraints, UNIQUE indexes) must not reach the live DB either.
+        super::canonical_schema::canonicalize_app_tables(&temp_conn)?;
         // The file's own triggers must not reach the live DB, nor fire while
         // device-local rows are copied into staging below (SEC-30).
         Self::drop_untrusted_triggers(&temp_conn)?;
@@ -2072,6 +2075,7 @@ impl Database {
         Self::ensure_incremental_auto_vacuum_on_conn(&staging_conn)?;
         Self::create_tables_on_conn(&staging_conn)?;
         Self::apply_schema_migrations_on_conn(&staging_conn)?;
+        super::canonical_schema::canonicalize_app_tables(&staging_conn)?;
         Self::drop_untrusted_triggers(&staging_conn)?;
         Self::ensure_model_pricing_seeded_on_conn(&staging_conn)?;
         Self::validate_sqlite_integrity(&staging_conn)?;
@@ -2404,6 +2408,74 @@ mod tests {
                 "被拒绝的 {label} 不得在磁盘上留下文件: {}",
                 target.display()
             );
+        }
+        Ok(())
+    }
+
+    /// CCS-033 / P4-07: a dump decides the rows, never the definitions of the
+    /// app's tables. A restrictive CHECK on `settings` or an extra UNIQUE index
+    /// would otherwise survive in the live DB and refuse later app writes.
+    #[test]
+    #[serial]
+    fn import_replaces_foreign_table_definitions_with_the_canonical_schema() -> Result<(), AppError>
+    {
+        let _test_home = TestHomeGuard::new();
+        let source = Database::memory()?;
+        {
+            let conn = crate::database::lock_conn!(source.conn);
+            conn.execute_batch(
+                "DROP TABLE settings;
+                 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT CHECK (length(value) < 4));
+                 INSERT INTO settings (key, value) VALUES ('kept', 'abc');
+                 CREATE UNIQUE INDEX evil_unique_provider_name ON providers(name);
+                 INSERT INTO providers (id, app_type, name, settings_config, meta)
+                 VALUES ('p1', 'claude', 'Same', '{}', '{}');",
+            )?;
+        }
+        let exported = source.export_sql_string()?;
+        assert!(exported.contains("CHECK (length(value) < 4)"));
+        assert!(exported.contains("evil_unique_provider_name"));
+
+        for (label, target) in [
+            ("plain", Database::memory()?),
+            ("sync", Database::memory()?),
+        ] {
+            if label == "plain" {
+                target.import_sql_string(&exported)?;
+            } else {
+                target.import_sql_string_for_sync(&exported)?;
+            }
+            let conn = crate::database::lock_conn!(target.conn);
+            let canonical = Database::memory()?;
+            let canonical_conn = crate::database::lock_conn!(canonical.conn);
+            let ddl = |c: &Connection| -> Result<String, AppError> {
+                Ok(c.query_row(
+                    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'settings'",
+                    [],
+                    |row| row.get(0),
+                )?)
+            };
+            assert_eq!(ddl(&conn)?, ddl(&canonical_conn)?, "{label}: settings DDL");
+            let kept: String =
+                conn.query_row("SELECT value FROM settings WHERE key = 'kept'", [], |row| {
+                    row.get(0)
+                })?;
+            assert_eq!(kept, "abc", "{label}: rows survive the rebuild");
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('long', 'a long value')",
+                [],
+            )?;
+            let evil: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'evil_unique_provider_name')",
+                [],
+                |row| row.get(0),
+            )?;
+            assert!(!evil, "{label}: the extra UNIQUE index is gone");
+            conn.execute(
+                "INSERT INTO providers (id, app_type, name, settings_config, meta)
+                 VALUES ('p2', 'claude', 'Same', '{}', '{}')",
+                [],
+            )?;
         }
         Ok(())
     }
