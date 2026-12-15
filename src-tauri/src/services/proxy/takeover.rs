@@ -140,12 +140,17 @@ impl ProxyService {
             ));
         }
         let app_type_str = app.as_str();
+        // CCS-053: the whole toggle runs under the lifecycle lock (taken before
+        // the per-app lock), so "start the server, then take over" and
+        // "restore, then stop if no app is enabled" cannot interleave with
+        // another app's toggle, a stop or a restart.
+        let _lifecycle = self.lifecycle.lock().await;
         let _guard = self.switch_locks.lock_for_app(app_type_str).await;
 
         if enabled {
             // 1) 代理服务未运行则自动启动
             if !self.is_running().await {
-                self.start().await?;
+                self.start_locked().await?;
             }
 
             // 2) 已接管则直接返回（幂等）；但如果缺少备份或占位符残留，需要重建接管
@@ -234,19 +239,11 @@ impl ProxyService {
             }
 
             // 6) 设置 proxy_config.enabled = true
-            let enable_result = async {
-                let mut updated_config = self
-                    .db
-                    .get_proxy_config_for_app(app_type_str)
-                    .await
-                    .map_err(|e| format!("获取 {app_type_str} 配置失败: {e}"))?;
-                updated_config.enabled = true;
-                self.db
-                    .update_proxy_config_for_app(updated_config)
-                    .await
-                    .map_err(|e| format!("设置 {app_type_str} enabled 状态失败: {e}"))
-            }
-            .await;
+            let enable_result = self
+                .db
+                .set_app_takeover_flag(app_type_str, true)
+                .await
+                .map_err(|e| format!("设置 {app_type_str} enabled 状态失败: {e}"));
             if let Err(error) = enable_result {
                 log::error!("{app_type_str} 提交接管状态失败，尝试恢复 Live: {error}");
                 match self
@@ -322,14 +319,8 @@ impl ProxyService {
             .map_err(|e| format!("删除 {app_type_str} Live 备份失败: {e}"))?;
 
         // 3) 设置 proxy_config.enabled = false
-        let mut updated_config = self
-            .db
-            .get_proxy_config_for_app(app_type_str)
-            .await
-            .map_err(|e| format!("获取 {app_type_str} 配置失败: {e}"))?;
-        updated_config.enabled = false;
         self.db
-            .update_proxy_config_for_app(updated_config)
+            .set_app_takeover_flag(app_type_str, false)
             .await
             .map_err(|e| format!("清除 {app_type_str} enabled 状态失败: {e}"))?;
 
@@ -352,22 +343,13 @@ impl ProxyService {
 
             if self.is_running().await {
                 // 此时没有任何 app 处于接管状态，停止服务即可
-                let _ = self.stop().await;
+                let _ = self.stop_locked().await;
             }
         }
 
         Ok(())
     }
 
-    /// 同步关闭指定应用的 Live 接管（恢复配置并清标志，不停止代理服务）。
-    ///
-    /// 用于 `ProfileService::apply` 等 sync 路径：调用者所在线程可能没有 Tokio
-    /// runtime，无法执行 `set_takeover_for_app(false)` 里的停止服务/等待任务等
-    /// Tokio IO。这里只恢复 Live 文件、删除备份、清除 DB 接管标志，让后续
-    /// `ProviderService::switch` 能正常写入官方供应商配置。
-    ///
-    /// 代理服务本身保持运行；当最后一个应用也关闭接管后，下次用户手动关闭
-    /// 代理或程序退出时会自然停止。
     /// Whether `app_type` is (or may still be) taken over: the per-app flag is
     /// on, a live backup exists, or the live file carries proxy placeholders.
     /// Callers use it to skip a needless restore/rewrite of the live file
@@ -386,6 +368,15 @@ impl ProxyService {
         enabled || has_backup || self.detect_takeover_in_live_config_for_app(app_type)
     }
 
+    /// 同步关闭指定应用的 Live 接管（恢复配置并清标志，不停止代理服务）。
+    ///
+    /// 用于 `ProfileService::apply` 等 sync 路径：调用者所在线程可能没有 Tokio
+    /// runtime，无法执行 `set_takeover_for_app(false)` 里的停止服务/等待任务等
+    /// Tokio IO。这里只恢复 Live 文件、删除备份、清除 DB 接管标志，让后续
+    /// `ProviderService::switch` 能正常写入官方供应商配置。
+    ///
+    /// 代理服务本身保持运行；当最后一个应用也关闭接管后，下次用户手动关闭
+    /// 代理或程序退出时会自然停止。
     pub fn disable_takeover_for_app_sync(&self, app_type: &AppType) -> Result<(), TakeoverError> {
         crate::services::provider::block_on_async(
             self.disable_takeover_for_app_sync_async(app_type),
@@ -398,6 +389,10 @@ impl ProxyService {
         app_type: &AppType,
     ) -> Result<(), TakeoverError> {
         let app_type_str = app_type.as_str();
+        // P5-09 / X2-10 (CCS-053): hold the per-app switch lock across the
+        // whole teardown so a provider switch or hot switch cannot rewrite the
+        // live file between the restore and the flag/backup commit.
+        let _guard = self.switch_locks.lock_for_app(app_type_str).await;
 
         // 1) 恢复原始 Live 配置（备份 → SSOT → 清理占位符 三层兜底）
         self.restore_live_config_for_app_with_fallback_inner(app_type)
@@ -411,18 +406,10 @@ impl ProxyService {
             .map_err(|e| format!("删除 {app_type_str} Live 备份失败: {e}"))?;
 
         // 3) 设置 proxy_config.enabled = false
-        let mut config = self
-            .db
-            .get_proxy_config_for_app(app_type_str)
+        self.db
+            .set_app_takeover_flag(app_type_str, false)
             .await
-            .map_err(|e| format!("获取 {app_type_str} 配置失败: {e}"))?;
-        if config.enabled {
-            config.enabled = false;
-            self.db
-                .update_proxy_config_for_app(config)
-                .await
-                .map_err(|e| format!("清除 {app_type_str} enabled 状态失败: {e}"))?;
-        }
+            .map_err(|e| format!("清除 {app_type_str} enabled 状态失败: {e}"))?;
 
         // 4) 清除该应用的健康状态
         self.db

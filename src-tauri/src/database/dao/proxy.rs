@@ -451,6 +451,23 @@ impl Database {
         Ok(())
     }
 
+    /// Set only the takeover flag (`enabled`) of one app (CCS-053/CCS-072).
+    /// A single-column UPDATE, so a concurrent tunables or failover write is
+    /// never undone by a stale whole-row copy.
+    pub async fn set_app_takeover_flag(
+        &self,
+        app_type: &str,
+        enabled: bool,
+    ) -> Result<(), AppError> {
+        let conn = lock_conn!(self.conn);
+        conn.execute(
+            "UPDATE proxy_config SET enabled = ?2, updated_at = datetime('now') WHERE app_type = ?1",
+            rusqlite::params![app_type, if enabled { 1 } else { 0 }],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(())
+    }
+
     /// 确保指定 app_type 的 proxy_config 行存在（同步版本，用于 set_* 函数）
     ///
     /// 使用与 schema.rs seed 相同的 per-app 默认值

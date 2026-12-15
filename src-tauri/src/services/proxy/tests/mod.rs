@@ -132,5 +132,6 @@ mod codex_live;
 mod codex_restore;
 mod codex_takeover;
 mod lifecycle;
+mod lifecycle_lock;
 mod live_guard;
 mod other_apps;

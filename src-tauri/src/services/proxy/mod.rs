@@ -415,6 +415,11 @@ pub struct ProxyService {
     /// adds Copilot and xAI ([`ProxyService::use_standalone_auth_managers`]).
     fallback_auth: Arc<std::sync::RwLock<AuthManagers>>,
     switch_locks: SwitchLockManager,
+    /// CCS-053: serializes the proxy lifecycle (start, stop, stop with
+    /// restore, the update_config restart) and whole takeover toggles. Lock
+    /// order: lifecycle first, then a per-app switch lock, never the reverse.
+    /// Hot switches take only the per-app lock.
+    lifecycle: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -445,6 +450,7 @@ impl ProxyService {
             app_handle: Arc::new(RwLock::new(None)),
             fallback_auth: Arc::new(std::sync::RwLock::new(fallback_auth)),
             switch_locks: SwitchLockManager::new(),
+            lifecycle: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -489,7 +495,17 @@ impl ProxyService {
     }
 
     /// 启动代理服务器
+    ///
+    /// Idempotent under the lifecycle lock (CCS-053): concurrent callers (the
+    /// startup restore, tray Auto, a UI toggle) bind one server and all get
+    /// its address back instead of an `AddrInUse` error.
     pub async fn start(&self) -> Result<ProxyServerInfo, TakeoverError> {
+        let _lifecycle = self.lifecycle.lock().await;
+        self.start_locked().await
+    }
+
+    /// [`Self::start`] for callers that already hold the lifecycle lock.
+    async fn start_locked(&self) -> Result<ProxyServerInfo, TakeoverError> {
         // 1. 启动时自动设置 proxy_enabled = true
         let mut global_config = self
             .db
@@ -600,6 +616,28 @@ impl ProxyService {
 
     /// 停止代理服务器
     pub async fn stop(&self) -> Result<(), TakeoverError> {
+        let _lifecycle = self.lifecycle.lock().await;
+        self.stop_locked().await
+    }
+
+    /// Stop the proxy only if no app is taken over any more (CCS-053). The
+    /// check runs under the lifecycle lock, so a takeover enable that started
+    /// after the caller decided to stop keeps its server.
+    pub async fn stop_if_no_takeover(&self) -> Result<(), TakeoverError> {
+        let _lifecycle = self.lifecycle.lock().await;
+        let any_enabled = self
+            .db
+            .is_live_takeover_active()
+            .await
+            .map_err(|e| format!("检查接管状态失败: {e}"))?;
+        if any_enabled || !self.is_running().await {
+            return Ok(());
+        }
+        self.stop_locked().await
+    }
+
+    /// [`Self::stop`] for callers that already hold the lifecycle lock.
+    async fn stop_locked(&self) -> Result<(), TakeoverError> {
         let mut slot = self.server.write().await;
         let Some(server) = slot.as_ref() else {
             return Err(TakeoverError::new(
@@ -638,43 +676,14 @@ impl ProxyService {
     ///
     /// 会清除 settings 表中的代理状态，下次启动不会自动恢复。
     pub async fn stop_with_restore(&self) -> Result<(), TakeoverError> {
+        let _lifecycle = self.lifecycle.lock().await;
         // 1. 停止代理服务器（即使未运行也继续执行恢复逻辑）
-        if let Err(e) = self.stop().await {
+        if let Err(e) = self.stop_locked().await {
             log::warn!("停止代理服务器失败（将继续恢复 Live 配置）: {e}");
         }
 
-        // 2. 恢复原始 Live 配置
-        self.restore_live_configs().await?;
-
-        // 3. 清除 proxy_config 表中的接管状态（兼容旧版）
-        self.db
-            .set_live_takeover_active(false)
-            .await
-            .map_err(|e| format!("清除接管状态失败: {e}"))?;
-
-        // 4. 清除所有应用的 enabled 状态（用户手动关闭，不需要下次自动恢复）
-        for app_type in ["claude", "codex", "gemini", "grokbuild"] {
-            if let Ok(mut config) = self.db.get_proxy_config_for_app(app_type).await {
-                if config.enabled {
-                    config.enabled = false;
-                    if let Err(e) = self.db.update_proxy_config_for_app(config).await {
-                        log::warn!("清除 {app_type} enabled 状态失败: {e}");
-                    }
-                }
-            }
-        }
-
-        // 5. 删除备份
-        self.db
-            .delete_all_live_backups()
-            .await
-            .map_err(|e| format!("删除备份失败: {e}"))?;
-
-        // 6. 重置健康状态（让健康徽章恢复为正常）
-        self.db
-            .clear_all_provider_health()
-            .await
-            .map_err(|e| format!("重置健康状态失败: {e}"))?;
+        // 2. 逐个应用恢复 Live、删除备份、清除 enabled 与健康状态
+        self.teardown_all_apps(false).await?;
 
         // 注意：不清除故障转移队列和开关状态，保留供下次开启代理时使用
         log::info!("代理已停止，Live 配置已恢复");
@@ -685,30 +694,78 @@ impl ProxyService {
     ///
     /// 用于程序正常退出时，保留代理状态以便下次启动时自动恢复
     pub async fn stop_with_restore_keep_state(&self) -> Result<(), TakeoverError> {
+        let _lifecycle = self.lifecycle.lock().await;
         // 1. 停止代理服务器（即使未运行也继续执行恢复逻辑）
-        if let Err(e) = self.stop().await {
+        if let Err(e) = self.stop_locked().await {
             log::warn!("停止代理服务器失败（将继续恢复 Live 配置）: {e}");
         }
 
-        // 2. 恢复原始 Live 配置
-        self.restore_live_configs().await?;
-
-        // 保留各应用的 enabled 和故障转移配置，下次启动时自动恢复。
-        // live_takeover_active 已废弃，无需通过旧接口回写配置。
-
-        // 3. 删除备份（Live 配置已恢复，备份不再需要）
-        self.db
-            .delete_all_live_backups()
-            .await
-            .map_err(|e| format!("删除备份失败: {e}"))?;
-
-        // 4. 重置健康状态
-        self.db
-            .clear_all_provider_health()
-            .await
-            .map_err(|e| format!("重置健康状态失败: {e}"))?;
+        // 2. 逐个应用恢复 Live 并删除备份；保留各应用的 enabled 和故障转移配置，
+        // 下次启动时自动恢复。
+        self.teardown_all_apps(true).await?;
 
         log::info!("代理已停止，Live 配置已恢复（保留代理状态，下次启动将自动恢复）");
+        Ok(())
+    }
+
+    /// Release every takeover app with [`Self::teardown_app`]. Each app
+    /// commits on its own: one failing restore no longer keeps the flags and
+    /// backups of the apps that were restored (CCS-053 / CCS-072).
+    async fn teardown_all_apps(&self, keep_state: bool) -> Result<(), TakeoverError> {
+        let mut failures: Vec<(AppType, TakeoverError)> = Vec::new();
+        for adapter in crate::adapters::takeover_adapters() {
+            let app_type = adapter.app();
+            if let Err(e) = self.teardown_app(&app_type, keep_state).await {
+                log::error!("恢复 {} Live 配置失败: {e}", app_type.as_str());
+                failures.push((app_type, e));
+            }
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(TakeoverError::new(
+                TakeoverErrorKind::Restore,
+                failures
+                    .iter()
+                    .map(|(app, e)| format!("{}: {e}", app.as_str()))
+                    .collect::<Vec<_>>()
+                    .join("；"),
+            ))
+        }
+    }
+
+    /// Release one app's takeover under its switch lock: restore the live
+    /// file, delete the backup, clear `enabled` (unless `keep_state`) and the
+    /// app's health. Holding the lock across the whole sequence keeps a hot
+    /// switch from rewriting the live file between the restore and the backup
+    /// delete (CCS-053). Nothing is committed for the app if its restore fails.
+    async fn teardown_app(
+        &self,
+        app_type: &AppType,
+        keep_state: bool,
+    ) -> Result<(), TakeoverError> {
+        let app_type_str = app_type.as_str();
+        let _guard = self.switch_locks.lock_for_app(app_type_str).await;
+
+        self.restore_live_config_for_app_with_fallback_inner(app_type)
+            .await?;
+
+        self.db
+            .delete_live_backup(app_type_str)
+            .await
+            .map_err(|e| format!("删除 {app_type_str} Live 备份失败: {e}"))?;
+
+        if !keep_state {
+            self.db
+                .set_app_takeover_flag(app_type_str, false)
+                .await
+                .map_err(|e| format!("清除 {app_type_str} enabled 状态失败: {e}"))?;
+        }
+
+        self.db
+            .clear_provider_health_for_app(app_type_str)
+            .await
+            .map_err(|e| format!("重置 {app_type_str} 健康状态失败: {e}"))?;
         Ok(())
     }
 
@@ -738,6 +795,7 @@ impl ProxyService {
 
     /// 更新代理配置
     pub async fn update_config(&self, config: &ProxyConfig) -> Result<(), TakeoverError> {
+        let _lifecycle = self.lifecycle.lock().await;
         // 记录旧配置用于判定是否需要重启
         let previous = self
             .db

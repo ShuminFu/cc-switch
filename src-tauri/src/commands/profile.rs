@@ -265,7 +265,7 @@ pub(crate) async fn finish_profile_change(
         let app_handle = app.clone();
         tauri::async_runtime::spawn(async move {
             if let Some(app_state) = app_handle.try_state::<AppState>() {
-                if let Err(e) = app_state.proxy_service.stop().await {
+                if let Err(e) = app_state.proxy_service.stop_if_no_takeover().await {
                     log::warn!("切换项目后停止代理服务失败: {e}");
                 }
             }
