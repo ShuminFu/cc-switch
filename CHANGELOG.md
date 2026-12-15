@@ -2784,6 +2784,14 @@ For users upgrading from v2.x (Electron version):
 - Claude Code integration
 - Configuration file handling
 
-[Unreleased]: https://github.com/farion1231/cc-switch/compare/v3.17.0...HEAD
+[Unreleased]: https://github.com/farion1231/cc-switch/compare/v3.20.3...HEAD
+[3.20.3]: https://github.com/farion1231/cc-switch/compare/v3.20.2...v3.20.3
+[3.20.2]: https://github.com/farion1231/cc-switch/compare/v3.20.1...v3.20.2
+[3.20.1]: https://github.com/farion1231/cc-switch/compare/v3.20.0...v3.20.1
+[3.20.0]: https://github.com/farion1231/cc-switch/compare/v3.19.2...v3.20.0
+[3.19.2]: https://github.com/farion1231/cc-switch/compare/v3.19.1...v3.19.2
+[3.19.1]: https://github.com/farion1231/cc-switch/compare/v3.19.0...v3.19.1
+[3.19.0]: https://github.com/farion1231/cc-switch/compare/v3.18.0...v3.19.0
+[3.18.0]: https://github.com/farion1231/cc-switch/compare/v3.17.0...v3.18.0
 [3.17.0]: https://github.com/farion1231/cc-switch/compare/v3.16.5...v3.17.0
 [3.16.5]: https://github.com/farion1231/cc-switch/compare/v3.16.4...v3.16.5
