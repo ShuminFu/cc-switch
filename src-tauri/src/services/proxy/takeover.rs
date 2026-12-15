@@ -618,7 +618,7 @@ impl ProxyService {
 
     /// 备份指定应用的 Live 配置（严格模式：目标配置不存在则返回错误）
     pub(super) async fn backup_live_config_strict(&self, app_type: &AppType) -> Result<(), String> {
-        let (app_type_str, config) = match app_type {
+        let (app_type_str, mut config) = match app_type {
             AppType::Claude => ("claude", self.read_claude_live()?),
             AppType::Codex => ("codex", self.read_codex_live()?),
             AppType::Gemini => ("gemini", self.read_gemini_live_with_raw()?),
@@ -634,6 +634,20 @@ impl ProxyService {
                 "{app_type_str} Live 已被代理接管，不备份（避免把代理配置固化进备份槽）；下次 stop 会从 SSOT 重建 Live"
             );
             return Ok(());
+        }
+
+        // Record which .env variables the provider config set, so a rebuild
+        // after a common config edit or an import still drops the ones the new
+        // config lacks (CCS-222 follow-up). Without the record a rebuild falls
+        // back to the current provider's variables.
+        if matches!(app_type, AppType::Gemini) {
+            match self.current_gemini_provider_env() {
+                Ok(env) => {
+                    config[super::live_io::GEMINI_PROVIDER_ENV_KEYS] =
+                        super::live_io::provider_env_keys_json(&env);
+                }
+                Err(e) => log::warn!("Gemini 备份未记录供应商变量: {e}"),
+            }
         }
 
         let json_str = serde_json::to_string(&config)

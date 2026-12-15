@@ -499,18 +499,32 @@ fn set_env_lines(raw: &str, updates: &[(&str, &str)]) -> Result<String, String> 
     Ok(out)
 }
 
+/// Where a Gemini takeover backup records the variables the provider config
+/// (with the common config) set in its `envRaw` text: from the takeover start,
+/// then from each rebuild. A rebuild drops the lines of those the new config
+/// lacks, whatever changed first: the provider, the common config or the whole
+/// database (CCS-222 follow-up).
+pub(super) const GEMINI_PROVIDER_ENV_KEYS: &str = "providerEnvKeys";
+
+/// `env`'s variable names, sorted, for [`GEMINI_PROVIDER_ENV_KEYS`].
+pub(super) fn provider_env_keys_json(env: &std::collections::HashMap<String, String>) -> Value {
+    let mut keys: Vec<&str> = env.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    json!(keys)
+}
+
 /// Move a takeover backup's `.env` text from the outgoing provider's variables
 /// to the incoming provider's (CCS-222 follow-up): each variable of `new_env`
 /// is set on its lines (appended in key order when it is on none), the lines
-/// of a variable `previous_env` set and `new_env` lacks are dropped, and every
-/// other line stays as it is: comments, blank lines, `export` prefixes and the
-/// user's own variables.
+/// of a variable the outgoing config set (`previous_keys`) and `new_env` lacks
+/// are dropped, and every other line stays as it is: comments, blank lines,
+/// `export` prefixes and the user's own variables.
 pub(super) fn carry_env_text_to_provider(
     raw: &str,
-    previous_env: &std::collections::HashMap<String, String>,
+    previous_keys: &std::collections::HashSet<String>,
     new_env: &std::collections::HashMap<String, String>,
 ) -> Result<String, String> {
-    let dropped = |key: &str| previous_env.contains_key(key) && !new_env.contains_key(key);
+    let dropped = |key: &str| previous_keys.contains(key) && !new_env.contains_key(key);
     let kept: String = raw
         .split_inclusive('\n')
         .filter(|line| {
@@ -568,11 +582,10 @@ mod env_line_tests {
         };
         let carried = carry_env_text_to_provider(
             "# mine\nexport FOO=bar\nGEMINI_MODEL=pro # a\nexport GEMINI_API_KEY=a\nGOOGLE_GEMINI_BASE_URL=https://a",
-            &env(&[
-                ("GEMINI_MODEL", "pro"),
-                ("GEMINI_API_KEY", "a"),
-                ("GOOGLE_GEMINI_BASE_URL", "https://a"),
-            ]),
+            &["GEMINI_MODEL", "GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL"]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
             &env(&[
                 ("GEMINI_API_KEY", "b"),
                 ("GOOGLE_GEMINI_BASE_URL", "https://b"),

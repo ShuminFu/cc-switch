@@ -620,6 +620,94 @@ async fn gemini_hot_switch_keeps_the_users_env_lines() {
     let _ = service.stop().await;
 }
 
+/// CCS-222 follow-up: a Gemini takeover whose provider uses the common config,
+/// with a shared key from it in the .env, ready for the common config to lose
+/// that key while the takeover runs.
+async fn gemini_takeover_with_common_key() -> (TestHome, Arc<Database>, crate::store::AppState) {
+    let home = TestHome::new();
+    crate::settings::reload_settings().expect("reload settings");
+    let db = Arc::new(Database::memory().expect("init db"));
+    use_ephemeral_proxy_port(&db).await;
+    let state = crate::store::AppState::new(db.clone());
+    let mut provider = Provider::with_id(
+        "gemini-a".to_string(),
+        "Gemini A".to_string(),
+        json!({ "env": {
+            "GOOGLE_GEMINI_BASE_URL": "https://a.example.com",
+            "GEMINI_API_KEY": "a-key"
+        }}),
+        None,
+    );
+    provider.meta = Some(ProviderMeta {
+        common_config_enabled: Some(true),
+        ..Default::default()
+    });
+    db.set_config_snippet(
+        "gemini",
+        Some(r#"{"GOOGLE_API_KEY":"shared-secret"}"#.to_string()),
+    )
+    .expect("save common config");
+    save_current(&db, AppType::Gemini, &provider);
+    std::fs::create_dir_all(crate::gemini_config::get_gemini_dir()).expect("gemini dir");
+    std::fs::write(
+        crate::gemini_config::get_gemini_env_path(),
+        "# Gemini CLI\nUSER_FLAG=1\nGEMINI_API_KEY=a-key\nGOOGLE_API_KEY=shared-secret\nGOOGLE_GEMINI_BASE_URL=https://a.example.com\n",
+    )
+    .expect("seed gemini env");
+    state
+        .proxy_service
+        .set_takeover_for_app("gemini", true)
+        .await
+        .expect("enable gemini takeover");
+    // The edit removes the shared key and adds another one.
+    db.set_config_snippet(
+        "gemini",
+        Some(r#"{"GEMINI_MODEL":"gemini-2.5-flash"}"#.to_string()),
+    )
+    .expect("edit common config");
+    (home, db, state)
+}
+
+/// Turning the takeover off: the removed shared key must not come back.
+async fn assert_common_key_stays_removed(db: &Database, state: &crate::store::AppState) {
+    state
+        .proxy_service
+        .set_takeover_for_app("gemini", false)
+        .await
+        .expect("disable gemini takeover");
+    assert_eq!(
+        gemini_env_text(),
+        "# Gemini CLI\nUSER_FLAG=1\nGEMINI_API_KEY=a-key\nGOOGLE_GEMINI_BASE_URL=https://a.example.com\nGEMINI_MODEL=gemini-2.5-flash\n"
+    );
+    assert_takeover_cleared(db, "gemini").await;
+    let _ = state.proxy_service.stop().await;
+}
+
+/// set_common_config_snippet saves the snippet, then syncs the current
+/// provider, which rebuilds the takeover backup after the change.
+#[tokio::test]
+#[serial]
+async fn gemini_common_config_key_removed_during_takeover_stays_removed() {
+    let (_home, db, state) = gemini_takeover_with_common_key().await;
+    crate::services::provider::ProviderService::sync_current_provider_for_app(
+        &state,
+        AppType::Gemini,
+    )
+    .expect("sync the current provider");
+    assert_common_key_stays_removed(&db, &state).await;
+}
+
+/// An import or a sync download replaces the database first, then
+/// sync_current_to_live rebuilds the takeover backup.
+#[tokio::test]
+#[serial]
+async fn gemini_common_config_key_removed_by_an_import_stays_removed() {
+    let (_home, db, state) = gemini_takeover_with_common_key().await;
+    crate::services::provider::ProviderService::sync_current_to_live(&state)
+        .expect("sync current providers");
+    assert_common_key_stays_removed(&db, &state).await;
+}
+
 /// CCS-222: a backup written before the verbatim copy existed (the env map
 /// only) still restores.
 #[tokio::test]
