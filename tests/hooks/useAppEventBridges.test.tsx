@@ -20,6 +20,24 @@ const { t } = vi.hoisted(() => ({
   t: vi.fn((key: string, _params?: Record<string, unknown>) => key),
 }));
 
+type FocusHandler = (event: { payload: boolean }) => void;
+const appWindow = vi.hoisted(() => {
+  const state = { visible: true, focusHandlers: new Set<FocusHandler>() };
+  return { state, isVisible: vi.fn(async () => state.visible) };
+});
+
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({
+    isVisible: appWindow.isVisible,
+    onFocusChanged: async (handler: FocusHandler) => {
+      appWindow.state.focusHandlers.add(handler);
+      return () => {
+        appWindow.state.focusHandlers.delete(handler);
+      };
+    },
+  }),
+}));
+
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t }),
 }));
@@ -197,6 +215,7 @@ describe("useAppEventBridges takeover restore failures", () => {
   beforeEach(() => {
     handlers.clear();
     t.mockClear();
+    appWindow.state.visible = true;
   });
 
   it("shows failures launch reported before the UI listened, once", async () => {
@@ -273,5 +292,46 @@ describe("useAppEventBridges takeover restore failures", () => {
       screen.queryByText(/notifications\.proxyTakeoverRestoreKept/),
     ).not.toBeInTheDocument();
     expect(screen.getByText(/Gemini \.env 文件不存在/)).toBeInTheDocument();
+  });
+
+  it("takes failures only once a window that launch hid is shown", async () => {
+    // Silent startup: a toast shown now would time out before anyone looks.
+    appWindow.state.visible = false;
+    const calls = queueRestoreFailures([
+      {
+        appType: "claude",
+        code: "server_start_failed",
+        error: "端口被占用",
+        enabledKept: true,
+      },
+    ]);
+    renderBridges();
+    await waitFor(() => expect(appWindow.isVisible).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      emitTauriEvent("proxy-takeover-restore-failed", {});
+    });
+    await waitFor(() => expect(appWindow.isVisible).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      await Promise.all(
+        appWindow.isVisible.mock.results.map((result) => result.value),
+      );
+    });
+    expect(calls.count).toBe(0);
+    expect(
+      screen.queryByText("notifications.proxyTakeoverRestoreFailed"),
+    ).not.toBeInTheDocument();
+
+    // Opening the window from the tray shows and focuses it.
+    appWindow.state.visible = true;
+    await act(async () => {
+      appWindow.state.focusHandlers.forEach((handler) =>
+        handler({ payload: true }),
+      );
+    });
+
+    expect(
+      await screen.findByText("notifications.proxyTakeoverRestoreFailed"),
+    ).toBeInTheDocument();
+    expect(calls.count).toBe(1);
   });
 });

@@ -1,7 +1,8 @@
 import { useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { listen } from "@tauri-apps/api/event";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { toast } from "sonner";
 import {
   providersApi,
@@ -31,6 +32,22 @@ interface SyncStatusUpdatedPayload {
   source?: string;
   status?: string;
   error?: string;
+}
+
+/** Whether the main window is on screen; true when that cannot be read. */
+async function isWindowVisible(): Promise<boolean> {
+  try {
+    return await getCurrentWindow().isVisible();
+  } catch {
+    return true;
+  }
+}
+
+/** Call `onFocus` each time the main window gains focus. */
+async function onWindowFocus(onFocus: () => void): Promise<UnlistenFn> {
+  return getCurrentWindow().onFocusChanged(({ payload: focused }) => {
+    if (focused) onFocus();
+  });
 }
 
 /**
@@ -180,12 +197,20 @@ export function useAppEventBridges(
   // IO error, keeps their takeover on (the next launch retries); a broken live
   // config turned that app's takeover off. The backend keeps the failures until
   // they are taken, because launch can report them before this listener exists;
-  // the event is only a hint to take them, so each is shown once.
+  // the event is only a hint to take them, so each is shown once. A toast shown
+  // while the window is hidden (silent startup) would time out unseen, so they
+  // are only taken while it is visible, else the next time it gains focus.
   const tRef = useRef(t);
   tRef.current = t;
   useEffect(() => {
     let disposed = false;
+    let waitingForWindow = false;
     const showRestoreFailures = async () => {
+      if (!(await isWindowVisible())) {
+        waitingForWindow = true;
+        return;
+      }
+      waitingForWindow = false;
       let failures: TakeoverRestoreFailure[];
       try {
         failures = await proxyApi.takeTakeoverRestoreFailures();
@@ -226,6 +251,12 @@ export function useAppEventBridges(
         },
       );
     };
+    const offFocus: Promise<UnlistenFn> = onWindowFocus(() => {
+      if (!disposed && waitingForWindow) void showRestoreFailures();
+    }).catch((error) => {
+      console.error("Failed to subscribe to window focus", error);
+      return () => undefined;
+    });
     const unlisten = listen("proxy-takeover-restore-failed", () => {
       if (!disposed) void showRestoreFailures();
     });
@@ -244,10 +275,12 @@ export function useAppEventBridges(
     );
     return () => {
       disposed = true;
-      void unlisten.then(
-        (off) => off(),
-        () => undefined,
-      );
+      for (const subscription of [unlisten, offFocus]) {
+        void subscription.then(
+          (off) => off(),
+          () => undefined,
+        );
+      }
     };
   }, [queryClient]);
 
