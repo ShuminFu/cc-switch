@@ -162,13 +162,7 @@ pub fn ensure_namespace(db: &Database, create: bool) -> Result<Option<usize>, Ap
     if db.vault_namespace().is_some() {
         return Ok(None);
     }
-    let mut refs: Vec<String> = all_rows(db)?
-        .iter()
-        .flat_map(|r| provider_vault::placeholder_refs(&r.settings_config))
-        .collect();
-    refs.extend(db.live_backup_secret_refs()?);
-    refs.sort();
-    refs.dedup();
+    let refs = vault_refs(db)?;
     if refs.is_empty() && !create {
         return Ok(None);
     }
@@ -179,8 +173,45 @@ pub fn ensure_namespace(db: &Database, create: bool) -> Result<Option<usize>, Ap
         &refs,
     )
     .map_err(|e| keychain_unavailable(&e))?;
+    #[cfg(test)]
+    BEFORE_NAMESPACE_SWITCH.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().take() {
+            hook(db);
+        }
+    });
     db.set_vault_namespace(&namespace)?;
-    Ok(Some(copied))
+    // Review B09: this runs in the background while the window may already
+    // be up. A provider save or live backup taken between the collection
+    // above and the switch went to the legacy account; copy those
+    // stragglers too (the copy skips entries that are already there). Saves
+    // from now on use the namespace.
+    let stragglers = provider_vault::copy_refs_into_namespace(
+        provider_vault::vault_backend(),
+        &namespace,
+        &vault_refs(db)?,
+    )
+    .map_err(|e| keychain_unavailable(&e))?;
+    Ok(Some(copied + stragglers))
+}
+
+/// Every vault reference held by provider rows and live-config backups.
+fn vault_refs(db: &Database) -> Result<Vec<String>, AppError> {
+    let mut refs: Vec<String> = all_rows(db)?
+        .iter()
+        .flat_map(|r| provider_vault::placeholder_refs(&r.settings_config))
+        .collect();
+    refs.extend(db.live_backup_secret_refs()?);
+    refs.sort();
+    refs.dedup();
+    Ok(refs)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test seam: runs in [`ensure_namespace`] after the first copy and
+    /// before the namespace is recorded.
+    static BEFORE_NAMESPACE_SWITCH: std::cell::RefCell<Option<Box<dyn FnOnce(&Database)>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Switch the vault on or off and migrate the stored rows.
@@ -737,6 +768,29 @@ mod tests {
         );
         assert_eq!(ensure_namespace(&reopened, false).unwrap(), None);
         assert_eq!(key_of(&reopened, "ns-legacy"), "sk-ns-legacy");
+        provider_vault::set_enabled_for_test(None);
+    }
+
+    /// Review B09: a provider saved while the namespace is being created
+    /// (between the ref collection and the switch) writes the legacy
+    /// account; it is copied too, so its key still resolves afterwards.
+    #[test]
+    fn provider_saved_during_namespace_creation_keeps_its_key() {
+        let db = Database::memory().unwrap();
+        provider_vault::set_enabled_for_test(Some(true));
+        db.save_provider("claude", &provider("ns-early", "sk-ns-early"))
+            .unwrap();
+        BEFORE_NAMESPACE_SWITCH.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(|db: &Database| {
+                db.save_provider("claude", &provider("ns-straggler", "sk-ns-straggler"))
+                    .unwrap();
+            }));
+        });
+
+        assert_eq!(ensure_namespace(&db, false).unwrap(), Some(2));
+        assert!(db.vault_namespace().is_some());
+        assert_eq!(key_of(&db, "ns-early"), "sk-ns-early");
+        assert_eq!(key_of(&db, "ns-straggler"), "sk-ns-straggler");
         provider_vault::set_enabled_for_test(None);
     }
 
