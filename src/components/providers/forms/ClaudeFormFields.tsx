@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import {
@@ -43,7 +43,6 @@ import {
 import type { CopilotModel } from "@/lib/api/copilot";
 import {
   fetchCodexOauthModels,
-  fetchModelsForConfig,
   showFetchModelsError,
   type FetchedModel,
 } from "@/lib/api/model-fetch";
@@ -60,6 +59,7 @@ import {
   stripClaudeOneMMarker,
   type ClaudeModelEnvField,
 } from "./hooks/useModelState";
+import { useModelFetch } from "./hooks/useModelFetch";
 import {
   providerPresets,
   type TemplateValueConfig,
@@ -252,9 +252,29 @@ export function ClaudeFormFields({
   const codexOauthModelsRequestRef = useRef(0);
   const fallbackUsesOneM = hasClaudeOneMMarker(claudeModel);
 
+  // 当 baseURL 仍是某预设的默认值时，优先使用预设上的 modelsUrl 覆写
+  // 避免多走一次失败的候选请求（如 DeepSeek 把 /models 挂在根，而不是 /anthropic 子路径下）
+  const presetModelsUrl = useMemo(
+    () =>
+      providerPresets.find((p) => {
+        const env = (p.settingsConfig as { env?: Record<string, string> })?.env;
+        return env?.ANTHROPIC_BASE_URL === baseUrl;
+      })?.modelsUrl,
+    [baseUrl],
+  );
+
   // 通用模型获取（非 Copilot 供应商）
-  const [fetchedModels, setFetchedModels] = useState<FetchedModel[]>([]);
-  const [isFetchingModels, setIsFetchingModels] = useState(false);
+  const {
+    fetchedModels,
+    isFetching: isFetchingModels,
+    fetchModels: handleFetchModels,
+  } = useModelFetch({
+    baseUrl,
+    apiKey,
+    isFullUrl,
+    modelsUrl: presetModelsUrl,
+    customUserAgent,
+  });
 
   const showModelFetchResult = useCallback(
     (count: number) => {
@@ -266,35 +286,6 @@ export function ClaudeFormFields({
     },
     [t],
   );
-
-  const handleFetchModels = useCallback(() => {
-    if (!baseUrl || !apiKey) {
-      showFetchModelsError(null, t, {
-        hasApiKey: !!apiKey,
-        hasBaseUrl: !!baseUrl,
-      });
-      return;
-    }
-    // 当 baseURL 仍是某预设的默认值时，优先使用预设上的 modelsUrl 覆写
-    // 避免多走一次失败的候选请求（如 DeepSeek 把 /models 挂在根，而不是 /anthropic 子路径下）
-    const matchedPreset = providerPresets.find((p) => {
-      const env = (p.settingsConfig as { env?: Record<string, string> })?.env;
-      return env?.ANTHROPIC_BASE_URL === baseUrl;
-    });
-    const modelsUrl = matchedPreset?.modelsUrl;
-
-    setIsFetchingModels(true);
-    fetchModelsForConfig(baseUrl, apiKey, isFullUrl, modelsUrl, customUserAgent)
-      .then((models) => {
-        setFetchedModels(models);
-        showModelFetchResult(models.length);
-      })
-      .catch((err) => {
-        console.warn("[ModelFetch] Failed:", err);
-        showFetchModelsError(err, t);
-      })
-      .finally(() => setIsFetchingModels(false));
-  }, [baseUrl, apiKey, isFullUrl, customUserAgent, showModelFetchResult, t]);
 
   const handleFetchCopilotModels = useCallback(() => {
     if (!isCopilotAuthenticated) {

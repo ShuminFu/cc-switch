@@ -16,7 +16,6 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import { toast } from "sonner";
 import {
   ChevronDown,
   ChevronRight,
@@ -27,11 +26,7 @@ import {
 } from "lucide-react";
 import EndpointSpeedTest from "./EndpointSpeedTest";
 import { ApiKeySection, EndpointField, ModelDropdown } from "./shared";
-import {
-  fetchModelsForConfig,
-  showFetchModelsError,
-  type FetchedModel,
-} from "@/lib/api/model-fetch";
+import type { FetchedModel } from "@/lib/api/model-fetch";
 import { CustomUserAgentField } from "./CustomUserAgentField";
 import { LocalProxyRequestOverridesField } from "./LocalProxyRequestOverridesField";
 import { cn } from "@/lib/utils";
@@ -45,6 +40,7 @@ import type {
 } from "@/types";
 import type { AppId } from "@/lib/api";
 import { generateUUID } from "@/utils/uuid";
+import { useModelFetch } from "./hooks/useModelFetch";
 
 interface EndpointCandidate {
   url: string;
@@ -203,17 +199,18 @@ export function CodexFormFields({
 }: CodexFormFieldsProps) {
   const { t } = useTranslation();
 
-  const [fetchedModels, setFetchedModels] = useState<FetchedModel[]>([]);
-  const [isFetchingModels, setIsFetchingModels] = useState(false);
-  // 拉取请求序号：请求身份（Base URL / 完整地址开关 / API Key / 自定义 UA）
-  // 一变即自增，清空旧列表并作废在途响应——/models 结果可能按 Key 的模型
-  // 授权返回，换号后残留旧列表会误导选择
-  const fetchModelsSeqRef = useRef(0);
-
-  useEffect(() => {
-    fetchModelsSeqRef.current += 1;
-    setFetchedModels((prev) => (prev.length === 0 ? prev : []));
-  }, [codexBaseUrl, isFullUrl, codexApiKey, customUserAgent]);
+  // 请求身份（Base URL / 完整地址开关 / API Key / 自定义 UA）一变，
+  // useModelFetch 就清空旧列表并作废在途响应
+  const {
+    fetchedModels,
+    isFetching: isFetchingModels,
+    fetchModels: handleFetchModels,
+  } = useModelFetch({
+    baseUrl: codexBaseUrl,
+    apiKey: codexApiKey,
+    isFullUrl,
+    customUserAgent,
+  });
   // 思考能力随 Chat 格式显示（仅 Chat Completions 转换路径用得上）；模型映射常驻
   //（填了才生成 catalog）。两者都已与「路由接管」概念解耦。
   const isChatFormat = apiFormat === "openai_chat";
@@ -306,42 +303,6 @@ export function CodexFormFields({
     },
     [codexChatReasoning, onCodexChatReasoningChange],
   );
-
-  const handleFetchModels = useCallback(() => {
-    if (!codexBaseUrl || !codexApiKey) {
-      showFetchModelsError(null, t, {
-        hasApiKey: !!codexApiKey,
-        hasBaseUrl: !!codexBaseUrl,
-      });
-      return;
-    }
-    const seq = ++fetchModelsSeqRef.current;
-    setIsFetchingModels(true);
-    fetchModelsForConfig(
-      codexBaseUrl,
-      codexApiKey,
-      isFullUrl,
-      undefined,
-      customUserAgent,
-    )
-      .then((models) => {
-        if (seq !== fetchModelsSeqRef.current) return;
-        setFetchedModels(models);
-        if (models.length === 0) {
-          toast.info(t("providerForm.fetchModelsEmpty"));
-        } else {
-          toast.success(
-            t("providerForm.fetchModelsSuccess", { count: models.length }),
-          );
-        }
-      })
-      .catch((err) => {
-        if (seq !== fetchModelsSeqRef.current) return;
-        console.warn("[ModelFetch] Failed:", err);
-        showFetchModelsError(err, t);
-      })
-      .finally(() => setIsFetchingModels(false));
-  }, [codexBaseUrl, codexApiKey, isFullUrl, customUserAgent, t]);
 
   const handleAddCatalogRow = useCallback(() => {
     if (!onCatalogModelsChange) return;
