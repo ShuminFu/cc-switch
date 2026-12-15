@@ -256,8 +256,27 @@ mod tests {
         ));
     }
 
+    /// Set by the CI step that starts a real Secret Service (gnome-keyring):
+    /// the keychain round trip below must then run, never skip (CCS-010).
+    const REQUIRE_KEYRING_ENV: &str = "CC_SWITCH_REQUIRE_KEYRING";
+
+    fn keyring_required(value: Option<&str>) -> bool {
+        matches!(value.map(str::trim), Some(v) if !v.is_empty() && v != "0")
+    }
+
+    #[test]
+    fn keyring_requirement_flag_parsing() {
+        assert!(!keyring_required(None));
+        assert!(!keyring_required(Some("")));
+        assert!(!keyring_required(Some("0")));
+        assert!(keyring_required(Some("1")));
+        assert!(keyring_required(Some("true")));
+    }
+
     /// Real keychain round trip. Skipped (passes with a note) when no keychain
-    /// backend exists, e.g. headless Linux CI without a Secret Service daemon.
+    /// backend exists, e.g. a headless Linux box without a Secret Service
+    /// daemon, unless `CC_SWITCH_REQUIRE_KEYRING` is set: then a missing
+    /// keychain fails the test, so CI cannot silently skip it.
     #[test]
     fn keyring_backend_round_trip_when_available() {
         let b = KeyringBackend::new(format!("{KEYCHAIN_SERVICE}.test"));
@@ -265,10 +284,17 @@ mod tests {
         match b.set(&account, "probe-value") {
             Ok(()) => {}
             Err(SecretError::Unavailable(reason)) | Err(SecretError::Failed(reason)) => {
+                if keyring_required(std::env::var(REQUIRE_KEYRING_ENV).ok().as_deref()) {
+                    panic!("{REQUIRE_KEYRING_ENV} is set but the keychain is unusable: {reason}");
+                }
                 eprintln!("skipping keychain test: no keychain backend ({reason})");
                 return;
             }
         }
+        eprintln!(
+            "keychain round trip running against the {} backend",
+            b.name()
+        );
         assert_eq!(b.get(&account).unwrap().as_deref(), Some("probe-value"));
         b.delete(&account).unwrap();
         assert_eq!(b.get(&account).unwrap(), None);

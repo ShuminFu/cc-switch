@@ -21,11 +21,11 @@
 //! settings saves (sync status, current provider) do not touch the keychain.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 use sha2::{Digest, Sha256};
 
-use super::{backend, SecretBackend, SecretError};
+use super::{SecretBackend, SecretError};
 use crate::settings::AppSettings;
 
 /// Keychain account names.
@@ -266,13 +266,33 @@ pub fn has_plaintext_credentials_in(store: &CredentialStore<'_>, settings: &AppS
     webdav || s3 || pass
 }
 
-/// The process-wide credential store over [`backend()`]. Unit tests must not
-/// use it (they would race on shared keychain accounts, CCS-010): build a
-/// `CredentialStore` over a private `MemoryBackend` and use the `*_with`
-/// variants in `settings.rs` instead.
+/// The process-wide credential store over [`super::backend()`].
+///
+/// Unit tests (`cfg(test)`) never get the process-wide store: each test thread
+/// gets its own store over a private `MemoryBackend` (CCS-010). Otherwise any
+/// test that saves settings without a sync section (through `update_settings`
+/// and friends) deletes the keychain entries another test thread just wrote,
+/// whether or not the two tests are `#[serial]`. Prefer an explicit
+/// `CredentialStore` and the `*_with` variants in `settings.rs` in new tests.
 pub fn global() -> &'static CredentialStore<'static> {
-    static STORE: OnceLock<CredentialStore<'static>> = OnceLock::new();
-    STORE.get_or_init(|| CredentialStore::new(backend()))
+    #[cfg(test)]
+    {
+        thread_local! {
+            static STORE: &'static CredentialStore<'static> = {
+                // Leaked once per test thread (a few bytes), so the store can
+                // keep the `'static` signature production code relies on.
+                let backend: &'static crate::secrets::MemoryBackend =
+                    Box::leak(Box::new(crate::secrets::MemoryBackend::new()));
+                Box::leak(Box::new(CredentialStore::new(backend)))
+            };
+        }
+        STORE.with(|store| *store)
+    }
+    #[cfg(not(test))]
+    {
+        static STORE: std::sync::OnceLock<CredentialStore<'static>> = std::sync::OnceLock::new();
+        STORE.get_or_init(|| CredentialStore::new(super::backend()))
+    }
 }
 
 /// Where the secret for `account` lives (process-wide store).
@@ -469,6 +489,36 @@ mod tests {
         disk_json(&store, &settings);
         disk_json(&store, &settings);
         assert_eq!(*backend.1.lock().unwrap(), 3, "one write per secret");
+    }
+
+    /// CCS-010 regression: under `cfg(test)` every test thread gets its own
+    /// `global()` store, so a test that saves settings without a sync section
+    /// (which deletes the keychain account) cannot wipe another thread's entry.
+    #[test]
+    fn global_store_is_private_to_each_test_thread() {
+        let mine = global();
+        assert!(std::ptr::eq(mine, global()), "stable within a thread");
+        mine.externalize(&mut configured());
+        let here = {
+            let mut s = configured();
+            s.webdav_sync.as_mut().unwrap().password = String::new();
+            s.webdav_sync.as_mut().unwrap().password_in_keychain = true;
+            s
+        };
+
+        let other_ptr = std::thread::spawn(|| {
+            let other = global();
+            // Another thread clears its sync config: deletes its own accounts.
+            other.externalize(&mut AppSettings::default());
+            other as *const CredentialStore<'static> as usize
+        })
+        .join()
+        .unwrap();
+        assert_ne!(other_ptr, mine as *const CredentialStore<'static> as usize);
+
+        let mut loaded = here;
+        mine.internalize(&mut loaded);
+        assert_eq!(loaded.webdav_sync.unwrap().password, "dav-password");
     }
 
     #[test]
