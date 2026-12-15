@@ -392,3 +392,79 @@ describe("DailyMemoryPanel delete confirm (CCS-278)", () => {
     expect(confirm).toBeEnabled();
   });
 });
+
+describe("DailyMemoryPanel unsaved edits (CCS-286)", () => {
+  beforeEach(() => {
+    api.listDailyMemoryFiles
+      .mockReset()
+      .mockResolvedValue([fileInfo("2026-12-14")]);
+    api.readDailyMemoryFile.mockReset().mockResolvedValue("# notes");
+    api.writeDailyMemoryFile.mockReset().mockResolvedValue(undefined);
+  });
+
+  const openNote = async () => {
+    const onClose = vi.fn();
+    render(<DailyMemoryPanel isOpen onClose={onClose} />);
+    fireEvent.click(await screen.findByText("2026-12-14"));
+    expect(await screen.findByLabelText("editor")).toHaveValue("# notes");
+    return { onClose };
+  };
+
+  const back = () =>
+    fireEvent.click(screen.getByRole("button", { name: "common.back" }));
+  const confirmTitle = () => screen.queryByText("common.discardChangesTitle");
+
+  it("returns to the list at once when the note is unchanged", async () => {
+    await openNote();
+
+    back();
+
+    expect(confirmTitle()).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("editor")).not.toBeInTheDocument();
+    expect(
+      await screen.findByText("workspace.dailyMemory.title"),
+    ).toBeInTheDocument();
+  });
+
+  it("asks before leaving the editor with unsaved edits", async () => {
+    const { onClose } = await openNote();
+    fireEvent.change(screen.getByLabelText("editor"), {
+      target: { value: "# notes, edited" },
+    });
+
+    back();
+    expect(confirmTitle()).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "common.keepEditing" }));
+    await waitFor(() => expect(confirmTitle()).not.toBeInTheDocument());
+    expect(screen.getByLabelText("editor")).toHaveValue("# notes, edited");
+
+    back();
+    fireEvent.click(
+      screen.getByRole("button", { name: "common.discardChanges" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByLabelText("editor")).not.toBeInTheDocument(),
+    );
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("returns at once after the edits were saved", async () => {
+    await openNote();
+    fireEvent.change(screen.getByLabelText("editor"), {
+      target: { value: "# notes, edited" },
+    });
+    fireEvent.click(saveButton());
+    await waitFor(() =>
+      expect(api.writeDailyMemoryFile).toHaveBeenCalledWith(
+        "2026-12-14.md",
+        "# notes, edited",
+      ),
+    );
+    await waitFor(() => expect(saveButton()).toBeEnabled());
+
+    back();
+
+    expect(confirmTitle()).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("editor")).not.toBeInTheDocument();
+  });
+});

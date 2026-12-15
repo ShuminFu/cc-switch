@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import MarkdownEditor from "@/components/MarkdownEditor";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
+import { useConfirmDiscard } from "@/hooks/useDiscardChangesGuard";
 import { workspaceApi } from "@/lib/api/workspace";
 
 interface WorkspaceFileEditorProps {
@@ -20,6 +21,8 @@ const WorkspaceFileEditor: React.FC<WorkspaceFileEditorProps> = ({
 }) => {
   const { t } = useTranslation();
   const [content, setContent] = useState("");
+  // The text last read from or written to disk; edits that differ are unsaved.
+  const [savedContent, setSavedContent] = useState("");
   const [loading, setLoading] = useState(true);
   // True when the last read of `filename` failed. Save stays disabled until a
   // read succeeds, so an empty buffer can never overwrite the file on disk.
@@ -35,6 +38,7 @@ const WorkspaceFileEditor: React.FC<WorkspaceFileEditorProps> = ({
     // that is no longer open, so one file's text never lands in another.
     let cancelled = false;
     setContent("");
+    setSavedContent("");
     setLoadFailed(false);
     setLoading(true);
     workspaceApi
@@ -42,6 +46,7 @@ const WorkspaceFileEditor: React.FC<WorkspaceFileEditorProps> = ({
       .then((data) => {
         if (cancelled) return;
         setContent(data ?? "");
+        setSavedContent(data ?? "");
       })
       .catch((err) => {
         if (cancelled) return;
@@ -63,6 +68,7 @@ const WorkspaceFileEditor: React.FC<WorkspaceFileEditorProps> = ({
     setSaving(true);
     try {
       await workspaceApi.writeFile(filename, content);
+      setSavedContent(content);
       toast.success(t("workspace.saveSuccess"));
     } catch (err) {
       console.error("Failed to save workspace file:", err);
@@ -72,11 +78,14 @@ const WorkspaceFileEditor: React.FC<WorkspaceFileEditorProps> = ({
     }
   }, [filename, content, loading, loadFailed, t]);
 
+  const isDirty = !loading && !loadFailed && content !== savedContent;
+  const { confirmDiscard, confirmDialog } = useConfirmDiscard(isDirty);
+
   return (
     <FullScreenPanel
       isOpen={isOpen}
       title={t("workspace.editing", { filename })}
-      onClose={onClose}
+      onClose={() => confirmDiscard(onClose)}
       footer={
         <Button onClick={handleSave} disabled={saving || loading || loadFailed}>
           {saving ? t("common.saving") : t("common.save")}
@@ -111,6 +120,7 @@ const WorkspaceFileEditor: React.FC<WorkspaceFileEditorProps> = ({
           minHeight="calc(100vh - 240px)"
         />
       )}
+      {confirmDialog}
     </FullScreenPanel>
   );
 };

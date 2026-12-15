@@ -81,6 +81,41 @@ const isOverlayOpen = (): boolean =>
   document.body.style.overflow === "hidden" ||
   document.body.hasAttribute("data-scroll-locked");
 
+type LeaveGuard = (leave: () => void) => void;
+
+// Registered by the shown view while it holds unsaved edits (useLeaveGuard).
+let activeLeaveGuard: LeaveGuard | null = null;
+
+/** Runs `leave` now, or hands it to the shown view's guard to confirm. */
+const leaveCurrentView = (leave: () => void) => {
+  if (activeLeaveGuard) {
+    activeLeaveGuard(leave);
+  } else {
+    leave();
+  }
+};
+
+/**
+ * Keeps navigation from silently dropping the shown view's unsaved edits:
+ * while `active`, back, Escape, the toolbar and Settings hand the navigation
+ * to `guard` as `leave`, which it runs once the user agrees.
+ */
+export function useLeaveGuard(active: boolean, guard: LeaveGuard): void {
+  const guardRef = useRef(guard);
+  useEffect(() => {
+    guardRef.current = guard;
+  });
+
+  useEffect(() => {
+    if (!active) return;
+    const registered: LeaveGuard = (leave) => guardRef.current(leave);
+    activeLeaveGuard = registered;
+    return () => {
+      if (activeLeaveGuard === registered) activeLeaveGuard = null;
+    };
+  }, [active]);
+}
+
 const readStoredApp = (): AppId => {
   const saved = localStorage.getItem(APP_STORAGE_KEY);
   return isAppId(saved) ? saved : "claude";
@@ -95,6 +130,7 @@ export interface AppNavigation {
   activeApp: AppId;
   setActiveApp: (appId: AppId) => void;
   currentView: View;
+  /** Switches views; a view with unsaved edits may ask first (useLeaveGuard). */
   setCurrentView: (view: View) => void;
   settingsDefaultTab: string;
   /** Open Settings on `tab` (defaults to the General tab). */
@@ -130,17 +166,24 @@ export function useAppNavigation(visibleApps: VisibleApps): AppNavigation {
     }
   }, [currentView, activeApp]);
 
+  const currentViewRef = useRef(currentView);
+  currentViewRef.current = currentView;
+
+  const navigate = useCallback((view: View) => {
+    if (view === currentViewRef.current) return;
+    leaveCurrentView(() => setCurrentView(view));
+  }, []);
+
   const openSettings = useCallback((tab: string = "general") => {
-    setSettingsDefaultTab(tab);
-    setCurrentView("settings");
+    leaveCurrentView(() => {
+      setSettingsDefaultTab(tab);
+      setCurrentView("settings");
+    });
   }, []);
 
   const goBack = useCallback(() => {
-    setCurrentView((view) => parentView(view));
+    leaveCurrentView(() => setCurrentView((view) => parentView(view)));
   }, []);
-
-  const currentViewRef = useRef(currentView);
-  currentViewRef.current = currentView;
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -164,7 +207,7 @@ export function useAppNavigation(visibleApps: VisibleApps): AppNavigation {
       if (isTextEditableTarget(event.target)) return;
 
       event.preventDefault();
-      setCurrentView(parentView(view));
+      leaveCurrentView(() => setCurrentView(parentView(view)));
     };
 
     window.addEventListener("keydown", handleKeyDown);
@@ -177,7 +220,7 @@ export function useAppNavigation(visibleApps: VisibleApps): AppNavigation {
     activeApp,
     setActiveApp,
     currentView,
-    setCurrentView,
+    setCurrentView: navigate,
     settingsDefaultTab,
     openSettings,
     goBack,

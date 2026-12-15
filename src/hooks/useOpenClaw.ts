@@ -92,7 +92,10 @@ export function useSaveOpenClawEnv() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (env: OpenClawEnvConfig) => openclawApi.setEnv(env),
-    onSuccess: () => {
+    onSuccess: (_data, env) => {
+      // EnvPanel drops its draft once the save resolves: show the saved env
+      // even before (or if) the refetch below returns.
+      queryClient.setQueryData(openclawKeys.env, env);
       queryClient.invalidateQueries({ queryKey: openclawKeys.env });
       queryClient.invalidateQueries({ queryKey: openclawKeys.health });
     },

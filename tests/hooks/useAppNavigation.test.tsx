@@ -22,6 +22,7 @@ import {
   isViewAvailable,
   parentView,
   useAppNavigation,
+  useLeaveGuard,
 } from "@/hooks/useAppNavigation";
 
 const ALL_VISIBLE: VisibleApps = {
@@ -282,5 +283,84 @@ describe("navigation helpers", () => {
     expect(isViewAvailable("workspace", "openclaw")).toBe(true);
     expect(isViewAvailable("sessions", "claude-desktop")).toBe(true);
     expect(isViewAvailable("prompts", "claude-desktop")).toBe(true);
+  });
+});
+
+describe("useLeaveGuard (CCS-286)", () => {
+  function GuardedView({
+    dirty,
+    onLeave,
+  }: {
+    dirty: boolean;
+    onLeave: (leave: () => void) => void;
+  }) {
+    const { currentView, goBack, setCurrentView, openSettings } =
+      useAppNavigation(ALL_VISIBLE);
+    useLeaveGuard(dirty, onLeave);
+    return (
+      <>
+        <span data-testid="view">{currentView}</span>
+        <button type="button" onClick={goBack}>
+          back
+        </button>
+        <button type="button" onClick={() => setCurrentView("openclawTools")}>
+          tools
+        </button>
+        <button type="button" onClick={() => openSettings()}>
+          settings
+        </button>
+      </>
+    );
+  }
+
+  beforeEach(() => {
+    localStorage.setItem(APP_STORAGE_KEY, "openclaw");
+    localStorage.setItem(VIEW_STORAGE_KEY, "openclawEnv");
+    document.body.style.overflow = "";
+  });
+
+  afterEach(() => {
+    localStorage.clear();
+  });
+
+  const view = () => screen.getByTestId("view").textContent;
+
+  it("hands back, Escape, toolbar and Settings navigation to a dirty view's guard", () => {
+    const pending: Array<() => void> = [];
+    render(<GuardedView dirty onLeave={(leave) => pending.push(leave)} />);
+
+    fireEvent.click(screen.getByText("back"));
+    pressKey({ key: "Escape" });
+    fireEvent.click(screen.getByText("tools"));
+    fireEvent.click(screen.getByText("settings"));
+    expect(pending).toHaveLength(4);
+    expect(view()).toBe("openclawEnv");
+
+    // The guard runs the navigation once the user agrees.
+    act(() => pending[2]());
+    expect(view()).toBe("openclawTools");
+  });
+
+  it("navigates at once while the view has no unsaved edits", () => {
+    const onLeave = vi.fn();
+    render(<GuardedView dirty={false} onLeave={onLeave} />);
+
+    fireEvent.click(screen.getByText("tools"));
+    expect(view()).toBe("openclawTools");
+    pressKey({ key: "Escape" });
+    expect(view()).toBe("providers");
+    expect(onLeave).not.toHaveBeenCalled();
+  });
+
+  it("stops guarding once the view is unmounted", () => {
+    const onLeave = vi.fn();
+    const { unmount } = render(<GuardedView dirty onLeave={onLeave} />);
+    unmount();
+
+    const { result } = renderHook(() => useAppNavigation(ALL_VISIBLE));
+    act(() => result.current.goBack());
+
+    expect(result.current.currentView).toBe("providers");
+    expect(onLeave).not.toHaveBeenCalled();
   });
 });

@@ -15,6 +15,7 @@ import { Input } from "@/components/ui/input";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import MarkdownEditor from "@/components/MarkdownEditor";
+import { useConfirmDiscard } from "@/hooks/useDiscardChangesGuard";
 import WorkspaceDirectoryButton from "./WorkspaceDirectoryButton";
 import {
   workspaceApi,
@@ -55,6 +56,8 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
   // Edit state
   const [editingFile, setEditingFile] = useState<string | null>(null);
   const [content, setContent] = useState("");
+  // The note as last read or saved; edits that differ are unsaved.
+  const [savedContent, setSavedContent] = useState("");
   const [loadingContent, setLoadingContent] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -209,12 +212,14 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
     async (filename: string) => {
       const requestId = ++openRequestRef.current;
       setContent("");
+      setSavedContent("");
       setLoadingContent(true);
       setEditingFile(filename);
       try {
         const data = await workspaceApi.readDailyMemoryFile(filename);
         if (requestId !== openRequestRef.current) return;
         setContent(data ?? "");
+        setSavedContent(data ?? "");
       } catch (err) {
         if (requestId !== openRequestRef.current) return;
         console.error("Failed to read daily memory file:", err);
@@ -243,6 +248,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
     setSaving(true);
     try {
       await workspaceApi.writeDailyMemoryFile(editingFile, content);
+      setSavedContent(content);
       toast.success(t("workspace.saveSuccess"));
     } catch (err) {
       console.error("Failed to save daily memory file:", err);
@@ -311,6 +317,10 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
     onClose();
   }, [onClose]);
 
+  const isDirty =
+    editingFile !== null && !loadingContent && content !== savedContent;
+  const { confirmDiscard, confirmDialog } = useConfirmDiscard(isDirty);
+
   // --- Edit mode ---
   if (editingFile) {
     return (
@@ -318,7 +328,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
         <FullScreenPanel
           isOpen={isOpen}
           title={t("workspace.editing", { filename: editingFile })}
-          onClose={handleBackToList}
+          onClose={() => confirmDiscard(handleBackToList)}
           footer={
             <Button onClick={handleSave} disabled={saving || loadingContent}>
               {saving ? t("common.saving") : t("common.save")}
@@ -349,6 +359,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
           onConfirm={handleDelete}
           onCancel={() => setDeletingFile(null)}
         />
+        {confirmDialog}
       </>
     );
   }

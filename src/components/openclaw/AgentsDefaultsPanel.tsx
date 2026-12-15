@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Save, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
@@ -6,6 +6,7 @@ import {
   useOpenClawAgentsDefaults,
   useSaveOpenClawAgentsDefaults,
 } from "@/hooks/useOpenClaw";
+import { useConfirmDiscard } from "@/hooks/useDiscardChangesGuard";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -24,6 +25,27 @@ import { getOpenClawTimeoutInputValue } from "./utils";
 
 const UNSET_SENTINEL = "__unset__";
 
+interface AgentsFormValues {
+  primaryModel: string;
+  fallbacks: string[];
+  workspace: string;
+  timeout: string;
+  contextTokens: string;
+  maxConcurrent: string;
+}
+
+/** The form values for `agents.defaults` (null when the section is absent). */
+const formValuesOf = (
+  data: OpenClawAgentsDefaults | null,
+): AgentsFormValues => ({
+  primaryModel: data?.model?.primary ?? "",
+  fallbacks: data?.model?.fallbacks ?? [],
+  workspace: String(data?.workspace ?? ""),
+  timeout: getOpenClawTimeoutInputValue(data),
+  contextTokens: String(data?.contextTokens ?? ""),
+  maxConcurrent: String(data?.maxConcurrent ?? ""),
+});
+
 const AgentsDefaultsPanel: React.FC = () => {
   const { t } = useTranslation();
   const { data: agentsData, isLoading } = useOpenClawAgentsDefaults();
@@ -41,28 +63,39 @@ const AgentsDefaultsPanel: React.FC = () => {
   const [contextTokens, setContextTokens] = useState("");
   const [maxConcurrent, setMaxConcurrent] = useState("");
 
+  const currentValues: AgentsFormValues = {
+    primaryModel,
+    fallbacks,
+    workspace,
+    timeout,
+    contextTokens,
+    maxConcurrent,
+  };
+  // The form as last loaded or saved; a form that differs holds unsaved edits.
+  const [savedValues, setSavedValues] = useState<AgentsFormValues | null>(null);
+  const isDirty =
+    savedValues !== null &&
+    JSON.stringify(currentValues) !== JSON.stringify(savedValues);
+  const isDirtyRef = useRef(isDirty);
+  isDirtyRef.current = isDirty;
+  const { confirmDialog } = useConfirmDiscard(isDirty, {
+    guardNavigation: true,
+  });
+
   useEffect(() => {
-    // agentsData is undefined while loading, null when config section is absent
-    if (agentsData === undefined) return;
+    // agentsData is undefined while loading, null when config section is absent.
+    // A refetch must not replace unsaved edits.
+    if (agentsData === undefined || isDirtyRef.current) return;
     setDefaults(agentsData);
 
-    if (agentsData) {
-      setPrimaryModel(agentsData.model?.primary ?? "");
-      setFallbacks(agentsData.model?.fallbacks ?? []);
-
-      // Extract known extra fields
-      setWorkspace(String(agentsData.workspace ?? ""));
-      setTimeout_(getOpenClawTimeoutInputValue(agentsData));
-      setContextTokens(String(agentsData.contextTokens ?? ""));
-      setMaxConcurrent(String(agentsData.maxConcurrent ?? ""));
-    } else {
-      setPrimaryModel("");
-      setFallbacks([]);
-      setWorkspace("");
-      setTimeout_("");
-      setContextTokens("");
-      setMaxConcurrent("");
-    }
+    const values = formValuesOf(agentsData);
+    setSavedValues(values);
+    setPrimaryModel(values.primaryModel);
+    setFallbacks(values.fallbacks);
+    setWorkspace(values.workspace);
+    setTimeout_(values.timeout);
+    setContextTokens(values.contextTokens);
+    setMaxConcurrent(values.maxConcurrent);
   }, [agentsData]);
 
   // Build primary options, including a "not in list" entry if current value is missing
@@ -128,6 +161,7 @@ const AgentsDefaultsPanel: React.FC = () => {
   };
 
   const handleSave = async () => {
+    const submitted = currentValues;
     // Model configuration
     const fallbackList = fallbacks.filter(Boolean);
 
@@ -182,6 +216,7 @@ const AgentsDefaultsPanel: React.FC = () => {
       else delete updated.maxConcurrent;
 
       await saveAgentsMutation.mutateAsync(updated);
+      setSavedValues(submitted);
       toast.success(t("openclaw.agents.saveSuccess"));
     } catch (error) {
       const detail = extractErrorMessage(error);
@@ -418,6 +453,7 @@ const AgentsDefaultsPanel: React.FC = () => {
           {saveAgentsMutation.isPending ? t("common.saving") : t("common.save")}
         </Button>
       </div>
+      {confirmDialog}
     </div>
   );
 };

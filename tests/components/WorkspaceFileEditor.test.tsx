@@ -1,4 +1,10 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import WorkspaceFileEditor from "@/components/workspace/WorkspaceFileEditor";
 import WorkspaceFilesPanel from "@/components/workspace/WorkspaceFilesPanel";
@@ -196,5 +202,73 @@ describe("WorkspaceFileEditor (CCS-263)", () => {
     fireEvent.click(saveButton());
     await act(async () => {});
     expect(writeFile).toHaveBeenCalledWith("SOUL.md", "# soul text");
+  });
+});
+
+describe("WorkspaceFileEditor unsaved edits (CCS-286)", () => {
+  beforeEach(() => {
+    readCalls.length = 0;
+    writeFile.mockClear();
+  });
+
+  const openFile = async (text: string) => {
+    const onClose = vi.fn();
+    render(
+      <WorkspaceFileEditor filename="AGENTS.md" isOpen onClose={onClose} />,
+    );
+    await act(async () => {
+      takeReads()[0].d.resolve(text);
+    });
+    return { onClose };
+  };
+
+  const back = () =>
+    fireEvent.click(screen.getByRole("button", { name: "common.back" }));
+  const confirmTitle = () => screen.queryByText("common.discardChangesTitle");
+
+  it("closes at once when nothing was changed", async () => {
+    const { onClose } = await openFile("# Agents");
+
+    back();
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(confirmTitle()).not.toBeInTheDocument();
+  });
+
+  it("asks before Back or Escape discard unsaved edits", async () => {
+    const { onClose } = await openFile("# Agents");
+    fireEvent.change(screen.getByLabelText("editor"), {
+      target: { value: "# Agents edited" },
+    });
+
+    back();
+    expect(confirmTitle()).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "common.keepEditing" }));
+    await waitFor(() => expect(confirmTitle()).not.toBeInTheDocument());
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("editor")).toHaveValue("# Agents edited");
+
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(confirmTitle()).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "common.discardChanges" }),
+    );
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes at once after the edits were saved", async () => {
+    const { onClose } = await openFile("# Agents");
+    fireEvent.change(screen.getByLabelText("editor"), {
+      target: { value: "# Agents edited" },
+    });
+
+    await act(async () => {
+      fireEvent.click(saveButton());
+    });
+    expect(writeFile).toHaveBeenCalledWith("AGENTS.md", "# Agents edited");
+
+    back();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(confirmTitle()).not.toBeInTheDocument();
   });
 });

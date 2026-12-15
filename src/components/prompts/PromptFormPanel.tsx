@@ -1,12 +1,21 @@
 import { useDarkMode } from "@/hooks/useDarkMode";
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import MarkdownEditor from "@/components/MarkdownEditor";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
+import { useConfirmDiscard } from "@/hooks/useDiscardChangesGuard";
 import type { Prompt, AppId } from "@/lib/api";
+
+interface PromptFields {
+  name: string;
+  description: string;
+  content: string;
+}
+
+const EMPTY_FIELDS: PromptFields = { name: "", description: "", content: "" };
 
 interface PromptFormPanelProps {
   appId: AppId;
@@ -41,14 +50,31 @@ const PromptFormPanel: React.FC<PromptFormPanelProps> = ({
   const [content, setContent] = useState("");
   const [saving, setSaving] = useState(false);
   const isDarkMode = useDarkMode();
+  // The values the form was filled with; edits that differ are unsaved.
+  const [loadedFields, setLoadedFields] = useState(EMPTY_FIELDS);
+  const hydratedIdRef = useRef<string | undefined>(undefined);
 
+  // Fill the form once per edited prompt. A reload (profile switch, deep-link
+  // import) passes a new object for the same prompt and must not wipe edits.
   useEffect(() => {
-    if (initialData) {
-      setName(initialData.name);
-      setDescription(initialData.description || "");
-      setContent(initialData.content);
-    }
-  }, [initialData]);
+    if (!initialData || hydratedIdRef.current === editingId) return;
+    hydratedIdRef.current = editingId;
+    const fields: PromptFields = {
+      name: initialData.name,
+      description: initialData.description || "",
+      content: initialData.content,
+    };
+    setLoadedFields(fields);
+    setName(fields.name);
+    setDescription(fields.description);
+    setContent(fields.content);
+  }, [editingId, initialData]);
+
+  const isDirty =
+    name !== loadedFields.name ||
+    description !== loadedFields.description ||
+    content !== loadedFields.content;
+  const { confirmDiscard, confirmDialog } = useConfirmDiscard(isDirty);
 
   const handleSave = async () => {
     if (!name.trim()) {
@@ -85,7 +111,7 @@ const PromptFormPanel: React.FC<PromptFormPanelProps> = ({
     <FullScreenPanel
       isOpen={true}
       title={title}
-      onClose={onClose}
+      onClose={() => confirmDiscard(onClose)}
       footer={
         <Button
           type="button"
@@ -137,6 +163,7 @@ const PromptFormPanel: React.FC<PromptFormPanelProps> = ({
           />
         </div>
       </div>
+      {confirmDialog}
     </FullScreenPanel>
   );
 };

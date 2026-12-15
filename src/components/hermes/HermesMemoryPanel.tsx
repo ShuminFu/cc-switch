@@ -14,6 +14,7 @@ import {
   useToggleHermesMemoryEnabled,
 } from "@/hooks/useHermes";
 import { useDarkMode } from "@/hooks/useDarkMode";
+import { useConfirmDiscard } from "@/hooks/useDiscardChangesGuard";
 import type { HermesMemoryKind } from "@/types";
 import { cn } from "@/lib/utils";
 
@@ -185,6 +186,10 @@ const HermesMemoryPanel: React.FC = () => {
   const memoryDirty =
     drafts.memory !== undefined && drafts.memory !== memoryQuery.data;
   const userDirty = drafts.user !== undefined && drafts.user !== userQuery.data;
+  // Back, Escape and the toolbar ask before dropping unsaved drafts.
+  const { confirmDialog } = useConfirmDiscard(memoryDirty || userDirty, {
+    guardNavigation: true,
+  });
 
   return (
     <div className="flex flex-col h-full">
@@ -239,6 +244,7 @@ const HermesMemoryPanel: React.FC = () => {
           />
         </TabsContent>
       </Tabs>
+      {confirmDialog}
     </div>
   );
 };

@@ -1,4 +1,5 @@
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -16,6 +17,7 @@ import {
 } from "@/components/app/AppViewContent";
 import type { AppId, Prompt } from "@/lib/api";
 import { server } from "../msw/server";
+import { emitTauriEvent } from "../msw/tauriMocks";
 import { TAURI_ENDPOINT, mockInvokeError } from "../msw/unhandledInvokes";
 
 // framer-motion measures layout via window.scrollTo, which jsdom does not implement.
@@ -23,6 +25,22 @@ window.scrollTo = vi.fn() as unknown as typeof window.scrollTo;
 
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn() },
+}));
+
+vi.mock("@/components/MarkdownEditor", () => ({
+  default: ({
+    value,
+    onChange,
+  }: {
+    value: string;
+    onChange?: (value: string) => void;
+  }) => (
+    <textarea
+      aria-label="editor"
+      value={value}
+      onChange={(event) => onChange?.(event.target.value)}
+    />
+  ),
 }));
 
 type Deferred<T> = {
@@ -313,5 +331,77 @@ describe("PromptPanel delete confirm (CCS-278)", () => {
     );
     expect(dialog).toBeInTheDocument();
     await waitFor(() => expect(confirm).toBeEnabled());
+  });
+});
+
+describe("PromptFormPanel unsaved edits (CCS-286)", () => {
+  beforeEach(() => {
+    responses = {};
+    getPromptsCalls = [];
+    useGetPromptsHandler();
+    queuePrompts("claude", { alpha: prompt("alpha", "Alpha", true) });
+  });
+
+  const openEditor = async () => {
+    render(<PromptPanel open onOpenChange={() => {}} appId="claude" />);
+    fireEvent.click(await screen.findByTitle("common.edit"));
+    const name = await screen.findByLabelText("prompts.name");
+    await waitFor(() => expect(name).toHaveValue("Alpha"));
+  };
+
+  const back = () =>
+    fireEvent.click(screen.getByRole("button", { name: "common.back" }));
+  const confirmTitle = () => screen.queryByText("common.discardChangesTitle");
+
+  it("keeps the edited fields when profile-applied or prompt-imported reloads the prompts", async () => {
+    await openEditor();
+    fireEvent.change(screen.getByLabelText("prompts.name"), {
+      target: { value: "Alpha, edited" },
+    });
+    fireEvent.change(screen.getByLabelText("editor"), {
+      target: { value: "# edited" },
+    });
+
+    emitTauriEvent("profile-applied", null);
+    await waitFor(() => expect(getPromptsCalls).toHaveLength(2));
+    window.dispatchEvent(
+      new CustomEvent("prompt-imported", { detail: { app: "claude" } }),
+    );
+    await waitFor(() => expect(getPromptsCalls).toHaveLength(3));
+    // Let the reloaded prompts reach the form.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    expect(screen.getByLabelText("prompts.name")).toHaveValue("Alpha, edited");
+    expect(screen.getByLabelText("editor")).toHaveValue("# edited");
+  });
+
+  it("closes at once without edits and asks before discarding edits", async () => {
+    await openEditor();
+    back();
+    await waitFor(() =>
+      expect(screen.queryByLabelText("prompts.name")).not.toBeInTheDocument(),
+    );
+    expect(confirmTitle()).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTitle("common.edit"));
+    const name = await screen.findByLabelText("prompts.name");
+    await waitFor(() => expect(name).toHaveValue("Alpha"));
+    fireEvent.change(name, { target: { value: "Alpha, edited" } });
+
+    back();
+    expect(confirmTitle()).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "common.keepEditing" }));
+    await waitFor(() => expect(confirmTitle()).not.toBeInTheDocument());
+    expect(screen.getByLabelText("prompts.name")).toHaveValue("Alpha, edited");
+
+    back();
+    fireEvent.click(
+      screen.getByRole("button", { name: "common.discardChanges" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByLabelText("prompts.name")).not.toBeInTheDocument(),
+    );
   });
 });

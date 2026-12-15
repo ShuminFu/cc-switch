@@ -1,9 +1,10 @@
 import { useDarkMode } from "@/hooks/useDarkMode";
-import React, { useEffect, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Save } from "lucide-react";
 import { toast } from "sonner";
 import { useOpenClawEnv, useSaveOpenClawEnv } from "@/hooks/useOpenClaw";
+import { useConfirmDiscard } from "@/hooks/useDiscardChangesGuard";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { Button } from "@/components/ui/button";
 import JsonEditor from "@/components/JsonEditor";
@@ -13,21 +14,30 @@ const EnvPanel: React.FC = () => {
   const { t } = useTranslation();
   const { data: envData, isLoading } = useOpenClawEnv();
   const saveEnvMutation = useSaveOpenClawEnv();
-  const [editorValue, setEditorValue] = useState("{}");
   const isDarkMode = useDarkMode();
-
-  useEffect(() => {
-    const nextValue =
+  const savedValue = useMemo(
+    () =>
       envData && Object.keys(envData).length > 0
         ? JSON.stringify(envData, null, 2)
-        : "{}";
-    setEditorValue(nextValue);
-  }, [envData]);
+        : "{}",
+    [envData],
+  );
+  // Unsaved edits; undefined while the editor shows the file. A refetch
+  // updates the file's text but never replaces a draft.
+  const [draft, setDraft] = useState<string | undefined>(undefined);
+  const editorValue = draft ?? savedValue;
+  const isDirty = draft !== undefined && draft !== savedValue;
+  const { confirmDialog } = useConfirmDiscard(isDirty, {
+    guardNavigation: true,
+  });
 
   const handleSave = async () => {
+    const submitted = editorValue;
     try {
-      const env = parseOpenClawEnvEditorValue(editorValue);
+      const env = parseOpenClawEnvEditorValue(submitted);
       await saveEnvMutation.mutateAsync(env);
+      // Follow the file again, unless the user kept typing during the save.
+      setDraft((current) => (current === submitted ? undefined : current));
       toast.success(t("openclaw.env.saveSuccess"));
     } catch (error) {
       const detail = extractErrorMessage(error);
@@ -76,7 +86,7 @@ const EnvPanel: React.FC = () => {
 
       <JsonEditor
         value={editorValue}
-        onChange={setEditorValue}
+        onChange={setDraft}
         darkMode={isDarkMode}
         rows={18}
         showValidation={true}
@@ -93,6 +103,7 @@ const EnvPanel: React.FC = () => {
           {saveEnvMutation.isPending ? t("common.saving") : t("common.save")}
         </Button>
       </div>
+      {confirmDialog}
     </div>
   );
 };

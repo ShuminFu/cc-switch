@@ -19,7 +19,7 @@ import { extractCodexBaseUrl } from "@/utils/providerConfigUtils";
 import { extractGrokBuildBaseUrl } from "@/utils/grokBuildConfig";
 import type { OpenClawSuggestedDefaults } from "@/config/openclawProviderPresets";
 import type { UniversalProviderPreset } from "@/config/universalProviderPresets";
-import { useDiscardChangesGuard } from "./useDiscardChangesGuard";
+import { useDiscardChangesGuard } from "@/hooks/useDiscardChangesGuard";
 
 interface AddProviderDialogProps {
   open: boolean;

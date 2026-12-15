@@ -9,7 +9,7 @@ import {
   type ProviderFormValues,
 } from "@/components/providers/forms/ProviderForm";
 import { openclawApi, providersApi, vscodeApi, type AppId } from "@/lib/api";
-import { useDiscardChangesGuard } from "./useDiscardChangesGuard";
+import { useDiscardChangesGuard } from "@/hooks/useDiscardChangesGuard";
 
 interface EditProviderDialogProps {
   open: boolean;

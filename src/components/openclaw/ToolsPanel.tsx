@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Plus, Trash2, Save, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { useOpenClawTools, useSaveOpenClawTools } from "@/hooks/useOpenClaw";
+import { useConfirmDiscard } from "@/hooks/useDiscardChangesGuard";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -30,6 +31,13 @@ interface ListItem {
   value: string;
 }
 
+/** What the form shows, for telling unsaved edits apart. */
+const formSnapshot = (
+  profile: OpenClawToolsConfig["profile"],
+  allow: string[],
+  deny: string[],
+) => JSON.stringify({ profile, allow, deny });
+
 const ToolsPanel: React.FC = () => {
   const { t } = useTranslation();
   const { data: toolsData, isLoading } = useOpenClawTools();
@@ -37,10 +45,31 @@ const ToolsPanel: React.FC = () => {
   const [config, setConfig] = useState<OpenClawToolsConfig>({});
   const [allowList, setAllowList] = useState<ListItem[]>([]);
   const [denyList, setDenyList] = useState<ListItem[]>([]);
+  // The form as last loaded or saved; a form that differs holds unsaved edits.
+  const [savedSnapshot, setSavedSnapshot] = useState<string | null>(null);
+  const currentSnapshot = formSnapshot(
+    config.profile,
+    allowList.map((item) => item.value),
+    denyList.map((item) => item.value),
+  );
+  const isDirty = savedSnapshot !== null && currentSnapshot !== savedSnapshot;
+  const isDirtyRef = useRef(isDirty);
+  isDirtyRef.current = isDirty;
+  const { confirmDialog } = useConfirmDiscard(isDirty, {
+    guardNavigation: true,
+  });
 
   useEffect(() => {
-    if (toolsData) {
+    // A refetch must not replace unsaved edits.
+    if (toolsData && !isDirtyRef.current) {
       setConfig(toolsData);
+      setSavedSnapshot(
+        formSnapshot(
+          toolsData.profile,
+          toolsData.allow ?? [],
+          toolsData.deny ?? [],
+        ),
+      );
       setAllowList(
         (toolsData.allow ?? []).map((value) => ({
           id: generateUUID(),
@@ -77,6 +106,7 @@ const ToolsPanel: React.FC = () => {
   );
 
   const handleSave = async () => {
+    const submitted = currentSnapshot;
     try {
       const { profile, allow, deny, ...other } = config;
       const newConfig: OpenClawToolsConfig = {
@@ -87,6 +117,7 @@ const ToolsPanel: React.FC = () => {
       };
 
       await saveToolsMutation.mutateAsync(newConfig);
+      setSavedSnapshot(submitted);
       toast.success(t("openclaw.tools.saveSuccess"));
     } catch (error) {
       const detail = extractErrorMessage(error);
@@ -277,6 +308,7 @@ const ToolsPanel: React.FC = () => {
           {saveToolsMutation.isPending ? t("common.saving") : t("common.save")}
         </Button>
       </div>
+      {confirmDialog}
     </div>
   );
 };
