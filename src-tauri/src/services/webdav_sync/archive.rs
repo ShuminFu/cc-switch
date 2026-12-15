@@ -19,6 +19,7 @@ use tempfile::{tempdir, TempDir};
 use zip::write::SimpleFileOptions;
 use zip::DateTime;
 
+use crate::database::backup::SyncExportSummary;
 use crate::database::Database;
 use crate::error::AppError;
 use crate::services::skill::{ssot, SkillService};
@@ -69,11 +70,13 @@ pub(crate) fn managed_skill_dirs(db: &Database) -> Result<BTreeSet<String>, AppE
 }
 
 /// The skill directories a snapshot's database export manages.
-pub(crate) fn snapshot_skill_dirs(sql: &str) -> Result<BTreeSet<String>, AppError> {
-    Ok(Database::skill_directories_in_sync_export(sql)?
-        .into_iter()
+pub(crate) fn snapshot_skill_dirs(export: &SyncExportSummary) -> BTreeSet<String> {
+    export
+        .skill_directories
+        .iter()
         .filter(|dir| is_skill_dir_name(dir))
-        .collect())
+        .cloned()
+        .collect()
 }
 
 /// Pack the `managed` skill directories of the skills root into `dest_path`

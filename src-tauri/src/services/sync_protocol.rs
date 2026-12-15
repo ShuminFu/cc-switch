@@ -486,7 +486,7 @@ pub(crate) fn apply_snapshot(
     db: &crate::database::Database,
     db_sql: &[u8],
     skills_zip: &[u8],
-) -> Result<(), AppError> {
+) -> Result<AppliedSnapshot, AppError> {
     let sql_str = std::str::from_utf8(db_sql).map_err(|e| {
         localized(
             "sync.sql_not_utf8",
@@ -494,7 +494,8 @@ pub(crate) fn apply_snapshot(
             format!("SQL is not valid UTF-8: {e}"),
         )
     })?;
-    let snapshot_skills = snapshot_skill_dirs(sql_str)?;
+    let export = crate::database::Database::summarize_sync_export(sql_str)?;
+    let snapshot_skills = snapshot_skill_dirs(&export);
     let extracted = extract_skills_zip(skills_zip)?;
 
     let _skills_lock = crate::services::skill::SkillService::lock_mutations();
@@ -505,7 +506,18 @@ pub(crate) fn apply_snapshot(
     // The import replaces the database wholesale, bypassing the update hook.
     crate::proxy::config_snapshot::invalidate();
 
-    Ok(())
+    Ok(AppliedSnapshot {
+        schema_version: export.schema_version,
+    })
+}
+
+/// What [`apply_snapshot`] tells about the snapshot it applied.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AppliedSnapshot {
+    /// The schema version of the database it was exported from: a client
+    /// older than an app has no rows for that app in its snapshots, whatever
+    /// its user did (CCS-205 follow-up).
+    pub(crate) schema_version: i32,
 }
 
 /// [`apply_snapshot`] on a blocking thread, for the async transports.
@@ -513,7 +525,7 @@ pub(crate) async fn apply_downloaded_snapshot(
     db: &Arc<crate::database::Database>,
     db_sql: Vec<u8>,
     skills_zip: Vec<u8>,
-) -> Result<(), AppError> {
+) -> Result<AppliedSnapshot, AppError> {
     let db = Arc::clone(db);
     tokio::task::spawn_blocking(move || apply_snapshot(&db, &db_sql, &skills_zip))
         .await

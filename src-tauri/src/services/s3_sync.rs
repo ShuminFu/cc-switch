@@ -20,9 +20,9 @@ use super::sync_artifacts::{
 use super::sync_protocol::{
     apply_downloaded_snapshot, localized, pack_local_snapshot, persist_sync_success_best_effort,
     remote_snapshot_dir_segments, sha256_hex, synced_live_ids, upload_unless_remote_diverged,
-    validate_manifest_compat, AutoUploadOutcome, ConditionalPut, GuardedUpload, PutPrecondition,
-    RemoteLayout, RemoteManifest, SyncManifest, MAX_MANIFEST_BYTES, REMOTE_DB_SQL, REMOTE_MANIFEST,
-    REMOTE_SKILLS_ZIP,
+    validate_manifest_compat, AppliedSnapshot, AutoUploadOutcome, ConditionalPut, GuardedUpload,
+    PutPrecondition, RemoteLayout, RemoteManifest, SyncManifest, MAX_MANIFEST_BYTES, REMOTE_DB_SQL,
+    REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
 };
 
 // ─── Sync lock ───────────────────────────────────────────────
@@ -190,11 +190,12 @@ pub async fn auto_upload(
     .await
 }
 
-/// Download remote snapshot and apply to local database + skills.
+/// Download remote snapshot and apply to local database + skills. Returns the
+/// command result and what the applied snapshot tells about its uploader.
 pub async fn download(
     db: &Arc<crate::database::Database>,
     settings: &mut S3SyncSettings,
-) -> Result<Value, AppError> {
+) -> Result<(Value, AppliedSnapshot), AppError> {
     settings.validate()?;
     let creds = creds_for(settings);
 
@@ -226,7 +227,7 @@ pub async fn download(
     let skills_zip = download_artifact(&store, &manifest, REMOTE_SKILLS_ZIP).await?;
 
     // Apply snapshot
-    apply_downloaded_snapshot(db, db_sql, skills_zip).await?;
+    let applied = apply_downloaded_snapshot(db, db_sql, skills_zip).await?;
     let synced_ids = synced_live_ids(db);
 
     let manifest_hash = sha256_hex(&manifest_bytes);
@@ -234,7 +235,7 @@ pub async fn download(
         persist_sync_success_best_effort(settings, manifest_hash, etag, |s, hash, etag| {
             persist_sync_success(s, hash, etag, synced_ids)
         });
-    Ok(serde_json::json!({ "status": "downloaded" }))
+    Ok((serde_json::json!({ "status": "downloaded" }), applied))
 }
 
 /// Fetch remote manifest info without downloading artifacts.

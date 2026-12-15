@@ -56,23 +56,44 @@ pub(crate) enum LiveCleanup {
     IncludedCategories,
     /// Cloud download: only entries the snapshot this device last synced had.
     /// The others never came from the remote (e.g. servers this device
-    /// imported from its own live configs). `None`, before the first sync with
-    /// this remote, removes nothing. Unlike an import, a snapshot is the
-    /// remote's whole state: a category it has no rows for was emptied on
-    /// another device, so deleting the last MCP server (or an app's last
-    /// provider) there removes it here too (CCS-205 follow-up).
-    SyncedBefore(Option<SyncedLiveIds>),
+    /// imported from its own live configs). `synced` is `None` before the
+    /// first sync with this remote, which removes nothing. Unlike an import, a
+    /// snapshot is the remote's whole state: a category it has no rows for
+    /// was emptied on another device, so deleting the last MCP server (or an
+    /// app's last provider) there removes it here too (CCS-205 follow-up).
+    /// Except for an additive app the uploading client predates (by
+    /// `snapshot_schema`, the schema version the snapshot was exported at):
+    /// its snapshots have no rows for the app whatever its user did.
+    SyncedBefore {
+        synced: Option<SyncedLiveIds>,
+        snapshot_schema: i32,
+    },
 }
 
 impl LiveCleanup {
-    fn skips_empty_categories(&self) -> bool {
-        matches!(self, Self::IncludedCategories)
+    /// Whether restored data without MCP servers means they were all deleted:
+    /// yes for a backup or a snapshot, as every client exports them, but not
+    /// for an SQL import, which may leave the category out.
+    fn applies_no_mcp_servers(&self) -> bool {
+        !matches!(self, Self::IncludedCategories)
+    }
+
+    /// Whether restored data without providers for additive `app` means they
+    /// were all deleted.
+    fn applies_no_providers(&self, app: &AppType) -> bool {
+        match self {
+            Self::AllDropped => true,
+            Self::IncludedCategories => false,
+            Self::SyncedBefore {
+                snapshot_schema, ..
+            } => first_schema_with_providers_of(app).is_some_and(|first| *snapshot_schema >= first),
+        }
     }
 
     fn allows_mcp(&self, id: &str) -> bool {
         match self {
             Self::AllDropped | Self::IncludedCategories => true,
-            Self::SyncedBefore(synced) => synced
+            Self::SyncedBefore { synced, .. } => synced
                 .as_ref()
                 .is_some_and(|synced| synced.mcp_servers.iter().any(|s| s == id)),
         }
@@ -81,13 +102,28 @@ impl LiveCleanup {
     fn allows_provider(&self, app: &AppType, id: &str) -> bool {
         match self {
             Self::AllDropped | Self::IncludedCategories => true,
-            Self::SyncedBefore(synced) => synced.as_ref().is_some_and(|synced| {
+            Self::SyncedBefore { synced, .. } => synced.as_ref().is_some_and(|synced| {
                 synced
                     .providers
                     .get(app.as_str())
                     .is_some_and(|ids| ids.iter().any(|s| s == id))
             }),
         }
+    }
+}
+
+/// The first database schema version of the clients that manage providers
+/// of additive `app`, so whose exports can hold them (CCS-205 follow-up).
+fn first_schema_with_providers_of(app: &AppType) -> Option<i32> {
+    match app {
+        // The v3 -> v4 migration added OpenCode (3.10.0).
+        AppType::OpenCode => Some(4),
+        // OpenClaw (3.11.0) came without a migration, and 3.10.3 already had
+        // v5, so only exports from v6 (3.12.0) on are sure to know it.
+        AppType::OpenClaw => Some(6),
+        // The v9 -> v10 migration added Hermes (3.14.0).
+        AppType::Hermes => Some(10),
+        _ => None,
     }
 }
 
@@ -200,7 +236,7 @@ pub(crate) fn run_post_restore_sync(
     });
     match mcp {
         Ok((mcp_before, mcp_after)) => {
-            let category_included = !mcp_after.is_empty() || !cleanup.skips_empty_categories();
+            let category_included = !mcp_after.is_empty() || cleanup.applies_no_mcp_servers();
             for (id, server) in mcp_before {
                 if mcp_after.contains_key(&id) {
                     continue;
@@ -220,11 +256,12 @@ pub(crate) fn run_post_restore_sync(
     let mut dropped_providers: Vec<(AppType, String)> = Vec::new();
     match before.additive_providers {
         Ok(ids) => {
-            // Additive apps the restored data has no providers for.
+            // Additive apps the restored data has no providers for, where
+            // that does not mean they were deleted.
             let empty_apps: Vec<AppType> = AppType::all()
                 .filter(AppType::is_additive_mode)
                 .filter(|app| {
-                    cleanup.skips_empty_categories()
+                    !cleanup.applies_no_providers(app)
                         && !matches!(
                             state.db.get_all_providers(app.as_str()),
                             Ok(rows) if !rows.is_empty()
@@ -252,9 +289,8 @@ pub(crate) fn run_post_restore_sync(
         Err(err) => failures.push(err),
     }
     if !kept_category_missing.is_empty() {
-        // Only an SQL import (`LiveCleanup::IncludedCategories`) gets here.
         log::info!(
-            "[Restore] the imported data has no entries of their category, so these stay in the live configs: {}",
+            "[Restore] the restored data has no entries of their category (an import, or a snapshot from a client that predates the app), so these stay in the live configs: {}",
             kept_category_missing.join(", ")
         );
     }
@@ -557,6 +593,30 @@ mod restore_cleanup_tests {
         )
     }
 
+    fn hermes_provider(id: &str) -> Provider {
+        Provider::with_id(
+            id.to_string(),
+            format!("Provider {id}"),
+            json!({
+                "api": "openai-chat",
+                "base_url": "https://api.example.com/v1",
+                "api_key": "k",
+                "models": { "gpt-4o": { "name": "GPT-4o" } }
+            }),
+            None,
+        )
+    }
+
+    fn live_hermes_provider_ids() -> Vec<String> {
+        let mut ids: Vec<String> = crate::hermes_config::get_providers()
+            .expect("read Hermes config")
+            .keys()
+            .cloned()
+            .collect();
+        ids.sort();
+        ids
+    }
+
     fn assert_both_entries_live() {
         assert_eq!(live_claude_mcp_ids(), vec![DROPPED_MCP, KEPT_MCP]);
         assert_eq!(
@@ -637,6 +697,20 @@ mod restore_cleanup_tests {
         };
         settings.normalize();
         settings
+    }
+
+    /// A download applies an emptied provider category only for apps with a
+    /// known first schema (CCS-205 follow-up); a new additive app needs one.
+    #[test]
+    fn every_additive_app_has_the_first_schema_that_manages_it() {
+        for app in AppType::all().filter(AppType::is_additive_mode) {
+            let first = first_schema_with_providers_of(&app);
+            assert!(
+                first.is_some_and(|version| version <= crate::database::SCHEMA_VERSION),
+                "{}: {first:?}",
+                app.as_str()
+            );
+        }
     }
 
     #[test]
@@ -964,6 +1038,74 @@ mod restore_cleanup_tests {
         assert_backup_holds(&result, "opencode", DROPPED_PROVIDER);
         assert_eq!(live_claude_mcp_ids(), vec![OWN_MCP]);
         assert_eq!(live_opencode_provider_ids(), vec![OWN_PROVIDER]);
+    }
+
+    /// CCS-205 follow-up: a snapshot exported by a client that predates an
+    /// additive app (here schema v9, before Hermes) has no rows for the app
+    /// whatever its user did, so a download keeps that app's synced providers.
+    /// What that client does know (MCP servers, OpenCode) is still applied.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn download_keeps_providers_of_an_app_the_uploading_client_predates() {
+        const SYNCED_HERMES: &str = "synced-hermes";
+
+        let home = TestHome::new();
+        let _no_proxy = loopback::ensure_no_proxy_for_loopback();
+        let store = Arc::new(Mutex::new(fake_object_store::State::default()));
+        let (base_url, server) =
+            fake_object_store::spawn(fake_object_store::Conditional::Supported, store).await;
+        let mut settings = webdav_settings(base_url);
+        let state = new_state(&home);
+        std::fs::create_dir_all(home.path().join(".hermes")).expect("hermes dir");
+
+        add_entries(&state, DROPPED_MCP, DROPPED_PROVIDER);
+        ProviderService::add(
+            &state,
+            AppType::Hermes,
+            hermes_provider(SYNCED_HERMES),
+            true,
+        )
+        .expect("add Hermes provider");
+        assert_eq!(live_hermes_provider_ids(), vec![SYNCED_HERMES]);
+        crate::services::webdav_sync::upload(&state.db, &mut settings)
+            .await
+            .expect("upload");
+        // The other device runs a client from before Hermes (schema v9) and
+        // has deleted its MCP server and OpenCode provider.
+        let other = Arc::new(crate::Database::memory().expect("db"));
+        let claude = Provider::with_id(
+            "claude-1".to_string(),
+            "Claude".to_string(),
+            json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "k" } }),
+            None,
+        );
+        other
+            .save_provider("claude", &claude)
+            .expect("save provider");
+        crate::Database::set_user_version(&other.conn.lock().unwrap(), 9)
+            .expect("set user_version");
+        crate::services::webdav_sync::upload(&other, &mut settings.clone())
+            .await
+            .expect("other device uploads");
+
+        let result = crate::commands::webdav_sync::download_and_resync(&state, &mut settings)
+            .await
+            .expect("download");
+        server.abort();
+        assert!(result.get("warning").is_none(), "{result}");
+        assert_eq!(
+            result["liveCleanup"]["mcpServers"],
+            json!([DROPPED_MCP]),
+            "{result}"
+        );
+        assert_eq!(
+            result["liveCleanup"]["providers"],
+            json!({ "opencode": [DROPPED_PROVIDER] }),
+            "{result}"
+        );
+        assert_eq!(live_hermes_provider_ids(), vec![SYNCED_HERMES]);
+        assert!(live_claude_mcp_ids().is_empty());
+        assert!(live_opencode_provider_ids().is_empty());
     }
 
     #[tokio::test]

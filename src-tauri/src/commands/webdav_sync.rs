@@ -134,22 +134,22 @@ pub(crate) async fn download_and_resync(
         // database and the download replaces the synced ids.
         let before = PreRestoreState::capture(state);
         let synced_before = settings.status.synced_live_ids.clone();
-        let result = webdav_sync_service::download(&db, settings).await?;
-        Ok((result, before, synced_before))
+        let (result, applied) = webdav_sync_service::download(&db, settings).await?;
+        let cleanup = LiveCleanup::SyncedBefore {
+            synced: synced_before,
+            snapshot_schema: applied.schema_version,
+        };
+        Ok((result, before, cleanup))
     })
     .await;
-    let (result, before, synced_before) = map_sync_result(sync_result, |error| {
+    let (result, before, cleanup) = map_sync_result(sync_result, |error| {
         persist_sync_error(settings, error, "manual")
     })?;
 
     // Post-download sync is best-effort: snapshot restore has already succeeded.
     let state_for_sync = state.clone();
     let (cleanup, sync_result) = match tauri::async_runtime::spawn_blocking(move || {
-        run_post_restore_sync(
-            &state_for_sync,
-            before,
-            LiveCleanup::SyncedBefore(synced_before),
-        )
+        run_post_restore_sync(&state_for_sync, before, cleanup)
     })
     .await
     {

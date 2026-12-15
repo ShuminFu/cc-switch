@@ -61,6 +61,16 @@ fn import_authorizer(ctx: AuthContext<'_>) -> Authorization {
     }
 }
 
+/// What a sync snapshot's database export says about itself
+/// ([`Database::summarize_sync_export`]).
+pub(crate) struct SyncExportSummary {
+    /// The schema version (`user_version`) of the database it was exported
+    /// from, so of the client that uploaded it (CCS-205 follow-up).
+    pub(crate) schema_version: i32,
+    /// The `directory` of every skill row (CCS-207).
+    pub(crate) skill_directories: Vec<String>,
+}
+
 /// A database backup entry for the UI
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -121,14 +131,15 @@ impl Database {
         self.import_sql_string_inner(sql_raw, TransferKind::Sync)
     }
 
-    /// The `directory` of every skill row in a sync export, read from a
-    /// scratch copy brought to the current schema as an import would, without
-    /// touching this database (CCS-207).
-    pub(crate) fn skill_directories_in_sync_export(sql_raw: &str) -> Result<Vec<String>, AppError> {
+    /// Read a sync export from a scratch copy brought to the current schema as
+    /// an import would, without touching this database.
+    pub(crate) fn summarize_sync_export(sql_raw: &str) -> Result<SyncExportSummary, AppError> {
         let sql_content = sql_raw.trim_start_matches('\u{feff}');
         Self::validate_cc_switch_sql_export(sql_content)?;
         let conn = Connection::open_in_memory().map_err(|e| AppError::Database(e.to_string()))?;
         Self::execute_import_sql_restricted(&conn, sql_content)?;
+        // The export sets it to the exporting database's version.
+        let schema_version = Self::get_user_version(&conn)?;
         Self::create_tables_on_conn(&conn)?;
         Self::apply_schema_migrations_on_conn(&conn)?;
         let mut stmt = conn
@@ -137,8 +148,13 @@ impl Database {
         let rows = stmt
             .query_map([], |row| row.get::<_, String>(0))
             .map_err(|e| AppError::Database(e.to_string()))?;
-        rows.collect::<Result<_, _>>()
-            .map_err(|e| AppError::Database(e.to_string()))
+        let skill_directories = rows
+            .collect::<Result<_, _>>()
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(SyncExportSummary {
+            schema_version,
+            skill_directories,
+        })
     }
 
     fn import_sql_string_inner(

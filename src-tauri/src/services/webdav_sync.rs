@@ -27,9 +27,9 @@ use super::sync_artifacts::{
 use super::sync_protocol::{
     apply_downloaded_snapshot, effective_db_compat_version, localized, pack_local_snapshot,
     persist_sync_success_best_effort, remote_snapshot_dir_segments, sha256_hex, synced_live_ids,
-    upload_unless_remote_diverged, validate_manifest_compat, AutoUploadOutcome, ConditionalPut,
-    GuardedUpload, PutPrecondition, RemoteLayout, RemoteManifest, SyncManifest, MAX_MANIFEST_BYTES,
-    REMOTE_ARTIFACTS_DIR, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    upload_unless_remote_diverged, validate_manifest_compat, AppliedSnapshot, AutoUploadOutcome,
+    ConditionalPut, GuardedUpload, PutPrecondition, RemoteLayout, RemoteManifest, SyncManifest,
+    MAX_MANIFEST_BYTES, REMOTE_ARTIFACTS_DIR, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
 };
 
 pub(crate) mod archive;
@@ -214,11 +214,12 @@ pub async fn auto_upload(
     .await
 }
 
-/// Download remote snapshot and apply to local database + skills.
+/// Download remote snapshot and apply to local database + skills. Returns the
+/// command result and what the applied snapshot tells about its uploader.
 pub async fn download(
     db: &Arc<crate::database::Database>,
     settings: &mut WebDavSyncSettings,
-) -> Result<Value, AppError> {
+) -> Result<(Value, AppliedSnapshot), AppError> {
     settings.validate()?;
     let auth = auth_for(settings);
     let snapshot = find_remote_snapshot(settings, &auth)
@@ -243,7 +244,7 @@ pub async fn download(
     let skills_zip = download_artifact(&store, &snapshot.manifest, REMOTE_SKILLS_ZIP).await?;
 
     // Apply snapshot
-    apply_downloaded_snapshot(db, db_sql, skills_zip).await?;
+    let applied = apply_downloaded_snapshot(db, db_sql, skills_zip).await?;
     let synced_ids = synced_live_ids(db);
 
     let manifest_hash = sha256_hex(&snapshot.manifest_bytes);
@@ -253,11 +254,12 @@ pub async fn download(
         snapshot.manifest_etag,
         |s, hash, etag| persist_sync_success(s, hash, etag, synced_ids),
     );
-    Ok(serde_json::json!({
+    let result = serde_json::json!({
         "status": "downloaded",
         "sourceLayout": snapshot.layout.as_str(),
         "sourcePath": remote_dir_display(settings, snapshot.layout),
-    }))
+    });
+    Ok((result, applied))
 }
 
 /// Fetch remote manifest info without downloading artifacts.
