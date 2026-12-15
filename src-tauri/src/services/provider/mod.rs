@@ -51,18 +51,69 @@ pub fn official_provider_supports_proxy_takeover(app_type: &AppType, provider: &
         && crate::proxy::providers::is_codex_official_provider(provider)
 }
 
+/// The per-app lock over who owns an app's live config (CCS-253).
+///
+/// Takeover enable/disable, restore and the proxy hot switch hold the same lock
+/// (`ProxyService::lock_switch_for_app`), so the ownership check and the live
+/// or backup write that follows it cannot interleave with them. The lock is not
+/// re-entrant: while holding it, call the `_inner` proxy helpers, never the ones
+/// that take the lock. Lock order: this lock first, then the per-file locks of
+/// `crate::config::lock_config_file`.
+pub(crate) struct LiveConfigLock {
+    app_type: AppType,
+    _guard: tokio::sync::OwnedMutexGuard<()>,
+}
+
+/// Who owns the live config, read under [`LiveConfigLock`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LiveOwnership {
+    pub has_live_backup: bool,
+    pub live_taken_over: bool,
+}
+
+impl LiveOwnership {
+    /// A restore backup or takeover placeholders mean the proxy owns the live
+    /// config, even while the proxy server is stopped or before `enabled` is
+    /// committed.
+    pub fn taken_over(self) -> bool {
+        self.has_live_backup || self.live_taken_over
+    }
+}
+
+impl LiveConfigLock {
+    pub(crate) fn acquire(state: &AppState, app_type: &AppType) -> Self {
+        let guard =
+            futures::executor::block_on(state.proxy_service.lock_switch_for_app(app_type.as_str()));
+        Self {
+            app_type: app_type.clone(),
+            _guard: guard,
+        }
+    }
+
+    pub(crate) fn ownership(&self, state: &AppState) -> LiveOwnership {
+        LiveOwnership {
+            has_live_backup: futures::executor::block_on(
+                state.db.get_live_backup(self.app_type.as_str()),
+            )
+            .ok()
+            .flatten()
+            .is_some(),
+            live_taken_over: state
+                .proxy_service
+                .detect_takeover_in_live_config_for_app(&self.app_type),
+        }
+    }
+}
+
 /// Whether the app's live config is owned by proxy takeover: a restore backup
 /// exists or the live file holds takeover placeholders. Holds even while the
 /// proxy server is stopped, so it is the one check shared by `switch()` and the
-/// tray (CCS-164).
+/// tray (CCS-164). Takes the app's [`LiveConfigLock`]; code that already holds
+/// it uses [`LiveConfigLock::ownership`].
 pub fn is_app_taken_over(state: &AppState, app_type: &AppType) -> bool {
-    futures::executor::block_on(state.db.get_live_backup(app_type.as_str()))
-        .ok()
-        .flatten()
-        .is_some()
-        || state
-            .proxy_service
-            .detect_takeover_in_live_config_for_app(app_type)
+    LiveConfigLock::acquire(state, app_type)
+        .ownership(state)
+        .taken_over()
 }
 
 /// Whether selecting `provider` is refused because the app is under takeover:
@@ -82,6 +133,7 @@ pub fn official_provider_blocked_under_takeover(
 /// 当前供应商非官方（或不存在）时为 no-op：注入只作用于官方配置，
 /// 第三方 live 配置不受开关影响。
 pub fn reapply_current_codex_official_live(state: &AppState) -> Result<bool, AppError> {
+    let live_lock = LiveConfigLock::acquire(state, &AppType::Codex);
     let current_id = ProviderService::current(state, AppType::Codex)?;
     if current_id.is_empty() {
         return Ok(false);
@@ -97,19 +149,11 @@ pub fn reapply_current_codex_official_live(state: &AppState) -> Result<bool, App
     // 代理接管期间 live 归代理所有（开启代理时官方供应商只警告不拦截，
     // 二者可以共存）。与切换/保存路径一致：以 backup/占位符为所有权信号，
     // 只更新备份，注入后的配置由接管释放时的恢复路径落盘。
-    let has_live_backup =
-        futures::executor::block_on(state.db.get_live_backup(AppType::Codex.as_str()))
-            .ok()
-            .flatten()
-            .is_some();
-    let live_taken_over = state
-        .proxy_service
-        .detect_takeover_in_live_config_for_app(&AppType::Codex);
-    if has_live_backup || live_taken_over {
+    if live_lock.ownership(state).taken_over() {
         futures::executor::block_on(
             state
                 .proxy_service
-                .update_live_backup_from_provider(AppType::Codex.as_str(), provider),
+                .update_live_backup_from_provider_inner(AppType::Codex.as_str(), provider),
         )
         .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
         return Ok(true);
@@ -1963,6 +2007,160 @@ requires_openai_auth = true
             .expect("stop proxy service");
     }
 
+    fn grok_settings(model: &str, base_url: &str) -> Value {
+        json!({
+            "config": format!(
+                "[models]\ndefault = \"grok-4.5\"\n\n[model.\"grok-4.5\"]\nmodel = \"{model}\"\nbase_url = \"{base_url}\"\nname = \"Grok\"\napi_key = \"grok-key\"\napi_backend = \"responses\"\ncontext_window = 500000\n"
+            )
+        })
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn update_current_grok_provider_refreshes_takeover_live() {
+        let _home = TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("init db"));
+        let state = AppState::new(db.clone());
+
+        let original = Provider::with_id(
+            "grok-a".into(),
+            "Grok A".into(),
+            grok_settings("grok-4.5", "https://a.example.com/v1"),
+            None,
+        );
+        db.save_provider("grokbuild", &original)
+            .expect("save provider");
+        db.set_current_provider("grokbuild", "grok-a")
+            .expect("set current provider");
+        crate::settings::set_current_provider(&AppType::GrokBuild, Some("grok-a"))
+            .expect("set local current provider");
+        db.update_proxy_config(ProxyConfig {
+            live_takeover_active: true,
+            listen_port: 0,
+            ..Default::default()
+        })
+        .await
+        .expect("update proxy config");
+        db.set_takeover_enabled("grokbuild", true)
+            .expect("enable Grok Build takeover");
+
+        let proxy_info = state
+            .proxy_service
+            .start()
+            .await
+            .expect("start proxy service");
+        state
+            .proxy_service
+            .sync_grok_live_from_provider_while_proxy_active(&original)
+            .await
+            .expect("seed taken-over Grok Build live config");
+        assert!(state
+            .proxy_service
+            .detect_takeover_in_live_config_for_app(&AppType::GrokBuild));
+
+        let updated = Provider::with_id(
+            "grok-a".into(),
+            "Grok A".into(),
+            grok_settings("grok-5", "https://b.example.com/v1"),
+            None,
+        );
+        ProviderService::update(&state, AppType::GrokBuild, None, updated)
+            .expect("update current Grok Build provider");
+
+        let live = fs::read_to_string(crate::grok_config::get_grok_config_path())
+            .expect("read Grok Build live config");
+        let model = crate::grok_config::extract_model_config(&live).expect("selected model");
+        assert_eq!(model.model, "grok-5", "the edit reaches the live file");
+        assert_eq!(
+            model.base_url,
+            format!("http://127.0.0.1:{}/grokbuild/v1", proxy_info.port),
+            "the live file keeps pointing at the proxy"
+        );
+        assert!(state
+            .proxy_service
+            .detect_takeover_in_live_config_for_app(&AppType::GrokBuild));
+        let backup = db
+            .get_live_backup("grokbuild")
+            .await
+            .expect("get live backup")
+            .expect("backup exists");
+        assert!(backup.original_config.contains("https://b.example.com/v1"));
+
+        state
+            .proxy_service
+            .stop()
+            .await
+            .expect("stop proxy service");
+    }
+
+    #[test]
+    #[serial]
+    fn update_of_the_current_provider_waits_for_the_switch_lock() {
+        let _home = TestHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("init db"));
+        let state = AppState::new(db.clone());
+        let claude = |base_url: &str| {
+            Provider::with_id(
+                "p1".into(),
+                "Claude A".into(),
+                json!({
+                    "env": {
+                        "ANTHROPIC_AUTH_TOKEN": "token-a",
+                        "ANTHROPIC_BASE_URL": base_url
+                    }
+                }),
+                None,
+            )
+        };
+        let original = claude("https://a.example");
+        db.save_provider("claude", &original)
+            .expect("save provider");
+        db.set_current_provider("claude", "p1")
+            .expect("set current provider");
+        crate::settings::set_current_provider(&AppType::Claude, Some("p1"))
+            .expect("set local current provider");
+        write_json_file(&get_claude_settings_path(), &original.settings_config).expect("seed live");
+        let live_base_url = || {
+            read_json_file::<Value>(&get_claude_settings_path()).expect("read live")["env"]
+                ["ANTHROPIC_BASE_URL"]
+                .clone()
+        };
+
+        // A takeover toggle or hot switch in progress holds this lock.
+        let guard = futures::executor::block_on(state.proxy_service.lock_switch_for_app("claude"));
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let editor = std::thread::spawn({
+            let state = state.clone();
+            move || {
+                let result = ProviderService::update(
+                    &state,
+                    AppType::Claude,
+                    None,
+                    claude("https://b.example"),
+                );
+                let _ = done_tx.send(());
+                result
+            }
+        });
+
+        assert!(
+            done_rx
+                .recv_timeout(std::time::Duration::from_millis(500))
+                .is_err(),
+            "update must wait for the switch lock"
+        );
+        assert_eq!(live_base_url(), json!("https://a.example"));
+
+        drop(guard);
+        editor
+            .join()
+            .expect("join editor")
+            .expect("update current provider");
+        assert_eq!(live_base_url(), json!("https://b.example"));
+    }
+
     #[cfg(any(target_os = "macos", windows))]
     #[tokio::test]
     #[serial]
@@ -3078,6 +3276,9 @@ impl ProviderService {
         }
 
         // For other apps: Check if this is current provider (use effective current, not just DB)
+        // Held until the edit is written, like switch() and the takeover toggle,
+        // so neither the current provider nor the live owner changes under it.
+        let live_lock = LiveConfigLock::acquire(state, &app_type);
         let effective_current =
             crate::settings::get_effective_current_provider(&state.db, &app_type)?;
         let is_current = effective_current.as_deref() == Some(provider.id.as_str());
@@ -3088,18 +3289,12 @@ impl ProviderService {
             // 如果 Claude 代理接管处于激活状态，并且代理服务正在运行：
             // - 不直接走普通 Live 写入逻辑
             // - 改为更新 Live 备份，并在 Claude 下同步代理安全的 Live 配置
-            let has_live_backup =
-                futures::executor::block_on(state.db.get_live_backup(app_type.as_str()))
-                    .ok()
-                    .flatten()
-                    .is_some();
-            let live_taken_over = state
-                .proxy_service
-                .detect_takeover_in_live_config_for_app(&app_type);
+            let ownership = live_lock.ownership(state);
+            let live_taken_over = ownership.live_taken_over;
             // Backup or live placeholders mean the live file is currently owned
             // by proxy takeover, including the short activation window before
             // proxy_config.enabled is committed.
-            let should_sync_via_proxy = has_live_backup || live_taken_over;
+            let should_sync_via_proxy = ownership.taken_over();
 
             if should_sync_via_proxy {
                 // Prepare first (live backup + takeover live), then save the row.
@@ -3118,9 +3313,10 @@ impl ProviderService {
                         write_live_with_common_config(state.db.as_ref(), &app_type, &provider)?;
                     } else {
                         futures::executor::block_on(
-                            state
-                                .proxy_service
-                                .update_live_backup_from_provider(app_type.as_str(), &provider),
+                            state.proxy_service.update_live_backup_from_provider_inner(
+                                app_type.as_str(),
+                                &provider,
+                            ),
                         )
                         .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
                     }
@@ -3147,6 +3343,17 @@ impl ProviderService {
                             )
                             .map_err(|e| {
                                 AppError::Message(format!("同步 Codex Live 配置失败: {e}"))
+                            })?;
+                        } else if live_taken_over && matches!(app_type, AppType::GrokBuild) {
+                            // Same refresh as the hot switch: the takeover-owned
+                            // config.toml carries the model settings.
+                            futures::executor::block_on(
+                                state
+                                    .proxy_service
+                                    .sync_grok_live_from_provider_while_proxy_active(&provider),
+                            )
+                            .map_err(|e| {
+                                AppError::Message(format!("同步 Grok Build Live 配置失败: {e}"))
                             })?;
                         }
                     }
@@ -3405,21 +3612,12 @@ impl ProviderService {
         // restore backup. Serialize them per app, then decide from the locked
         // current state so a just-started takeover cannot be overwritten by a
         // normal live write.
-        let _switch_guard = if matches!(
-            app_type,
-            AppType::Claude | AppType::Codex | AppType::Gemini | AppType::GrokBuild
-        ) {
-            Some(futures::executor::block_on(
-                state.proxy_service.lock_switch_for_app(app_type.as_str()),
-            ))
-        } else {
-            None
-        };
+        let live_lock = LiveConfigLock::acquire(state, &app_type);
 
         // Backup or live placeholders mean the live file is owned by proxy
         // takeover, even if the proxy server is temporarily stopped or is in the
         // activation window before enabled=true is committed.
-        let should_hot_switch = is_app_taken_over(state, &app_type);
+        let should_hot_switch = live_lock.ownership(state).taken_over();
 
         // Block switching to official providers when proxy takeover is active.
         // Using a proxy with official APIs (Anthropic/OpenAI/Google) may cause account bans.
@@ -3712,6 +3910,7 @@ impl ProviderService {
             return sync_current_provider_for_app_to_live(state, &app_type);
         }
 
+        let live_lock = LiveConfigLock::acquire(state, &app_type);
         let current_id =
             match crate::settings::get_effective_current_provider(&state.db, &app_type)? {
                 Some(id) => id,
@@ -3723,19 +3922,9 @@ impl ProviderService {
             return Ok(());
         };
 
-        let has_live_backup =
-            futures::executor::block_on(state.db.get_live_backup(app_type.as_str()))
-                .ok()
-                .flatten()
-                .is_some();
-
-        let live_taken_over = state
-            .proxy_service
-            .detect_takeover_in_live_config_for_app(&app_type);
-
         // See the save path above: backup/placeholders are the ownership signal
         // here, not just proxy_config.enabled.
-        if has_live_backup || live_taken_over {
+        if live_lock.ownership(state).taken_over() {
             if matches!(app_type, AppType::ClaudeDesktop) {
                 write_live_with_common_config(state.db.as_ref(), &app_type, provider)?;
                 return Ok(());
@@ -3744,7 +3933,7 @@ impl ProviderService {
             futures::executor::block_on(
                 state
                     .proxy_service
-                    .update_live_backup_from_provider(app_type.as_str(), provider),
+                    .update_live_backup_from_provider_inner(app_type.as_str(), provider),
             )
             .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
             return Ok(());
