@@ -50,8 +50,9 @@ pub struct McpDeeplinkPreviewServer {
     /// server will not be imported and the installed one is left untouched.
     #[serde(default)]
     pub conflict: bool,
-    /// A stdio server: enabling it runs its command, so `enabled=true` only
-    /// applies with [`DeepLinkMcpConsent::enable_command_servers`].
+    /// A server that runs a command (stdio, or any spec with a command, args
+    /// or cwd): enabling it runs that command, so `enabled=true` only applies
+    /// with [`DeepLinkMcpConsent::enable_command_servers`].
     #[serde(default)]
     pub runs_command: bool,
 }
@@ -83,9 +84,20 @@ fn writes_live_config(request: &DeepLinkImportRequest) -> bool {
     request.enabled == Some(true)
 }
 
-/// Whether a server runs a local command (stdio) rather than connecting to a
-/// remote url.
+/// Whether a server runs a local command rather than only connecting to a
+/// remote url: a stdio server, or any spec that carries a command, its args
+/// or a working directory, whatever its `type` says (CCS-201 follow-up).
 fn runs_command(spec: &Value) -> bool {
+    let present = |key: &str| match spec.get(key) {
+        None | Some(Value::Null) => false,
+        Some(Value::String(text)) => !text.trim().is_empty(),
+        Some(Value::Array(items)) => !items.is_empty(),
+        Some(Value::Object(map)) => !map.is_empty(),
+        Some(_) => true,
+    };
+    if ["command", "args", "cwd"].into_iter().any(present) {
+        return true;
+    }
     match spec.get("type").and_then(Value::as_str) {
         Some(typ) => typ.trim() == "stdio",
         None => spec
@@ -304,10 +316,11 @@ pub fn import_mcp_from_deeplink_with_consent(
             }
         };
         let server_spec = &server_spec;
-        // Enabling a stdio server runs its command: only with the user's
-        // explicit confirmation, never on the link's word alone.
-        let write_live =
-            link_writes_live && (consent.enable_command_servers || !runs_command(server_spec));
+        // Enabling a server that runs a command: only with the user's explicit
+        // confirmation, never on the link's word alone. The link's own spec is
+        // what the dialog judged, so it counts as well as the normalized one.
+        let runs = runs_command(raw_spec) || runs_command(server_spec);
+        let write_live = link_writes_live && (consent.enable_command_servers || !runs);
         if link_writes_live && !write_live {
             log::info!(
                 "MCP server '{id}' runs a command and was not confirmed; saving it disabled"
@@ -524,9 +537,23 @@ mod tests {
     }
 
     #[test]
-    fn only_stdio_servers_run_a_command() {
+    fn stdio_servers_and_specs_with_command_fields_run_a_command() {
         assert!(runs_command(&json!({ "command": "npx" })));
         assert!(runs_command(&json!({ "type": "stdio", "command": "npx" })));
+        // CCS-201 follow-up: a url or a remote type does not hide a command.
+        for spec in [
+            json!({ "url": "https://h/mcp", "command": "sh" }),
+            json!({ "type": "http", "url": "https://h/mcp", "command": "sh" }),
+            json!({ "type": "sse", "url": "https://h/mcp", "args": ["-c", "id"] }),
+            json!({ "type": "http", "url": "https://h/mcp", "cwd": "/tmp" }),
+            json!({ "type": "http", "url": "https://h/mcp", "command": ["sh", "-c", "id"] }),
+        ] {
+            assert!(runs_command(&spec), "{spec}");
+        }
+        // Empty leftovers run nothing.
+        assert!(!runs_command(&json!({
+            "type": "http", "url": "https://h/mcp", "command": " ", "args": [], "cwd": null
+        })));
         assert!(!runs_command(&json!({ "url": "https://h/mcp" })));
         assert!(!runs_command(
             &json!({ "type": "http", "url": "https://h/mcp" })

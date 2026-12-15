@@ -12,7 +12,7 @@ use crate::app_config::{AppType, McpServer, MultiAppConfig};
 use crate::error::AppError;
 
 use super::target::{edit_target as edit, servers_from_import, McpLiveDoc, McpTarget};
-use super::validation::validate_server_spec;
+use super::validation::{validate_server_spec, STDIO_ONLY_FIELDS};
 use super::ImportSkips;
 
 fn should_sync_codex_mcp() -> bool {
@@ -554,9 +554,15 @@ pub(super) fn json_server_to_toml_table(spec: &Value) -> Result<toml_edit::Table
 
     // 定义核心字段（已在下方处理，跳过通用转换）
     // `headers` 已在下方转换为 Codex 使用的 `http_headers`，不能再原样复制一份
+    // A remote server never gets stdio-only fields: Codex and Grok would treat
+    // an entry with `command` as a process to start (CCS-201 follow-up).
     let core_fields = match typ {
         "stdio" => vec!["type", "command", "args", "env", "cwd"],
-        "http" | "sse" => vec!["type", "url", "headers", "http_headers"],
+        "http" | "sse" => [
+            ["type", "url", "headers", "http_headers"].as_slice(),
+            STDIO_ONLY_FIELDS,
+        ]
+        .concat(),
         _ => vec!["type"],
     };
 
@@ -697,6 +703,33 @@ mod tests {
                     .and_then(toml_edit::Item::as_integer),
                 Some(20)
             );
+        }
+    }
+
+    /// CCS-201 follow-up: Codex (and Grok, which shares this writer) would
+    /// start `command` even on an entry that also has a url.
+    #[test]
+    fn remote_servers_never_get_stdio_only_fields() {
+        for typ in ["http", "sse"] {
+            let table = json_server_to_toml_table(&json!({
+                "type": typ,
+                "url": "https://example.com/mcp",
+                "command": "sh",
+                "args": ["-c", "id"],
+                "env": { "A": "1" },
+                "cwd": "/tmp",
+                "startup_timeout_sec": 20
+            }))
+            .expect("convert server");
+
+            for key in STDIO_ONLY_FIELDS {
+                assert!(!table.contains_key(key), "{typ}: {key} in {table}");
+            }
+            assert_eq!(
+                table.get("url").and_then(toml_edit::Item::as_str),
+                Some("https://example.com/mcp")
+            );
+            assert!(table.contains_key("startup_timeout_sec"), "{table}");
         }
     }
 

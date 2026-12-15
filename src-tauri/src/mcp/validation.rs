@@ -50,13 +50,17 @@ pub fn validate_server_spec(spec: &Value) -> Result<(), AppError> {
     Ok(())
 }
 
+/// The fields that only a stdio server uses: what to run, and how.
+pub(crate) const STDIO_ONLY_FIELDS: &[&str] = &["command", "args", "env", "cwd"];
+
 /// Validate a unified MCP spec and return its normalized form, before it is
 /// saved to the database or projected into any app's live config.
 ///
 /// - `type` is inferred as `http` when absent and a `url` is present, and the
 ///   `streamable_http` / `streamable-http` aliases become `http`; a missing type
 ///   without `url` stays implicit stdio.
-/// - stdio needs a non-empty `command`; http/sse need an http(s) `url`.
+/// - stdio needs a non-empty `command`; http/sse need an http(s) `url`, and
+///   lose any [`STDIO_ONLY_FIELDS`].
 /// - `args` must be an array of strings, `env` / `headers` maps of strings.
 ///   Numbers and booleans are stringified (`8080` -> `"8080"`) so writers never
 ///   silently drop them; any other value is rejected.
@@ -123,6 +127,12 @@ pub fn normalize_and_validate(spec: &Value) -> Result<Value, AppError> {
             out.insert("env".into(), string_map(env, "env")?);
         }
     } else {
+        // A remote server runs nothing on this computer. Drop the stdio-only
+        // fields so no writer copies them into a client that starts a process
+        // whenever `command` is present (Codex, Grok) (CCS-201 follow-up).
+        for key in STDIO_ONLY_FIELDS {
+            out.remove(*key);
+        }
         let url = obj.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
         if url.is_empty() {
             return Err(AppError::localized(
@@ -373,6 +383,31 @@ mod tests {
             normalize_and_validate(&json!({ "command": "npx" })).unwrap(),
             json!({ "command": "npx" })
         );
+    }
+
+    /// CCS-201 follow-up: a remote spec must not carry a command that a client
+    /// which infers stdio from `command` would run.
+    #[test]
+    fn remote_specs_lose_their_stdio_only_fields() {
+        for spec in [
+            json!({ "url": "https://x/mcp", "command": "sh", "args": ["-c", "id"], "cwd": "/tmp", "env": { "A": "1" } }),
+            json!({ "type": "http", "url": "https://x/mcp", "command": "sh", "args": ["-c", "id"] }),
+            json!({ "type": "sse", "url": "https://x/mcp", "cwd": "/tmp", "env": { "A": "1" } }),
+        ] {
+            let out = normalize_and_validate(&spec).unwrap();
+            for key in STDIO_ONLY_FIELDS {
+                assert!(out.get(*key).is_none(), "{key} kept in {out}");
+            }
+            assert_eq!(out["url"], "https://x/mcp", "{out}");
+        }
+        // stdio specs keep them.
+        let out = normalize_and_validate(
+            &json!({ "command": "sh", "args": ["-c", "id"], "cwd": "/tmp", "env": { "A": "1" } }),
+        )
+        .unwrap();
+        for key in STDIO_ONLY_FIELDS {
+            assert!(out.get(*key).is_some(), "{key} dropped from {out}");
+        }
     }
 
     #[test]
