@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::Connection;
 use serde_json::Value;
 
+use crate::opencode_config::get_opencode_db_path;
 use crate::session_manager::{SessionMessage, SessionMeta};
 
 use super::utils::{parse_timestamp_to_ms, path_basename, truncate_summary};
@@ -25,10 +26,6 @@ pub(crate) fn get_opencode_base_dir() -> PathBuf {
 /// Return the OpenCode JSON storage directory (legacy flat-file layout).
 pub(crate) fn get_opencode_data_dir() -> PathBuf {
     get_opencode_base_dir().join("storage")
-}
-
-fn get_opencode_db_path() -> PathBuf {
-    get_opencode_base_dir().join("opencode.db")
 }
 
 /// Scan sessions from both the legacy JSON files and the newer SQLite database,
@@ -795,7 +792,9 @@ mod tests {
         let _guard = opencode_env_lock().lock().expect("lock");
         let temp = tempdir().expect("tempdir");
         let mut xdg_env = crate::test_support::EnvVarGuard::new();
-        xdg_env.set("XDG_DATA_HOME", temp.path());
+        xdg_env
+            .set("XDG_DATA_HOME", temp.path())
+            .remove("OPENCODE_DB");
 
         let base_dir = temp.path().join("opencode");
         std::fs::create_dir_all(&base_dir).expect("create base dir");
@@ -903,7 +902,9 @@ mod tests {
         let _guard = opencode_env_lock().lock().expect("lock");
         let temp = tempdir().expect("tempdir");
         let mut xdg_env = crate::test_support::EnvVarGuard::new();
-        xdg_env.set("XDG_DATA_HOME", temp.path());
+        xdg_env
+            .set("XDG_DATA_HOME", temp.path())
+            .remove("OPENCODE_DB");
 
         let base_dir = temp.path().join("opencode");
         std::fs::create_dir_all(&base_dir).expect("create base dir");
@@ -966,7 +967,9 @@ mod tests {
         let _guard = opencode_env_lock().lock().expect("lock");
         let temp = tempdir().expect("tempdir");
         let mut xdg_env = crate::test_support::EnvVarGuard::new();
-        xdg_env.set("XDG_DATA_HOME", temp.path());
+        xdg_env
+            .set("XDG_DATA_HOME", temp.path())
+            .remove("OPENCODE_DB");
 
         let expected_base_dir = temp.path().join("opencode");
         std::fs::create_dir_all(&expected_base_dir).expect("create expected base dir");
@@ -990,11 +993,53 @@ mod tests {
     }
 
     #[test]
+    fn opencode_db_points_the_session_browser_at_its_database() {
+        let _guard = opencode_env_lock().lock().expect("lock");
+        let temp = tempdir().expect("tempdir");
+        let custom_db = temp.path().join("custom").join("opencode.sqlite");
+        std::fs::create_dir_all(custom_db.parent().expect("parent")).expect("create custom dir");
+        // Nothing is at the default location; only OPENCODE_DB has sessions.
+        let mut env = crate::test_support::EnvVarGuard::new();
+        env.set("XDG_DATA_HOME", temp.path().join("xdg"))
+            .set("OPENCODE_DB", &custom_db);
+
+        let conn = Connection::open(&custom_db).expect("open sqlite db");
+        create_sqlite_schema(&conn);
+        conn.execute_batch(
+            r#"INSERT INTO session (id, title, directory, time_created, time_updated)
+                   VALUES ('ses_1', 'Custom', '/tmp/project', 1000, 3000);
+               INSERT INTO message (id, session_id, time_created, data)
+                   VALUES ('msg_1', 'ses_1', 1000, '{"role":"user"}');
+               INSERT INTO part (id, session_id, message_id, time_created, data)
+                   VALUES ('prt_1', 'ses_1', 'msg_1', 1000, '{"type":"text","text":"Hello"}');"#,
+        )
+        .expect("insert session");
+        drop(conn);
+
+        let sessions = scan_sessions();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].session_id, "ses_1");
+        let source = sessions[0].source_path.clone().expect("source path");
+        assert_eq!(source, format!("sqlite:{}:ses_1", custom_db.display()));
+
+        let messages = crate::session_manager::load_messages("opencode", &source)
+            .expect("load messages from the OPENCODE_DB database");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].content, "Hello");
+
+        assert!(delete_session_sqlite("ses_1", &source).expect("delete session"));
+        assert!(scan_sessions().is_empty());
+        drop(env);
+    }
+
+    #[test]
     fn load_messages_rejects_a_sqlite_reference_to_another_database() {
         let _guard = opencode_env_lock().lock().expect("lock");
         let temp = tempdir().expect("tempdir");
         let mut xdg_env = crate::test_support::EnvVarGuard::new();
-        xdg_env.set("XDG_DATA_HOME", temp.path());
+        xdg_env
+            .set("XDG_DATA_HOME", temp.path())
+            .remove("OPENCODE_DB");
 
         let base_dir = temp.path().join("opencode");
         std::fs::create_dir_all(&base_dir).expect("create base dir");

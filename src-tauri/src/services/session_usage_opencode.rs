@@ -21,6 +21,15 @@ use crate::services::session_usage_writer::{
     now_secs, write_session_usage, SessionUsageRow, UpgradePolicy,
 };
 use std::fs;
+use std::path::{Path, PathBuf};
+
+/// SQLite keeps the write-ahead log next to the database as `<file name>-wal`,
+/// whatever the database file is called (CCS-236).
+fn wal_path(db_path: &Path) -> PathBuf {
+    let mut path = db_path.as_os_str().to_os_string();
+    path.push("-wal");
+    PathBuf::from(path)
+}
 
 /// 从 opencode message.data JSON 中提取的 token 和费用数据
 struct OpenCodeMessageData {
@@ -62,8 +71,7 @@ pub fn sync_opencode_usage(db: &Database) -> Result<SessionSyncResult, AppError>
         .map_err(|e| AppError::Config(format!("无法读取 opencode.db 元数据: {e}")))?;
     let mut file_modified = metadata_modified_nanos(&metadata);
 
-    let wal_path = db_path.with_extension("db-wal");
-    if let Ok(wal_meta) = fs::metadata(&wal_path) {
+    if let Ok(wal_meta) = fs::metadata(wal_path(&db_path)) {
         file_modified = file_modified.max(metadata_modified_nanos(&wal_meta));
     }
 
@@ -487,6 +495,19 @@ mod tests {
         assert_eq!(result.messages.len(), 1);
         assert_eq!(result.messages[0].0, "done");
         assert!(result.has_incomplete_usage);
+    }
+
+    #[test]
+    fn wal_path_appends_to_the_whole_file_name() {
+        assert_eq!(
+            wal_path(Path::new("/x/custom.sqlite")),
+            PathBuf::from("/x/custom.sqlite-wal")
+        );
+        assert_eq!(
+            wal_path(Path::new("/x/opencode.db")),
+            PathBuf::from("/x/opencode.db-wal")
+        );
+        assert_eq!(wal_path(Path::new("/x/data")), PathBuf::from("/x/data-wal"));
     }
 
     #[test]
