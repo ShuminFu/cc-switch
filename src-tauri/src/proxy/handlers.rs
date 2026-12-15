@@ -41,9 +41,11 @@ use super::{
         transform_gemini, transform_responses,
     },
     response_processor::{
-        converted_stream_usage_collector, create_logged_passthrough_stream, create_usage_collector,
-        process_response, read_decoded_body, strip_entity_headers_for_rebuilt_body,
-        strip_hop_by_hop_response_headers, usage_logging_enabled, UsageLogTarget, UsageSource,
+        converted_stream_usage_collector, create_logged_converted_stream,
+        create_logged_passthrough_stream, create_usage_collector, process_response,
+        read_decoded_body, strip_entity_headers_for_rebuilt_body,
+        strip_hop_by_hop_response_headers, track_upstream_activity, usage_logging_enabled,
+        UpstreamActivity, UsageLogTarget, UsageSource,
     },
     server::ProxyState,
     sse::{strip_sse_field, take_sse_block},
@@ -525,8 +527,8 @@ async fn handle_claude_transform(
         transform_responses::anthropic_web_search_max_uses(original_body);
 
     if use_streaming {
-        // 根据 api_format 选择流式转换器
-        let stream = response.bytes_stream();
+        // 根据 api_format 选择流式转换器；超时按上游字节计时（CCS-073）
+        let (stream, upstream_activity) = track_upstream_activity(response.bytes_stream());
         let sse_stream: Box<
             dyn futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + Unpin,
         > = if api_format == "openai_responses" {
@@ -569,11 +571,12 @@ async fn handle_claude_transform(
         // 获取流式超时配置
         let timeout_config = ctx.streaming_timeout_config();
 
-        let logged_stream = create_logged_passthrough_stream(
+        let logged_stream = create_logged_converted_stream(
             sse_stream,
             "Claude/OpenRouter",
             usage_collector,
             timeout_config,
+            upstream_activity,
             connection_guard,
             StreamErrorFormat::Anthropic,
         );
@@ -983,18 +986,20 @@ async fn handle_codex_xai_native_responses_rewrite(
             builder = builder.header(key, value);
         }
 
+        let (upstream, upstream_activity) = track_upstream_activity(response.bytes_stream());
         let restore_stream =
             transform_codex_responses_xai_sanitize::create_xai_native_responses_sse_stream(
-                response.bytes_stream(),
+                upstream,
                 restore_map,
             );
         let usage_collector =
             create_usage_collector(ctx, state, status.as_u16(), &CODEX_PARSER_CONFIG);
-        let logged_stream = create_logged_passthrough_stream(
+        let logged_stream = create_logged_converted_stream(
             restore_stream,
             ctx.tag,
             usage_collector,
             ctx.streaming_timeout_config(),
+            upstream_activity,
             connection_guard,
             CODEX_PARSER_CONFIG.stream_error_format,
         );
@@ -1084,7 +1089,7 @@ async fn handle_codex_chat_to_responses_transform(
     }
 
     if is_stream || response.is_sse() {
-        let stream = response.bytes_stream();
+        let (stream, upstream_activity) = track_upstream_activity(response.bytes_stream());
         let sse_stream = create_responses_sse_stream_from_chat_with_context(stream, tool_context);
         let sse_stream = record_responses_sse_stream(sse_stream, state.codex_chat_history.clone());
 
@@ -1098,11 +1103,12 @@ async fn handle_codex_chat_to_responses_transform(
             TokenUsage::from_codex_stream_events_auto,
         );
 
-        let logged_stream = create_logged_passthrough_stream(
+        let logged_stream = create_logged_converted_stream(
             sse_stream,
             ctx.tag,
             usage_collector,
             ctx.streaming_timeout_config(),
+            upstream_activity,
             connection_guard,
             StreamErrorFormat::Responses,
         );
@@ -1232,7 +1238,7 @@ async fn handle_codex_anthropic_to_responses_transform(
     // explicit JSON media type. Explicit JSON is buffered below so 2xx error
     // envelopes and gateways that ignore stream:true can be converted faithfully.
     if response.is_sse() || (is_stream && !response.is_json()) {
-        let stream = response.bytes_stream();
+        let (stream, upstream_activity) = track_upstream_activity(response.bytes_stream());
         let sse_stream =
             create_responses_sse_stream_from_anthropic_with_context(stream, codex_tool_context);
         return build_codex_anthropic_sse_response(
@@ -1240,6 +1246,7 @@ async fn handle_codex_anthropic_to_responses_transform(
             ctx,
             state,
             status,
+            Some(upstream_activity),
             connection_guard,
         );
     }
@@ -1283,6 +1290,7 @@ async fn handle_codex_anthropic_to_responses_transform(
             ctx,
             state,
             status,
+            None,
             connection_guard,
         );
     }
@@ -1337,6 +1345,7 @@ fn build_codex_anthropic_sse_response(
     ctx: &RequestContext,
     state: &ProxyState,
     status: StatusCode,
+    upstream_activity: Option<UpstreamActivity>,
     connection_guard: Option<ActiveConnectionGuard>,
 ) -> Result<axum::response::Response, ProxyError> {
     let usage_collector = converted_stream_usage_collector(
@@ -1347,14 +1356,28 @@ fn build_codex_anthropic_sse_response(
         TokenUsage::from_codex_stream_events_auto,
     );
 
-    let logged_stream = create_logged_passthrough_stream(
-        sse_stream,
-        ctx.tag,
-        usage_collector,
-        ctx.streaming_timeout_config(),
-        connection_guard,
-        StreamErrorFormat::Responses,
-    );
+    let logged_stream: Box<
+        dyn futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + Unpin,
+    > = match upstream_activity {
+        // CCS-073: a live upstream stream is timed on its own bytes.
+        Some(activity) => Box::new(Box::pin(create_logged_converted_stream(
+            sse_stream,
+            ctx.tag,
+            usage_collector,
+            ctx.streaming_timeout_config(),
+            activity,
+            connection_guard,
+            StreamErrorFormat::Responses,
+        ))),
+        None => Box::new(Box::pin(create_logged_passthrough_stream(
+            sse_stream,
+            ctx.tag,
+            usage_collector,
+            ctx.streaming_timeout_config(),
+            connection_guard,
+            StreamErrorFormat::Responses,
+        ))),
+    };
 
     let mut headers = axum::http::HeaderMap::new();
     headers.insert(

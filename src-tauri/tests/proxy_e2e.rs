@@ -47,6 +47,8 @@ enum Reply {
     SseThenDisconnect(String),
     /// `text/event-stream` that sends the given bytes and then goes silent forever.
     SseThenHang(String),
+    /// `text/event-stream` whose chunks are sent after the given delays (ms).
+    SseTimed(Vec<(u64, String)>),
     /// One reply per request, in order; the last one repeats.
     Sequence(Vec<Reply>),
     /// 200 JSON body gzip-compressed with `content-encoding: gzip`.
@@ -171,6 +173,17 @@ async fn mock_handler(
             let stream =
                 futures::stream::once(async move { Ok::<_, std::io::Error>(Bytes::from(text)) })
                     .chain(futures::stream::pending());
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", "text/event-stream")
+                .body(Body::from_stream(stream))
+                .unwrap()
+        }
+        Reply::SseTimed(chunks) => {
+            let stream = futures::stream::iter(chunks).then(|(delay, text)| async move {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                Ok::<_, std::io::Error>(Bytes::from(text))
+            });
             Response::builder()
                 .status(StatusCode::OK)
                 .header("content-type", "text/event-stream")
@@ -1315,5 +1328,60 @@ async fn native_anthropic_request_follows_the_https_proxy_env() {
         head.starts_with("CONNECT upstream.cc-switch.invalid:443 HTTP/1.1"),
         "{head}"
     );
+    harness.stop().await;
+}
+
+/// CCS-073: keep-alive comments from an OpenAI-compatible upstream keep the
+/// Claude->OpenAI transformed stream alive past the idle limit, although the
+/// converter emits nothing for them. A truly silent upstream still times out
+/// (`stream_idle_timeout_ends_the_stream_with_an_error_event`).
+#[tokio::test]
+async fn keep_alive_comments_keep_a_converted_stream_alive() {
+    let _guard = serial().lock().await;
+    let chunk = |v: Value| format!("data: {v}\n\n");
+    let mut chunks = vec![(
+        0,
+        chunk(json!({
+            "id": "chatcmpl-1", "model": "gpt-4o",
+            "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Hi"}}]
+        })),
+    )];
+    for _ in 0..8 {
+        chunks.push((400, ": keep-alive\n\n".to_string()));
+    }
+    chunks.push((
+        0,
+        chunk(json!({
+            "id": "chatcmpl-1", "model": "gpt-4o",
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]
+        })),
+    ));
+    chunks.push((0, "data: [DONE]\n\n".to_string()));
+    let upstream = MockUpstream::start(Reply::SseTimed(chunks)).await;
+    let harness = start_proxy_with(
+        &[claude_provider(
+            "a",
+            &upstream.base_url(),
+            Some("openai_chat"),
+        )],
+        1,
+        Overrides {
+            failover: true,
+            streaming_first_byte_timeout: Some(5),
+            streaming_idle_timeout: Some(1),
+            ..Default::default()
+        },
+    )
+    .await;
+
+    let response = harness.post("/v1/messages", &simple_request(true)).await;
+    assert_eq!(response.status(), 200);
+    let text = tokio::time::timeout(Duration::from_secs(15), response.text())
+        .await
+        .expect("client stream hung")
+        .unwrap_or_default();
+    let types = event_types(&sse_events(&text));
+    assert!(!types.iter().any(|t| t == "error"), "{types:?}");
+    assert_eq!(types.last().map(String::as_str), Some("message_stop"));
     harness.stop().await;
 }

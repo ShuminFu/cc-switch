@@ -819,12 +819,117 @@ async fn log_usage_internal(
     }
 }
 
+/// When upstream bytes last arrived (CCS-073). A tap on the raw upstream
+/// stream updates it; the timeout wrapper after a format converter reads it,
+/// so the first-byte and idle limits measure upstream silence rather than
+/// converter silence (keep-alive comments, dropped reasoning deltas and
+/// buffered tool arguments produce no converted output).
+#[derive(Clone, Debug)]
+pub struct UpstreamActivity {
+    origin: tokio::time::Instant,
+    /// Milliseconds after `origin` of the last upstream chunk; `u64::MAX`
+    /// until the first one.
+    last_ms: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl UpstreamActivity {
+    fn new() -> Self {
+        Self {
+            origin: tokio::time::Instant::now(),
+            last_ms: Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX)),
+        }
+    }
+
+    fn touch(&self) {
+        let ms = self.origin.elapsed().as_millis().min(u64::MAX as u128 - 1) as u64;
+        self.last_ms.store(ms, Ordering::Release);
+    }
+
+    /// Whether any upstream chunk has arrived.
+    fn seen(&self) -> bool {
+        self.last_ms.load(Ordering::Acquire) != u64::MAX
+    }
+
+    /// Time since the last upstream chunk (since the tap was created when
+    /// none has arrived yet).
+    fn since_last(&self) -> Duration {
+        let last = match self.last_ms.load(Ordering::Acquire) {
+            u64::MAX => self.origin,
+            ms => self.origin + Duration::from_millis(ms),
+        };
+        last.elapsed()
+    }
+}
+
+/// Tap the raw upstream byte stream (before a format converter) so the
+/// streaming timeouts can follow upstream activity (CCS-073).
+pub fn track_upstream_activity(
+    stream: impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
+) -> (
+    impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
+    UpstreamActivity,
+) {
+    let activity = UpstreamActivity::new();
+    let tap = activity.clone();
+    let stream = stream.inspect(move |chunk| {
+        if chunk.is_ok() {
+            tap.touch();
+        }
+    });
+    (stream, activity)
+}
+
 /// 创建带日志记录和超时控制的透传流
 pub fn create_logged_passthrough_stream(
     stream: impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
     tag: &'static str,
     usage_collector: Option<SseUsageCollector>,
     timeout_config: StreamingTimeoutConfig,
+    connection_guard: Option<ActiveConnectionGuard>,
+    error_format: StreamErrorFormat,
+) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
+    create_logged_stream(
+        stream,
+        tag,
+        usage_collector,
+        timeout_config,
+        None,
+        connection_guard,
+        error_format,
+    )
+}
+
+/// [`create_logged_passthrough_stream`] for a converted stream: the
+/// first-byte and idle timeouts run on the upstream bytes seen by
+/// `activity` ([`track_upstream_activity`] applied before the converter),
+/// not on the converter's output (CCS-073). The terminal error event is
+/// still emitted in the client's protocol, after the converter.
+pub fn create_logged_converted_stream(
+    stream: impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
+    tag: &'static str,
+    usage_collector: Option<SseUsageCollector>,
+    timeout_config: StreamingTimeoutConfig,
+    activity: UpstreamActivity,
+    connection_guard: Option<ActiveConnectionGuard>,
+    error_format: StreamErrorFormat,
+) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
+    create_logged_stream(
+        stream,
+        tag,
+        usage_collector,
+        timeout_config,
+        Some(activity),
+        connection_guard,
+        error_format,
+    )
+}
+
+fn create_logged_stream(
+    stream: impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
+    tag: &'static str,
+    usage_collector: Option<SseUsageCollector>,
+    timeout_config: StreamingTimeoutConfig,
+    activity: Option<UpstreamActivity>,
     connection_guard: Option<ActiveConnectionGuard>,
     error_format: StreamErrorFormat,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
@@ -854,8 +959,12 @@ pub fn create_logged_passthrough_stream(
         tokio::pin!(stream);
 
         loop {
-            // 选择超时时间：首字节超时或静默期超时
-            let timeout_duration = if is_first_chunk {
+            // 选择超时时间：首字节超时或静默期超时。转换流按上游字节计时（CCS-073）。
+            let waiting_for_first = match &activity {
+                Some(activity) => !activity.seen(),
+                None => is_first_chunk,
+            };
+            let timeout_duration = if waiting_for_first {
                 first_byte_timeout
             } else {
                 idle_timeout
@@ -863,13 +972,25 @@ pub fn create_logged_passthrough_stream(
 
             let chunk_result = match timeout_duration {
                 Some(duration) => {
-                    match tokio::time::timeout(duration, stream.next()).await {
+                    let wait = match &activity {
+                        Some(activity) => duration.saturating_sub(activity.since_last()),
+                        None => duration,
+                    };
+                    match tokio::time::timeout(wait, stream.next()).await {
                         Ok(Some(chunk)) => Some(chunk),
                         Ok(None) => None, // 流结束
                         Err(_) => {
+                            // CCS-073: the converter was silent but upstream bytes
+                            // arrived within the limit; keep waiting.
+                            if activity
+                                .as_ref()
+                                .is_some_and(|activity| activity.since_last() < duration)
+                            {
+                                continue;
+                            }
                             // 超时：计入 provider 健康度，并给客户端补一个协议内的终止错误事件，
                             // 而不是直接截断 chunked body（PROXY-09）
-                            let message = if is_first_chunk {
+                            let message = if waiting_for_first {
                                 format!("stream first byte timeout: no data for {}s", duration.as_secs())
                             } else {
                                 ProxyError::StreamIdleTimeout(duration.as_secs()).to_string()
@@ -1570,6 +1691,144 @@ pub(crate) mod tests {
         collector.finish().await;
         let events = captured.lock().unwrap().clone();
         events
+    }
+
+    /// An OpenAI-chat upstream for the Claude transform: one content chunk,
+    /// then `: ping` every `ping_every` for `pings` times, then the finish
+    /// chunk and `[DONE]`.
+    fn chat_upstream_with_pings(
+        ping_every: Duration,
+        pings: usize,
+    ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static {
+        let chunk = |v: serde_json::Value| Bytes::from(format!("data: {v}\n\n"));
+        let head = futures::stream::iter(vec![Ok(chunk(serde_json::json!({
+            "id": "chatcmpl-1", "model": "gpt", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Hi"}}]
+        })))]);
+        let pings = futures::stream::iter(0..pings).then(move |_| async move {
+            tokio::time::sleep(ping_every).await;
+            Ok(Bytes::from_static(b": ping\n\n"))
+        });
+        let tail = futures::stream::iter(vec![
+            Ok(chunk(serde_json::json!({
+                "id": "chatcmpl-1", "model": "gpt", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]
+            }))),
+            Ok(Bytes::from_static(b"data: [DONE]\n\n")),
+        ]);
+        head.chain(pings).chain(tail)
+    }
+
+    async fn collect_text(
+        stream: impl Stream<Item = Result<Bytes, std::io::Error>> + Send,
+    ) -> String {
+        let chunks: Vec<_> = stream.collect().await;
+        chunks
+            .into_iter()
+            .map(|c| String::from_utf8_lossy(&c.unwrap()).into_owned())
+            .collect()
+    }
+
+    /// CCS-073: keep-alive comments keep a Claude->OpenAI transformed stream
+    /// alive past the idle limit although the converter emits nothing for
+    /// them (the ticket's 10 s pings for 300 s under a 180 s limit, scaled
+    /// down to 250 ms pings for 3 s under a 1 s limit).
+    #[tokio::test]
+    async fn converted_stream_idle_timeout_follows_upstream_bytes() {
+        let (upstream, activity) =
+            track_upstream_activity(chat_upstream_with_pings(Duration::from_millis(250), 12));
+        let converted = crate::proxy::providers::streaming::create_anthropic_sse_stream(upstream);
+        let logged = create_logged_converted_stream(
+            converted,
+            "test",
+            None,
+            StreamingTimeoutConfig {
+                first_byte_timeout: 1,
+                idle_timeout: 1,
+            },
+            activity,
+            None,
+            StreamErrorFormat::Anthropic,
+        );
+        let text = collect_text(logged).await;
+        assert!(text.contains("message_stop"), "{text}");
+        assert!(!text.contains("\"type\":\"error\""), "{text}");
+
+        // Without the upstream tap the same stream is cut by the idle timeout:
+        // the converter is silent for the whole 300 s.
+        let converted = crate::proxy::providers::streaming::create_anthropic_sse_stream(
+            chat_upstream_with_pings(Duration::from_millis(250), 12),
+        );
+        let logged = create_logged_passthrough_stream(
+            converted,
+            "test",
+            None,
+            StreamingTimeoutConfig {
+                first_byte_timeout: 1,
+                idle_timeout: 1,
+            },
+            None,
+            StreamErrorFormat::Anthropic,
+        );
+        let text = collect_text(logged).await;
+        assert!(text.contains("\"type\":\"error\""), "{text}");
+    }
+
+    /// CCS-073: a truly silent upstream still hits the idle timeout through
+    /// the transform.
+    #[tokio::test]
+    async fn converted_stream_silent_upstream_still_times_out() {
+        let chunk = Bytes::from(format!(
+            "data: {}\n\n",
+            serde_json::json!({
+                "id": "chatcmpl-1", "model": "gpt", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Hi"}}]
+            })
+        ));
+        let upstream = futures::stream::iter(vec![Ok(chunk)]).chain(futures::stream::pending());
+        let (upstream, activity) = track_upstream_activity(upstream);
+        let converted = crate::proxy::providers::streaming::create_anthropic_sse_stream(upstream);
+        let started = tokio::time::Instant::now();
+        let logged = create_logged_converted_stream(
+            converted,
+            "test",
+            None,
+            StreamingTimeoutConfig {
+                first_byte_timeout: 1,
+                idle_timeout: 1,
+            },
+            activity,
+            None,
+            StreamErrorFormat::Anthropic,
+        );
+        let text = collect_text(logged).await;
+        assert!(text.contains("message_start"), "{text}");
+        assert!(text.contains("\"type\":\"error\""), "{text}");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= Duration::from_secs(1) && elapsed < Duration::from_secs(5),
+            "{elapsed:?}"
+        );
+    }
+
+    /// CCS-073: with no upstream byte at all, the first-byte limit applies.
+    #[tokio::test]
+    async fn converted_stream_without_upstream_bytes_hits_first_byte_timeout() {
+        let (upstream, activity) = track_upstream_activity(futures::stream::pending());
+        let converted = crate::proxy::providers::streaming::create_anthropic_sse_stream(upstream);
+        let started = tokio::time::Instant::now();
+        let logged = create_logged_converted_stream(
+            converted,
+            "test",
+            None,
+            StreamingTimeoutConfig {
+                first_byte_timeout: 1,
+                idle_timeout: 1,
+            },
+            activity,
+            None,
+            StreamErrorFormat::Anthropic,
+        );
+        let text = collect_text(logged).await;
+        assert!(text.contains("first byte timeout"), "{text}");
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[tokio::test]
