@@ -2,6 +2,21 @@
 
 use super::*;
 
+/// A live-config token worth syncing into the provider: trimmed, non-empty and
+/// not a takeover token. Every app's live-to-provider sync uses this rule.
+fn usable_live_token(token: &str) -> Option<&str> {
+    let token = token.trim();
+    (!token.is_empty() && !is_proxy_token(token)).then_some(token)
+}
+
+/// Whether a provider env holds a non-empty value under `key` (the same test
+/// the Claude adapter uses to pick the key and auth scheme).
+fn env_has_value(env: &Map<String, Value>, key: &str) -> bool {
+    env.get(key)
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.trim().is_empty())
+}
+
 impl ProxyService {
     /// 为指定应用开启/关闭 Live 接管
     ///
@@ -284,12 +299,13 @@ impl ProxyService {
                                 "OPENAI_API_KEY",
                             ]
                             .into_iter()
+                            // 取第一个值可用的 key：空值或占位符不能挡住后面的真实 key
                             .find_map(|key| {
                                 env.get(key)
                                     .and_then(|v| v.as_str())
-                                    .map(|s| (key, s.trim()))
-                            })
-                            .filter(|(_, token)| !token.is_empty() && !is_proxy_token(token));
+                                    .and_then(usable_live_token)
+                                    .map(|token| (key, token))
+                            });
 
                             if let Some((token_key, token)) = token_pair {
                                 let env_obj = provider
@@ -302,15 +318,17 @@ impl ProxyService {
                                         if token_key == "ANTHROPIC_AUTH_TOKEN"
                                             || token_key == "ANTHROPIC_API_KEY"
                                         {
+                                            // 只覆盖供应商在用（非空）的字段，空字段视同不存在：
+                                            // 填进空的 ANTHROPIC_AUTH_TOKEN 会让代理改走 Bearer 鉴权
                                             let mut updated = false;
-                                            if obj.contains_key("ANTHROPIC_AUTH_TOKEN") {
+                                            if env_has_value(obj, "ANTHROPIC_AUTH_TOKEN") {
                                                 obj.insert(
                                                     "ANTHROPIC_AUTH_TOKEN".to_string(),
                                                     json!(token),
                                                 );
                                                 updated = true;
                                             }
-                                            if obj.contains_key("ANTHROPIC_API_KEY") {
+                                            if env_has_value(obj, "ANTHROPIC_API_KEY") {
                                                 obj.insert(
                                                     "ANTHROPIC_API_KEY".to_string(),
                                                     json!(token),
@@ -379,8 +397,7 @@ impl ProxyService {
                             .get("auth")
                             .and_then(|v| v.get("OPENAI_API_KEY"))
                             .and_then(|v| v.as_str())
-                            .map(|s| s.trim())
-                            .filter(|s| !s.is_empty() && !is_proxy_token(s))
+                            .and_then(usable_live_token)
                         {
                             if let Some(auth_obj) = provider
                                 .settings_config
@@ -431,8 +448,7 @@ impl ProxyService {
                             .get("env")
                             .and_then(|v| v.get("GEMINI_API_KEY"))
                             .and_then(|v| v.as_str())
-                            .map(|s| s.trim())
-                            .filter(|s| !s.is_empty() && !is_proxy_token(s))
+                            .and_then(usable_live_token)
                         {
                             if let Some(env_obj) = provider
                                 .settings_config
@@ -488,7 +504,7 @@ impl ProxyService {
                         if let Some(token) =
                             crate::grok_config::extract_inline_api_key(live_config_toml)
                         {
-                            if !token.is_empty() && !is_proxy_token(&token) {
+                            if usable_live_token(&token).is_some() {
                                 if let Some(provider_config) = provider
                                     .settings_config
                                     .get("config")

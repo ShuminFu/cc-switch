@@ -1049,3 +1049,104 @@ async fn sync_claude_token_respects_existing_api_key_field() {
         "should not add ANTHROPIC_AUTH_TOKEN when absent"
     );
 }
+
+async fn claude_provider_env_after_sync(
+    provider_env: Value,
+    live_env: Value,
+) -> Map<String, Value> {
+    let db = Arc::new(Database::memory().expect("init db"));
+    let service = ProxyService::new(db.clone());
+    let provider = Provider::with_id(
+        "p1".to_string(),
+        "P1".to_string(),
+        json!({ "env": provider_env }),
+        None,
+    );
+    db.save_provider("claude", &provider)
+        .expect("save provider");
+    db.set_current_provider("claude", "p1")
+        .expect("set current provider");
+
+    service
+        .sync_live_config_to_provider(&AppType::Claude, &json!({ "env": live_env }))
+        .await
+        .expect("sync");
+
+    db.get_provider_by_id("p1", "claude")
+        .expect("get provider")
+        .expect("provider exists")
+        .settings_config
+        .get("env")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .expect("env object")
+}
+
+#[tokio::test]
+#[serial]
+async fn sync_claude_token_takes_api_key_behind_an_empty_auth_token() {
+    let _home = TestHome::new();
+    crate::settings::reload_settings().expect("reload settings");
+    let live_env = json!({
+        "ANTHROPIC_AUTH_TOKEN": "",
+        "ANTHROPIC_API_KEY": "sk-new"
+    });
+
+    // Provider without any token key: the live key name is used.
+    let env = claude_provider_env_after_sync(
+        json!({ "ANTHROPIC_BASE_URL": "https://api.anthropic.com" }),
+        live_env.clone(),
+    )
+    .await;
+    assert_eq!(env.get("ANTHROPIC_API_KEY"), Some(&json!("sk-new")));
+    assert!(!env.contains_key("ANTHROPIC_AUTH_TOKEN"));
+
+    // Provider with the same empty ANTHROPIC_AUTH_TOKEN: only the key in use is
+    // updated, so the proxy keeps sending x-api-key instead of Bearer.
+    let env = claude_provider_env_after_sync(
+        json!({
+            "ANTHROPIC_BASE_URL": "https://api.anthropic.com",
+            "ANTHROPIC_AUTH_TOKEN": "",
+            "ANTHROPIC_API_KEY": "sk-old"
+        }),
+        live_env,
+    )
+    .await;
+    assert_eq!(env.get("ANTHROPIC_API_KEY"), Some(&json!("sk-new")));
+    assert_eq!(env.get("ANTHROPIC_AUTH_TOKEN"), Some(&json!("")));
+}
+
+#[tokio::test]
+#[serial]
+async fn sync_claude_token_keeps_single_key_and_placeholder_behavior() {
+    let _home = TestHome::new();
+    crate::settings::reload_settings().expect("reload settings");
+    let provider_env = json!({
+        "ANTHROPIC_BASE_URL": "https://api.anthropic.com",
+        "ANTHROPIC_API_KEY": "sk-old"
+    });
+
+    let env = claude_provider_env_after_sync(
+        provider_env.clone(),
+        json!({ "ANTHROPIC_API_KEY": "  sk-single  " }),
+    )
+    .await;
+    assert_eq!(env.get("ANTHROPIC_API_KEY"), Some(&json!("sk-single")));
+    assert!(!env.contains_key("ANTHROPIC_AUTH_TOKEN"));
+
+    for placeholder in [
+        PROXY_TOKEN_PLACEHOLDER.to_string(),
+        format!("{PROXY_TOKEN_PLACEHOLDER}_0123abcd"),
+    ] {
+        let env = claude_provider_env_after_sync(
+            provider_env.clone(),
+            json!({ "ANTHROPIC_AUTH_TOKEN": placeholder }),
+        )
+        .await;
+        assert_eq!(
+            Value::Object(env),
+            provider_env,
+            "a placeholder-only live env must leave the provider untouched"
+        );
+    }
+}
