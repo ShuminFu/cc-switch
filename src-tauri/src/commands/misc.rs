@@ -48,7 +48,20 @@ fn output_with_timeout(
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
-        cmd.process_group(0);
+        // A session of its own: the child leads a new process group, so the
+        // whole tree can be killed, and has no controlling terminal. In a mere
+        // background process group, an interactive shell (`$SHELL -lic`)
+        // stops itself with SIGTTIN when the app runs under a terminal
+        // (`tauri dev`, a terminal launch, `cargo test`).
+        // SAFETY: setsid() is async-signal-safe and touches no Rust state.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
     }
     let mut child = cmd
         .stdin(Stdio::null())
@@ -107,7 +120,7 @@ fn output_with_timeout(
 fn kill_process_tree(child: &mut std::process::Child) {
     #[cfg(unix)]
     {
-        // The child leads its own process group (process_group(0) above).
+        // The child leads its own session and process group (setsid above).
         let _ = std::process::Command::new("kill")
             .args(["-9", "--", &format!("-{}", child.id())])
             .stdin(std::process::Stdio::null())
@@ -4121,6 +4134,100 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert!(!alive, "the shell's sleeping child must be killed");
+    }
+
+    /// CCS-261 follow-up: when the app has a controlling terminal (`tauri dev`,
+    /// a terminal launch, `cargo test` in a shell), an interactive login shell
+    /// probe must still finish instead of stopping itself with SIGTTIN. The
+    /// test runs itself again in a new session whose controlling terminal is a
+    /// fresh pseudo-terminal, and the probe runs there.
+    #[cfg(unix)]
+    #[test]
+    fn interactive_shell_probe_finishes_under_a_controlling_terminal() {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        use std::os::unix::process::CommandExt as _;
+        use std::time::{Duration, Instant};
+        const CHILD: &str = "CC_SWITCH_TEST_PTY_PROBE_CHILD";
+
+        if std::env::var_os(CHILD).is_some() {
+            assert!(
+                std::fs::File::open("/dev/tty").is_ok(),
+                "the child must have a controlling terminal"
+            );
+            let home = tempfile::tempdir().unwrap();
+            let started = Instant::now();
+            let output = output_with_timeout(
+                std::process::Command::new("bash")
+                    .args(["-lic", "echo probe-ok"])
+                    .env("HOME", home.path()),
+                Duration::from_secs(10),
+            )
+            .expect("the probe finishes before its deadline");
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("probe-ok"),
+                "{output:?}"
+            );
+            assert!(started.elapsed() < Duration::from_secs(5));
+            return;
+        }
+        if std::process::Command::new("bash")
+            .args(["-c", "true"])
+            .status()
+            .is_err()
+        {
+            eprintln!("bash not available; skipping");
+            return;
+        }
+
+        // SAFETY: plain libc calls on a descriptor this test owns.
+        let (_master, slave) = unsafe {
+            let fd = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+            assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+            let master = OwnedFd::from_raw_fd(fd);
+            assert_eq!(libc::grantpt(master.as_raw_fd()), 0);
+            assert_eq!(libc::unlockpt(master.as_raw_fd()), 0);
+            let name = libc::ptsname(master.as_raw_fd());
+            assert!(!name.is_null());
+            (master, std::ffi::CStr::from_ptr(name).to_owned())
+        };
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "--exact",
+            "commands::misc::tests::interactive_shell_probe_finishes_under_a_controlling_terminal",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+        // SAFETY: only async-signal-safe calls between fork and exec.
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                let fd = libc::open(slave.as_ptr(), libc::O_RDWR | libc::O_NOCTTY);
+                if fd == -1 || libc::ioctl(fd, libc::TIOCSCTTY as _, 0) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let child = cmd.spawn().expect("spawn the test binary on the pty");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(child.wait_with_output());
+        });
+        let output = rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the pty run finishes")
+            .expect("pty run output");
+        assert!(
+            output.status.success(),
+            "probe under a controlling terminal failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     /// Polls `kill -0 <target>` until it fails (target gone) or ~2 s pass.
