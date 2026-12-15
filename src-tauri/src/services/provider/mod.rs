@@ -2400,6 +2400,162 @@ requires_openai_auth = true
         });
     }
 
+    /// CCS-081: the startup import is read-only. With both variant files and
+    /// a pinned legacy plugin spec, opencode.json and both .jsonc files stay
+    /// byte-identical and the variant opencode.json lists becomes current.
+    #[test]
+    #[serial]
+    fn omo_startup_import_is_read_only_and_follows_the_plugin_list() {
+        with_test_home(|state, home| {
+            let dir = home.join(".config").join("opencode");
+            fs::create_dir_all(&dir).expect("create opencode dir");
+            let opencode = "{\n  // pinned on purpose\n  \"plugin\": [\"oh-my-opencode@3.1.0\"],\n  \"theme\": \"dark\",\n}\n";
+            let standard = "{\n  // std\n  \"agents\": { \"a\": { \"model\": \"m\" } },\n}\n";
+            let slim = "{\n  // slim\n  \"agents\": { \"b\": { \"model\": \"n\" } },\n}\n";
+            let opencode_path = dir.join("opencode.json");
+            let standard_path = dir.join("oh-my-opencode.jsonc");
+            let slim_path = dir.join("oh-my-opencode-slim.jsonc");
+            fs::write(&opencode_path, opencode).expect("seed opencode.json");
+            fs::write(&standard_path, standard).expect("seed standard");
+            fs::write(&slim_path, slim).expect("seed slim");
+
+            assert!(crate::services::OmoService::import_local_configs_at_startup(state));
+
+            assert_eq!(fs::read_to_string(&opencode_path).unwrap(), opencode);
+            assert_eq!(fs::read_to_string(&standard_path).unwrap(), standard);
+            assert_eq!(fs::read_to_string(&slim_path).unwrap(), slim);
+            assert!(
+                !dir.join("oh-my-openagent.jsonc").exists(),
+                "legacy file names are left in place"
+            );
+            let current_std = state
+                .db
+                .get_current_omo_provider("opencode", "omo")
+                .unwrap()
+                .expect("standard is current");
+            assert_eq!(current_std.settings_config["agents"]["a"]["model"], "m");
+            assert!(state
+                .db
+                .get_current_omo_provider("opencode", "omo-slim")
+                .unwrap()
+                .is_none());
+        });
+    }
+
+    /// CCS-081: a config file but no plugin entry: nothing is added and no
+    /// variant is marked current.
+    #[test]
+    #[serial]
+    fn omo_startup_import_without_plugin_entry_adds_no_plugin() {
+        with_test_home(|state, home| {
+            let dir = home.join(".config").join("opencode");
+            fs::create_dir_all(&dir).expect("create opencode dir");
+            let opencode = "{ \"theme\": \"dark\" }\n";
+            fs::write(dir.join("opencode.json"), opencode).unwrap();
+            fs::write(dir.join("oh-my-openagent.jsonc"), "{ \"agents\": {} }").unwrap();
+
+            assert!(crate::services::OmoService::import_local_configs_at_startup(state));
+
+            assert_eq!(
+                fs::read_to_string(dir.join("opencode.json")).unwrap(),
+                opencode
+            );
+            assert!(state
+                .db
+                .get_current_omo_provider("opencode", "omo")
+                .unwrap()
+                .is_none());
+            assert_eq!(
+                state
+                    .db
+                    .get_all_providers("opencode")
+                    .unwrap()
+                    .values()
+                    .filter(|p| p.category.as_deref() == Some("omo"))
+                    .count(),
+                1,
+                "the provider is still imported"
+            );
+        });
+    }
+
+    /// CCS-081: switching OMO profiles keeps a pinned plugin version; the
+    /// replaced .jsonc is backed up first (B9-18).
+    #[test]
+    #[serial]
+    fn omo_switch_keeps_the_pinned_plugin_and_backs_up_the_jsonc() {
+        with_test_home(|state, home| {
+            let dir = home.join(".config").join("opencode");
+            fs::create_dir_all(&dir).expect("create opencode dir");
+            fs::write(
+                dir.join("opencode.json"),
+                "{ \"plugin\": [\"oh-my-opencode@3.1.0\", \"other\"] }",
+            )
+            .unwrap();
+            let original = "{\n  // mine\n  \"agents\": {},\n}\n";
+            fs::write(dir.join("oh-my-openagent.jsonc"), original).unwrap();
+            for id in ["omo-1", "omo-2"] {
+                let mut provider = Provider::with_id(
+                    id.to_string(),
+                    id.to_string(),
+                    json!({"agents": {"x": {"model": id}}}),
+                    None,
+                );
+                provider.category = Some("omo".to_string());
+                state.db.save_provider("opencode", &provider).unwrap();
+            }
+
+            ProviderService::switch(state, AppType::OpenCode, "omo-2").expect("switch");
+
+            let config = crate::opencode_config::read_opencode_config().unwrap();
+            assert_eq!(config["plugin"], json!(["oh-my-opencode@3.1.0", "other"]));
+            let written = fs::read_to_string(dir.join("oh-my-openagent.jsonc")).unwrap();
+            assert!(written.contains("omo-2"), "{written}");
+            let backups = crate::config::get_app_config_dir()
+                .join("backups")
+                .join("omo");
+            let found = fs::read_dir(&backups)
+                .map(|entries| {
+                    entries
+                        .filter_map(Result::ok)
+                        .any(|e| fs::read_to_string(e.path()).ok().as_deref() == Some(original))
+                })
+                .unwrap_or(false);
+            assert!(
+                found,
+                "the hand-edited .jsonc is backed up before the rewrite"
+            );
+        });
+    }
+
+    /// B9-18: disabling an OMO variant backs up the file it deletes.
+    #[test]
+    #[serial]
+    fn omo_delete_config_file_backs_up_the_deleted_file() {
+        with_test_home(|_state, home| {
+            let dir = home.join(".config").join("opencode");
+            fs::create_dir_all(&dir).expect("create opencode dir");
+            let original = "{\n  // slim notes\n  \"agents\": {},\n}\n";
+            fs::write(dir.join("oh-my-opencode-slim.jsonc"), original).unwrap();
+
+            crate::services::OmoService::delete_config_file(&crate::services::omo::SLIM)
+                .expect("delete");
+
+            assert!(!dir.join("oh-my-opencode-slim.jsonc").exists());
+            let backups = crate::config::get_app_config_dir()
+                .join("backups")
+                .join("omo");
+            let found = fs::read_dir(&backups)
+                .map(|entries| {
+                    entries
+                        .filter_map(Result::ok)
+                        .any(|e| fs::read_to_string(e.path()).ok().as_deref() == Some(original))
+                })
+                .unwrap_or(false);
+            assert!(found, "the deleted file is backed up");
+        });
+    }
+
     #[test]
     #[serial]
     fn additive_sync_reports_failed_provider_and_writes_the_rest() {

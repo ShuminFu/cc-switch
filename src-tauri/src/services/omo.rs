@@ -917,6 +917,7 @@ impl OmoService {
             OmoConfigLocation::Unified(path) => {
                 let mut document = UnifiedConfigDocument::load(path)?;
                 if document.set_opencode_section(&merged)? {
+                    crate::config::backup_live_file("omo", path);
                     let previous_contents = Some(document.original_source.as_bytes().to_vec());
                     let expected_contents = Some(document.save()?);
                     (previous_contents, expected_contents)
@@ -927,6 +928,10 @@ impl OmoService {
             OmoConfigLocation::Legacy(path) => {
                 let _guard = omo_write_lock().lock()?;
                 let previous_contents = Self::snapshot_config_file(path)?;
+                if previous_contents.is_some() {
+                    // B9-18: the hand-edited .jsonc loses its comments here.
+                    crate::config::backup_live_file("omo", path);
+                }
                 #[allow(clippy::disallowed_methods)]
                 // CCS-037: oh-my-opencode agent settings, no provider credentials
                 let expected_contents = Some(write_json_file_with_contents(path, &merged)?);
@@ -978,6 +983,7 @@ impl OmoService {
 
         let result = (|| -> Result<(), AppError> {
             if let Some(path) = &unified_path {
+                crate::config::backup_live_file("omo", path);
                 if let Some((snapshot, expected_contents)) =
                     Self::remove_unified_config_section(path)?
                 {
@@ -990,6 +996,8 @@ impl OmoService {
                 if snapshot.is_none() {
                     continue;
                 }
+                // B9-18: keep a copy of the user's file before deleting it.
+                crate::config::backup_live_file("omo", path);
                 std::fs::remove_file(path).map_err(|e| AppError::io(path, e))?;
                 applied_changes.push((path.clone(), snapshot, None));
             }
@@ -1103,30 +1111,62 @@ impl OmoService {
         };
 
         state.db.save_provider("opencode", &provider)?;
-        state
-            .db
-            .set_omo_provider_current("opencode", &provider.id, v.category)?;
-        let imported_from_canonical_legacy = matches!(
-            &location,
-            OmoConfigLocation::Legacy(path)
-                if path.file_name().and_then(|n| n.to_str()) == Some(v.preferred_filename)
-        );
-        if imported_from_canonical_legacy {
-            // The file already holds exactly what was imported: keep the
-            // user's comments and key order instead of rewriting it (SVC-47).
-            // Only make sure the plugin is registered in opencode.json.
-            let _operation_guard = omo_operation_lock().lock()?;
-            crate::opencode_config::add_plugin(
-                &crate::opencode_config::get_opencode_config_path(),
-                v.plugin_name,
-            )?;
-        } else {
-            // The unified `[opencode]` section is updated in place (and left
-            // alone when unchanged) by the document writer.
-            // Imported from a legacy/alternate file name: write the canonical file.
-            Self::write_config_to_file(state, v)?;
+        // CCS-081: import is read-only. opencode.json and the .jsonc files
+        // are left byte-identical (no plugin added, no pin replaced, legacy
+        // file names kept); the variant whose plugin family opencode.json
+        // already lists, at any version, becomes current. Neither: none.
+        match crate::opencode_config::has_plugin_with_prefixes(
+            &crate::opencode_config::get_opencode_config_path(),
+            v.plugin_prefixes,
+        ) {
+            Ok(true) => state
+                .db
+                .set_omo_provider_current("opencode", &provider.id, v.category)?,
+            Ok(false) => {}
+            Err(err) => log::warn!(
+                "{}: could not read the OpenCode plugin list; imported provider not marked current: {err}",
+                v.label
+            ),
         }
         Ok(provider)
+    }
+
+    /// Startup import of both OMO variants (each only while the DB has no
+    /// provider of that category). Read-only towards the live files
+    /// (CCS-081). Returns whether anything was imported.
+    pub fn import_local_configs_at_startup(state: &AppState) -> bool {
+        let mut changed = false;
+        for v in [&STANDARD, &SLIM] {
+            let has_variant = state
+                .db
+                .get_all_providers("opencode")
+                .map(|providers| {
+                    providers
+                        .values()
+                        .any(|p| p.category.as_deref() == Some(v.category))
+                })
+                .unwrap_or(false);
+            if has_variant {
+                continue;
+            }
+            match Self::import_from_local(state, v) {
+                Ok(provider) => {
+                    changed = true;
+                    log::info!(
+                        "✓ Imported {} config from local as provider '{}'",
+                        v.label,
+                        provider.name
+                    );
+                }
+                Err(AppError::OmoConfigNotFound) => {
+                    log::debug!("○ No {} config to import", v.label);
+                }
+                Err(e) => {
+                    log::warn!("✗ Failed to import {} config from local: {e}", v.label);
+                }
+            }
+        }
+        changed
     }
 
     pub fn read_local_file(v: &OmoVariant) -> Result<OmoLocalFileData, AppError> {

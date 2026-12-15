@@ -1864,70 +1864,10 @@ fn run_startup_imports(
     timings.push(emit_startup_progress(app, phase.finish()));
     phase = init_status::StartupPhase::start("omo_import");
 
-    // 2. OMO 配置导入（当数据库中无 OMO provider 时，从本地文件导入）
-    {
-        let has_omo = app_state
-            .db
-            .get_all_providers("opencode")
-            .map(|providers| {
-                providers
-                    .values()
-                    .any(|p| p.category.as_deref() == Some("omo"))
-            })
-            .unwrap_or(false);
-        if !has_omo {
-            match crate::services::OmoService::import_from_local(
-                app_state,
-                &crate::services::omo::STANDARD,
-            ) {
-                Ok(provider) => {
-                    changed = true;
-                    log::info!(
-                        "✓ Imported OMO config from local as provider '{}'",
-                        provider.name
-                    );
-                }
-                Err(AppError::OmoConfigNotFound) => {
-                    log::debug!("○ No OMO config to import");
-                }
-                Err(e) => {
-                    log::warn!("✗ Failed to import OMO config from local: {e}");
-                }
-            }
-        }
-    }
-
-    // 2.3 OMO Slim config import (when no omo-slim provider in DB, import from local)
-    {
-        let has_omo_slim = app_state
-            .db
-            .get_all_providers("opencode")
-            .map(|providers| {
-                providers
-                    .values()
-                    .any(|p| p.category.as_deref() == Some("omo-slim"))
-            })
-            .unwrap_or(false);
-        if !has_omo_slim {
-            match crate::services::OmoService::import_from_local(
-                app_state,
-                &crate::services::omo::SLIM,
-            ) {
-                Ok(provider) => {
-                    changed = true;
-                    log::info!(
-                        "✓ Imported OMO Slim config from local as provider '{}'",
-                        provider.name
-                    );
-                }
-                Err(AppError::OmoConfigNotFound) => {
-                    log::debug!("○ No OMO Slim config to import");
-                }
-                Err(e) => {
-                    log::warn!("✗ Failed to import OMO Slim config from local: {e}");
-                }
-            }
-        }
+    // 2. OMO / OMO Slim 配置导入（DB 中无该类 provider 时，从本地文件只读导入，
+    // CCS-081：不写 opencode.json，不改 .jsonc）
+    if crate::services::OmoService::import_local_configs_at_startup(app_state) {
+        changed = true;
     }
 
     timings.push(emit_startup_progress(app, phase.finish()));

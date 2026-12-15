@@ -295,9 +295,19 @@ pub fn add_plugin(path: &Path, plugin_name: &str) -> Result<(), AppError> {
     let _guard = opencode_config_lock().lock()?;
     let mut config = read_opencode_config_from_path(path)?;
     let normalized_plugin_name = canonicalize_plugin_name(plugin_name);
-    let target_is_omo =
-        matches_any_plugin_prefix(&normalized_plugin_name, &STANDARD_OMO_PLUGIN_PREFIXES)
-            || matches_any_plugin_prefix(&normalized_plugin_name, &SLIM_OMO_PLUGIN_PREFIXES);
+    // CCS-081: an entry of the target's own family (any version, legacy
+    // name included) is the same plugin; it is kept with its version pin
+    // instead of being replaced by the requested `@latest` spec.
+    let target_family: Option<&[&str]> =
+        if matches_any_plugin_prefix(&normalized_plugin_name, &SLIM_OMO_PLUGIN_PREFIXES) {
+            Some(&SLIM_OMO_PLUGIN_PREFIXES)
+        } else if matches_any_plugin_prefix(&normalized_plugin_name, &STANDARD_OMO_PLUGIN_PREFIXES)
+        {
+            Some(&STANDARD_OMO_PLUGIN_PREFIXES)
+        } else {
+            None
+        };
+    let target_is_omo = target_family.is_some();
     let mut changed = false;
 
     let plugins = config.get_mut("plugin").and_then(|v| v.as_array_mut());
@@ -309,7 +319,10 @@ pub fn add_plugin(path: &Path, plugin_name: &str) -> Result<(), AppError> {
                 let Some(existing_name) = value.as_str() else {
                     return true;
                 };
-                if existing_name == normalized_plugin_name {
+                if existing_name == normalized_plugin_name
+                    || target_family
+                        .is_some_and(|family| matches_any_plugin_prefix(existing_name, family))
+                {
                     if found_target {
                         changed = true;
                         return false;
@@ -345,6 +358,20 @@ pub fn add_plugin(path: &Path, plugin_name: &str) -> Result<(), AppError> {
     }
 
     write_opencode_config_to_path_with_contents(path, &config).map(|_| ())
+}
+
+/// Whether `path`'s `plugin` array lists a plugin of the given family at
+/// any version. A missing file or array means no.
+pub fn has_plugin_with_prefixes(path: &Path, prefixes: &[&str]) -> Result<bool, AppError> {
+    let config = read_opencode_config_from_path(path)?;
+    Ok(config
+        .get("plugin")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .any(|name| matches_any_plugin_prefix(name, prefixes))
+        }))
 }
 
 pub fn remove_plugins_by_prefixes(path: &Path, prefixes: &[&str]) -> Result<bool, AppError> {
@@ -623,6 +650,28 @@ mod crud_tests {
         add_plugin(&get_opencode_config_path(), "oh-my-openagent@1.2.3").unwrap();
         let config = read_opencode_config().unwrap();
         assert_eq!(config["plugin"], json!(["oh-my-openagent@1.2.3"]));
+    }
+
+    /// CCS-081: an existing same-family spec keeps its version pin.
+    #[test]
+    fn add_plugin_keeps_a_pinned_same_family_spec() {
+        let _home = isolated_home();
+        write_raw("{\n  // pins\n  \"plugin\": [\"oh-my-opencode@3.1.0\", \"x\"]\n}\n");
+        let before = read_raw();
+        add_plugin(&get_opencode_config_path(), "oh-my-openagent@latest").unwrap();
+        assert_eq!(read_raw(), before, "nothing to change");
+        write_raw("{\"plugin\": [\"oh-my-opencode-slim@0.9.1\"]}");
+        add_plugin(&get_opencode_config_path(), "oh-my-opencode-slim@latest").unwrap();
+        assert_eq!(
+            read_opencode_config().unwrap()["plugin"],
+            json!(["oh-my-opencode-slim@0.9.1"])
+        );
+        // An explicit family switch still replaces the other family.
+        add_plugin(&get_opencode_config_path(), "oh-my-openagent@latest").unwrap();
+        assert_eq!(
+            read_opencode_config().unwrap()["plugin"],
+            json!(["oh-my-openagent@latest"])
+        );
     }
 
     #[test]
