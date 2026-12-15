@@ -149,7 +149,7 @@ export function useAppEventBridges(
       if (warnings.length === 0) return;
       toast.warning(
         t("profiles.applyWarnings", {
-          warningCount: warnings.length,
+          count: warnings.length,
           details: warnings.join("\n"),
         }),
         { closeButton: true, duration: 10000 },

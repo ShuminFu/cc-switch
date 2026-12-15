@@ -2054,7 +2054,7 @@
     "deleteFailed": "プロジェクトの削除に失敗しました: {{detail}}",
     "applySuccess": "プロジェクトを適用しました",
     "applyFailed": "プロジェクトの適用に失敗しました: {{detail}}",
-    "applyWarnings": "プロジェクトを適用しました（警告 {{warningCount}} 件）：\n{{details}}",
+    "applyWarnings_other": "プロジェクトを適用しました（警告 {{count}} 件）：\n{{details}}",
     "clearSuccess": "プロジェクトを使用しない状態に切り替えました"
   },
   "workspace": {

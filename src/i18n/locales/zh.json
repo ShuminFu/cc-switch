@@ -2054,7 +2054,7 @@
     "deleteFailed": "删除项目失败: {{detail}}",
     "applySuccess": "项目已应用",
     "applyFailed": "应用项目失败: {{detail}}",
-    "applyWarnings": "项目已应用，{{warningCount}} 条警告：\n{{details}}",
+    "applyWarnings_other": "项目已应用，{{count}} 条警告：\n{{details}}",
     "clearSuccess": "已切换为不使用项目"
   },
   "workspace": {

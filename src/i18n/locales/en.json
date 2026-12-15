@@ -2080,7 +2080,8 @@
     "deleteFailed": "Failed to delete project: {{detail}}",
     "applySuccess": "Project applied",
     "applyFailed": "Failed to apply project: {{detail}}",
-    "applyWarnings": "Project applied with {{warningCount}} warning(s):\n{{details}}",
+    "applyWarnings_one": "Project applied with {{count}} warning:\n{{details}}",
+    "applyWarnings_other": "Project applied with {{count}} warnings:\n{{details}}",
     "clearSuccess": "Switched to no project"
   },
   "workspace": {

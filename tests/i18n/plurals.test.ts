@@ -58,6 +58,7 @@ const pluralBases = Object.keys(flat.en)
 // Values for the other placeholders some count strings use.
 const PARAMS = {
   action: "ACTION",
+  details: "DETAILS",
   failed: 4,
   limit: 9000,
   list: "LIST",
@@ -88,6 +89,10 @@ describe("English count strings agree with the count (CCS-250)", () => {
     expect(t("providerForm.fetchModelsSuccess", 1)).toBe("Found 1 model");
     expect(t("mcp.serverCount", 1)).toBe("1 MCP server configured");
     expect(t("mcp.serverCount", 0)).toBe("0 MCP servers configured");
+    const tEn = i18n.getFixedT("en");
+    expect(tEn("profiles.applyWarnings", { count: 1, details: "x" })).toBe(
+      "Project applied with 1 warning:\nx",
+    );
   });
 
   describe("session relative times", () => {

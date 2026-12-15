@@ -2054,7 +2054,7 @@
     "deleteFailed": "刪除專案失敗: {{detail}}",
     "applySuccess": "專案已套用",
     "applyFailed": "套用專案失敗: {{detail}}",
-    "applyWarnings": "專案已套用，{{warningCount}} 條警告：\n{{details}}",
+    "applyWarnings_other": "專案已套用，{{count}} 條警告：\n{{details}}",
     "clearSuccess": "已切換為不使用專案"
   },
   "workspace": {

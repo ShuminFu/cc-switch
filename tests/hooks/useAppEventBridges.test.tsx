@@ -108,7 +108,7 @@ describe("useAppEventBridges tray project results (CCS-270)", () => {
       await screen.findByText("profiles.applyWarnings"),
     ).toBeInTheDocument();
     expect(t).toHaveBeenCalledWith("profiles.applyWarnings", {
-      warningCount: 2,
+      count: 2,
       details: "[codex] provider 'gone' no longer exists, skipped\nb",
     });
   });
