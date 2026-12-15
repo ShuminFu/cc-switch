@@ -23,8 +23,9 @@ import {
   type AdditiveAppId,
 } from "../helpers/providerKey";
 import {
-  isOpenClawCostIncomplete,
-  validateModelRows,
+  MODEL_LIST_ISSUE_I18N_KEY,
+  firstModelListIssue,
+  parseConfigModels,
 } from "../helpers/modelRows";
 import {
   useHermesFormState,
@@ -234,20 +235,23 @@ export const AdditiveProviderEditor = forwardRef<
   const isProviderKeyLocked =
     isEditMode && !!providerId && !!providerKey?.liveIds.includes(providerId);
 
-  // Hermes / OpenClaw model rows: errors show once a save was blocked by them.
+  // Hermes / OpenClaw models: the config JSON is what gets saved, and the raw
+  // JSON editor changes it without the rows, so the JSON is what is checked.
+  // The rows only highlight their own errors once a save was blocked.
   const [showModelErrors, setShowModelErrors] = useState(false);
-  const hasModelRowErrors = () => {
-    if (appId === "hermes") {
-      return validateModelRows(hermesForm.hermesModels).some(Boolean);
-    }
-    if (appId === "openclaw") {
-      const models = openclawForm.openclawModels;
-      return (
-        validateModelRows(models).some(Boolean) ||
-        models.some((model) => isOpenClawCostIncomplete(model.cost))
-      );
-    }
-    return false;
+  const findModelIssue = () => {
+    if (appId !== "hermes" && appId !== "openclaw") return null;
+    const checkCost = appId === "openclaw";
+    const issue = firstModelListIssue(
+      parseConfigModels(form.getValues("settingsConfig")),
+      checkCost,
+    );
+    if (!issue) return null;
+    const rows =
+      appId === "hermes"
+        ? hermesForm.hermesModels
+        : openclawForm.openclawModels;
+    return { issue, inRows: firstModelListIssue(rows, checkCost) !== null };
   };
 
   useImperativeHandle(ref, () => ({
@@ -269,9 +273,17 @@ export const AdditiveProviderEditor = forwardRef<
 
       // Blank or duplicate model ids are dropped or merged when written, and
       // OpenClaw cannot read a cost without both prices.
-      if (hasModelRowErrors()) {
+      const modelIssue = findModelIssue();
+      if (modelIssue) {
         setShowModelErrors(true);
-        toast.error(t("providerForm.modelRowsInvalid"));
+        if (modelIssue.inRows) {
+          toast.error(t("providerForm.modelRowsInvalid"));
+        } else {
+          // Only the config JSON has it, so no row is highlighted.
+          toast.error(t("providerForm.modelJsonInvalid"), {
+            description: t(MODEL_LIST_ISSUE_I18N_KEY[modelIssue.issue]),
+          });
+        }
         return { blocked: true, leadingIssues: [], trailingIssues: [] };
       }
 

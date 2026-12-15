@@ -64,3 +64,58 @@ export const isOpenClawCostIncomplete = (
 ): boolean =>
   cost !== undefined &&
   (typeof cost.input !== "number" || typeof cost.output !== "number");
+
+export type ModelListIssue = ModelIdIssue | "cost";
+
+export const MODEL_LIST_ISSUE_I18N_KEY: Record<ModelListIssue, string> = {
+  ...MODEL_ID_ISSUE_I18N_KEY,
+  cost: "openclaw.costIncomplete",
+};
+
+/**
+ * The first problem in a model list that blocks a save: a blank or duplicated
+ * id, or, with `checkCost` (OpenClaw), a cost without both prices.
+ */
+export function firstModelListIssue(
+  models: ReadonlyArray<{ id?: string | null; cost?: Partial<OpenClawCost> }>,
+  checkCost: boolean,
+): ModelListIssue | null {
+  const idIssue = validateModelRows(models).find((issue) => issue !== null);
+  if (idIssue) return idIssue;
+  return checkCost &&
+    models.some((model) => isOpenClawCostIncomplete(model.cost))
+    ? "cost"
+    : null;
+}
+
+/**
+ * The `models` list of a settingsConfig JSON string, which is what a save
+ * writes (the raw JSON editor can change it without the rows). Empty when
+ * there is none or the JSON does not parse; the JSON check reports that.
+ */
+export function parseConfigModels(
+  settingsConfig: string,
+): { id: string; cost?: Partial<OpenClawCost> }[] {
+  let models: unknown;
+  try {
+    models = (JSON.parse(settingsConfig) as { models?: unknown } | null)
+      ?.models;
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(models)) return [];
+  return models.map((model: unknown) => {
+    const entry = (model && typeof model === "object" ? model : {}) as Record<
+      string,
+      unknown
+    >;
+    const cost = entry.cost;
+    return {
+      id: typeof entry.id === "string" ? entry.id : "",
+      cost:
+        cost && typeof cost === "object"
+          ? (cost as Partial<OpenClawCost>)
+          : undefined,
+    };
+  });
+}

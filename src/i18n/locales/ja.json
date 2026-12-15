@@ -1221,6 +1221,7 @@
     "modelIdRequired": "モデル ID を入力してください",
     "modelIdDuplicate": "このモデル ID はすでにリストにあります",
     "modelRowsInvalid": "強調表示されたモデルを修正してから保存してください",
+    "modelJsonInvalid": "Config JSON 内のモデルを修正してから保存してください",
     "requiredFields": "プロバイダー名、API エンドポイント、API キー、モデルを入力してください",
     "providerKeyStatusLoading": "プロバイダー ID の状態を読み込み中です。しばらくしてから再試行してください",
     "saveBlockedInvalidEditor": "保存できません：{{file}} の内容が無効です。{{error}}",

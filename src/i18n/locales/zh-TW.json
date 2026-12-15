@@ -1221,6 +1221,7 @@
     "modelIdRequired": "請輸入模型 ID",
     "modelIdDuplicate": "列表中已有此模型 ID",
     "modelRowsInvalid": "請先修正標示的模型，再儲存",
+    "modelJsonInvalid": "請先修正設定 JSON 中的模型，再儲存",
     "requiredFields": "請填寫供應商名稱、API 位址、API Key 和模型",
     "providerKeyStatusLoading": "正在載入供應商識別碼狀態，請稍後再試",
     "saveBlockedInvalidEditor": "無法儲存：{{file}} 內容無效。{{error}}",

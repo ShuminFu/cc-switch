@@ -301,6 +301,72 @@ describe("ProviderForm Hermes and OpenClaw model rows (CCS-256)", () => {
     expect(screen.getByText("openclaw.costIncomplete")).toBeInTheDocument();
   });
 
+  // What typing in the raw config JSON editor does.
+  const editConfigJson = (models: Record<string, unknown>[]) => {
+    const editor = screen.getByTestId("json-editor") as HTMLTextAreaElement;
+    const config = JSON.parse(editor.value) as Record<string, unknown>;
+    fireEvent.change(editor, {
+      target: { value: JSON.stringify({ ...config, models }, null, 2) },
+    });
+  };
+
+  it.each([
+    [
+      "Hermes",
+      "a duplicated id",
+      hermesEdit([{ id: "m" }]),
+      [{ id: "m" }, { id: "m" }],
+      "providerForm.modelIdDuplicate",
+    ],
+    [
+      "OpenClaw",
+      "a blank id",
+      openclawEdit([{ id: "m", name: "M" }]),
+      [
+        { id: "m", name: "M" },
+        { id: " ", name: "Blank" },
+      ],
+      "providerForm.modelIdRequired",
+    ],
+    [
+      "OpenClaw",
+      "a cost with one price",
+      openclawEdit([{ id: "m", name: "M" }]),
+      [{ id: "m", name: "M", cost: { input: 1 } }],
+      "openclaw.costIncomplete",
+    ],
+  ])(
+    "blocks the %s save when the config JSON gets %s (CCS-256 follow-up)",
+    async (_app, _kind, props, models, detail) => {
+      const { onSubmit } = renderForm(props);
+      await settle();
+
+      editConfigJson(models);
+      clickSave();
+
+      await waitFor(() =>
+        expect(lastToast()).toBe("providerForm.modelJsonInvalid"),
+      );
+      expect(toastError.mock.calls.at(-1)?.[1]).toEqual({
+        description: detail,
+      });
+      expect(onSubmit).not.toHaveBeenCalled();
+    },
+  );
+
+  it("saves a blank row that was fixed in the config JSON (CCS-256 follow-up)", async () => {
+    const { onSubmit } = renderForm(hermesEdit([{ id: "m" }, { id: "" }]));
+    await settle();
+
+    editConfigJson([{ id: "m" }, { id: "n" }]);
+    clickSave();
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(onSubmit.mock.calls[0][0].settingsConfig).models).toEqual(
+      [{ id: "m" }, { id: "n" }],
+    );
+  });
+
   it("saves once the duplicated id is fixed", async () => {
     const { onSubmit } = renderForm(hermesEdit([{ id: "m" }, { id: "m" }]));
     await settle();
