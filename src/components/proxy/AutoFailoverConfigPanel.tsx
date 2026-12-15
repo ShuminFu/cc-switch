@@ -62,11 +62,11 @@ export function AutoFailoverConfigPanel({
       return parseInt(trimmed);
     };
 
-    // 定义各字段的有效范围
+    // 定义各字段的有效范围（allowZero：另外允许填 0 表示禁用）
     const ranges = {
       maxRetries: { min: 0, max: 10 },
       streamingFirstByteTimeout: { min: 1, max: 120 },
-      streamingIdleTimeout: { min: 0, max: 600 },
+      streamingIdleTimeout: { min: 60, max: 600, allowZero: true },
       nonStreamingTimeout: { min: 60, max: 1200 },
       circuitFailureThreshold: { min: 1, max: 20 },
       circuitSuccessThreshold: { min: 1, max: 10 },
@@ -92,11 +92,13 @@ export function AutoFailoverConfigPanel({
     const errors: string[] = [];
     const checkRange = (
       value: number,
-      range: { min: number; max: number },
+      range: { min: number; max: number; allowZero?: boolean },
       label: string,
     ) => {
+      if (range.allowZero && value === 0) return;
       if (isNaN(value) || value < range.min || value > range.max) {
-        errors.push(`${label}: ${range.min}-${range.max}`);
+        const zero = range.allowZero ? "0, " : "";
+        errors.push(`${label}: ${zero}${range.min}-${range.max}`);
       }
     };
 

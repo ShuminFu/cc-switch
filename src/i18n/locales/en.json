@@ -2847,6 +2847,7 @@
     "connectivityNote": "Connectivity check only probes whether the provider address is reachable; it does not send a real model request. Any response counts as \"reachable\" — which does not guarantee that auth or model settings are correct.",
     "configSaved": "Connectivity check settings saved",
     "configSaveFailed": "Save failed",
+    "validationFailed": "The following fields are out of valid range: {{fields}}",
     "checkParams": "Check Parameters",
     "timeout": "Timeout (seconds)",
     "maxRetries": "Max Retries",

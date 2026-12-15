@@ -2847,6 +2847,7 @@
     "connectivityNote": "连通检测仅探测供应商地址是否可达，不发送真实模型请求。收到任意响应即视为“可达”——这不代表鉴权或模型配置一定正确。",
     "configSaved": "连通检测配置已保存",
     "configSaveFailed": "保存失败",
+    "validationFailed": "以下字段超出有效范围: {{fields}}",
     "checkParams": "检查参数",
     "timeout": "超时时间（秒）",
     "maxRetries": "最大重试次数",

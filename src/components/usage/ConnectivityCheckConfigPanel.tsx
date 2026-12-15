@@ -46,18 +46,36 @@ export function ConnectivityCheckConfigPanel() {
   }
 
   async function handleSave() {
-    // 解析数字，空值使用默认值，0 是有效值
+    // 解析数字，空值使用默认值
     const parseNum = (val: string, defaultVal: number) => {
       const n = parseInt(val);
       return isNaN(n) ? defaultVal : n;
     };
+    const parsed: StreamCheckConfig = {
+      timeoutSecs: parseNum(config.timeoutSecs, 8),
+      maxRetries: parseNum(config.maxRetries, 1),
+      degradedThresholdMs: parseNum(config.degradedThresholdMs, 6000),
+    };
+
+    // 与后端 StreamCheckConfig::sanitized 的范围一致；超出范围时不保存，
+    // 以免后端静默修正后表单仍显示输入值
+    const ranges: Array<[keyof StreamCheckConfig, string, number, number]> = [
+      ["timeoutSecs", t("streamCheck.timeout"), 2, 60],
+      ["maxRetries", t("streamCheck.maxRetries"), 0, 5],
+      ["degradedThresholdMs", t("streamCheck.degradedThreshold"), 1000, 30000],
+    ];
+    const errors = ranges
+      .filter(([key, , min, max]) => parsed[key] < min || parsed[key] > max)
+      .map(([, label, min, max]) => `${label}: ${min}-${max}`);
+    if (errors.length > 0) {
+      toast.error(
+        t("streamCheck.validationFailed", { fields: errors.join("; ") }),
+      );
+      return;
+    }
+
     try {
       setIsSaving(true);
-      const parsed: StreamCheckConfig = {
-        timeoutSecs: parseNum(config.timeoutSecs, 8),
-        maxRetries: parseNum(config.maxRetries, 1),
-        degradedThresholdMs: parseNum(config.degradedThresholdMs, 6000),
-      };
       await saveStreamCheckConfig(parsed);
       toast.success(t("streamCheck.configSaved"), {
         closeButton: true,

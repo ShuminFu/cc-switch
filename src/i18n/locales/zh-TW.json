@@ -2847,6 +2847,7 @@
     "connectivityNote": "連通檢測僅探測供應商位址是否可達，不發送真實模型請求。收到任意回應即視為「可達」——這不代表驗證或模型設定一定正確。",
     "configSaved": "連通檢測設定已儲存",
     "configSaveFailed": "儲存失敗",
+    "validationFailed": "以下欄位超出有效範圍：{{fields}}",
     "checkParams": "檢查參數",
     "timeout": "逾時時間（秒）",
     "maxRetries": "最大重試次數",
