@@ -3608,6 +3608,7 @@
     }
   },
   "palette": {
+    "pageProviders": "Providers",
     "openSettings": "Open settings",
     "goBack": "Back to the previous page",
     "shortcut": "Open the command palette",

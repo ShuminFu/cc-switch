@@ -3608,6 +3608,7 @@
     }
   },
   "palette": {
+    "pageProviders": "供应商",
     "openSettings": "打开设置",
     "goBack": "返回上一页",
     "shortcut": "打开命令面板",

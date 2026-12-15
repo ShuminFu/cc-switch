@@ -3608,6 +3608,7 @@
     }
   },
   "palette": {
+    "pageProviders": "プロバイダー",
     "openSettings": "設定を開く",
     "goBack": "前のページに戻る",
     "shortcut": "コマンドパレットを開く",
