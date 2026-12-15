@@ -812,8 +812,9 @@ pub(crate) fn responses_sse_events_from_anthropic_sse_body(
 }
 
 /// The Responses object for a buffered Anthropic SSE body (a non-stream request
-/// answered with SSE). A body that ends in failure is an error, as a JSON error
-/// envelope is.
+/// answered with SSE). A body that ends in failure is an upstream failure that
+/// keeps the error's type, and the status it maps to (an `overloaded_error` is
+/// a 529), as a JSON error envelope does (CCS-226 follow-up).
 pub(crate) fn anthropic_sse_body_to_responses(
     body: &str,
     tool_context: CodexToolContext,
@@ -823,13 +824,12 @@ pub(crate) fn anthropic_sse_body_to_responses(
         ProxyError::TransformError("Anthropic SSE body produced no response".to_string())
     })?;
     if response["status"] == "failed" {
-        let message = response["error"]["message"]
-            .as_str()
-            .unwrap_or("Anthropic upstream stream failed");
-        let error_type = response["error"]["type"].as_str().unwrap_or("error");
-        return Err(ProxyError::TransformError(format!(
-            "Anthropic upstream {error_type}: {message}"
-        )));
+        return Err(ProxyError::upstream_failure(
+            &response["error"],
+            None,
+            "Anthropic upstream stream failed",
+            Default::default(),
+        ));
     }
     Ok(response)
 }
@@ -1695,8 +1695,21 @@ data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usa
     #[test]
     fn test_anthropic_sse_aggregation_error_event_errors() {
         let sse = "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"overloaded\"}}\n\n";
-        let error = aggregated(sse).unwrap_err().to_string();
-        assert!(error.contains("overloaded_error"), "{error}");
+        // The upstream type and status survive (CCS-226 follow-up): an overload is
+        // a retryable 529, not a 422 transform error.
+        match aggregated(sse).unwrap_err() {
+            ProxyError::UpstreamFailure {
+                kind,
+                code,
+                message,
+                ..
+            } => {
+                assert_eq!(kind, crate::proxy::error::UpstreamFailureKind::Overloaded);
+                assert_eq!(code.as_deref(), Some("overloaded_error"));
+                assert_eq!(message, "overloaded");
+            }
+            other => panic!("expected an upstream failure, got {other:?}"),
+        }
     }
 
     #[test]
