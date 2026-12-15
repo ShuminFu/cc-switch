@@ -292,6 +292,11 @@ pub(crate) fn build_unix_launcher_script(
     exec_line: &str,
 ) -> String {
     let script_path = script_file.to_string_lossy();
+    let cleanup = format!(
+        "rm -f -- {} {}",
+        shell_single_quote(config_path),
+        shell_single_quote(&script_path)
+    );
     format!(
         r#"#!/usr/bin/env sh
 trap 'rm -f "{config_path}" "{script_path}"' EXIT
@@ -301,12 +306,7 @@ echo "{config_path}"
 {cleanup}
 {final_cd_command}
 {exec_line}
-"#,
-        cleanup = format!(
-            "rm -f -- {} {}",
-            shell_single_quote(config_path),
-            shell_single_quote(&script_path)
-        ),
+"#
     )
 }
 
