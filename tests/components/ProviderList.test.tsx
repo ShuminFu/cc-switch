@@ -205,7 +205,7 @@ describe("ProviderList Component", () => {
     );
 
     const addButton = screen.getByRole("button", {
-      name: "provider.addProvider",
+      name: "Add Provider",
     });
     fireEvent.click(addButton);
 
@@ -419,10 +419,12 @@ describe("ProviderList Component", () => {
       />,
     );
 
-    expect(await screen.findByText("pi.empty.title")).toBeInTheDocument();
+    expect(
+      await screen.findByText("No API key providers yet"),
+    ).toBeInTheDocument();
     expect(providerCardRenderSpy).not.toHaveBeenCalled();
     expect(
-      screen.queryByRole("button", { name: "provider.addProvider" }),
+      screen.queryByRole("button", { name: "Add Provider" }),
     ).not.toBeInTheDocument();
   });
 
@@ -654,12 +656,12 @@ describe("ProviderList Component", () => {
       />,
     );
 
-    await screen.findByText("pi.empty.title");
+    await screen.findByText("No API key providers yet");
     expect(
-      screen.queryByRole("button", { name: "provider.importCurrent" }),
+      screen.queryByRole("button", { name: "Import Current Config" }),
     ).not.toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "provider.addProvider" }),
+      screen.queryByRole("button", { name: "Add Provider" }),
     ).not.toBeInTheDocument();
   });
 

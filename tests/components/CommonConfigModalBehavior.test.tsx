@@ -75,7 +75,7 @@ describe("Common config modals", () => {
 
     expect(screen.getByTestId("common-config-panel")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
     await waitFor(() =>
       expect(
@@ -112,7 +112,7 @@ describe("Common config modals", () => {
 
     expect(screen.getByTestId("common-config-panel")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
     await waitFor(() =>
       expect(

@@ -35,6 +35,7 @@ Kimi K3 是 Moonshot AI 迄今能力最强的模型，也是全球首个开源 3
 
 ---
 
+<!-- SPONSORS:START -->
 <table>
 <tr>
 <td width="180"><a href="https://www.packyapi.ai/register?aff=cc-switch"><img src="assets/partners/logos/packycode.png" alt="PackyCode" width="150"></a></td>
@@ -203,6 +204,7 @@ TeamoRouter 还提供企业级功能，包括集中账单、团队管理、BYOK�
 </tr>
 
 </table>
+<!-- SPONSORS:END -->
 
 </details>
 

@@ -63,7 +63,7 @@ describe("ProviderActions Pi provider switching", () => {
       />,
     );
 
-    expect(screen.queryByTitle("provider.duplicate")).not.toBeInTheDocument();
+    expect(screen.queryByTitle("Duplicate")).not.toBeInTheDocument();
   });
 
   it("enables a provider that is not in Pi", async () => {
@@ -74,7 +74,7 @@ describe("ProviderActions Pi provider switching", () => {
 
     expect(onSwitch).toHaveBeenCalledTimes(1);
     expect(
-      screen.queryByRole("button", { name: "provider.setAsDefault" }),
+      screen.queryByRole("button", { name: "Set Default" }),
     ).not.toBeInTheDocument();
   });
 
@@ -104,7 +104,7 @@ describe("ProviderActions Pi provider switching", () => {
     expect(
       screen.queryByRole("button", { name: "Current Default" }),
     ).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "common.delete" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Delete" })).toBeEnabled();
   });
 
   it("fails closed while Pi's authoritative state is unavailable", async () => {
@@ -115,9 +115,9 @@ describe("ProviderActions Pi provider switching", () => {
 
     const enableButton = screen.getByRole("button", { name: "Enable" });
     const deleteButton = screen.getByRole("button", {
-      name: "common.delete",
+      name: "Delete",
     });
-    const editButton = screen.getByRole("button", { name: "common.edit" });
+    const editButton = screen.getByRole("button", { name: "Edit" });
     expect(enableButton).toBeDisabled();
     expect(deleteButton).toBeDisabled();
     expect(editButton).toBeEnabled();
@@ -144,7 +144,7 @@ describe("ProviderActions Pi provider switching", () => {
     expect(onSwitch).toHaveBeenCalledTimes(1);
     expect(onToggleFailover).not.toHaveBeenCalled();
     expect(
-      screen.queryByRole("button", { name: "failover.addQueue" }),
+      screen.queryByRole("button", { name: "Add" }),
     ).not.toBeInTheDocument();
   });
 });
@@ -223,12 +223,12 @@ describe("ProviderActions", () => {
     expect(props.onDuplicate).not.toHaveBeenCalled();
     expect(props.onEdit).not.toHaveBeenCalled();
     expect(props.onDelete).not.toHaveBeenCalled();
-    expect(screen.queryByTitle("provider.duplicate")).toBeNull();
+    expect(screen.queryByTitle("Duplicate")).toBeNull();
   });
 
   it("keeps Duplicate enabled for normal providers", () => {
     const props = renderActions();
-    const duplicate = screen.getByTitle("provider.duplicate");
+    const duplicate = screen.getByTitle("Duplicate");
     expect(duplicate).not.toBeDisabled();
     fireEvent.click(duplicate);
     expect(props.onDuplicate).toHaveBeenCalledTimes(1);
@@ -236,7 +236,7 @@ describe("ProviderActions", () => {
 
   it("disables the main button while a provider mutation is pending (FE-PROV-49)", () => {
     const props = renderActions({ isActionPending: true });
-    const main = screen.getByRole("button", { name: /provider.enable/ });
+    const main = screen.getByRole("button", { name: /Enable/ });
     expect(main).toBeDisabled();
     fireEvent.click(main);
     expect(props.onSwitch).not.toHaveBeenCalled();
@@ -244,7 +244,7 @@ describe("ProviderActions", () => {
 
   it("allows switching when nothing is pending", () => {
     const props = renderActions();
-    fireEvent.click(screen.getByRole("button", { name: /provider.enable/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Enable/ }));
     expect(props.onSwitch).toHaveBeenCalledTimes(1);
   });
 });

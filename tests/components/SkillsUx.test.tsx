@@ -22,14 +22,6 @@ const toastMock = vi.hoisted(() => ({
   warning: vi.fn(),
 }));
 vi.mock("sonner", () => ({ toast: toastMock }));
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({
-    t: (key: string, options?: { defaultValue?: string }) =>
-      options?.defaultValue ?? key,
-    i18n: { language: "en" },
-  }),
-}));
-
 describe("SkillCard (FE-UI-33)", () => {
   it("shows installed skills as installed instead of an Uninstall that only toasts", () => {
     render(
@@ -47,10 +39,8 @@ describe("SkillCard (FE-UI-33)", () => {
         onInstall={vi.fn()}
       />,
     );
-    expect(screen.queryByText("skills.uninstall")).not.toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: /skills.installed/ }),
-    ).toBeDisabled();
+    expect(screen.queryByText("Uninstall")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Installed/ })).toBeDisabled();
   });
 });
 
@@ -95,20 +85,20 @@ describe("Update all skills (FE-UI-33)", () => {
     await act(async () => {
       ref.current?.checkUpdates();
     });
-    const updateAll = await screen.findByText("skills.updateAll");
+    const updateAll = await screen.findByText("Update All (3)");
     await waitFor(() => expect(updateAll.closest("button")).toBeEnabled());
     fireEvent.click(updateAll);
 
     await waitFor(() =>
       expect(toastMock.error).toHaveBeenCalledWith(
-        "skills.updateFailed",
+        "Failed to update",
         expect.objectContaining({
           description: expect.stringContaining("fail b"),
         }),
       ),
     );
     const failureToasts = toastMock.error.mock.calls.filter(
-      ([title]) => title === "skills.updateFailed",
+      ([title]) => title === "Failed to update",
     );
     expect(failureToasts).toHaveLength(1);
     expect(failureToasts[0][1].description).toContain("fail c");
@@ -143,7 +133,7 @@ describe("Skill uninstall warnings and unmanaged conflicts (SVC-38, SVC-45)", ()
     );
     await screen.findByText("Alpha");
     // Upstream's skill rows show the Uninstall action directly.
-    fireEvent.click(screen.getByTitle("skills.uninstall"));
+    fireEvent.click(screen.getByTitle("Uninstall"));
     const dialog = await screen.findByRole("dialog");
     const buttons = Array.from(dialog.querySelectorAll("button"));
     fireEvent.click(buttons[buttons.length - 1]);

@@ -275,6 +275,33 @@ export const handlers = [
     );
   }),
   http.post(`${TAURI_ENDPOINT}/discard_pending_deeplink`, () => success(true)),
+  // Single-resource imports (v1 links and one-item v2 links, TEST-32).
+  http.post(
+    `${TAURI_ENDPOINT}/import_from_deeplink_unified`,
+    async ({ request }) => {
+      const { request: link } = await withJson<{
+        request: { resource?: string; name?: string; repo?: string };
+      }>(request);
+      const resource = link.resource ?? "provider";
+      if (resource === "mcp") {
+        return success({
+          type: "mcp",
+          importedCount: 1,
+          importedIds: ["deeplink-mcp"],
+          failed: [],
+        });
+      }
+      if (resource === "skill") {
+        return success({ type: "skill", key: link.repo ?? "owner/repo" });
+      }
+      return success({ type: resource, id: `deeplink-${resource}` });
+    },
+  ),
+  // Echo the request: the fake has no Base64/URL config to merge.
+  http.post(`${TAURI_ENDPOINT}/merge_deeplink_config`, async ({ request }) => {
+    const { request: link } = await withJson<{ request: unknown }>(request);
+    return success(link);
+  }),
   http.post(`${TAURI_ENDPOINT}/build_deeplink_share_link`, () =>
     success("ccswitch://v2/import?p=e30"),
   ),
@@ -738,6 +765,35 @@ export const handlers = [
     });
   }),
   http.post(`${TAURI_ENDPOINT}/apply_project_binding`, () => success(null)),
+  http.post(`${TAURI_ENDPOINT}/get_app_config_dirs`, () => success([])),
+  http.post(`${TAURI_ENDPOINT}/get_mcp_sync_skips`, () => success([])),
+  http.post(`${TAURI_ENDPOINT}/get_import_candidates`, () => success([])),
+  http.post(`${TAURI_ENDPOINT}/preview_live_write`, async ({ request }) => {
+    const { app, providerId } = await withJson<{
+      app: AppId;
+      providerId: string;
+    }>(request);
+    return success({ app, providerId, supported: false, files: [] });
+  }),
+  http.post(`${TAURI_ENDPOINT}/get_codex_history_backup_usage`, () =>
+    success({
+      migrationBytes: 0,
+      restoreLedgerBytes: 0,
+      restoreBackupBytes: 0,
+      totalBytes: 0,
+    }),
+  ),
+  http.post(`${TAURI_ENDPOINT}/purge_codex_history_backups`, () =>
+    success({
+      migrationBytes: 0,
+      restoreLedgerBytes: 0,
+      restoreBackupBytes: 0,
+      totalBytes: 0,
+    }),
+  ),
+  http.post(`${TAURI_ENDPOINT}/get_claude_desktop_proxy_dependency`, () =>
+    success(false),
+  ),
   http.post(`${TAURI_ENDPOINT}/get_common_config_snippet`, () => success(null)),
   // OMO model source: runtime `opencode models` output.
   http.post(`${TAURI_ENDPOINT}/get_opencode_models`, () => success([])),

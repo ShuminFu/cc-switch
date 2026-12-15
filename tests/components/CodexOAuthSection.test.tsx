@@ -133,7 +133,7 @@ describe("CodexOAuthSection", () => {
     });
 
     render(<CodexOAuthSection />);
-    await user.click(screen.getByRole("button", { name: "重新登录" }));
+    await user.click(screen.getByRole("button", { name: "Re-login" }));
 
     expect(reauthAccount).toHaveBeenCalledWith("account-1");
     expect(authResult.addAccount).not.toHaveBeenCalled();
@@ -150,7 +150,7 @@ describe("CodexOAuthSection", () => {
     });
 
     render(<CodexOAuthSection />);
-    await user.click(screen.getByRole("button", { name: "重新登录" }));
+    await user.click(screen.getByRole("button", { name: "Re-login" }));
 
     expect(reauthAccount).toHaveBeenCalledWith("account-1");
   });
@@ -238,7 +238,7 @@ describe("CodexOAuthSection", () => {
       />,
     );
 
-    const accountPlaceholder = screen.getByText("请选择登录方式");
+    const accountPlaceholder = screen.getByText("Choose a sign-in method");
     expect(accountPlaceholder.parentElement).toHaveClass(
       "text-sm",
       "font-normal",
@@ -264,14 +264,16 @@ describe("CodexOAuthSection", () => {
       />,
     );
 
-    expect(screen.getByRole("combobox")).toHaveTextContent("请选择登录方式");
+    expect(screen.getByRole("combobox")).toHaveTextContent(
+      "Choose a sign-in method",
+    );
 
     await user.click(screen.getByRole("combobox"));
     const optionLabels = (await screen.findAllByRole("option")).map(
       (option) => option.textContent,
     );
     const manageOptionIndex = optionLabels.findIndex((label) =>
-      label?.includes("添加或管理 ChatGPT 账号"),
+      label?.includes("Add or manage ChatGPT accounts"),
     );
     const nativeOptionIndex = optionLabels.findIndex((label) =>
       label?.includes("Follow Codex login"),
@@ -350,7 +352,9 @@ describe("CodexOAuthSection", () => {
       />,
     );
 
-    expect(screen.getByRole("combobox")).toHaveTextContent("无法读取账号信息");
+    expect(screen.getByRole("combobox")).toHaveTextContent(
+      "Unable to load account details",
+    );
     expect(screen.getByRole("combobox")).not.toHaveTextContent(
       "Follow Codex login",
     );
@@ -377,7 +381,7 @@ describe("CodexOAuthSection", () => {
       />,
     );
 
-    expect(screen.getByRole("combobox")).toHaveTextContent("正在加载账号…");
+    expect(screen.getByRole("combobox")).toHaveTextContent("Loading account…");
     expect(screen.getByRole("combobox")).not.toHaveTextContent(
       "Follow Codex login",
     );
@@ -403,7 +407,9 @@ describe("CodexOAuthSection", () => {
       />,
     );
 
-    expect(screen.getByRole("combobox")).toHaveTextContent("绑定的账号不可用");
+    expect(screen.getByRole("combobox")).toHaveTextContent(
+      "The linked account is unavailable",
+    );
     expect(screen.getByRole("combobox")).not.toHaveTextContent(
       "Follow Codex login",
     );
@@ -460,7 +466,7 @@ describe("CodexOAuthSection", () => {
 
     await user.click(screen.getByRole("combobox"));
     const option = await screen.findByRole("option", {
-      name: "使用默认账号",
+      name: "Use default account",
     });
     expect(option).not.toHaveTextContent("Codex CLI");
   });

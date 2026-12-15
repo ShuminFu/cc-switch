@@ -55,10 +55,10 @@ describe("DeepLinkImportDialog", () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByText("用量访问令牌")).toBeInTheDocument();
+      expect(screen.getByText("Usage Access Token")).toBeInTheDocument();
     });
 
-    expect(screen.getByText("用量用户 ID")).toBeInTheDocument();
+    expect(screen.getByText("Usage User ID")).toBeInTheDocument();
     expect(screen.getByText("user-12345")).toBeInTheDocument();
     // Masked: first 4 chars + 12 stars
     expect(screen.getByText("pat-************")).toBeInTheDocument();
@@ -85,11 +85,11 @@ describe("DeepLinkImportDialog", () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByText("用量访问令牌")).toBeInTheDocument();
+      expect(screen.getByText("Usage Access Token")).toBeInTheDocument();
     });
 
     expect(screen.getByText("pat-************")).toBeInTheDocument();
-    expect(screen.getByText("用量用户 ID")).toBeInTheDocument();
+    expect(screen.getByText("Usage User ID")).toBeInTheDocument();
     expect(screen.getByText("user-12345")).toBeInTheDocument();
     // 没有脚本就不应渲染脚本执行警告与脚本代码区
     expect(

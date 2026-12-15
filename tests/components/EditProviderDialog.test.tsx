@@ -190,7 +190,7 @@ describe("EditProviderDialog", () => {
       expect(apiMocks.getLiveProviderSettings).toHaveBeenCalled(),
     );
     expect(screen.queryByTestId("settings-config")).toBeNull();
-    expect(screen.getByRole("button", { name: "common.save" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
 
     resolveLive(liveSettings);
 
@@ -199,9 +199,7 @@ describe("EditProviderDialog", () => {
         JSON.parse(screen.getByTestId("settings-config").textContent ?? "{}"),
       ).toEqual(liveSettings),
     );
-    expect(
-      screen.getByRole("button", { name: "common.save" }),
-    ).not.toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save" })).not.toBeDisabled();
   });
 
   it("still mounts the form when reading the current provider fails", async () => {
@@ -250,7 +248,7 @@ describe("EditProviderDialog", () => {
     await waitFor(() =>
       expect(screen.getByTestId("settings-config")).toBeInTheDocument(),
     );
-    fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(handleSubmit).toHaveBeenCalledTimes(1));
     expect(handleSubmit.mock.calls[0][0].provider.id).toBe("new-key");
@@ -309,7 +307,7 @@ describe("EditProviderDialog", () => {
       });
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(handleSubmit).toHaveBeenCalledTimes(1));
     expect(handleSubmit.mock.calls[0][0].provider.settingsConfig).toEqual({
@@ -370,7 +368,7 @@ describe("EditProviderDialog", () => {
       ).toEqual(expectedSettings);
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(handleSubmit).toHaveBeenCalledTimes(1));
     expect(handleSubmit.mock.calls[0][0].provider.settingsConfig).toEqual(
@@ -451,7 +449,7 @@ describe("EditProviderDialog", () => {
       JSON.parse(screen.getByTestId("settings-config").textContent ?? "{}"),
     ).toEqual(provider.settingsConfig);
 
-    fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(handleSubmit).toHaveBeenCalledTimes(1));
     expect(handleSubmit.mock.calls[0][0].provider.settingsConfig).toEqual(
@@ -554,7 +552,7 @@ describe("EditProviderDialog", () => {
     );
 
     // Save stays disabled until the live backfill finished (FE-PROV-02).
-    const saveButton = screen.getByRole("button", { name: "common.save" });
+    const saveButton = screen.getByRole("button", { name: "Save" });
     await waitFor(() => expect(saveButton).toBeEnabled());
     fireEvent.click(saveButton);
 
@@ -589,7 +587,7 @@ describe("EditProviderDialog", () => {
     );
 
     // Save stays disabled until the live backfill finished (FE-PROV-02).
-    const saveButton = screen.getByRole("button", { name: "common.save" });
+    const saveButton = screen.getByRole("button", { name: "Save" });
     await waitFor(() => expect(saveButton).toBeEnabled());
     fireEvent.click(saveButton);
 
@@ -635,7 +633,7 @@ describe("EditProviderDialog", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(handleSubmit).toHaveBeenCalledTimes(1));
     expect(handleSubmit.mock.calls[0][0].provider.meta).toMatchObject({
@@ -661,7 +659,7 @@ describe("EditProviderDialog", () => {
     const { rerender } = render(<EditProviderDialog open {...props} />);
 
     const saveButton = await screen.findByRole("button", {
-      name: "common.save",
+      name: "Save",
     });
     await waitFor(() => expect(saveButton).toBeEnabled());
     const staleCallback = submitReadyCallbacks.at(-1);
@@ -671,7 +669,7 @@ describe("EditProviderDialog", () => {
     mockFormReady = false;
     rerender(<EditProviderDialog open {...props} />);
     const reopenedButton = await screen.findByRole("button", {
-      name: "common.save",
+      name: "Save",
     });
     await waitFor(() => expect(reopenedButton).toBeDisabled());
 
@@ -709,15 +707,13 @@ describe("EditProviderDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "panel-back" }));
     expect(onOpenChange).not.toHaveBeenCalled();
     expect(
-      await screen.findByText("common.unsavedChangesTitle"),
+      await screen.findByText("Discard unsaved changes?"),
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onOpenChange).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "panel-back" }));
-    fireEvent.click(
-      await screen.findByRole("button", { name: "common.discard" }),
-    );
+    fireEvent.click(await screen.findByRole("button", { name: "Discard" }));
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 });

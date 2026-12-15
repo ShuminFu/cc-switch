@@ -68,9 +68,9 @@ describe("PiProviderForm", () => {
       "rounded-xl",
       "p-6",
     );
-    expect(screen.getByLabelText("provider.name")).toBeInTheDocument();
-    expect(screen.getByLabelText("provider.notes")).toBeInTheDocument();
-    expect(screen.getByLabelText("provider.websiteUrl")).toBeInTheDocument();
+    expect(screen.getByLabelText("Provider Name")).toBeInTheDocument();
+    expect(screen.getByLabelText("Notes")).toBeInTheDocument();
+    expect(screen.getByLabelText("Website URL")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save preset" })).toBeEnabled();
     await waitFor(() =>
       expect(onSubmitReadyChange).toHaveBeenLastCalledWith(true),
@@ -91,14 +91,14 @@ describe("PiProviderForm", () => {
     );
 
     fireEvent.click(
-      screen.getByRole("button", { name: "providerPreset.custom" }),
+      screen.getByRole("button", { name: "Custom Configuration" }),
     );
     const apiFormat = document.querySelector("#pi-provider-api-select");
-    const apiKey = screen.getByLabelText("pi.form.credential");
+    const apiKey = screen.getByLabelText("API Key");
     const baseUrl = screen.getByLabelText("Base URL");
     const headers = screen.getByText("Headers");
-    const compatibility = screen.getByText("pi.form.compatibility");
-    const models = screen.getByText("模型配置");
+    const compatibility = screen.getByText("Compatibility");
+    const models = screen.getByText("Models");
 
     expect(apiFormat).toHaveAttribute("role", "combobox");
     expect(apiFormat?.compareDocumentPosition(apiKey)).toBe(
@@ -117,12 +117,12 @@ describe("PiProviderForm", () => {
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "pi.form.addModel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add model" }));
 
-    expect(screen.getByText("接口格式")).toBeInTheDocument();
+    expect(screen.getByText("API Format")).toBeInTheDocument();
     expect(screen.queryByText("自定义接口格式")).not.toBeInTheDocument();
-    expect(screen.getByLabelText("pi.form.modelId")).toBeInTheDocument();
-    expect(screen.getByLabelText("pi.form.modelName")).toBeInTheDocument();
+    expect(screen.getByLabelText("Model ID")).toBeInTheDocument();
+    expect(screen.getByLabelText("Display name")).toBeInTheDocument();
     expect(screen.queryByText("pi.form.modelApi")).not.toBeInTheDocument();
     expect(screen.queryByText("pi.form.modelBaseUrl")).not.toBeInTheDocument();
     expect(models).not.toHaveClass("font-medium");
@@ -141,7 +141,7 @@ describe("PiProviderForm", () => {
     );
 
     await user.click(
-      screen.getByRole("button", { name: "providerPreset.custom" }),
+      screen.getByRole("button", { name: "Custom Configuration" }),
     );
 
     expect(screen.getByText("Headers")).toBeInTheDocument();
@@ -159,20 +159,20 @@ describe("PiProviderForm", () => {
     expect(
       screen.getByRole("button", { name: "Add header" }),
     ).toBeInTheDocument();
-    expect(screen.getByText("pi.form.compatibility")).toBeInTheDocument();
+    expect(screen.getByText("Compatibility")).toBeInTheDocument();
     expect(
       within(
         document.querySelector("#pi-provider-compat") as HTMLElement,
       ).queryByRole("button", { name: /pi\.form\.compatibility/ }),
     ).not.toBeInTheDocument();
     expect(
-      screen.getByText("pi.form.noCompatibilityOptions"),
+      screen.getByText("No compatibility options configured"),
     ).toBeInTheDocument();
     expect(
       screen.queryByLabelText(/pi\.form\.modelAdditionalConfig/),
     ).not.toBeInTheDocument();
-    expect(screen.getByText("provider.configJson")).toBeInTheDocument();
-    expect(screen.getByLabelText("provider.configJson")).not.toHaveAttribute(
+    expect(screen.getByText("Config JSON")).toBeInTheDocument();
+    expect(screen.getByLabelText("Config JSON")).not.toHaveAttribute(
       "readonly",
     );
 
@@ -204,26 +204,24 @@ describe("PiProviderForm", () => {
 
     await user.click(
       within(compatibilitySection as HTMLElement).getByRole("button", {
-        name: "pi.form.addCompatibilityOption",
+        name: "Add",
       }),
     );
-    const optionKey = screen.getByLabelText("pi.form.optionKey");
+    const optionKey = screen.getByLabelText("Option");
     await user.type(optionKey, "supportsDeveloperRole");
     await user.tab();
-    const optionValue = screen.getByLabelText("pi.form.optionValue");
+    const optionValue = screen.getByLabelText("Value");
     expect(optionValue).toHaveFocus();
     await user.type(optionValue, "false");
     await user.tab();
     expect(
       within(compatibilitySection as HTMLElement).getByRole("button", {
-        name: "pi.form.removeCompatibilityOption",
+        name: "Remove compatibility option",
       }),
     ).toHaveFocus();
     await user.tab();
 
-    const preview = screen.getByLabelText(
-      "provider.configJson",
-    ) as HTMLTextAreaElement;
+    const preview = screen.getByLabelText("Config JSON") as HTMLTextAreaElement;
     await waitFor(() =>
       expect(JSON.parse(preview.value)).toMatchObject({
         compat: {
@@ -253,9 +251,9 @@ describe("PiProviderForm", () => {
     );
 
     await user.click(
-      screen.getByRole("button", { name: "providerPreset.custom" }),
+      screen.getByRole("button", { name: "Custom Configuration" }),
     );
-    fireEvent.change(screen.getByLabelText("provider.name"), {
+    fireEvent.change(screen.getByLabelText("Provider Name"), {
       target: { value: "Live preview" },
     });
     fireEvent.change(
@@ -264,14 +262,12 @@ describe("PiProviderForm", () => {
         target: { value: "https://preview.example/v1" },
       },
     );
-    await user.click(screen.getByRole("button", { name: "pi.form.addModel" }));
+    await user.click(screen.getByRole("button", { name: "Add model" }));
     fireEvent.change(screen.getByPlaceholderText("model-id"), {
       target: { value: "preview-model" },
     });
 
-    const preview = screen.getByLabelText(
-      "provider.configJson",
-    ) as HTMLTextAreaElement;
+    const preview = screen.getByLabelText("Config JSON") as HTMLTextAreaElement;
     expect(JSON.parse(preview.value)).toEqual({
       name: "Live preview",
       baseUrl: "https://preview.example/v1",
@@ -299,10 +295,10 @@ describe("PiProviderForm", () => {
     );
 
     await user.click(
-      screen.getByRole("button", { name: "providerPreset.custom" }),
+      screen.getByRole("button", { name: "Custom Configuration" }),
     );
     const configEditor = screen.getByLabelText(
-      "provider.configJson",
+      "Config JSON",
     ) as HTMLTextAreaElement;
     const validDraft = JSON.stringify(
       {
@@ -324,7 +320,11 @@ describe("PiProviderForm", () => {
     expect(configEditor).toHaveValue(invalidDraft);
     expect(endpoint).toBeDisabled();
     expect(endpoint).toHaveValue("");
-    expect(screen.getByText("pi.form.fixJsonFirst")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Fix the configuration JSON below before editing the structured fields.",
+      ),
+    ).toBeInTheDocument();
 
     fireEvent.change(configEditor, { target: { value: validDraft } });
     expect(endpoint).toBeEnabled();
@@ -367,7 +367,7 @@ describe("PiProviderForm", () => {
     );
 
     const configEditor = screen.getByLabelText(
-      "provider.configJson",
+      "Config JSON",
     ) as HTMLTextAreaElement;
     const config = JSON.parse(configEditor.value);
     config.models.unshift({ id: "brand-new" });
@@ -401,16 +401,16 @@ describe("PiProviderForm", () => {
     );
 
     await user.click(
-      screen.getByRole("button", { name: "providerPreset.custom" }),
+      screen.getByRole("button", { name: "Custom Configuration" }),
     );
     fireEvent.change(screen.getByPlaceholderText("my-provider"), {
       target: { value: "json-provider" },
     });
-    fireEvent.change(screen.getByLabelText("provider.name"), {
+    fireEvent.change(screen.getByLabelText("Provider Name"), {
       target: { value: "CC Switch label" },
     });
 
-    const configEditor = screen.getByLabelText("provider.configJson");
+    const configEditor = screen.getByLabelText("Config JSON");
     fireEvent.change(configEditor, {
       target: {
         value: JSON.stringify(
@@ -445,24 +445,26 @@ describe("PiProviderForm", () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByLabelText("pi.form.credential")).toHaveValue(
-        "json-key",
-      );
+      expect(screen.getByLabelText("API Key")).toHaveValue("json-key");
       expect(screen.getByLabelText("Base URL")).toHaveValue(
         "https://json.example",
       );
       expect(screen.getByLabelText("Header")).toHaveValue("X-Title");
-      expect(screen.getByLabelText("Value")).toHaveValue("JSON provider");
       expect(
         screen
-          .getAllByLabelText("pi.form.optionKey")
+          .getAllByLabelText("Value")
+          .map((input) => (input as HTMLInputElement).value),
+      ).toContain("JSON provider");
+      expect(
+        screen
+          .getAllByLabelText("Option")
           .map((input) => (input as HTMLInputElement).value),
       ).toEqual(
         expect.arrayContaining(["supportsDeveloperRole", "chatTemplateKwargs"]),
       );
       expect(
         screen
-          .getAllByLabelText("pi.form.optionValue")
+          .getAllByLabelText("Value")
           .map((input) => (input as HTMLInputElement).value),
       ).toEqual(
         expect.arrayContaining([
@@ -470,20 +472,15 @@ describe("PiProviderForm", () => {
           '{"thinking":{"$var":"thinking.enabled"}}',
         ]),
       );
-      expect(screen.getByLabelText("pi.form.modelId")).toHaveValue(
-        "json-model",
-      );
-      expect(screen.getByLabelText("pi.form.modelName")).toHaveValue(
-        "JSON Model",
-      );
+      expect(screen.getByLabelText("Model ID")).toHaveValue("json-model");
+      expect(screen.getByLabelText("Display name")).toHaveValue("JSON Model");
     });
 
     fireEvent.change(screen.getByLabelText("Base URL"), {
       target: { value: "https://structured.example/v1" },
     });
     const synchronizedConfig = JSON.parse(
-      (screen.getByLabelText("provider.configJson") as HTMLTextAreaElement)
-        .value,
+      (screen.getByLabelText("Config JSON") as HTMLTextAreaElement).value,
     );
     expect(synchronizedConfig).toMatchObject({
       name: "Pi native label",
@@ -511,12 +508,12 @@ describe("PiProviderForm", () => {
     );
 
     await user.click(
-      screen.getByRole("button", { name: "providerPreset.custom" }),
+      screen.getByRole("button", { name: "Custom Configuration" }),
     );
     fireEvent.change(screen.getByPlaceholderText("my-provider"), {
       target: { value: "limited-provider" },
     });
-    fireEvent.change(screen.getByLabelText("provider.name"), {
+    fireEvent.change(screen.getByLabelText("Provider Name"), {
       target: { value: "Limited provider" },
     });
     fireEvent.change(
@@ -525,43 +522,38 @@ describe("PiProviderForm", () => {
         target: { value: "https://api.example.com/v1" },
       },
     );
-    await user.click(screen.getByRole("button", { name: "pi.form.addModel" }));
+    await user.click(screen.getByRole("button", { name: "Add model" }));
     fireEvent.change(screen.getByPlaceholderText("model-id"), {
       target: { value: "limited-model" },
     });
 
+    expect(screen.queryByLabelText("Context window")).not.toBeInTheDocument();
     expect(
-      screen.queryByLabelText("pi.form.contextWindow"),
+      screen.queryByLabelText("Max output tokens"),
     ).not.toBeInTheDocument();
     expect(
-      screen.queryByLabelText("pi.form.maxTokens"),
+      screen.queryByLabelText("Supports extended thinking"),
     ).not.toBeInTheDocument();
     expect(
-      screen.queryByLabelText("pi.form.reasoning"),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByLabelText("pi.form.imageInput"),
+      screen.queryByLabelText("Supports image input"),
     ).not.toBeInTheDocument();
 
     await user.click(
-      screen.getByRole("button", { name: "展开或收起模型详情" }),
+      screen.getByRole("button", { name: "Toggle model details" }),
     );
-    expect(
-      screen.queryByText("pi.form.thinkingLevelsLabel"),
-    ).not.toBeInTheDocument();
-    await user.click(screen.getByLabelText("pi.form.reasoning"));
+    expect(screen.queryByText("Thinking levels")).not.toBeInTheDocument();
+    await user.click(screen.getByLabelText("Supports extended thinking"));
     expect(
       screen
-        .getByLabelText("pi.form.maxTokens")
-        .compareDocumentPosition(
-          screen.getByText("pi.form.thinkingLevelsLabel"),
-        ) & Node.DOCUMENT_POSITION_FOLLOWING,
+        .getByLabelText("Max output tokens")
+        .compareDocumentPosition(screen.getByText("Thinking levels")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
     ).not.toBe(0);
-    await user.click(screen.getByLabelText("pi.form.imageInput"));
-    fireEvent.change(screen.getByLabelText("pi.form.contextWindow"), {
+    await user.click(screen.getByLabelText("Supports image input"));
+    fireEvent.change(screen.getByLabelText("Context window"), {
       target: { value: "128000.5" },
     });
-    fireEvent.change(screen.getByLabelText("pi.form.maxTokens"), {
+    fireEvent.change(screen.getByLabelText("Max output tokens"), {
       target: { value: "16384.25" },
     });
     await user.click(screen.getByRole("button", { name: "Save model limits" }));
@@ -593,12 +585,12 @@ describe("PiProviderForm", () => {
     );
 
     await user.click(
-      screen.getByRole("button", { name: "providerPreset.custom" }),
+      screen.getByRole("button", { name: "Custom Configuration" }),
     );
     fireEvent.change(screen.getByPlaceholderText("my-provider"), {
       target: { value: "invalid-limits" },
     });
-    fireEvent.change(screen.getByLabelText("provider.name"), {
+    fireEvent.change(screen.getByLabelText("Provider Name"), {
       target: { value: "Invalid limits" },
     });
     fireEvent.change(
@@ -607,16 +599,16 @@ describe("PiProviderForm", () => {
         target: { value: "https://api.example.com/v1" },
       },
     );
-    await user.click(screen.getByRole("button", { name: "pi.form.addModel" }));
+    await user.click(screen.getByRole("button", { name: "Add model" }));
     fireEvent.change(screen.getByPlaceholderText("model-id"), {
       target: { value: "invalid-model" },
     });
 
     const toggle = screen.getByRole("button", {
-      name: "展开或收起模型详情",
+      name: "Toggle model details",
     });
     await user.click(toggle);
-    fireEvent.change(screen.getByLabelText("pi.form.contextWindow"), {
+    fireEvent.change(screen.getByLabelText("Context window"), {
       target: { value: "-1" },
     });
     await user.click(toggle);
@@ -625,10 +617,10 @@ describe("PiProviderForm", () => {
     );
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "pi.form.positiveNumberRequired",
+      /must be a number greater than 0/,
     );
     await waitFor(() =>
-      expect(screen.getByLabelText("pi.form.contextWindow")).toHaveFocus(),
+      expect(screen.getByLabelText("Context window")).toHaveFocus(),
     );
   });
 
@@ -645,12 +637,12 @@ describe("PiProviderForm", () => {
     );
 
     await user.click(
-      screen.getByRole("button", { name: "providerPreset.custom" }),
+      screen.getByRole("button", { name: "Custom Configuration" }),
     );
     fireEvent.change(screen.getByPlaceholderText("my-provider"), {
       target: { value: "identity-provider" },
     });
-    fireEvent.change(screen.getByLabelText("provider.name"), {
+    fireEvent.change(screen.getByLabelText("Provider Name"), {
       target: { value: "Identity provider" },
     });
     await user.click(document.querySelector("#pi-provider-api-select")!);
@@ -663,17 +655,17 @@ describe("PiProviderForm", () => {
         target: { value: "https://api.example.com" },
       },
     );
-    fireEvent.click(screen.getByRole("button", { name: "pi.form.addModel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add model" }));
     fireEvent.change(screen.getByPlaceholderText("model-id"), {
       target: { value: "identity-model" },
     });
     await user.click(
-      screen.getByRole("button", { name: "展开或收起模型详情" }),
+      screen.getByRole("button", { name: "Toggle model details" }),
     );
-    fireEvent.change(screen.getByLabelText("pi.form.contextWindow"), {
+    fireEvent.change(screen.getByLabelText("Context window"), {
       target: { value: "128000" },
     });
-    fireEvent.change(screen.getByLabelText("pi.form.maxTokens"), {
+    fireEvent.change(screen.getByLabelText("Max output tokens"), {
       target: { value: "16384" },
     });
 
@@ -754,7 +746,7 @@ describe("PiProviderForm", () => {
     );
 
     fireEvent.click(screen.getByText("Kimi", { selector: "span" }));
-    fireEvent.change(screen.getByLabelText("pi.form.credential"), {
+    fireEvent.change(screen.getByLabelText("API Key"), {
       target: { value: "literal-key" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Save preset" }));
@@ -787,7 +779,7 @@ describe("PiProviderForm", () => {
     );
 
     fireEvent.click(screen.getByText("Kimi", { selector: "span" }));
-    fireEvent.change(screen.getByLabelText("pi.form.credential"), {
+    fireEvent.change(screen.getByLabelText("API Key"), {
       target: { value: "literal-key" },
     });
     expect(
@@ -836,12 +828,12 @@ describe("PiProviderForm", () => {
     );
 
     fireEvent.click(
-      screen.getByRole("button", { name: "providerPreset.custom" }),
+      screen.getByRole("button", { name: "Custom Configuration" }),
     );
     fireEvent.change(screen.getByPlaceholderText("my-provider"), {
       target: { value: "verified-provider" },
     });
-    fireEvent.change(screen.getByLabelText("provider.name"), {
+    fireEvent.change(screen.getByLabelText("Provider Name"), {
       target: { value: "Verified provider" },
     });
     fireEvent.change(
@@ -850,32 +842,32 @@ describe("PiProviderForm", () => {
         target: { value: "https://api.example.com/v1" },
       },
     );
-    fireEvent.click(screen.getByRole("button", { name: "pi.form.addModel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add model" }));
     fireEvent.change(screen.getByPlaceholderText("model-id"), {
       target: { value: "opaque-model" },
     });
 
-    expect(
-      screen.queryByLabelText("pi.form.contextWindow"),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Context window")).not.toBeInTheDocument();
     await user.click(
-      screen.getByRole("button", { name: "展开或收起模型详情" }),
+      screen.getByRole("button", { name: "Toggle model details" }),
     );
-    expect(screen.getByLabelText("pi.form.reasoning")).not.toBeChecked();
-    expect(screen.getByLabelText("pi.form.imageInput")).not.toBeChecked();
-    expect(screen.getByLabelText("pi.form.contextWindow")).toHaveValue(null);
-    expect(screen.getByLabelText("pi.form.maxTokens")).toHaveValue(null);
+    expect(
+      screen.getByLabelText("Supports extended thinking"),
+    ).not.toBeChecked();
+    expect(screen.getByLabelText("Supports image input")).not.toBeChecked();
+    expect(screen.getByLabelText("Context window")).toHaveValue(null);
+    expect(screen.getByLabelText("Max output tokens")).toHaveValue(null);
 
     await user.click(screen.getByRole("button", { name: "Save Pi provider" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "pi.form.positiveNumberRequired",
+      /must be a number greater than 0/,
     );
     expect(onSubmit).not.toHaveBeenCalled();
 
-    fireEvent.change(screen.getByLabelText("pi.form.contextWindow"), {
+    fireEvent.change(screen.getByLabelText("Context window"), {
       target: { value: "128000" },
     });
-    fireEvent.change(screen.getByLabelText("pi.form.maxTokens"), {
+    fireEvent.change(screen.getByLabelText("Max output tokens"), {
       target: { value: "16384" },
     });
     await user.click(screen.getByRole("button", { name: "Save Pi provider" }));
@@ -915,10 +907,8 @@ describe("PiProviderForm", () => {
     );
 
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("pi.form.credentialRequired");
-    await waitFor(() =>
-      expect(screen.getByLabelText("pi.form.credential")).toHaveFocus(),
-    );
+    expect(alert).toHaveTextContent("Enter the API key for this preset");
+    await waitFor(() => expect(screen.getByLabelText("API Key")).toHaveFocus());
   });
 
   it("reuses the shared model fetch command and lets the user select a real result", async () => {
@@ -947,9 +937,9 @@ describe("PiProviderForm", () => {
     );
 
     fireEvent.click(
-      screen.getByRole("button", { name: "providerPreset.custom" }),
+      screen.getByRole("button", { name: "Custom Configuration" }),
     );
-    fireEvent.change(screen.getByLabelText("pi.form.credential"), {
+    fireEvent.change(screen.getByLabelText("API Key"), {
       target: { value: "literal-key" },
     });
     fireEvent.change(
@@ -958,11 +948,11 @@ describe("PiProviderForm", () => {
         target: { value: "https://models.example/v1" },
       },
     );
-    fireEvent.click(screen.getByRole("button", { name: "pi.form.addModel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add model" }));
     await user.click(
-      screen.getByRole("button", { name: "展开或收起模型详情" }),
+      screen.getByRole("button", { name: "Toggle model details" }),
     );
-    fireEvent.change(screen.getByLabelText("pi.form.maxTokens"), {
+    fireEvent.change(screen.getByLabelText("Max output tokens"), {
       target: { value: "777" },
     });
     await user.click(screen.getByRole("button", { name: "Add header" }));
@@ -972,9 +962,7 @@ describe("PiProviderForm", () => {
     fireEvent.change(screen.getByLabelText("Value"), {
       target: { value: "pi-test-agent/1.0" },
     });
-    fireEvent.click(
-      screen.getByRole("button", { name: "providerForm.fetchModels" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Fetch Models" }));
 
     await waitFor(() =>
       expect(requestBody).toEqual({
@@ -988,7 +976,7 @@ describe("PiProviderForm", () => {
       }),
     );
 
-    const modelIdInput = screen.getByLabelText("pi.form.modelId");
+    const modelIdInput = screen.getByLabelText("Model ID");
     await user.click(
       within(modelIdInput.parentElement as HTMLElement).getByRole("button"),
     );
@@ -996,11 +984,9 @@ describe("PiProviderForm", () => {
       await screen.findByRole("option", { name: "remote-model-b" }),
     );
     expect(modelIdInput).toHaveValue("remote-model-b");
-    expect(screen.getByLabelText("pi.form.modelName")).toHaveValue(
-      "remote-model-b",
-    );
-    expect(screen.getByLabelText("pi.form.maxTokens")).toHaveValue(777);
-    expect(screen.getByLabelText("pi.form.contextWindow")).toHaveValue(null);
+    expect(screen.getByLabelText("Display name")).toHaveValue("remote-model-b");
+    expect(screen.getByLabelText("Max output tokens")).toHaveValue(777);
+    expect(screen.getByLabelText("Context window")).toHaveValue(null);
   });
 
   it("ignores a stale model-list response after the request config changes", async () => {
@@ -1035,29 +1021,25 @@ describe("PiProviderForm", () => {
     );
 
     await user.click(
-      screen.getByRole("button", { name: "providerPreset.custom" }),
+      screen.getByRole("button", { name: "Custom Configuration" }),
     );
-    fireEvent.change(screen.getByLabelText("pi.form.credential"), {
+    fireEvent.change(screen.getByLabelText("API Key"), {
       target: { value: "literal-key" },
     });
     const endpoint = screen.getByPlaceholderText("https://api.example.com/v1");
     fireEvent.change(endpoint, {
       target: { value: "https://slow.example/v1" },
     });
-    await user.click(screen.getByRole("button", { name: "pi.form.addModel" }));
-    await user.click(
-      screen.getByRole("button", { name: "providerForm.fetchModels" }),
-    );
+    await user.click(screen.getByRole("button", { name: "Add model" }));
+    await user.click(screen.getByRole("button", { name: "Fetch Models" }));
     await waitFor(() => expect(slowRequestStarted).toBe(true));
 
     fireEvent.change(endpoint, {
       target: { value: "https://current.example/v1" },
     });
-    await user.click(
-      screen.getByRole("button", { name: "providerForm.fetchModels" }),
-    );
+    await user.click(screen.getByRole("button", { name: "Fetch Models" }));
 
-    const modelIdInput = screen.getByLabelText("pi.form.modelId");
+    const modelIdInput = screen.getByLabelText("Model ID");
     await waitFor(() =>
       expect(
         within(modelIdInput.parentElement as HTMLElement).getByRole("button"),
@@ -1101,9 +1083,9 @@ describe("PiProviderForm", () => {
       />,
     );
     await user.click(
-      screen.getByRole("button", { name: "providerPreset.custom" }),
+      screen.getByRole("button", { name: "Custom Configuration" }),
     );
-    fireEvent.change(screen.getByLabelText("pi.form.credential"), {
+    fireEvent.change(screen.getByLabelText("API Key"), {
       target: { value: "literal-key" },
     });
     fireEvent.change(
@@ -1112,29 +1094,29 @@ describe("PiProviderForm", () => {
         target: { value: "https://provider-a.example/v1" },
       },
     );
-    await user.click(screen.getByRole("button", { name: "pi.form.addModel" }));
-    await user.click(
-      screen.getByRole("button", { name: "providerForm.fetchModels" }),
-    );
-    const modelIdInput = screen.getByLabelText("pi.form.modelId");
+    await user.click(screen.getByRole("button", { name: "Add model" }));
+    await user.click(screen.getByRole("button", { name: "Fetch Models" }));
+    const modelIdInput = screen.getByLabelText("Model ID");
     await user.click(
       within(modelIdInput.parentElement as HTMLElement).getByRole("button"),
     );
     await user.click(await screen.findByRole("option", { name: "first" }));
     await waitFor(() =>
-      expect(screen.getByLabelText("pi.form.modelName")).toHaveValue("first"),
+      expect(screen.getByLabelText("Display name")).toHaveValue("first"),
     );
 
     fireEvent.change(modelIdInput, { target: { value: "shared" } });
     await waitFor(() =>
-      expect(screen.getByLabelText("pi.form.modelName")).toHaveValue("shared"),
+      expect(screen.getByLabelText("Display name")).toHaveValue("shared"),
     );
     await user.click(
-      screen.getByRole("button", { name: "展开或收起模型详情" }),
+      screen.getByRole("button", { name: "Toggle model details" }),
     );
-    expect(screen.getByLabelText("pi.form.reasoning")).not.toBeChecked();
-    expect(screen.getByLabelText("pi.form.contextWindow")).toHaveValue(null);
-    expect(screen.getByLabelText("pi.form.maxTokens")).toHaveValue(null);
+    expect(
+      screen.getByLabelText("Supports extended thinking"),
+    ).not.toBeChecked();
+    expect(screen.getByLabelText("Context window")).toHaveValue(null);
+    expect(screen.getByLabelText("Max output tokens")).toHaveValue(null);
   });
 
   it("keeps unknown fetched models on Pi defaults when the endpoint changes", async () => {
@@ -1154,40 +1136,40 @@ describe("PiProviderForm", () => {
       />,
     );
     await user.click(
-      screen.getByRole("button", { name: "providerPreset.custom" }),
+      screen.getByRole("button", { name: "Custom Configuration" }),
     );
-    fireEvent.change(screen.getByLabelText("pi.form.credential"), {
+    fireEvent.change(screen.getByLabelText("API Key"), {
       target: { value: "literal-key" },
     });
     const endpoint = screen.getByPlaceholderText("https://api.example.com/v1");
     fireEvent.change(endpoint, {
       target: { value: "https://provider-a.example/v1" },
     });
-    await user.click(screen.getByRole("button", { name: "pi.form.addModel" }));
-    await user.click(
-      screen.getByRole("button", { name: "providerForm.fetchModels" }),
-    );
-    const modelIdInput = screen.getByLabelText("pi.form.modelId");
+    await user.click(screen.getByRole("button", { name: "Add model" }));
+    await user.click(screen.getByRole("button", { name: "Fetch Models" }));
+    const modelIdInput = screen.getByLabelText("Model ID");
     await user.click(
       within(modelIdInput.parentElement as HTMLElement).getByRole("button"),
     );
     await user.click(await screen.findByRole("option", { name: "shared" }));
     await waitFor(() =>
-      expect(screen.getByLabelText("pi.form.modelName")).toHaveValue("shared"),
+      expect(screen.getByLabelText("Display name")).toHaveValue("shared"),
     );
 
     fireEvent.change(endpoint, {
       target: { value: "https://provider-b.example/v1" },
     });
     await waitFor(() =>
-      expect(screen.getByLabelText("pi.form.modelName")).toHaveValue("shared"),
+      expect(screen.getByLabelText("Display name")).toHaveValue("shared"),
     );
     await user.click(
-      screen.getByRole("button", { name: "展开或收起模型详情" }),
+      screen.getByRole("button", { name: "Toggle model details" }),
     );
-    expect(screen.getByLabelText("pi.form.reasoning")).not.toBeChecked();
-    expect(screen.getByLabelText("pi.form.contextWindow")).toHaveValue(null);
-    expect(screen.getByLabelText("pi.form.maxTokens")).toHaveValue(null);
+    expect(
+      screen.getByLabelText("Supports extended thinking"),
+    ).not.toBeChecked();
+    expect(screen.getByLabelText("Context window")).toHaveValue(null);
+    expect(screen.getByLabelText("Max output tokens")).toHaveValue(null);
   });
 
   it("does not enrich an id-only legacy model from fetched ownership data", async () => {
@@ -1217,15 +1199,13 @@ describe("PiProviderForm", () => {
         }}
       />,
     );
-    await user.click(
-      screen.getByRole("button", { name: "providerForm.fetchModels" }),
-    );
-    const modelIdInput = screen.getByLabelText("pi.form.modelId");
+    await user.click(screen.getByRole("button", { name: "Fetch Models" }));
+    const modelIdInput = screen.getByLabelText("Model ID");
     await user.click(
       within(modelIdInput.parentElement as HTMLElement).getByRole("button"),
     );
     await user.click(await screen.findByRole("option", { name: "shared" }));
-    expect(screen.getByLabelText("pi.form.modelName")).toHaveValue("");
+    expect(screen.getByLabelText("Display name")).toHaveValue("");
 
     fireEvent.change(
       screen.getByPlaceholderText("https://api.example.com/v1"),
@@ -1234,12 +1214,12 @@ describe("PiProviderForm", () => {
       },
     );
     const configEditor = screen.getByLabelText(
-      "provider.configJson",
+      "Config JSON",
     ) as HTMLTextAreaElement;
     await waitFor(() =>
       expect(JSON.parse(configEditor.value).models).toEqual([{ id: "shared" }]),
     );
-    expect(screen.getByLabelText("pi.form.modelName")).toHaveValue("");
+    expect(screen.getByLabelText("Display name")).toHaveValue("");
   });
 
   it("uses a fetched model ID without inferring its capabilities", async () => {
@@ -1260,15 +1240,15 @@ describe("PiProviderForm", () => {
     );
 
     await user.click(
-      screen.getByRole("button", { name: "providerPreset.custom" }),
+      screen.getByRole("button", { name: "Custom Configuration" }),
     );
     fireEvent.change(screen.getByPlaceholderText("my-provider"), {
       target: { value: "autofilled-provider" },
     });
-    fireEvent.change(screen.getByLabelText("provider.name"), {
+    fireEvent.change(screen.getByLabelText("Provider Name"), {
       target: { value: "Autofilled provider" },
     });
-    fireEvent.change(screen.getByLabelText("pi.form.credential"), {
+    fireEvent.change(screen.getByLabelText("API Key"), {
       target: { value: "literal-key" },
     });
     fireEvent.change(
@@ -1277,12 +1257,10 @@ describe("PiProviderForm", () => {
         target: { value: "https://api.example.com/v1" },
       },
     );
-    await user.click(screen.getByRole("button", { name: "pi.form.addModel" }));
-    await user.click(
-      screen.getByRole("button", { name: "providerForm.fetchModels" }),
-    );
+    await user.click(screen.getByRole("button", { name: "Add model" }));
+    await user.click(screen.getByRole("button", { name: "Fetch Models" }));
 
-    const modelIdInput = screen.getByLabelText("pi.form.modelId");
+    const modelIdInput = screen.getByLabelText("Model ID");
     await user.click(
       within(modelIdInput.parentElement as HTMLElement).getByRole("button"),
     );
@@ -1290,15 +1268,17 @@ describe("PiProviderForm", () => {
       await screen.findByRole("option", { name: "gpt-5.6-sol" }),
     );
 
-    const modelNameInput = screen.getByLabelText("pi.form.modelName");
+    const modelNameInput = screen.getByLabelText("Display name");
     await waitFor(() => expect(modelNameInput).toHaveValue("gpt-5.6-sol"));
     await user.click(
-      screen.getByRole("button", { name: "展开或收起模型详情" }),
+      screen.getByRole("button", { name: "Toggle model details" }),
     );
-    expect(screen.getByLabelText("pi.form.reasoning")).not.toBeChecked();
-    expect(screen.getByLabelText("pi.form.imageInput")).not.toBeChecked();
-    expect(screen.getByLabelText("pi.form.contextWindow")).toHaveValue(null);
-    expect(screen.getByLabelText("pi.form.maxTokens")).toHaveValue(null);
+    expect(
+      screen.getByLabelText("Supports extended thinking"),
+    ).not.toBeChecked();
+    expect(screen.getByLabelText("Supports image input")).not.toBeChecked();
+    expect(screen.getByLabelText("Context window")).toHaveValue(null);
+    expect(screen.getByLabelText("Max output tokens")).toHaveValue(null);
     expect(
       screen.queryByRole("button", { name: "pi.form.restoreModelAutofill" }),
     ).not.toBeInTheDocument();
@@ -1317,7 +1297,7 @@ describe("PiProviderForm", () => {
 
     await user.click(screen.getByText("Kimi", { selector: "span" }));
     const configEditor = screen.getByLabelText(
-      "provider.configJson",
+      "Config JSON",
     ) as HTMLTextAreaElement;
     expect(JSON.parse(configEditor.value).models[0].thinkingLevelMap).toEqual({
       off: null,
@@ -1354,49 +1334,43 @@ describe("PiProviderForm", () => {
     );
 
     await user.click(
-      screen.getByRole("button", { name: "providerPreset.custom" }),
+      screen.getByRole("button", { name: "Custom Configuration" }),
     );
-    await user.click(screen.getByRole("button", { name: "pi.form.addModel" }));
-    fireEvent.change(screen.getByLabelText("pi.form.modelId"), {
+    await user.click(screen.getByRole("button", { name: "Add model" }));
+    fireEvent.change(screen.getByLabelText("Model ID"), {
       target: { value: "custom-reasoning-model" },
     });
     await user.click(
-      screen.getByRole("button", { name: "展开或收起模型详情" }),
+      screen.getByRole("button", { name: "Toggle model details" }),
     );
-    await user.click(screen.getByLabelText("pi.form.reasoning"));
+    await user.click(screen.getByLabelText("Supports extended thinking"));
     await user.click(
       screen.getByRole("button", {
-        name: "pi.form.customizeThinkingLevels",
+        name: "Customize",
       }),
     );
 
     const configEditor = screen.getByLabelText(
-      "provider.configJson",
+      "Config JSON",
     ) as HTMLTextAreaElement;
     expect(JSON.parse(configEditor.value).models[0]).not.toHaveProperty(
       "thinkingLevelMap",
     );
 
     await user.click(
-      screen
-        .getByText("pi.form.thinkingLevels.high")
-        .closest("button") as HTMLButtonElement,
+      screen.getByText("High").closest("button") as HTMLButtonElement,
     );
-    await user.click(
-      screen.getByLabelText("pi.form.thinkingLevelMarkUnavailable"),
-    );
+    await user.click(screen.getByLabelText("This level is unavailable"));
     expect(JSON.parse(configEditor.value).models[0].thinkingLevelMap).toEqual({
       high: null,
     });
 
     await user.keyboard("{Escape}");
     await user.click(
-      screen
-        .getByText("pi.form.thinkingLevels.xhigh")
-        .closest("button") as HTMLButtonElement,
+      screen.getByText("Extra high").closest("button") as HTMLButtonElement,
     );
-    await user.click(screen.getByLabelText("pi.form.thinkingLevelMapTo"));
-    fireEvent.change(screen.getByLabelText("pi.form.thinkingLevelValue"), {
+    await user.click(screen.getByLabelText("Map to"));
+    fireEvent.change(screen.getByLabelText("Upstream value for Extra high"), {
       target: { value: "xhigh-vendor-value" },
     });
     expect(JSON.parse(configEditor.value).models[0].thinkingLevelMap).toEqual({
@@ -1404,17 +1378,15 @@ describe("PiProviderForm", () => {
       xhigh: "xhigh-vendor-value",
     });
 
-    await user.click(screen.getByLabelText("pi.form.reasoning"));
-    expect(
-      screen.queryByText("pi.form.thinkingLevelsLabel"),
-    ).not.toBeInTheDocument();
+    await user.click(screen.getByLabelText("Supports extended thinking"));
+    expect(screen.queryByText("Thinking levels")).not.toBeInTheDocument();
     expect(JSON.parse(configEditor.value).models[0].thinkingLevelMap).toEqual({
       high: null,
       xhigh: "xhigh-vendor-value",
     });
 
-    await user.click(screen.getByLabelText("pi.form.reasoning"));
-    expect(screen.getByText("pi.form.thinkingLevelsLabel")).toBeVisible();
+    await user.click(screen.getByLabelText("Supports extended thinking"));
+    expect(screen.getByText("Thinking levels")).toBeVisible();
   });
 
   it("lets the user edit a preset thinking map without automatic recovery", async () => {
@@ -1431,12 +1403,12 @@ describe("PiProviderForm", () => {
     await user.click(screen.getByText("DeepSeek", { selector: "span" }));
     await user.click(
       screen.getAllByRole("button", {
-        name: "展开或收起模型详情",
+        name: "Toggle model details",
       })[0],
     );
 
     const configEditor = screen.getByLabelText(
-      "provider.configJson",
+      "Config JSON",
     ) as HTMLTextAreaElement;
     const automaticMap = {
       minimal: null,
@@ -1451,17 +1423,13 @@ describe("PiProviderForm", () => {
 
     await user.click(
       screen.getByRole("button", {
-        name: "pi.form.customizeThinkingLevels",
+        name: "Customize",
       }),
     );
     await user.click(
-      screen
-        .getByText("pi.form.thinkingLevels.high")
-        .closest("button") as HTMLButtonElement,
+      screen.getByText("High").closest("button") as HTMLButtonElement,
     );
-    await user.click(
-      screen.getByLabelText("pi.form.thinkingLevelMarkUnavailable"),
-    );
+    await user.click(screen.getByLabelText("This level is unavailable"));
 
     expect(
       screen.queryByRole("button", {
@@ -1515,7 +1483,7 @@ describe("PiProviderForm", () => {
       );
 
       const configEditor = screen.getByLabelText(
-        "provider.configJson",
+        "Config JSON",
       ) as HTMLTextAreaElement;
       const editedConfig = JSON.parse(configEditor.value);
       editedConfig.models[0].thinkingLevelMap = editedMap;
@@ -1571,7 +1539,7 @@ describe("PiProviderForm", () => {
       screen.getByRole("button", { name: "Save invalid thinking map" }),
     );
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "pi.form.thinkingLevelMapInvalid",
+      "Thinking levels may only use Pi's native keys, with string or null values.",
     );
     expect(onSubmit).not.toHaveBeenCalled();
   });
@@ -1589,7 +1557,7 @@ describe("PiProviderForm", () => {
 
     await user.click(screen.getByText("Kimi", { selector: "span" }));
     const configEditor = screen.getByLabelText(
-      "provider.configJson",
+      "Config JSON",
     ) as HTMLTextAreaElement;
     const originalConfig = JSON.parse(configEditor.value);
     fireEvent.change(configEditor, {
@@ -1602,7 +1570,7 @@ describe("PiProviderForm", () => {
 
     await user.click(
       screen.getAllByRole("button", {
-        name: "展开或收起模型详情",
+        name: "Toggle model details",
       })[0],
     );
     expect(
@@ -1610,7 +1578,7 @@ describe("PiProviderForm", () => {
         name: "pi.form.restoreModelAutofill",
       }),
     ).not.toBeInTheDocument();
-    expect(screen.getByLabelText("pi.form.reasoning")).toBeChecked();
+    expect(screen.getByLabelText("Supports extended thinking")).toBeChecked();
   });
 
   it("keeps manual fields stable after an unrelated JSON edit", async () => {
@@ -1625,38 +1593,38 @@ describe("PiProviderForm", () => {
     );
 
     await user.click(
-      screen.getByRole("button", { name: "providerPreset.custom" }),
+      screen.getByRole("button", { name: "Custom Configuration" }),
     );
-    await user.click(screen.getByRole("button", { name: "pi.form.addModel" }));
-    fireEvent.change(screen.getByLabelText("pi.form.modelId"), {
+    await user.click(screen.getByRole("button", { name: "Add model" }));
+    fireEvent.change(screen.getByLabelText("Model ID"), {
       target: { value: "gpt-5.6-sol" },
     });
-    expect(screen.getByLabelText("pi.form.modelName")).toHaveValue(
-      "gpt-5.6-sol",
-    );
+    expect(screen.getByLabelText("Display name")).toHaveValue("gpt-5.6-sol");
 
     const configEditor = screen.getByLabelText(
-      "provider.configJson",
+      "Config JSON",
     ) as HTMLTextAreaElement;
     const config = JSON.parse(configEditor.value);
     config.nativeField = { keep: true };
     fireEvent.change(configEditor, {
       target: { value: JSON.stringify(config, null, 2) },
     });
-    fireEvent.change(screen.getByLabelText("pi.form.modelId"), {
+    fireEvent.change(screen.getByLabelText("Model ID"), {
       target: { value: "unknown-after-json-edit" },
     });
 
-    expect(screen.getByLabelText("pi.form.modelName")).toHaveValue(
+    expect(screen.getByLabelText("Display name")).toHaveValue(
       "unknown-after-json-edit",
     );
     await user.click(
-      screen.getByRole("button", { name: "展开或收起模型详情" }),
+      screen.getByRole("button", { name: "Toggle model details" }),
     );
-    expect(screen.getByLabelText("pi.form.reasoning")).not.toBeChecked();
-    expect(screen.getByLabelText("pi.form.imageInput")).not.toBeChecked();
-    expect(screen.getByLabelText("pi.form.contextWindow")).toHaveValue(null);
-    expect(screen.getByLabelText("pi.form.maxTokens")).toHaveValue(null);
+    expect(
+      screen.getByLabelText("Supports extended thinking"),
+    ).not.toBeChecked();
+    expect(screen.getByLabelText("Supports image input")).not.toBeChecked();
+    expect(screen.getByLabelText("Context window")).toHaveValue(null);
+    expect(screen.getByLabelText("Max output tokens")).toHaveValue(null);
     expect(JSON.parse(configEditor.value).nativeField).toEqual({ keep: true });
   });
 
@@ -1672,15 +1640,15 @@ describe("PiProviderForm", () => {
     );
 
     await user.click(
-      screen.getByRole("button", { name: "providerPreset.custom" }),
+      screen.getByRole("button", { name: "Custom Configuration" }),
     );
-    await user.click(screen.getByRole("button", { name: "pi.form.addModel" }));
-    fireEvent.change(screen.getByLabelText("pi.form.modelId"), {
+    await user.click(screen.getByRole("button", { name: "Add model" }));
+    fireEvent.change(screen.getByLabelText("Model ID"), {
       target: { value: "gpt-5.6-sol" },
     });
 
     const configEditor = screen.getByLabelText(
-      "provider.configJson",
+      "Config JSON",
     ) as HTMLTextAreaElement;
     const config = JSON.parse(configEditor.value);
     config.models[0].id = "claude-haiku-4-5";
@@ -1688,16 +1656,16 @@ describe("PiProviderForm", () => {
       target: { value: JSON.stringify(config, null, 2) },
     });
 
-    expect(screen.getByLabelText("pi.form.modelName")).toHaveValue(
-      "gpt-5.6-sol",
-    );
+    expect(screen.getByLabelText("Display name")).toHaveValue("gpt-5.6-sol");
     await user.click(
-      screen.getByRole("button", { name: "展开或收起模型详情" }),
+      screen.getByRole("button", { name: "Toggle model details" }),
     );
-    expect(screen.getByLabelText("pi.form.reasoning")).not.toBeChecked();
-    expect(screen.getByLabelText("pi.form.imageInput")).not.toBeChecked();
-    expect(screen.getByLabelText("pi.form.contextWindow")).toHaveValue(null);
-    expect(screen.getByLabelText("pi.form.maxTokens")).toHaveValue(null);
+    expect(
+      screen.getByLabelText("Supports extended thinking"),
+    ).not.toBeChecked();
+    expect(screen.getByLabelText("Supports image input")).not.toBeChecked();
+    expect(screen.getByLabelText("Context window")).toHaveValue(null);
+    expect(screen.getByLabelText("Max output tokens")).toHaveValue(null);
     expect(
       screen.queryByRole("button", { name: "pi.form.restoreModelAutofill" }),
     ).not.toBeInTheDocument();
@@ -1715,15 +1683,15 @@ describe("PiProviderForm", () => {
     );
 
     await user.click(
-      screen.getByRole("button", { name: "providerPreset.custom" }),
+      screen.getByRole("button", { name: "Custom Configuration" }),
     );
-    await user.click(screen.getByRole("button", { name: "pi.form.addModel" }));
-    fireEvent.change(screen.getByLabelText("pi.form.modelId"), {
+    await user.click(screen.getByRole("button", { name: "Add model" }));
+    fireEvent.change(screen.getByLabelText("Model ID"), {
       target: { value: "gpt-5.6-sol" },
     });
 
     const configEditor = screen.getByLabelText(
-      "provider.configJson",
+      "Config JSON",
     ) as HTMLTextAreaElement;
     const config = JSON.parse(configEditor.value);
     config.models[0].id = "claude-haiku-4-5";
@@ -1732,14 +1700,12 @@ describe("PiProviderForm", () => {
       target: { value: JSON.stringify(config, null, 2) },
     });
 
-    expect(screen.getByLabelText("pi.form.modelName")).toHaveValue(
-      "gpt-5.6-sol",
-    );
+    expect(screen.getByLabelText("Display name")).toHaveValue("gpt-5.6-sol");
     await user.click(
-      screen.getByRole("button", { name: "展开或收起模型详情" }),
+      screen.getByRole("button", { name: "Toggle model details" }),
     );
-    expect(screen.getByLabelText("pi.form.contextWindow")).toHaveValue(null);
-    expect(screen.getByLabelText("pi.form.maxTokens")).toHaveValue(777);
+    expect(screen.getByLabelText("Context window")).toHaveValue(null);
+    expect(screen.getByLabelText("Max output tokens")).toHaveValue(777);
     expect(
       screen.queryByRole("button", { name: "pi.form.restoreModelAutofill" }),
     ).not.toBeInTheDocument();
@@ -1758,12 +1724,12 @@ describe("PiProviderForm", () => {
     );
 
     await user.click(
-      screen.getByRole("button", { name: "providerPreset.custom" }),
+      screen.getByRole("button", { name: "Custom Configuration" }),
     );
     fireEvent.change(screen.getByPlaceholderText("my-provider"), {
       target: { value: "json-provider" },
     });
-    fireEvent.change(screen.getByLabelText("provider.name"), {
+    fireEvent.change(screen.getByLabelText("Provider Name"), {
       target: { value: "JSON provider" },
     });
     fireEvent.change(
@@ -1771,7 +1737,7 @@ describe("PiProviderForm", () => {
       { target: { value: "https://api.example.com/v1" } },
     );
     const configEditor = screen.getByLabelText(
-      "provider.configJson",
+      "Config JSON",
     ) as HTMLTextAreaElement;
     const config = JSON.parse(configEditor.value);
     config.models = [{ id: "json-only-model" }];
@@ -1784,24 +1750,24 @@ describe("PiProviderForm", () => {
         { id: "json-only-model" },
       ]),
     );
-    expect(screen.getByLabelText("pi.form.modelName")).toHaveValue("");
+    expect(screen.getByLabelText("Display name")).toHaveValue("");
 
     await user.click(screen.getByRole("button", { name: "Save JSON model" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "pi.form.modelNameRequired",
+      /needs a display name/,
     );
     expect(onSubmit).not.toHaveBeenCalled();
 
-    fireEvent.change(screen.getByLabelText("pi.form.modelName"), {
+    fireEvent.change(screen.getByLabelText("Display name"), {
       target: { value: "JSON model" },
     });
     await user.click(
-      screen.getByRole("button", { name: "展开或收起模型详情" }),
+      screen.getByRole("button", { name: "Toggle model details" }),
     );
-    fireEvent.change(screen.getByLabelText("pi.form.contextWindow"), {
+    fireEvent.change(screen.getByLabelText("Context window"), {
       target: { value: "128000" },
     });
-    fireEvent.change(screen.getByLabelText("pi.form.maxTokens"), {
+    fireEvent.change(screen.getByLabelText("Max output tokens"), {
       target: { value: "16384" },
     });
     await user.click(screen.getByRole("button", { name: "Save JSON model" }));
@@ -1850,12 +1816,11 @@ describe("PiProviderForm", () => {
 
     expect(
       JSON.parse(
-        (screen.getByLabelText("provider.configJson") as HTMLTextAreaElement)
-          .value,
+        (screen.getByLabelText("Config JSON") as HTMLTextAreaElement).value,
       ).models,
     ).toEqual(input.models);
 
-    fireEvent.change(screen.getByLabelText("pi.form.credential"), {
+    fireEvent.change(screen.getByLabelText("API Key"), {
       target: { value: "new-secret" },
     });
 
@@ -1883,7 +1848,7 @@ describe("PiProviderForm", () => {
       />,
     );
 
-    expect(screen.getByLabelText("provider.configJson")).toHaveValue("{}");
+    expect(screen.getByLabelText("Config JSON")).toHaveValue("{}");
     fireEvent.click(
       screen.getByRole("button", { name: "Save explicit Anthropic" }),
     );
@@ -1976,7 +1941,7 @@ describe("PiProviderForm", () => {
     );
 
     const configEditor = screen.getByLabelText(
-      "provider.configJson",
+      "Config JSON",
     ) as HTMLTextAreaElement;
     fireEvent.change(configEditor, {
       target: {
@@ -2119,8 +2084,7 @@ describe("PiProviderForm", () => {
       "OpenAI Chat Completions",
     );
     const preview = JSON.parse(
-      (screen.getByLabelText("provider.configJson") as HTMLTextAreaElement)
-        .value,
+      (screen.getByLabelText("Config JSON") as HTMLTextAreaElement).value,
     );
     expect(preview).not.toHaveProperty("api");
 
@@ -2173,7 +2137,7 @@ describe("PiProviderForm", () => {
       />,
     );
 
-    expect(screen.getByLabelText("provider.name")).toHaveValue(
+    expect(screen.getByLabelText("Provider Name")).toHaveValue(
       "CC Switch label",
     );
     fireEvent.click(
@@ -2208,11 +2172,11 @@ describe("PiProviderForm", () => {
     );
 
     for (const button of screen.getAllByRole("button", {
-      name: "pi.form.removeModel",
+      name: "Remove model",
     })) {
       expect(button).toBeEnabled();
     }
-    fireEvent.change(screen.getAllByLabelText("pi.form.modelId")[0], {
+    fireEvent.change(screen.getAllByLabelText("Model ID")[0], {
       target: { value: "model-a-renamed" },
     });
     fireEvent.click(

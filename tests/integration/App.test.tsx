@@ -431,7 +431,7 @@ describe("App integration with MSW", { timeout: 20_000 }, () => {
     fireEvent.click(screen.getByText("remove"));
 
     expect(screen.getByTestId("confirm-message")).toHaveTextContent(
-      "confirm.piDefaultProviderWarning",
+      "Pi's global default currently points to this provider. If you continue, Pi will try another available model; use /model to choose one or /login to sign in to another provider.",
     );
     fireEvent.click(screen.getByText("confirm-delete"));
     await waitFor(() =>
@@ -476,7 +476,9 @@ describe("App integration with MSW", { timeout: 20_000 }, () => {
 
     await waitFor(() => {
       expect(toastErrorMock).toHaveBeenCalledWith(
-        expect.stringContaining("Failed to read provider keys from the config"),
+        expect.stringContaining(
+          "Failed to read provider identifiers from config",
+        ),
       );
     });
 
@@ -496,7 +498,7 @@ describe("App integration with MSW", { timeout: 20_000 }, () => {
       await screen.findByTestId("unified-skills-panel"),
     ).toBeInTheDocument();
     const checkUpdatesButton = await screen.findByRole("button", {
-      name: "skills.checkUpdates",
+      name: "Check Updates",
     });
     await waitFor(() => expect(checkUpdatesButton).toBeEnabled());
 
@@ -514,7 +516,7 @@ describe("App integration with MSW", { timeout: 20_000 }, () => {
     ).toBeInTheDocument();
     fireEvent.click(
       await screen.findByRole("button", {
-        name: "skills.discover",
+        name: "Discover Skills",
       }),
     );
 
@@ -555,7 +557,7 @@ describe("App integration with MSW", { timeout: 20_000 }, () => {
 
     await waitFor(() =>
       expect(toastErrorMock).toHaveBeenCalledWith(
-        "notifications.removeFromConfigFailed",
+        "Could not remove provider",
         expect.objectContaining({
           description: expect.stringContaining("unparsable openclaw.json"),
         }),
@@ -637,22 +639,22 @@ describe("App integration with MSW", { timeout: 20_000 }, () => {
     );
 
     // Toolbar shortcut from the app registry opens the MCP page.
-    fireEvent.click(screen.getByTitle("mcp.title"));
+    fireEvent.click(screen.getByTitle("MCP Management"));
     expect(await screen.findByTestId("mcp-page")).toBeInTheDocument();
-    expect(screen.getByText("mcp.unifiedPanel.title").tagName).toBe("H1");
+    expect(screen.getByText("MCP Server Management").tagName).toBe("H1");
     expect(localStorage.getItem("cc-switch-last-view")).toBe("mcp");
 
     // Header actions are rendered by the page and reach its panel handle.
-    fireEvent.click(await screen.findByText("mcp.addMcp"));
+    fireEvent.click(await screen.findByText("Add MCP"));
     expect(mcpOpenAddMock).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByText("mcp.importExisting"));
+    fireEvent.click(screen.getByText("Import Existing"));
     expect(mcpOpenImportMock).toHaveBeenCalledTimes(1);
 
     // Escape returns to the providers page.
     fireEvent.keyDown(window, { key: "Escape" });
     expect(await screen.findByTestId("provider-list")).toBeInTheDocument();
     await waitFor(() =>
-      expect(screen.queryByText("mcp.addMcp")).not.toBeInTheDocument(),
+      expect(screen.queryByText("Add MCP")).not.toBeInTheDocument(),
     );
 
     // The update badge deep-links into the settings "about" tab.

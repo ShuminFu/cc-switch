@@ -18,9 +18,9 @@ describe("ConfirmDialog", () => {
       />,
     );
 
-    const cancelButton = screen.getByRole("button", { name: "common.cancel" });
+    const cancelButton = screen.getByRole("button", { name: "Cancel" });
     const confirmButton = screen.getByRole("button", {
-      name: "common.confirm",
+      name: "Confirm",
     });
     expect(cancelButton).toBeDisabled();
     expect(confirmButton).toBeDisabled();

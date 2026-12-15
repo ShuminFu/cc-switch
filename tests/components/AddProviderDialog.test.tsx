@@ -136,7 +136,7 @@ describe("AddProviderDialog", () => {
 
     fireEvent.click(
       screen.getByRole("button", {
-        name: "common.add",
+        name: "Add",
       }),
     );
 
@@ -172,7 +172,7 @@ describe("AddProviderDialog", () => {
 
     fireEvent.click(
       screen.getByRole("button", {
-        name: "common.add",
+        name: "Add",
       }),
     );
 
@@ -221,7 +221,7 @@ describe("AddProviderDialog", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "common.add" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
 
     await waitFor(() => expect(handleSubmit).toHaveBeenCalledTimes(1));
     expect(handleSubmit).toHaveBeenCalledWith(
@@ -296,7 +296,7 @@ context_window = 500000
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "common.add" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
 
     await waitFor(() => expect(handleSubmit).toHaveBeenCalledTimes(1));
 
@@ -339,7 +339,7 @@ context_window = 500000
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "common.add" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
     await waitFor(() => expect(handleSubmit).toHaveBeenCalledTimes(1));
     expect(handleSubmit.mock.calls[0][0]).toMatchObject({
       providerKey: "pi-provider",
@@ -358,7 +358,7 @@ context_window = 500000
     };
     const { rerender } = render(<AddProviderDialog open {...props} />);
 
-    const addButton = await screen.findByRole("button", { name: "common.add" });
+    const addButton = await screen.findByRole("button", { name: "Add" });
     await waitFor(() => expect(addButton).toBeEnabled());
     const staleCallback = submitReadyCallbacks.at(-1);
     expect(staleCallback).toBeDefined();
@@ -367,7 +367,7 @@ context_window = 500000
     mockFormReady = false;
     rerender(<AddProviderDialog open {...props} />);
     const reopenedButton = await screen.findByRole("button", {
-      name: "common.add",
+      name: "Add",
     });
     await waitFor(() => expect(reopenedButton).toBeDisabled());
 
@@ -393,7 +393,7 @@ context_window = 500000
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "common.add" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
 
     const { toast } = await import("sonner");
     await waitFor(() => expect(toast.error).toHaveBeenCalled());
@@ -417,9 +417,7 @@ context_window = 500000
     await user.type(nameInput, "My provider");
     expect(formMountCount.value).toBe(1);
 
-    await user.click(
-      screen.getByRole("tab", { name: /provider.tabUniversal/ }),
-    );
+    await user.click(screen.getByRole("tab", { name: /Universal/ }));
     expect(await screen.findByTestId("universal-panel")).toBeInTheDocument();
 
     await user.click(

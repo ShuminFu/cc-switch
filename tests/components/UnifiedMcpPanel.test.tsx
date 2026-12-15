@@ -131,7 +131,7 @@ describe("UnifiedMcpPanel", () => {
     };
 
     const { container } = renderPanel();
-    const input = screen.getByLabelText("mcp.unifiedPanel.searchAriaLabel");
+    const input = screen.getByLabelText("Search managed MCP servers");
 
     expect(
       container.querySelector("[data-radix-scroll-area-viewport]"),
@@ -170,7 +170,7 @@ describe("UnifiedMcpPanel", () => {
     };
 
     renderPanel();
-    const input = screen.getByLabelText("mcp.unifiedPanel.searchAriaLabel");
+    const input = screen.getByLabelText("Search managed MCP servers");
 
     for (const query of [
       "only_env_secret",
@@ -181,7 +181,7 @@ describe("UnifiedMcpPanel", () => {
       fireEvent.change(input, { target: { value: query } });
       expect(screen.queryByText("Secret Holder")).not.toBeInTheDocument();
       expect(
-        screen.getByText("mcp.unifiedPanel.noSearchResults"),
+        screen.getByText("No MCP servers match your search"),
       ).toBeInTheDocument();
     }
   });
@@ -189,19 +189,18 @@ describe("UnifiedMcpPanel", () => {
   it("keeps the original empty state distinct from an empty search result", () => {
     renderPanel();
 
-    expect(screen.getByText("mcp.unifiedPanel.noServers")).toBeInTheDocument();
+    expect(screen.getByText("No servers yet")).toBeInTheDocument();
     expect(
-      screen.queryByText("mcp.unifiedPanel.noSearchResults"),
+      screen.queryByText("No MCP servers match your search"),
     ).not.toBeInTheDocument();
 
-    fireEvent.change(
-      screen.getByLabelText("mcp.unifiedPanel.searchAriaLabel"),
-      { target: { value: "anything" } },
-    );
+    fireEvent.change(screen.getByLabelText("Search managed MCP servers"), {
+      target: { value: "anything" },
+    });
 
-    expect(screen.getByText("mcp.unifiedPanel.noServers")).toBeInTheDocument();
+    expect(screen.getByText("No servers yet")).toBeInTheDocument();
     expect(
-      screen.queryByText("mcp.unifiedPanel.noSearchResults"),
+      screen.queryByText("No MCP servers match your search"),
     ).not.toBeInTheDocument();
   });
 
@@ -226,10 +225,9 @@ describe("UnifiedMcpPanel", () => {
     });
 
     renderPanel();
-    fireEvent.change(
-      screen.getByLabelText("mcp.unifiedPanel.searchAriaLabel"),
-      { target: { value: "visible needle" } },
-    );
+    fireEvent.change(screen.getByLabelText("Search managed MCP servers"), {
+      target: { value: "visible needle" },
+    });
 
     expect(screen.getByText("Visible Needle")).toBeInTheDocument();
     expect(screen.queryByText("Hidden Disabled")).not.toBeInTheDocument();
@@ -253,7 +251,7 @@ describe("UnifiedMcpPanel", () => {
     renderPanel();
 
     const user = userEvent.setup();
-    const edit = screen.getByTitle("common.edit");
+    const edit = screen.getByTitle("Edit");
     for (let i = 0; i < 50 && document.activeElement !== edit; i++) {
       await user.tab();
     }
@@ -279,8 +277,8 @@ describe("UnifiedMcpPanel", () => {
 
     renderPanel(onInteractionBlockedChange);
 
-    expect(screen.getByTitle("common.edit")).toBeDisabled();
-    expect(screen.getByTitle("common.delete")).toBeDisabled();
+    expect(screen.getByTitle("Edit")).toBeDisabled();
+    expect(screen.getByTitle("Delete")).toBeDisabled();
     for (const bulkControl of screen.getAllByRole("checkbox")) {
       expect(bulkControl).toBeDisabled();
     }

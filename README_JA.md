@@ -35,6 +35,7 @@ Kimi K3 は Moonshot AI がこれまでに開発した中で最も高性能な�
 
 ---
 
+<!-- SPONSORS:START -->
 <table>
 <tr>
 <td width="180"><a href="https://www.packyapi.ai/register?aff=cc-switch"><img src="assets/partners/logos/packycode.png" alt="PackyCode" width="150"></a></td>
@@ -202,6 +203,7 @@ TeamoRouter は、集中請求、チーム管理、BYOK、スマートルーテ�
 </tr>
 
 </table>
+<!-- SPONSORS:END -->
 
 </details>
 

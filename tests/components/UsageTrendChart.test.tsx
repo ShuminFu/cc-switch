@@ -34,15 +34,6 @@ vi.mock("@/lib/query/usage", () => ({
   useUsageTrends: () => ({ data: trendsState.data, isLoading: false }),
 }));
 
-const stableT = vi.hoisted(() => (key: string) => key);
-const stableI18n = vi.hoisted(() => ({
-  resolvedLanguage: "en",
-  language: "en",
-}));
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: stableT, i18n: stableI18n }),
-}));
-
 import {
   buildUsageTrendChartData,
   UsageTrendChart,

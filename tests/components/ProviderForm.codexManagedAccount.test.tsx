@@ -268,7 +268,7 @@ describe("ProviderForm Codex Official managed account", () => {
     fireEvent.click(screen.getByRole("button", { name: "save-provider" }));
 
     await waitFor(() =>
-      expect(toastMocks.error).toHaveBeenCalledWith("请先选择登录方式"),
+      expect(toastMocks.error).toHaveBeenCalledWith("Choose a sign-in method"),
     );
     expect(onSubmit).not.toHaveBeenCalled();
 
@@ -499,7 +499,7 @@ describe("ProviderForm Codex Official managed account", () => {
 
     await waitFor(() =>
       expect(toastMocks.error).toHaveBeenCalledWith(
-        "已绑定账号不存在或需要重新登录",
+        "The linked account is missing or needs you to sign in again",
       ),
     );
     expect(onSubmit).not.toHaveBeenCalled();
@@ -514,7 +514,7 @@ describe("ProviderForm Codex Official managed account", () => {
 
     await waitFor(() =>
       expect(toastMocks.error).toHaveBeenCalledWith(
-        "已绑定账号不存在或需要重新登录",
+        "The linked account is missing or needs you to sign in again",
       ),
     );
     expect(onSubmit).not.toHaveBeenCalled();

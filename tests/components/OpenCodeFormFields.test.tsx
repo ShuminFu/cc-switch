@@ -161,17 +161,15 @@ describe("OpenCodeFormFields", () => {
     const onExtraOptionsChange = vi.fn();
     renderOpenCodeForm({ onExtraOptionsChange });
 
-    const heading = screen.getByText("Extra SDK Options");
+    const heading = screen.getByText("Extra Options");
     const section = heading.closest("div.border-l");
     expect(section).not.toBeNull();
     expect(
-      within(section as HTMLElement).getByText(
-        "No extra SDK options configured",
-      ),
+      within(section as HTMLElement).getByText("No extra options configured"),
     ).toBeVisible();
     expect(
       within(section as HTMLElement).queryByRole("button", {
-        name: /Extra SDK Options/,
+        name: /Extra Options/,
       }),
     ).not.toBeInTheDocument();
 

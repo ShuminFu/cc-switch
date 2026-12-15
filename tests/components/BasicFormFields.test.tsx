@@ -40,9 +40,9 @@ function renderBasicForm() {
 
 describe("BasicFormFields", () => {
   it.each([
-    ["provider.name", "name", "原供应商"],
-    ["provider.notes", "notes", "原备注"],
-    ["provider.websiteUrl", "websiteUrl", "https://example.com"],
+    ["Provider Name", "name", "原供应商"],
+    ["Notes", "notes", "原备注"],
+    ["Website URL", "websiteUrl", "https://example.com"],
   ] as const)(
     "keeps %s composition local until the IME commits",
     (label, fieldName, initialValue) => {
@@ -74,9 +74,9 @@ describe("BasicFormFields", () => {
   );
 
   it.each([
-    ["provider.name", "name", "原供应商"],
-    ["provider.notes", "notes", "原备注"],
-    ["provider.websiteUrl", "websiteUrl", "https://example.com"],
+    ["Provider Name", "name", "原供应商"],
+    ["Notes", "notes", "原备注"],
+    ["Website URL", "websiteUrl", "https://example.com"],
   ] as const)(
     "force-commits unfinished %s composition on blur",
     (label, fieldName, initialValue) => {
