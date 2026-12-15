@@ -264,3 +264,39 @@ async fn startup_restore_clears_only_the_app_whose_config_fails() {
     );
     service.stop_with_restore().await.expect("stop");
 }
+
+/// CCS-223 follow-up: a profile apply decides the proxy is unused and stops it
+/// later. The stop still happens when nothing uses the proxy, but a takeover
+/// enabled in between keeps its server.
+#[tokio::test]
+#[serial]
+async fn a_stop_decided_before_a_takeover_keeps_its_server() {
+    let (_home, db, service) = takeover_fixture().await;
+    seed_codex(&db);
+    db.set_listen_port(free_port())
+        .await
+        .expect("set listen port");
+
+    service.start().await.expect("start");
+    assert!(service.stop_unless_taken_over().await.expect("stop"));
+    assert!(!service.is_running().await, "an unused proxy is stopped");
+
+    // The apply decided "unused" while the proxy ran without takeovers...
+    service.start().await.expect("start again");
+    assert!(!db.is_live_takeover_active_sync());
+    // ...and Codex was taken over before the stop ran.
+    service
+        .set_takeover_for_app("codex", true)
+        .await
+        .expect("codex takeover");
+
+    assert!(!service.stop_unless_taken_over().await.expect("stop"));
+    assert!(service.is_running().await, "the takeover keeps its server");
+    assert!(takeover_flag(&db, "codex").await);
+    assert!(codex_live_config_text().contains("127.0.0.1"));
+
+    service
+        .set_takeover_for_app("codex", false)
+        .await
+        .expect("disable codex");
+}

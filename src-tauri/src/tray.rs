@@ -404,7 +404,8 @@ pub fn handle_profile_tray_event(app: &tauri::AppHandle, event_id: &str) -> bool
                     let app_handle2 = app_handle.clone();
                     let proxy_service = app_state.proxy_service.clone();
                     tauri::async_runtime::spawn(async move {
-                        if let Err(e) = proxy_service.stop().await {
+                        // Re-checked under the lifecycle lock, as apply_profile does.
+                        if let Err(e) = proxy_service.stop_unless_taken_over().await {
                             log::warn!("托盘切换项目后停止代理服务失败: {e}");
                         }
                         if let Some(state) = app_handle2.try_state::<AppState>() {
