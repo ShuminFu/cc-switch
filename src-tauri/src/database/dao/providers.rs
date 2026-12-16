@@ -235,6 +235,17 @@ impl Database {
         }
     }
 
+    /// Whether a provider row exists, without loading or decoding it (CCS-093).
+    pub fn provider_exists(&self, id: &str, app_type: &str) -> Result<bool, AppError> {
+        let conn = lock_conn!(self.conn);
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM providers WHERE id = ?1 AND app_type = ?2)",
+            params![id, app_type],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(|e| AppError::Database(e.to_string()))
+    }
+
     pub fn get_provider_by_id(
         &self,
         id: &str,

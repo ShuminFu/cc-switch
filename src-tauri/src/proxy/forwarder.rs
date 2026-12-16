@@ -2058,6 +2058,22 @@ mod tests {
         is_streaming_request(endpoint, body, headers)
     }
 
+    /// CCS-093 / PERF-04: without a provider-specific optimizer the attempt
+    /// borrows the client body; the only deep copy left on the single-provider
+    /// path is the one model mapping takes in `map_request_body`.
+    #[test]
+    fn provider_body_borrows_unless_an_optimizer_rewrites_it() {
+        let forwarder = test_forwarder(Duration::from_secs(5), Duration::from_secs(5));
+        let body = json!({
+            "model": "claude-sonnet",
+            "messages": [{ "role": "user", "content": "x".repeat(5 * 1024 * 1024) }],
+        });
+        let borrowed = forwarder.provider_body(&body, false);
+        assert!(matches!(borrowed, Cow::Borrowed(b) if std::ptr::eq(b, &body)));
+        let owned = forwarder.provider_body(&body, true);
+        assert!(matches!(owned, Cow::Owned(_)));
+    }
+
     #[test]
     fn single_provider_retryable_log_uses_single_provider_code() {
         let error = ProxyError::UpstreamError {

@@ -166,3 +166,7 @@ cc-switch = { path = ".", features = ["test-hooks"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
 serial_test = "3"
 tempfile = "3"
+# CCS-093: tests count the SQL statements a proxied request runs with
+# `Connection::trace_v2`. Same rusqlite as above; only the `trace` API is
+# added, and only to test builds.
+rusqlite = { version = "0.41", features = ["trace"] }

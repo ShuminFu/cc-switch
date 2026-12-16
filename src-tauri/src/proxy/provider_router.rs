@@ -7,13 +7,20 @@ use crate::database::{Database, ProxyRequestSnapshot};
 use crate::error::AppError;
 use crate::provider::Provider;
 use crate::proxy::circuit_breaker::{
-    AllowResult, CircuitBreaker, CircuitBreakerConfig, HalfOpenPermit,
+    AllowResult, CircuitBreaker, CircuitBreakerConfig, CircuitState, HalfOpenPermit,
 };
 use crate::proxy::routing::RoutingState;
 use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
+
+/// How often a healthy provider's `provider_health` row is refreshed while
+/// its requests keep succeeding (CCS-093). In between, a success on a breaker
+/// that was already closed with no failures writes nothing: the row already
+/// says healthy, and only `last_success_at` would move.
+pub(crate) const HEALTHY_WRITE_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Codex Official requests carry the selected account's native Authorization
 /// header. Reusing that request against another account card would cross the
@@ -66,6 +73,10 @@ pub struct ProviderRouter {
     circuit_breakers: Arc<RwLock<HashMap<String, Arc<CircuitBreaker>>>>,
     /// Sticky sessions / strategy / concurrency state (PROXY-19).
     routing: Arc<RoutingState>,
+    /// When a healthy success was last written to `provider_health`, per
+    /// circuit key (CCS-093). A failure or a breaker reset removes the entry,
+    /// so the next success writes again.
+    healthy_writes: std::sync::Mutex<HashMap<String, Instant>>,
 }
 
 impl ProviderRouter {
@@ -80,7 +91,22 @@ impl ProviderRouter {
             db,
             circuit_breakers: Arc::new(RwLock::new(HashMap::new())),
             routing: Arc::new(RoutingState::new()),
+            healthy_writes: std::sync::Mutex::new(HashMap::new()),
         }
+    }
+
+    fn healthy_writes(&self) -> std::sync::MutexGuard<'_, HashMap<String, Instant>> {
+        self.healthy_writes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether a healthy success for `circuit_key` was written recently enough
+    /// that another one can be skipped.
+    fn healthy_write_is_fresh(&self, circuit_key: &str) -> bool {
+        self.healthy_writes()
+            .get(circuit_key)
+            .is_some_and(|at| at.elapsed() < HEALTHY_WRITE_INTERVAL)
     }
 
     /// Routing state shared across requests (PROXY-19).
@@ -250,24 +276,38 @@ impl ProviderRouter {
         error_msg: Option<String>,
     ) -> Result<(), AppError> {
         let used_half_open_permit = used_half_open_permit.into();
-        // 1. 按应用独立获取熔断器配置（缓存快照，命中时不访问数据库）
-        let failure_threshold = match self.db.proxy_request_snapshot_async(app_type).await {
-            Ok(snapshot) => snapshot.app_config.circuit_failure_threshold,
-            Err(_) => crate::proxy::circuit_breaker::DEFAULT_FAILURE_THRESHOLD,
-        };
-
-        // 2. 更新熔断器状态
+        // 1. 更新熔断器状态
         let circuit_key = format!("{app_type}:{provider_id}");
         let breaker = self.get_or_create_circuit_breaker(&circuit_key).await;
 
+        // CCS-093: a success on a breaker that was closed with no failures
+        // leaves the health row as it was (healthy, 0 failures).
+        let was_healthy = if success {
+            let stats = breaker.get_stats().await;
+            stats.state == CircuitState::Closed && stats.consecutive_failures == 0
+        } else {
+            false
+        };
         if success {
             breaker.record_success(used_half_open_permit).await;
         } else {
             breaker.record_failure(used_half_open_permit).await;
         }
+        if was_healthy && self.healthy_write_is_fresh(&circuit_key) {
+            return Ok(());
+        }
+
+        // 2. 按应用独立获取熔断器配置（缓存快照，命中时不访问数据库）
+        let failure_threshold = match self.db.proxy_request_snapshot_async(app_type).await {
+            Ok(snapshot) => snapshot.app_config.circuit_failure_threshold,
+            Err(_) => crate::proxy::circuit_breaker::DEFAULT_FAILURE_THRESHOLD,
+        };
 
         // 3. 更新数据库健康状态（使用配置的阈值）
         //    同步 SQLite 写入放到阻塞线程池，不在 Tokio worker 上持有 std 互斥锁
+        if !success {
+            self.healthy_writes().remove(&circuit_key);
+        }
         let db = Arc::clone(&self.db);
         let provider_id = provider_id.to_string();
         let app_type = app_type.to_string();
@@ -283,11 +323,16 @@ impl ProviderRouter {
         .await
         .map_err(|e| AppError::Database(format!("更新供应商健康状态任务失败: {e}")))??;
 
+        if success {
+            self.healthy_writes().insert(circuit_key, Instant::now());
+        }
         Ok(())
     }
 
     /// 重置熔断器（手动恢复）
     pub async fn reset_circuit_breaker(&self, circuit_key: &str) {
+        // A reset usually comes with a health-row reset: write the next success.
+        self.healthy_writes().remove(circuit_key);
         let breakers = self.circuit_breakers.read().await;
         if let Some(breaker) = breakers.get(circuit_key) {
             breaker.reset().await;
@@ -382,15 +427,19 @@ impl ProviderRouter {
 
         // PROXY-16: read the per-app config *before* taking the write lock so
         // no SQLite access happens while every other request's breaker lookup
-        // is blocked behind it.
-        let config = match self.db.get_proxy_config_for_app(app_type).await {
-            Ok(app_config) => crate::proxy::circuit_breaker::CircuitBreakerConfig {
-                failure_threshold: app_config.circuit_failure_threshold,
-                success_threshold: app_config.circuit_success_threshold,
-                timeout_seconds: app_config.circuit_timeout_seconds as u64,
-                error_rate_threshold: app_config.circuit_error_rate_threshold,
-                min_requests: app_config.circuit_min_requests,
-            },
+        // is blocked behind it. CCS-093: from the request snapshot cache, which
+        // rebuilds on the blocking pool, not with a std mutex on this worker.
+        let config = match self.db.proxy_request_snapshot_async(app_type).await {
+            Ok(snapshot) => {
+                let app_config = &snapshot.app_config;
+                crate::proxy::circuit_breaker::CircuitBreakerConfig {
+                    failure_threshold: app_config.circuit_failure_threshold,
+                    success_threshold: app_config.circuit_success_threshold,
+                    timeout_seconds: app_config.circuit_timeout_seconds as u64,
+                    error_rate_threshold: app_config.circuit_error_rate_threshold,
+                    min_requests: app_config.circuit_min_requests,
+                }
+            }
             Err(_) => crate::proxy::circuit_breaker::CircuitBreakerConfig::default(),
         };
 
@@ -1142,6 +1191,238 @@ mod tests {
         // Strict rotation in queue order: p1, p2, p3, p1, ...
         let expected: Vec<String> = (0..30).map(|i| ids[i % 3].to_string()).collect();
         assert_eq!(first_choices, expected);
+        crate::settings::set_current_provider(&AppType::Claude, None).ok();
+    }
+
+    /// Record every SQL statement the database's main connection runs until
+    /// the returned guard is dropped (CCS-093).
+    struct SqlTrace {
+        db: Arc<Database>,
+        statements: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl SqlTrace {
+        fn start(db: &Arc<Database>) -> Self {
+            let statements = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let sink = Arc::clone(&statements);
+            let mut conn = crate::database::lock_conn!(db.conn);
+            conn.trace_v2(
+                rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT,
+                Some(move |event: rusqlite::trace::TraceEvent<'_>| {
+                    if let rusqlite::trace::TraceEvent::Stmt(_, sql) = event {
+                        sink.lock().unwrap().push(sql.to_string());
+                    }
+                }),
+            )
+            .expect("install trace");
+            Self {
+                db: Arc::clone(db),
+                statements,
+            }
+        }
+
+        fn take(&self) -> Vec<String> {
+            std::mem::take(&mut *self.statements.lock().unwrap())
+        }
+    }
+
+    impl Drop for SqlTrace {
+        fn drop(&mut self) {
+            let mut conn = crate::database::lock_conn!(self.db.conn);
+            let _ = conn.trace_v2(
+                rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT,
+                None::<fn(rusqlite::trace::TraceEvent<'_>)>,
+            );
+        }
+    }
+
+    fn health_writes(statements: &[String]) -> usize {
+        statements
+            .iter()
+            .filter(|sql| sql.contains("provider_health"))
+            .count()
+    }
+
+    /// CCS-093: steady healthy traffic issues no provider_health write and at
+    /// most 2 statements per request outside usage logging (the budget switch
+    /// read); a failure, and the success after it, still write.
+    #[tokio::test]
+    #[serial]
+    async fn healthy_success_skips_the_health_write() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        let provider =
+            Provider::with_id("a".to_string(), "Provider A".to_string(), json!({}), None);
+        db.save_provider("claude", &provider).unwrap();
+        db.set_current_provider("claude", "a").unwrap();
+        let router = ProviderRouter::new(db.clone());
+
+        // Warm up: the snapshot cache and the first (persisted) success.
+        router.select_providers("claude").await.unwrap();
+        router
+            .record_result("a", "claude", false, true, None)
+            .await
+            .unwrap();
+
+        let trace = SqlTrace::start(&db);
+        for _ in 0..3 {
+            let providers = router.select_providers("claude").await.unwrap();
+            assert_eq!(providers[0].id, "a");
+            assert!(router.allow_provider_request("a", "claude").await.allowed);
+            assert!(
+                crate::services::budget::hard_limit_breach(&db, "claude", "a")
+                    .unwrap()
+                    .is_none()
+            );
+            router
+                .record_result("a", "claude", false, true, None)
+                .await
+                .unwrap();
+            let statements = trace.take();
+            assert_eq!(health_writes(&statements), 0, "{statements:#?}");
+            assert!(statements.len() <= 2, "{statements:#?}");
+        }
+
+        router
+            .record_result("a", "claude", false, false, Some("boom".into()))
+            .await
+            .unwrap();
+        assert_eq!(health_writes(&trace.take()), 1, "a failure is persisted");
+        router
+            .record_result("a", "claude", false, true, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            health_writes(&trace.take()),
+            1,
+            "the success after a failure clears the failure count"
+        );
+        router
+            .record_result("a", "claude", false, true, None)
+            .await
+            .unwrap();
+        assert_eq!(health_writes(&trace.take()), 0);
+
+        // A breaker reset (with its health reset) writes the next success.
+        router.reset_provider_breaker("a", "claude").await;
+        router
+            .record_result("a", "claude", false, true, None)
+            .await
+            .unwrap();
+        assert_eq!(health_writes(&trace.take()), 1);
+        drop(trace);
+
+        let health = db.get_provider_health("a", "claude").await.unwrap();
+        assert!(health.is_healthy);
+        assert_eq!(health.consecutive_failures, 0);
+        assert!(health.last_success_at.is_some());
+    }
+
+    /// CCS-093: a provider edit is seen by the next request without a restart.
+    #[tokio::test]
+    #[serial]
+    async fn provider_edits_reach_the_next_request() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        let mut provider = Provider::with_id(
+            "a".to_string(),
+            "Provider A".to_string(),
+            json!({ "env": { "ANTHROPIC_BASE_URL": "https://old.example" } }),
+            None,
+        );
+        db.save_provider("claude", &provider).unwrap();
+        db.set_current_provider("claude", "a").unwrap();
+        let router = ProviderRouter::new(db.clone());
+        let selected = router.select_providers("claude").await.unwrap();
+        assert_eq!(
+            selected[0].settings_config["env"]["ANTHROPIC_BASE_URL"],
+            "https://old.example"
+        );
+
+        provider.settings_config =
+            json!({ "env": { "ANTHROPIC_BASE_URL": "https://new.example" } });
+        db.save_provider("claude", &provider).unwrap();
+        let selected = router.select_providers("claude").await.unwrap();
+        assert_eq!(
+            selected[0].settings_config["env"]["ANTHROPIC_BASE_URL"],
+            "https://new.example"
+        );
+    }
+
+    /// CCS-093 / PROXY-16: creating a breaker while the database is slow must
+    /// not hold the breaker map's write lock, so lookups of existing breakers
+    /// (every other request) are not blocked behind the database.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[serial]
+    async fn slow_database_does_not_block_breaker_lookups() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        let router = Arc::new(ProviderRouter::new(db.clone()));
+        router.get_or_create_circuit_breaker("claude:old").await;
+
+        // A slow database: hold the connection while the new breaker's config
+        // read (a snapshot rebuild after invalidation) waits for it.
+        db.invalidate_proxy_request_cache();
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let slow_db = db.clone();
+        let holder = std::thread::spawn(move || {
+            let _conn = crate::database::lock_conn!(slow_db.conn);
+            held_tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(800));
+        });
+        held_rx.recv().unwrap();
+
+        let creating = {
+            let router = router.clone();
+            tokio::spawn(async move { router.get_or_create_circuit_breaker("claude:new").await })
+        };
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            !creating.is_finished(),
+            "the new breaker waits for the slow database"
+        );
+
+        let started = Instant::now();
+        tokio::time::timeout(
+            Duration::from_millis(400),
+            router.get_or_create_circuit_breaker("claude:old"),
+        )
+        .await
+        .expect("an existing breaker must not wait for the slow database");
+        assert!(started.elapsed() < Duration::from_millis(400));
+
+        holder.join().unwrap();
+        creating.await.unwrap();
+    }
+
+    /// CCS-093: the effective current provider is an existence check, not a
+    /// load of every provider of the app.
+    #[tokio::test]
+    #[serial]
+    async fn effective_current_provider_checks_existence_only() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        for id in ["a", "b", "c"] {
+            let provider = Provider::with_id(id.to_string(), id.to_string(), json!({}), None);
+            db.save_provider("claude", &provider).unwrap();
+        }
+        db.set_current_provider("claude", "a").unwrap();
+        crate::settings::set_current_provider(&AppType::Claude, Some("b")).unwrap();
+
+        let trace = SqlTrace::start(&db);
+        let current =
+            crate::settings::get_effective_current_provider(&db, &AppType::Claude).unwrap();
+        assert_eq!(current.as_deref(), Some("b"));
+        let statements = trace.take();
+        assert_eq!(statements.len(), 1, "{statements:#?}");
+        assert!(statements[0].contains("EXISTS"), "{statements:#?}");
+
+        // A device-local id that is gone falls back to the database row.
+        crate::settings::set_current_provider(&AppType::Claude, Some("ghost")).unwrap();
+        let current =
+            crate::settings::get_effective_current_provider(&db, &AppType::Claude).unwrap();
+        assert_eq!(current.as_deref(), Some("a"));
+        drop(trace);
         crate::settings::set_current_provider(&AppType::Claude, None).ok();
     }
 }
