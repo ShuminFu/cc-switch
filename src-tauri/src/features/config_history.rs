@@ -484,21 +484,25 @@ fn parse_app(app: &str) -> Result<AppType, String> {
 }
 
 #[tauri::command]
-pub fn list_config_history() -> Vec<HistorySummary> {
-    summaries_in(&history_root())
+pub async fn list_config_history() -> Result<Vec<HistorySummary>, String> {
+    crate::commands::timed_blocking("list_config_history", || Ok(summaries_in(&history_root())))
+        .await
 }
 
 /// Versions of one provider, newest first, each with its diff from the
 /// previous version.
 #[tauri::command]
-pub fn get_provider_history(app: String, id: String) -> Result<Vec<HistoryVersion>, String> {
+pub async fn get_provider_history(app: String, id: String) -> Result<Vec<HistoryVersion>, String> {
     let app = parse_app(&app)?;
-    Ok(versions_in(
-        &history_root(),
-        ENTITY_PROVIDER,
-        app.as_str(),
-        &id,
-    ))
+    crate::commands::timed_blocking("get_provider_history", move || {
+        Ok(versions_in(
+            &history_root(),
+            ENTITY_PROVIDER,
+            app.as_str(),
+            &id,
+        ))
+    })
+    .await
 }
 
 #[tauri::command]

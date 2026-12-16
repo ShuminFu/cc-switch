@@ -179,32 +179,38 @@ fn restore_in(config_dir: &Path, filename: &str, supported: i32) -> Result<Strin
 }
 
 #[tauri::command]
-pub fn list_recovery_backups() -> Result<Vec<RecoveryBackup>, String> {
+pub async fn list_recovery_backups() -> Result<Vec<RecoveryBackup>, String> {
     if !in_recovery_mode() {
         return Err("Not in database recovery mode".to_string());
     }
-    Ok(list_in(
-        &crate::config::get_app_config_dir(),
-        crate::database::SCHEMA_VERSION,
-    ))
+    crate::commands::timed_blocking("list_recovery_backups", || {
+        Ok(list_in(
+            &crate::config::get_app_config_dir(),
+            crate::database::SCHEMA_VERSION,
+        ))
+    })
+    .await
 }
 
 /// Restore `filename` and restart. Returns the name the newer database was
 /// saved under (the restart follows shortly after).
 #[tauri::command]
-pub fn restore_backup_for_recovery<R: tauri::Runtime>(
+pub async fn restore_backup_for_recovery<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     filename: String,
 ) -> Result<String, String> {
     if !in_recovery_mode() {
         return Err("Not in database recovery mode".to_string());
     }
-    let saved = restore_in(
-        &crate::config::get_app_config_dir(),
-        &filename,
-        crate::database::SCHEMA_VERSION,
-    )
-    .map_err(|e| e.to_string())?;
+    let saved = crate::commands::timed_blocking("restore_backup_for_recovery", move || {
+        restore_in(
+            &crate::config::get_app_config_dir(),
+            &filename,
+            crate::database::SCHEMA_VERSION,
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await?;
     log::info!("[Recovery] restored a compatible backup; restarting");
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(400));

@@ -29,6 +29,7 @@ use serde_json::Value;
 
 use super::audit_log::{self, AuditEvent};
 use crate::adapters::live_file::{self, WriteOptions};
+use crate::commands::timed_blocking;
 use crate::error::AppError;
 
 const DIR_NAME: &str = "custom-tools";
@@ -966,42 +967,60 @@ fn import_live_in(home: &Path, dir: &Path, tool_id: &str, name: &str) -> Result<
     Ok(id)
 }
 
+// Every command here reads or writes files (possibly on a slow network
+// home), so each runs on the blocking pool instead of the UI thread (CCS-071).
+
 #[tauri::command]
-pub fn list_custom_tools() -> CustomToolsOverview {
-    overview_in(&home(), &tools_dir())
+pub async fn list_custom_tools() -> Result<CustomToolsOverview, String> {
+    timed_blocking("list_custom_tools", || {
+        Ok(overview_in(&home(), &tools_dir()))
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn save_custom_tool_profile(
+pub async fn save_custom_tool_profile(
     #[allow(non_snake_case)] toolId: String,
     profile: ProfileInput,
 ) -> Result<String, String> {
-    save_profile_in(&tools_dir(), &toolId, profile).map_err(|e| e.to_string())
+    timed_blocking("save_custom_tool_profile", move || {
+        save_profile_in(&tools_dir(), &toolId, profile).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn delete_custom_tool_profile(
+pub async fn delete_custom_tool_profile(
     #[allow(non_snake_case)] toolId: String,
     #[allow(non_snake_case)] profileId: String,
 ) -> Result<(), String> {
-    delete_profile_in(&tools_dir(), &toolId, &profileId).map_err(|e| e.to_string())
+    timed_blocking("delete_custom_tool_profile", move || {
+        delete_profile_in(&tools_dir(), &toolId, &profileId).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 /// Returns how many files were rewritten.
 #[tauri::command]
-pub fn activate_custom_tool_profile(
+pub async fn activate_custom_tool_profile(
     #[allow(non_snake_case)] toolId: String,
     #[allow(non_snake_case)] profileId: String,
 ) -> Result<usize, String> {
-    activate_in(&home(), &tools_dir(), &toolId, &profileId).map_err(|e| e.to_string())
+    timed_blocking("activate_custom_tool_profile", move || {
+        activate_in(&home(), &tools_dir(), &toolId, &profileId).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn import_custom_tool_live(
+pub async fn import_custom_tool_live(
     #[allow(non_snake_case)] toolId: String,
     name: String,
 ) -> Result<String, String> {
-    import_live_in(&home(), &tools_dir(), &toolId, &name).map_err(|e| e.to_string())
+    timed_blocking("import_custom_tool_live", move || {
+        import_live_in(&home(), &tools_dir(), &toolId, &name).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[cfg(test)]

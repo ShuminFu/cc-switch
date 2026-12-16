@@ -16,11 +16,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use tauri::State;
 
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
-use crate::store::AppState;
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -185,14 +183,17 @@ fn build_report(
 }
 
 #[tauri::command]
-pub fn get_session_usage(
-    state: State<'_, AppState>,
+pub async fn get_session_usage(
+    handle: tauri::AppHandle,
     #[allow(non_snake_case)] sessionId: String,
 ) -> Result<Option<UsageTotals>, String> {
     if sessionId.trim().is_empty() {
         return Ok(None);
     }
-    session_totals(&state.db, &sessionId).map_err(|e| e.to_string())
+    crate::commands::timed_blocking_with_state("get_session_usage", handle, move |state| {
+        session_totals(&state.db, &sessionId).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 /// Usage per project over the last `days` days (default 30).

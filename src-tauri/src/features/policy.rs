@@ -618,9 +618,11 @@ pub fn enforce_deeplink_allowed() -> Result<(), AppError> {
 }
 
 /// Report the managed policy state to the UI.
+///
+/// Reads and verifies the policy files, so it runs on the blocking pool.
 #[tauri::command]
-pub fn get_managed_policy_status() -> PolicyStatus {
-    current_status()
+pub async fn get_managed_policy_status() -> Result<PolicyStatus, String> {
+    crate::commands::timed_blocking("get_managed_policy_status", || Ok(current_status())).await
 }
 
 #[cfg(test)]

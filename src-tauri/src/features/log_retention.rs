@@ -12,10 +12,9 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use tauri::State;
 
+use crate::commands::{timed_blocking, timed_blocking_with_state};
 use crate::error::AppError;
-use crate::store::AppState;
 
 pub const DEFAULT_RETENTION_DAYS: u32 = 30;
 pub const MIN_RETENTION_DAYS: u32 = 1;
@@ -79,14 +78,17 @@ fn status() -> RequestLogRetention {
 }
 
 #[tauri::command]
-pub fn get_request_log_retention() -> RequestLogRetention {
-    status()
+pub async fn get_request_log_retention() -> Result<RequestLogRetention, String> {
+    timed_blocking("get_request_log_retention", || Ok(status())).await
 }
 
 #[tauri::command]
-pub fn set_request_log_retention(days: u32) -> Result<RequestLogRetention, String> {
-    save_retention_days(days).map_err(|e| e.to_string())?;
-    Ok(status())
+pub async fn set_request_log_retention(days: u32) -> Result<RequestLogRetention, String> {
+    timed_blocking("set_request_log_retention", move || {
+        save_retention_days(days).map_err(|e| e.to_string())?;
+        Ok(status())
+    })
+    .await
 }
 
 /// Stream-check (connectivity probe) log retention in days; `0` keeps them
@@ -114,22 +116,36 @@ fn set_stream_check(
 }
 
 #[tauri::command]
-pub fn get_stream_check_retention(state: State<'_, AppState>) -> StreamCheckRetention {
-    get_stream_check(&state.db)
+pub async fn get_stream_check_retention(
+    handle: tauri::AppHandle,
+) -> Result<StreamCheckRetention, String> {
+    timed_blocking_with_state("get_stream_check_retention", handle, |state| {
+        Ok(get_stream_check(&state.db))
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn set_stream_check_retention(
-    state: State<'_, AppState>,
+pub async fn set_stream_check_retention(
+    handle: tauri::AppHandle,
     days: i64,
 ) -> Result<StreamCheckRetention, String> {
-    set_stream_check(&state.db, days).map_err(|e| e.to_string())
+    timed_blocking_with_state("set_stream_check_retention", handle, move |state| {
+        set_stream_check(&state.db, days).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 /// Roll up and delete every per-request row now. Returns the rows deleted.
+///
+/// On a large log table this takes seconds, so it runs on the blocking pool
+/// rather than the UI thread (CCS-071).
 #[tauri::command]
-pub fn prune_request_logs_now(state: State<'_, AppState>) -> Result<u64, String> {
-    prune_now(&state.db).map_err(|e| e.to_string())
+pub async fn prune_request_logs_now(handle: tauri::AppHandle) -> Result<u64, String> {
+    timed_blocking_with_state("prune_request_logs_now", handle, |state| {
+        prune_now(&state.db).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 fn prune_now(db: &crate::database::Database) -> Result<u64, AppError> {

@@ -1,6 +1,11 @@
 //! Layering guard (TEST-30): the service, proxy and database layers must not
 //! depend on the Tauri command layer (`crate::commands`).
 //!
+//! UI-thread guard (CCS-071): Tauri runs a plain `#[tauri::command] fn`
+//! inline on the main/UI thread, so every command must be `async` (and hand
+//! blocking work to `run_blocking` / `timed_blocking*`), apart from the
+//! in-memory getters listed in `SYNC_COMMANDS_ALLOWED`.
+//!
 //! One test walks every `.rs` file under those layers, strips comments and
 //! string literals, and looks for any path into `commands`: `crate::commands`,
 //! `use crate::{.., commands, ..}`, or a `super::`-chain that climbs back to
@@ -279,4 +284,127 @@ fn guard_detects_every_import_form() {
         "// use crate::commands::X;\n/* crate::commands */ let s = \"crate::commands\"; let r = r#\"crate::commands\"#;",
     );
     assert!(command_paths(&ignored, 2).is_empty(), "{ignored}");
+}
+
+/// `(file relative to src/, command)` pairs allowed to stay synchronous: they
+/// only touch memory or the window, never files, SQLite or the network. A new
+/// entry needs that justification; a stale entry fails the test.
+const SYNC_COMMANDS_ALLOWED: &[(&str, &str)] = &[
+    ("commands/deeplink.rs", "deeplink_frontend_ready"),
+    ("commands/deeplink.rs", "discard_pending_deeplink"),
+    // Decodes the Base64 config carried in the link; no I/O.
+    ("commands/deeplink.rs", "merge_deeplink_config"),
+    ("commands/global_proxy.rs", "get_upstream_proxy_status"),
+    ("commands/instrument.rs", "get_command_stats"),
+    // Window show/hide/destroy; they must not race other window work.
+    ("commands/lightweight.rs", "enter_lightweight_mode"),
+    ("commands/lightweight.rs", "exit_lightweight_mode"),
+    ("commands/lightweight.rs", "is_lightweight_mode"),
+    ("commands/provider.rs", "get_claude_desktop_default_routes"),
+    ("features/deeplink_nav.rs", "take_deeplink_action"),
+];
+
+/// Names of the `#[tauri::command]` functions in `code` (comments and
+/// strings already stripped) that are not `async`.
+fn sync_commands(code: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (idx, _) in code.match_indices("#[tauri::command") {
+        let rest = &code[idx..];
+        // Skip the attribute itself, including `#[tauri::command(...)]`.
+        let Some(close) = rest.find(']') else {
+            continue;
+        };
+        let after = &rest[close + 1..];
+        // The signature runs up to the first `fn <name>`; other attributes
+        // (`#[specta::specta]`) and visibility may come before it.
+        let tokens: Vec<&str> = after
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .filter(|t| !t.is_empty())
+            .take(64)
+            .collect();
+        let Some(fn_pos) = tokens.iter().position(|t| *t == "fn") else {
+            continue;
+        };
+        let name = tokens.get(fn_pos + 1).copied().unwrap_or_default();
+        if !tokens[..fn_pos].contains(&"async") {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
+#[test]
+fn tauri_commands_do_not_run_on_the_ui_thread() {
+    let root = src_root();
+    let mut files = Vec::new();
+    rust_files(&root, &mut files);
+    let mut found = BTreeSet::new();
+    let mut commands = 0;
+    for file in files {
+        let rel = file
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let code = strip_comments_and_strings(&fs::read_to_string(&file).unwrap());
+        commands += code.matches("#[tauri::command").count();
+        for name in sync_commands(&code) {
+            found.insert((rel.clone(), name));
+        }
+    }
+    assert!(
+        commands > 100,
+        "found only {commands} commands; is the src layout different?"
+    );
+
+    let unexpected: Vec<_> = found
+        .iter()
+        .filter(|(f, n)| !SYNC_COMMANDS_ALLOWED.contains(&(f.as_str(), n.as_str())))
+        .map(|(f, n)| format!("{f}: {n}"))
+        .collect();
+    assert!(
+        unexpected.is_empty(),
+        "these #[tauri::command] functions are synchronous and run on the UI \
+         thread; make them `async` and move the body into `timed_blocking` / \
+         `timed_blocking_with_state` (or, for a pure in-memory getter, add it \
+         to SYNC_COMMANDS_ALLOWED with a reason):\n{}",
+        unexpected.join("\n")
+    );
+    let stale: Vec<_> = SYNC_COMMANDS_ALLOWED
+        .iter()
+        .filter(|(f, n)| !found.contains(&(f.to_string(), n.to_string())))
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "these SYNC_COMMANDS_ALLOWED entries are async now or gone; delete them: {stale:?}"
+    );
+}
+
+#[test]
+fn sync_command_guard_detects_signatures() {
+    let samples = [
+        ("#[tauri::command]\npub fn a() {}", vec!["a"]),
+        (
+            "#[tauri::command]\n#[specta::specta]\npub(crate) fn b() {}",
+            vec!["b"],
+        ),
+        (
+            "#[tauri::command(rename_all = \"snake_case\")]\nfn c() {}",
+            vec!["c"],
+        ),
+        (
+            "#[tauri::command]\npub fn d<R: tauri::Runtime>(app: AppHandle<R>) {}",
+            vec!["d"],
+        ),
+        ("#[tauri::command]\npub async fn e() {}", vec![]),
+        (
+            "#[tauri::command]\n#[specta::specta]\npub(crate) async fn f() {}",
+            vec![],
+        ),
+        ("pub fn not_a_command() {}", vec![]),
+    ];
+    for (code, expected) in samples {
+        let code = strip_comments_and_strings(code);
+        assert_eq!(sync_commands(&code), expected, "{code}");
+    }
 }

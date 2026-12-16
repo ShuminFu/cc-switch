@@ -173,9 +173,14 @@ fn to_jsonl(events: &[AuditEvent]) -> String {
 }
 
 /// Newest events first.
+///
+/// Reads up to several MB of JSONL, so it runs on the blocking pool (CCS-071).
 #[tauri::command]
-pub fn list_audit_events(limit: Option<usize>) -> Vec<AuditEvent> {
-    list_in(&audit_dir(), limit)
+pub async fn list_audit_events(limit: Option<usize>) -> Result<Vec<AuditEvent>, String> {
+    crate::commands::timed_blocking("list_audit_events", move || {
+        Ok(list_in(&audit_dir(), limit))
+    })
+    .await
 }
 
 /// Save the whole log (oldest first) as JSONL through a save dialog. Returns

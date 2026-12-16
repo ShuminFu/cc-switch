@@ -358,15 +358,18 @@ pub fn discard_pending_deeplink(nonce: String) -> bool {
 /// `includeSecrets` is true.
 #[tauri::command]
 #[specta::specta]
-pub fn build_deeplink_share_link(
-    state: State<AppState>,
+pub async fn build_deeplink_share_link(
+    handle: tauri::AppHandle,
     resource: String,
     app: String,
     id: String,
     includeSecrets: Option<bool>,
 ) -> Result<String, String> {
-    let item = share_item(&state, &resource, &app, &id, includeSecrets == Some(true))?;
-    Ok(crate::deeplink::build_v2_link(vec![item]))
+    super::timed_blocking_with_state("build_deeplink_share_link", handle, move |state| {
+        let item = share_item(state, &resource, &app, &id, includeSecrets == Some(true))?;
+        Ok(crate::deeplink::build_v2_link(vec![item]))
+    })
+    .await
 }
 
 /// An MCP spec for a share link without credentials: every env and header
