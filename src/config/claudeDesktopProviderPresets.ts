@@ -1321,7 +1321,8 @@ export const claudeDesktopProviderPresets: ClaudeDesktopProviderPreset[] = [
     apiKeyUrl: "https://aihubmix.com",
     category: "aggregator",
     baseUrl: "https://aihubmix.com",
-    apiKeyField: "ANTHROPIC_API_KEY",
+    // Direct mode sends the key as a Bearer token (ANTHROPIC_AUTH_TOKEN);
+    // direct + ANTHROPIC_API_KEY is rejected on save (F5-01, CCS-087).
     mode: "direct",
     apiFormat: "anthropic",
     modelRoutes: passthroughRoutes(),

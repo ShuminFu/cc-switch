@@ -25,9 +25,17 @@ describe("Pi provider presets", () => {
   });
 
   it("only supplies configuration defaults, never a second gateway decision", () => {
+    // Presets whose URL is per-account start with an empty field: the Pi
+    // form has no template inputs, and a literal ${...} placeholder would be
+    // saved verbatim (CCS-087).
+    const perAccountUrl = new Set(["KAT-Coder"]);
     for (const preset of piProviderPresets) {
       expect("allowGateway" in preset).toBe(false);
-      expect(preset.settingsConfig.baseUrl).toMatch(/^https?:\/\//);
+      if (perAccountUrl.has(preset.name)) {
+        expect(preset.settingsConfig.baseUrl).toBe("");
+      } else {
+        expect(preset.settingsConfig.baseUrl).toMatch(/^https?:\/\//);
+      }
       expect(preset.settingsConfig.api).not.toBe("");
       expect(preset.settingsConfig.apiKey).toBe("");
       expect(preset.settingsConfig.models.length).toBeGreaterThan(0);

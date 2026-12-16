@@ -1743,8 +1743,9 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     apiKeyUrl: "https://console.streamlake.ai/console/api-key",
     settingsConfig: {
       name: "kat_coder",
-      base_url:
-        "https://vanchin.streamlake.ai/api/gateway/v1/endpoints/${ENDPOINT_ID}/claude-code-proxy",
+      // Endpoint-specific URL (…/endpoints/<ENDPOINT_ID>/claude-code-proxy);
+      // this form has no template inputs, so the field starts empty (F5-04).
+      base_url: "",
       api_key: "",
       api_mode: "anthropic_messages",
       models: [
@@ -1944,7 +1945,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     apiKeyUrl: "https://build.nvidia.com/settings/api-keys",
     settingsConfig: {
       name: "nvidia",
-      base_url: "https://integrate.api.nvidia.com",
+      base_url: "https://integrate.api.nvidia.com/v1",
       api_key: "",
       api_mode: "chat_completions",
       models: [{ id: "moonshotai/kimi-k2.5", name: "Moonshot Kimi K2.5" }],

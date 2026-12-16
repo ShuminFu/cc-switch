@@ -2167,8 +2167,9 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
       npm: "@ai-sdk/openai-compatible",
       name: "KAT-Coder",
       options: {
-        baseURL:
-          "https://vanchin.streamlake.ai/api/gateway/v1/endpoints/${ENDPOINT_ID}/openai",
+        // Endpoint-specific URL (…/endpoints/<ENDPOINT_ID>/openai); this form
+        // has no template inputs, so the field starts empty (F5-04).
+        baseURL: "",
         apiKey: "",
         setCacheKey: true,
       },
@@ -2670,9 +2671,11 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
       npm: "@ai-sdk/amazon-bedrock",
       name: "AWS Bedrock",
       options: {
-        region: "${region}",
-        accessKeyId: "${accessKeyId}",
-        secretAccessKey: "${secretAccessKey}",
+        // No template inputs in this form: real defaults or empty fields,
+        // never literal ${...} placeholders (F5-04).
+        region: "us-west-2",
+        accessKeyId: "",
+        secretAccessKey: "",
         setCacheKey: true,
       },
       models: {

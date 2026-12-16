@@ -1254,8 +1254,9 @@ const piProviderPresetDefinitions: PiProviderPreset[] = [
     apiKeyUrl: "https://console.streamlake.ai/console/api-key",
     settingsConfig: {
       name: "KAT-Coder",
-      baseUrl:
-        "https://vanchin.streamlake.ai/api/gateway/v1/endpoints/${ENDPOINT_ID}/openai",
+      // Endpoint-specific URL (…/endpoints/<ENDPOINT_ID>/openai); no template
+      // inputs here, so the field starts empty (F5-04).
+      baseUrl: "",
       api: "openai-completions",
       apiKey: "",
       models: [

@@ -160,7 +160,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         {
           id: "kimi-for-coding",
           name: "Kimi For Coding",
-          contextWindow: 131072,
+          contextWindow: 262144,
           cost: { input: 0.95, output: 4, cacheRead: 0.19 },
         },
       ],
@@ -3081,8 +3081,9 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
     websiteUrl: "https://console.streamlake.ai",
     apiKeyUrl: "https://console.streamlake.ai/console/api-key",
     settingsConfig: {
-      baseUrl:
-        "https://vanchin.streamlake.ai/api/gateway/v1/endpoints/${ENDPOINT_ID}/openai",
+      // Endpoint-specific URL (…/endpoints/<ENDPOINT_ID>/openai); this form
+      // has no template inputs, so the field starts empty (F5-04).
+      baseUrl: "",
       apiKey: "",
       api: "openai-completions",
       models: [
@@ -3698,23 +3699,25 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
       apiKey: "",
       api: "bedrock-converse-stream",
       models: [
+        // Inference-profile ids (on-demand base ids are not invocable for
+        // these models), matching the Claude Code Bedrock preset (F5-03).
         {
-          id: "anthropic.claude-opus-5",
+          id: "global.anthropic.claude-opus-5",
           name: "Claude Opus 5",
           contextWindow: 1000000,
           cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
         },
         {
-          id: "anthropic.claude-sonnet-5",
+          id: "global.anthropic.claude-sonnet-5",
           name: "Claude Sonnet 5",
           contextWindow: 1000000,
           cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
         },
         {
-          id: "anthropic.claude-haiku-4-5-20251022-v1:0",
+          id: "global.anthropic.claude-haiku-4-5-20251001-v1:0",
           name: "Claude Haiku 4.5",
           contextWindow: 200000,
-          cost: { input: 0.8, output: 4, cacheRead: 0.08, cacheWrite: 1 },
+          cost: { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 },
         },
       ],
     },
