@@ -4,6 +4,7 @@ import {
   globMatch,
   moveItem,
   ruleLabel,
+  toggleRuleProvider,
 } from "@/components/proxy/routingRules";
 
 const rule = (pattern: string, name = "") => ({
@@ -40,5 +41,27 @@ describe("routing rule preview (CCS-097)", () => {
   it("reorders without dropping items", () => {
     expect(moveItem(["a", "b", "c"], 2, -1)).toEqual(["a", "c", "b"]);
     expect(moveItem(["a", "b"], 0, -1)).toEqual(["a", "b"]);
+  });
+});
+
+describe("toggleRuleProvider (review B28)", () => {
+  const queueIds = ["a", "b", "c"];
+
+  it("keeps queued providers in queue order whatever the click order", () => {
+    let selected = toggleRuleProvider([], queueIds, "c", true);
+    selected = toggleRuleProvider(selected, queueIds, "a", true);
+    expect(selected).toEqual(["a", "c"]);
+    selected = toggleRuleProvider(selected, queueIds, "a", false);
+    selected = toggleRuleProvider(selected, queueIds, "a", true);
+    expect(selected).toEqual(["a", "c"]);
+  });
+
+  it("keeps ids that left the queue after the queued ones until removed", () => {
+    const selected = toggleRuleProvider(["gone", "b"], queueIds, "a", true);
+    expect(selected).toEqual(["a", "b", "gone"]);
+    expect(toggleRuleProvider(selected, queueIds, "gone", false)).toEqual([
+      "a",
+      "b",
+    ]);
   });
 });

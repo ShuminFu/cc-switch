@@ -20,6 +20,7 @@ import {
   firstMatchingRule,
   moveItem,
   ruleLabel,
+  toggleRuleProvider,
 } from "./routingRules";
 
 /** Rule strategy picker value: a strategy, or the app's own strategy. */
@@ -63,6 +64,8 @@ export function RoutingRulesEditor({
     },
     ...strategies,
   ];
+
+  const queueIds = queue.map((item) => item.providerId);
 
   const testId = `routing-rules-test-${appType}`;
   const matched = testModel.trim() ? firstMatchingRule(rules, testModel) : -1;
@@ -222,12 +225,12 @@ export function RoutingRulesEditor({
                               disabled={disabled}
                               onCheckedChange={(value) =>
                                 updateRule(index, {
-                                  providers:
-                                    value === true
-                                      ? [...rule.providers, item.providerId]
-                                      : rule.providers.filter(
-                                          (id) => id !== item.providerId,
-                                        ),
+                                  providers: toggleRuleProvider(
+                                    rule.providers,
+                                    queueIds,
+                                    item.providerId,
+                                    value === true,
+                                  ),
                                 })
                               }
                             />

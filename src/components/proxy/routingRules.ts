@@ -66,3 +66,26 @@ export function moveItem<T>(items: readonly T[], from: number, delta: number) {
   next.splice(to, 0, item);
   return next;
 }
+
+/**
+ * Tick or untick `id` in a rule's provider list. The proxy treats the list as
+ * preference order, so queued providers are kept in failover-queue order
+ * (the order the checkboxes show), whatever order they were ticked in. Ids no
+ * longer in the queue keep their relative order after the queued ones, so
+ * they stay visible and removable instead of silently changing priority.
+ */
+export function toggleRuleProvider(
+  selected: readonly string[],
+  queueIds: readonly string[],
+  id: string,
+  checked: boolean,
+): string[] {
+  const keep = (candidate: string) =>
+    candidate === id ? checked : selected.includes(candidate);
+  const queued = queueIds.filter(keep);
+  const stale = selected.filter(
+    (candidate) => !queueIds.includes(candidate) && keep(candidate),
+  );
+  return [...queued, ...stale];
+}
+

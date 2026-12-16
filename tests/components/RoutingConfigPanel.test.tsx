@@ -241,6 +241,34 @@ describe("RoutingConfigPanel (PROXY-19)", () => {
     ).toEqual(["claude-haiku-*"]);
   });
 
+  it("saves a rule's providers in failover-queue order, not click order (review B28)", async () => {
+    const api = statefulRouting(baseConfig);
+    renderPanel();
+
+    const add = await screen.findByRole("button", { name: "Add rule" });
+    await waitFor(() => expect(add).toBeEnabled());
+    fireEvent.click(add);
+    fireEvent.change(screen.getByLabelText("Model pattern"), {
+      target: { value: "gpt-*" },
+    });
+    // Queue order is Relay (p1), Backup (p2); tick them the other way round,
+    // then untick and re-tick Relay: the preference order must not change.
+    fireEvent.click(screen.getByRole("checkbox", { name: "Backup" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Relay" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Relay" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Relay" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(api.callsTo("set_proxy_routing_config")).toHaveLength(1),
+    );
+    expect(
+      (
+        api.callsTo("set_proxy_routing_config")[0].args.config as RoutingConfig
+      ).modelRules[0].providers,
+    ).toEqual(["p1", "p2"]);
+  });
+
   it("disables strategy, sticky sessions and rules with a hint while auto-failover is off", async () => {
     statefulRouting(
       {
