@@ -26,6 +26,8 @@ const toastMocks = vi.hoisted(() => ({
 }));
 vi.mock("sonner", () => ({ toast: toastMocks }));
 
+type InvokeArgs = Record<string, unknown>;
+
 /** A promise the test resolves or rejects by hand. */
 function deferred() {
   let resolve!: () => void;
@@ -85,7 +87,7 @@ describe("optimistic provider mutations (real QueryClient + MSW)", () => {
         await gate.promise;
         return { warnings: [] };
       },
-      get_providers: (args) => getProviders(args.app as "claude"),
+      get_providers: (args: InvokeArgs) => getProviders(args.app as "claude"),
     });
     const { queryClient, view } = await renderProviders();
     expect(cached(queryClient)?.currentProviderId).toBe("claude-1");
@@ -118,7 +120,7 @@ describe("optimistic provider mutations (real QueryClient + MSW)", () => {
     const slowRead = deferred();
     let holdNextRead = false;
     mockInvoke({
-      get_current_provider: async (args) => {
+      get_current_provider: async (args: InvokeArgs) => {
         // Read the backend state now, answer later: a stale response.
         const value = getCurrentProviderId(args.app as "claude");
         if (holdNextRead) {
@@ -155,7 +157,7 @@ describe("optimistic provider mutations (real QueryClient + MSW)", () => {
   it("overlapping switches run in order and the cache ends on the last one (P7-03)", async () => {
     const gates = [deferred(), deferred()];
     const { callsTo } = mockInvoke({
-      switch_provider: async (args) => {
+      switch_provider: async (args: InvokeArgs) => {
         const index = callsTo("switch_provider").length - 1;
         await gates[index].promise;
         setCurrentProviderId("claude", args.id as string);
