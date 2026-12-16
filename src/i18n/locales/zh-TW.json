@@ -3535,6 +3535,7 @@
         "name": "請求追蹤中顯示的名稱（選填）",
         "providers": "供應商（不選 = 佇列中的全部供應商）",
         "noQueue": "請先將供應商加入故障轉移佇列。",
+        "notInQueue": "{{id}}（不在故障轉移佇列中）",
         "inheritStrategy": "沿用應用策略",
         "strategy": "規則 {{position}} 的策略",
         "exclusive": "僅使用這些供應商（不回退到佇列中的其他供應商）",

@@ -3535,6 +3535,7 @@
         "name": "请求追踪中显示的名称（可选）",
         "providers": "供应商（不选 = 队列中的全部供应商）",
         "noQueue": "请先将供应商加入故障转移队列。",
+        "notInQueue": "{{id}}（不在故障转移队列中）",
         "inheritStrategy": "沿用应用策略",
         "strategy": "规则 {{position}} 的策略",
         "exclusive": "仅使用这些供应商（不回退到队列中的其他供应商）",

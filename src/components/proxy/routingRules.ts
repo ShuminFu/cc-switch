@@ -89,3 +89,10 @@ export function toggleRuleProvider(
   return [...queued, ...stale];
 }
 
+/** Rule provider ids that are not in the failover queue any more. */
+export function staleRuleProviders(
+  selected: readonly string[],
+  queueIds: readonly string[],
+): string[] {
+  return selected.filter((id) => !queueIds.includes(id));
+}

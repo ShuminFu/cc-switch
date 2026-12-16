@@ -20,6 +20,7 @@ import {
   firstMatchingRule,
   moveItem,
   ruleLabel,
+  staleRuleProviders,
   toggleRuleProvider,
 } from "./routingRules";
 
@@ -96,6 +97,7 @@ export function RoutingRulesEditor({
           {rules.map((rule, index) => {
             const prefix = `routing-rule-${appType}-${index}`;
             const position = index + 1;
+            const stale = staleRuleProviders(rule.providers, queueIds);
             return (
               <li
                 key={index}
@@ -200,7 +202,7 @@ export function RoutingRulesEditor({
                         "Providers (none selected = every queued provider)",
                     })}
                   </legend>
-                  {queue.length === 0 ? (
+                  {queue.length === 0 && stale.length === 0 ? (
                     <p className="text-xs text-muted-foreground">
                       {t("proxy.routing.rules.noQueue", {
                         defaultValue:
@@ -236,6 +238,42 @@ export function RoutingRulesEditor({
                             />
                             <Label htmlFor={checkboxId} className="text-xs">
                               {item.providerName}
+                            </Label>
+                          </div>
+                        );
+                      })}
+                      {stale.map((providerId) => {
+                        const checkboxId = `${prefix}-stale-${providerId}`;
+                        return (
+                          <div
+                            key={`stale-${providerId}`}
+                            className="flex items-center gap-1.5"
+                            data-testid={`${prefix}-stale`}
+                          >
+                            <Checkbox
+                              id={checkboxId}
+                              checked
+                              disabled={disabled}
+                              onCheckedChange={(value) =>
+                                updateRule(index, {
+                                  providers: toggleRuleProvider(
+                                    rule.providers,
+                                    queueIds,
+                                    providerId,
+                                    value === true,
+                                  ),
+                                })
+                              }
+                            />
+                            <Label
+                              htmlFor={checkboxId}
+                              className="text-xs text-destructive"
+                            >
+                              {t("proxy.routing.rules.notInQueue", {
+                                defaultValue:
+                                  "{{id}} (not in the failover queue)",
+                                id: providerId,
+                              })}
                             </Label>
                           </div>
                         );

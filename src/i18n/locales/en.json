@@ -3537,6 +3537,7 @@
         "name": "Name in the request trace (optional)",
         "providers": "Providers (none selected = every queued provider)",
         "noQueue": "Add providers to the failover queue first.",
+        "notInQueue": "{{id}} (not in the failover queue)",
         "inheritStrategy": "App default",
         "strategy": "Strategy for rule {{position}}",
         "exclusive": "Only these providers (never fall back to the rest of the queue)",

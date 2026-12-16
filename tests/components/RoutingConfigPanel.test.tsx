@@ -269,6 +269,46 @@ describe("RoutingConfigPanel (PROXY-19)", () => {
     ).toEqual(["p1", "p2"]);
   });
 
+  it("shows an exclusive rule's provider that left the queue and lets it be removed (review B28)", async () => {
+    const api = statefulRouting({
+      ...baseConfig,
+      modelRules: [
+        {
+          name: "",
+          pattern: "gpt-*",
+          providers: ["gone"],
+          strategy: null,
+          exclusive: true,
+        },
+      ],
+    });
+    renderPanel();
+
+    // The saved id is not silently hidden behind "none selected".
+    const stale = await screen.findByRole("checkbox", {
+      name: "gone (not in the failover queue)",
+    });
+    await waitFor(() => expect(stale).toBeEnabled());
+    expect(stale).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Relay" })).not.toBeChecked();
+
+    fireEvent.click(stale);
+    expect(
+      screen.queryByRole("checkbox", {
+        name: "gone (not in the failover queue)",
+      }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(api.callsTo("set_proxy_routing_config")).toHaveLength(1),
+    );
+    expect(
+      (
+        api.callsTo("set_proxy_routing_config")[0].args.config as RoutingConfig
+      ).modelRules[0].providers,
+    ).toEqual([]);
+  });
+
   it("disables strategy, sticky sessions and rules with a hint while auto-failover is off", async () => {
     statefulRouting(
       {
