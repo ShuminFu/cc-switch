@@ -1,6 +1,8 @@
 #![allow(non_snake_case)]
 
 use tauri::{AppHandle, Emitter};
+
+use crate::error::AppError;
 use tauri_plugin_updater::UpdaterExt;
 
 /// 应用更新下载进度（通过 `update-download-progress` 事件发给前端）。
@@ -82,7 +84,7 @@ fn merge_settings_for_save(
 
 /// 获取设置
 #[tauri::command]
-pub async fn get_settings() -> Result<crate::settings::AppSettings, String> {
+pub async fn get_settings() -> Result<crate::settings::AppSettings, AppError> {
     Ok(crate::settings::get_settings_for_frontend())
 }
 
@@ -92,7 +94,7 @@ pub async fn save_settings(
     app: AppHandle,
     state: tauri::State<'_, crate::store::AppState>,
     settings: crate::settings::AppSettings,
-) -> Result<bool, String> {
+) -> Result<bool, AppError> {
     apply_settings_update(&app, state.inner(), move |existing| {
         Ok(merge_settings_for_save(settings, existing))
     })
@@ -104,27 +106,45 @@ pub async fn save_settings(
 fn apply_settings_patch(
     existing: &crate::settings::AppSettings,
     patch: &serde_json::Value,
-) -> Result<crate::settings::AppSettings, String> {
+) -> Result<crate::settings::AppSettings, AppError> {
     let serde_json::Value::Object(patch) = patch else {
-        return Err("settings patch must be a JSON object".to_string());
+        return Err(AppError::localized(
+            "settings.errors.patchNotObject",
+            "设置补丁必须是 JSON 对象",
+            "The settings patch must be a JSON object",
+        ));
     };
     let mut current =
-        serde_json::to_value(existing).map_err(|e| format!("serialize settings: {e}"))?;
+        serde_json::to_value(existing).map_err(|source| AppError::JsonSerialize { source })?;
     let Some(fields) = current.as_object_mut() else {
-        return Err("settings did not serialize to an object".to_string());
+        return Err(AppError::Message(
+            "settings did not serialize to an object".to_string(),
+        ));
     };
     for (key, value) in patch {
         fields.insert(key.clone(), value.clone());
     }
-    let parsed: crate::settings::AppSettings =
-        serde_json::from_value(current).map_err(|e| format!("invalid settings patch: {e}"))?;
+    let parsed: crate::settings::AppSettings = serde_json::from_value(current).map_err(|e| {
+        AppError::localized_with(
+            "settings.errors.invalidPatch",
+            format!("设置补丁无效: {e}"),
+            format!("Invalid settings patch: {e}"),
+            &[("detail", &e)],
+        )
+    })?;
     // Unknown keys land in `extra` (CCS-013); a non-null key that lands there
     // or does not survive the round trip is not a settings field (or not a
     // writable one).
-    let round_trip = serde_json::to_value(&parsed).map_err(|e| e.to_string())?;
+    let round_trip =
+        serde_json::to_value(&parsed).map_err(|source| AppError::JsonSerialize { source })?;
     for (key, value) in patch {
         if !value.is_null() && (round_trip.get(key).is_none() || parsed.extra.contains_key(key)) {
-            return Err(format!("unknown settings field: {key}"));
+            return Err(AppError::localized_with(
+                "settings.errors.unknownField",
+                format!("未知的设置字段: {key}"),
+                format!("Unknown settings field: {key}"),
+                &[("field", key)],
+            ));
         }
     }
     Ok(parsed)
@@ -143,7 +163,7 @@ pub async fn patch_settings(
     app: AppHandle,
     state: tauri::State<'_, crate::store::AppState>,
     patch: serde_json::Value,
-) -> Result<bool, String> {
+) -> Result<bool, AppError> {
     apply_settings_update(&app, state.inner(), move |existing| {
         let incoming = apply_settings_patch(existing, &patch)?;
         Ok(merge_settings_for_save(incoming, existing))
@@ -156,10 +176,8 @@ pub async fn patch_settings(
 /// Returns how many credentials were written.
 #[tauri::command]
 #[specta::specta]
-pub async fn export_sync_credentials_to_settings_file() -> Result<u32, String> {
-    crate::settings::export_sync_credentials_to_file()
-        .map(|n| n as u32)
-        .map_err(|e| e.to_string())
+pub async fn export_sync_credentials_to_settings_file() -> Result<u32, AppError> {
+    crate::settings::export_sync_credentials_to_file().map(|n| n as u32)
 }
 
 /// Shared tail of `save_settings` / `patch_settings`: persist under the
@@ -168,14 +186,14 @@ fn apply_settings_update<F>(
     app: &AppHandle,
     state: &crate::store::AppState,
     build: F,
-) -> Result<bool, String>
+) -> Result<bool, AppError>
 where
-    F: FnOnce(&crate::settings::AppSettings) -> Result<crate::settings::AppSettings, String>,
+    F: FnOnce(&crate::settings::AppSettings) -> Result<crate::settings::AppSettings, AppError>,
 {
     // 读取-合并-写入在同一把写锁内完成，避免与并发的 set_current_provider /
     // 同步状态更新交错导致丢失更新。
     let mut unify_codex_enabled = false;
-    let mut build_error: Option<String> = None;
+    let mut build_error: Option<AppError> = None;
     let existing = crate::settings::update_settings_with(|existing| match build(existing) {
         Ok(merged) => {
             unify_codex_enabled = merged.unify_codex_session_history;
@@ -187,8 +205,7 @@ where
             build_error = Some(e);
             existing.clone()
         }
-    })
-    .map_err(|e| e.to_string())?;
+    })?;
     if let Some(e) = build_error {
         return Err(e);
     }
@@ -217,8 +234,13 @@ where
             }) {
                 log::error!("回滚统一会话开关设置失败: {rollback_err}");
             }
-            return Err(format!(
-                "统一 Codex 会话历史开关未生效（live 配置重写失败）: {err}"
+            return Err(AppError::localized_with(
+                "settings.errors.unifyCodexNotApplied",
+                format!("统一 Codex 会话历史开关未生效（live 配置重写失败）: {err}"),
+                format!(
+                    "The unified Codex session history setting was not applied (rewriting the live config failed): {err}"
+                ),
+                &[("detail", &err)],
             ));
         }
 
@@ -271,7 +293,7 @@ pub struct CodexUnifyHistoryRestoreResult {
 /// 是否存在统一会话开关的迁移备份（决定关闭弹窗里是否显示"恢复备份"勾选）。
 #[tauri::command]
 #[specta::specta]
-pub async fn has_codex_unify_history_backup() -> Result<bool, String> {
+pub async fn has_codex_unify_history_backup() -> Result<bool, AppError> {
     Ok(crate::codex_history_migration::has_codex_official_history_unify_backup())
 }
 
@@ -279,13 +301,12 @@ pub async fn has_codex_unify_history_backup() -> Result<bool, String> {
 /// 由关闭统一会话开关的确认弹窗触发；幂等，可安全重试。
 #[tauri::command]
 #[specta::specta]
-pub async fn restore_codex_unified_history() -> Result<CodexUnifyHistoryRestoreResult, String> {
+pub async fn restore_codex_unified_history() -> Result<CodexUnifyHistoryRestoreResult, AppError> {
     let outcome = tauri::async_runtime::spawn_blocking(|| {
         crate::codex_history_migration::restore_codex_official_history_from_backups()
     })
     .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| AppError::Message(e.to_string()))??;
 
     if let Some(reason) = &outcome.skipped_reason {
         log::debug!("○ Codex official history restore skipped: {reason}");
@@ -307,7 +328,7 @@ pub async fn restore_codex_unified_history() -> Result<CodexUnifyHistoryRestoreR
 /// 重启应用程序（当 app_config_dir 变更后使用）
 #[tauri::command]
 #[specta::specta]
-pub async fn restart_app(app: AppHandle) -> Result<bool, String> {
+pub async fn restart_app(app: AppHandle) -> Result<bool, AppError> {
     crate::save_window_state_before_exit(&app);
 
     // 在后台延迟重启，让函数有时间返回响应
@@ -331,17 +352,25 @@ pub async fn restart_app(app: AppHandle) -> Result<bool, String> {
 /// 这里把退出清理、安装和重启串在同一个后端流程中，避免依赖旧前端继续执行。
 #[tauri::command]
 #[specta::specta]
-pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, String> {
-    crate::release_channel::ensure_updater_configured(&app)?;
-    let updater = app
-        .updater_builder()
-        .build()
-        .map_err(|e| format!("初始化更新器失败: {e}"))?;
+pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, AppError> {
+    crate::release_channel::ensure_updater_configured(&app).map_err(AppError::Message)?;
+    let updater = app.updater_builder().build().map_err(|e| {
+        AppError::localized_with(
+            "settings.errors.updaterInit",
+            format!("初始化更新器失败: {e}"),
+            format!("Failed to initialize the updater: {e}"),
+            &[("detail", &e)],
+        )
+    })?;
 
-    let Some(update) = updater
-        .check()
-        .await
-        .map_err(|e| format!("检查更新失败: {e}"))?
+    let Some(update) = updater.check().await.map_err(|e| {
+        AppError::localized_with(
+            "settings.errors.updateCheck",
+            format!("检查更新失败: {e}"),
+            format!("Failed to check for updates: {e}"),
+            &[("detail", &e)],
+        )
+    })?
     else {
         return Ok(false);
     };
@@ -364,7 +393,14 @@ pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, String> 
             || {},
         )
         .await
-        .map_err(|e| format!("下载更新失败: {e}"))?;
+        .map_err(|e| {
+            AppError::localized_with(
+                "settings.errors.updateDownload",
+                format!("下载更新失败: {e}"),
+                format!("Failed to download the update: {e}"),
+                &[("detail", &e)],
+            )
+        })?;
 
     log::info!("开始安装应用更新: {}", update.version);
 
@@ -380,8 +416,15 @@ pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, String> 
         crate::destroy_single_instance_lock(&app);
         tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
         update.install(bytes).map_err(|e| {
-            format!(
-                "Windows 更新安装失败: {e}。已执行退出前清理，代理或 Live 接管可能已暂停；请重启应用或重新开启代理后再试。"
+            AppError::localized_with(
+                "settings.errors.updateInstallWindows",
+                format!(
+                    "Windows 更新安装失败: {e}。已执行退出前清理，代理或 Live 接管可能已暂停；请重启应用或重新开启代理后再试。"
+                ),
+                format!(
+                    "Installing the Windows update failed: {e}. CC Switch already ran its exit cleanup, so the proxy or live takeover may be paused; restart the app or turn the proxy back on and try again."
+                ),
+                &[("detail", &e)],
             )
         })?;
         Ok(true)
@@ -390,9 +433,14 @@ pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, String> 
     #[cfg(not(target_os = "windows"))]
     {
         // macOS/Linux install() 会返回；先安装，避免安装失败时误停代理/撤回接管。
-        update
-            .install(bytes)
-            .map_err(|e| format!("安装更新失败: {e}"))?;
+        update.install(bytes).map_err(|e| {
+            AppError::localized_with(
+                "settings.errors.updateInstall",
+                format!("安装更新失败: {e}"),
+                format!("Failed to install the update: {e}"),
+                &[("detail", &e)],
+            )
+        })?;
 
         crate::save_window_state_before_exit(&app);
         crate::cleanup_before_exit(&app).await;
@@ -410,7 +458,7 @@ pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, String> 
 /// 升级无法解决，而不是让其反复尝试。
 #[tauri::command]
 #[specta::specta]
-pub async fn check_app_update_available(app: AppHandle) -> Result<Option<String>, String> {
+pub async fn check_app_update_available(app: AppHandle) -> Result<Option<String>, AppError> {
     Ok(check_app_update(app, None)
         .await?
         .map(|u| u.available_version))
@@ -436,18 +484,29 @@ pub struct AppUpdateInfo {
 pub async fn check_app_update(
     app: AppHandle,
     timeout_ms: Option<u64>,
-) -> Result<Option<AppUpdateInfo>, String> {
-    crate::release_channel::ensure_updater_configured(&app)?;
+) -> Result<Option<AppUpdateInfo>, AppError> {
+    crate::release_channel::ensure_updater_configured(&app).map_err(AppError::Message)?;
     let timeout = std::time::Duration::from_millis(timeout_ms.unwrap_or(30_000).max(1));
     let updater = app
         .updater_builder()
         .timeout(timeout)
         .build()
-        .map_err(|e| format!("初始化更新器失败: {e}"))?;
-    let update = updater
-        .check()
-        .await
-        .map_err(|e| format!("检查更新失败: {e}"))?;
+        .map_err(|e| {
+            AppError::localized_with(
+                "settings.errors.updaterInit",
+                format!("初始化更新器失败: {e}"),
+                format!("Failed to initialize the updater: {e}"),
+                &[("detail", &e)],
+            )
+        })?;
+    let update = updater.check().await.map_err(|e| {
+        AppError::localized_with(
+            "settings.errors.updateCheck",
+            format!("检查更新失败: {e}"),
+            format!("Failed to check for updates: {e}"),
+            &[("detail", &e)],
+        )
+    })?;
     Ok(update.map(|u| AppUpdateInfo {
         current_version: u.current_version.clone(),
         available_version: u.version.clone(),
@@ -469,37 +528,46 @@ pub async fn check_app_update(
 /// (CMD-43).
 #[tauri::command]
 #[specta::specta]
-pub async fn get_app_config_dir_override(app: AppHandle) -> Result<Option<String>, String> {
+pub async fn get_app_config_dir_override(app: AppHandle) -> Result<Option<String>, AppError> {
     Ok(crate::app_store::read_stored_app_config_dir(&app))
 }
 
 /// Validate a data-directory override before it is stored (CMD-38): after `~`
 /// expansion it must be absolute, be (or become) a directory, and be writable.
 /// Returns the resolved path.
-fn validate_app_config_dir(raw: &str) -> Result<std::path::PathBuf, String> {
+fn validate_app_config_dir(raw: &str) -> Result<std::path::PathBuf, AppError> {
     let path = crate::app_store::resolve_path(raw.trim());
     if !path.is_absolute() {
-        return Err(format!(
-            "数据目录必须是绝对路径: {raw} / The data directory must be an absolute path"
+        return Err(AppError::localized_with(
+            "settings.errors.dataDirNotAbsolute",
+            format!("数据目录必须是绝对路径: {raw}"),
+            format!("The data directory must be an absolute path: {raw}"),
+            &[("path", &raw)],
         ));
     }
     if path.exists() && !path.is_dir() {
-        return Err(format!(
-            "数据目录不是文件夹: {} / Not a directory",
-            path.display()
+        return Err(AppError::localized_with(
+            "settings.errors.dataDirNotDirectory",
+            format!("数据目录不是文件夹: {}", path.display()),
+            format!("The data directory is not a folder: {}", path.display()),
+            &[("path", &path.display())],
         ));
     }
     std::fs::create_dir_all(&path).map_err(|e| {
-        format!(
-            "无法创建数据目录 {}: {e} / Cannot create the data directory",
-            path.display()
+        AppError::localized_with(
+            "settings.errors.dataDirCreate",
+            format!("无法创建数据目录 {}: {e}", path.display()),
+            format!("Cannot create the data directory {}: {e}", path.display()),
+            &[("path", &path.display()), ("detail", &e)],
         )
     })?;
     let probe = path.join(format!(".cc-switch-write-test-{}", std::process::id()));
     std::fs::write(&probe, b"ok").map_err(|e| {
-        format!(
-            "数据目录不可写 {}: {e} / The data directory is not writable",
-            path.display()
+        AppError::localized_with(
+            "settings.errors.dataDirNotWritable",
+            format!("数据目录不可写 {}: {e}", path.display()),
+            format!("The data directory is not writable {}: {e}", path.display()),
+            &[("path", &path.display()), ("detail", &e)],
         )
     })?;
     let _ = std::fs::remove_file(&probe);
@@ -515,7 +583,7 @@ fn validate_app_config_dir(raw: &str) -> Result<std::path::PathBuf, String> {
 pub async fn set_app_config_dir_override(
     app: AppHandle,
     path: Option<String>,
-) -> Result<bool, String> {
+) -> Result<bool, AppError> {
     let path = path.filter(|p| !p.trim().is_empty());
     if let Some(raw) = path.as_deref() {
         validate_app_config_dir(raw)?;
@@ -527,11 +595,25 @@ pub async fn set_app_config_dir_override(
 /// 设置开机自启
 #[tauri::command]
 #[specta::specta]
-pub async fn set_auto_launch(enabled: bool) -> Result<bool, String> {
+pub async fn set_auto_launch(enabled: bool) -> Result<bool, AppError> {
     if enabled {
-        crate::auto_launch::enable_auto_launch().map_err(|e| format!("启用开机自启失败: {e}"))?;
+        crate::auto_launch::enable_auto_launch().map_err(|e| {
+            AppError::localized_with(
+                "settings.errors.autoLaunchEnable",
+                format!("启用开机自启失败: {e}"),
+                format!("Failed to enable launch at login: {e}"),
+                &[("detail", &e)],
+            )
+        })?;
     } else {
-        crate::auto_launch::disable_auto_launch().map_err(|e| format!("禁用开机自启失败: {e}"))?;
+        crate::auto_launch::disable_auto_launch().map_err(|e| {
+            AppError::localized_with(
+                "settings.errors.autoLaunchDisable",
+                format!("禁用开机自启失败: {e}"),
+                format!("Failed to disable launch at login: {e}"),
+                &[("detail", &e)],
+            )
+        })?;
     }
     Ok(true)
 }
@@ -611,6 +693,28 @@ mod tests {
         assert!(!merge_settings_for_save(patched, &existing)
             .extra
             .contains_key("ghost"));
+    }
+
+    /// CCS-089: settings command errors cross IPC as structured payloads with
+    /// a translatable code and interpolation params, not mixed zh/en strings.
+    #[test]
+    fn settings_errors_are_structured_with_codes_and_params() {
+        let existing = AppSettings::default();
+        let err =
+            apply_settings_patch(&existing, &serde_json::json!({ "noSuchField": 1 })).unwrap_err();
+        let value = serde_json::to_value(&err).unwrap();
+        assert_eq!(value["code"], "settings.errors.unknownField");
+        assert_eq!(value["params"]["field"], "noSuchField");
+        assert_eq!(value["params"]["en"], "Unknown settings field: noSuchField");
+
+        let err = apply_settings_patch(&existing, &serde_json::json!([1])).unwrap_err();
+        assert_eq!(err.code(), "settings.errors.patchNotObject");
+
+        let err = validate_app_config_dir("relative/dir").unwrap_err();
+        let value = serde_json::to_value(&err).unwrap();
+        assert_eq!(value["code"], "settings.errors.dataDirNotAbsolute");
+        assert_eq!(value["params"]["path"], "relative/dir");
+        assert!(!value["params"]["en"].as_str().unwrap().contains('数'));
     }
 
     #[test]
@@ -1049,16 +1153,23 @@ mod tests {
 /// 获取开机自启状态
 #[tauri::command]
 #[specta::specta]
-pub async fn get_auto_launch_status() -> Result<bool, String> {
-    crate::auto_launch::is_auto_launch_enabled().map_err(|e| format!("获取开机自启状态失败: {e}"))
+pub async fn get_auto_launch_status() -> Result<bool, AppError> {
+    crate::auto_launch::is_auto_launch_enabled().map_err(|e| {
+        AppError::localized_with(
+            "settings.errors.autoLaunchStatus",
+            format!("获取开机自启状态失败: {e}"),
+            format!("Failed to read the launch-at-login state: {e}"),
+            &[("detail", &e)],
+        )
+    })
 }
 
 /// 获取整流器配置
 #[tauri::command]
 pub async fn get_rectifier_config(
     state: tauri::State<'_, crate::AppState>,
-) -> Result<crate::proxy::types::RectifierConfig, String> {
-    state.db.get_rectifier_config().map_err(|e| e.to_string())
+) -> Result<crate::proxy::types::RectifierConfig, AppError> {
+    state.db.get_rectifier_config()
 }
 
 /// 设置整流器配置
@@ -1066,11 +1177,8 @@ pub async fn get_rectifier_config(
 pub async fn set_rectifier_config(
     state: tauri::State<'_, crate::AppState>,
     config: crate::proxy::types::RectifierConfig,
-) -> Result<bool, String> {
-    state
-        .db
-        .set_rectifier_config(&config)
-        .map_err(|e| e.to_string())?;
+) -> Result<bool, AppError> {
+    state.db.set_rectifier_config(&config)?;
     Ok(true)
 }
 
@@ -1078,8 +1186,8 @@ pub async fn set_rectifier_config(
 #[tauri::command]
 pub async fn get_optimizer_config(
     state: tauri::State<'_, crate::AppState>,
-) -> Result<crate::proxy::types::OptimizerConfig, String> {
-    state.db.get_optimizer_config().map_err(|e| e.to_string())
+) -> Result<crate::proxy::types::OptimizerConfig, AppError> {
+    state.db.get_optimizer_config()
 }
 
 /// 设置优化器配置
@@ -1087,11 +1195,8 @@ pub async fn get_optimizer_config(
 pub async fn set_optimizer_config(
     state: tauri::State<'_, crate::AppState>,
     config: crate::proxy::types::OptimizerConfig,
-) -> Result<bool, String> {
-    state
-        .db
-        .set_optimizer_config(&config)
-        .map_err(|e| e.to_string())?;
+) -> Result<bool, AppError> {
+    state.db.set_optimizer_config(&config)?;
     Ok(true)
 }
 
@@ -1099,11 +1204,8 @@ pub async fn set_optimizer_config(
 #[tauri::command]
 pub async fn get_copilot_optimizer_config(
     state: tauri::State<'_, crate::AppState>,
-) -> Result<crate::proxy::types::CopilotOptimizerConfig, String> {
-    state
-        .db
-        .get_copilot_optimizer_config()
-        .map_err(|e| e.to_string())
+) -> Result<crate::proxy::types::CopilotOptimizerConfig, AppError> {
+    state.db.get_copilot_optimizer_config()
 }
 
 /// 设置 Copilot 优化器配置
@@ -1111,11 +1213,8 @@ pub async fn get_copilot_optimizer_config(
 pub async fn set_copilot_optimizer_config(
     state: tauri::State<'_, crate::AppState>,
     config: crate::proxy::types::CopilotOptimizerConfig,
-) -> Result<bool, String> {
-    state
-        .db
-        .set_copilot_optimizer_config(&config)
-        .map_err(|e| e.to_string())?;
+) -> Result<bool, AppError> {
+    state.db.set_copilot_optimizer_config(&config)?;
     Ok(true)
 }
 
@@ -1123,8 +1222,8 @@ pub async fn set_copilot_optimizer_config(
 #[tauri::command]
 pub async fn get_log_config(
     state: tauri::State<'_, crate::AppState>,
-) -> Result<crate::proxy::types::LogConfig, String> {
-    state.db.get_log_config().map_err(|e| e.to_string())
+) -> Result<crate::proxy::types::LogConfig, AppError> {
+    state.db.get_log_config()
 }
 
 /// 设置日志配置
@@ -1132,11 +1231,8 @@ pub async fn get_log_config(
 pub async fn set_log_config(
     state: tauri::State<'_, crate::AppState>,
     config: crate::proxy::types::LogConfig,
-) -> Result<bool, String> {
-    state
-        .db
-        .set_log_config(&config)
-        .map_err(|e| e.to_string())?;
+) -> Result<bool, AppError> {
+    state.db.set_log_config(&config)?;
     log::set_max_level(config.to_level_filter());
     log::info!(
         "日志配置已更新: enabled={}, level={}",

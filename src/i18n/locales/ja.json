@@ -1089,6 +1089,24 @@
       "inUse": "使用中：{{path}}（{{source}}）",
       "missing": "ディレクトリはまだ存在しません",
       "override": "cc-switch の設定"
+    },
+    "errors": {
+      "patchNotObject": "設定パッチは JSON オブジェクトである必要があります",
+      "invalidPatch": "設定パッチが無効です: {{detail}}",
+      "unknownField": "不明な設定項目です: {{field}}",
+      "unifyCodexNotApplied": "Codex セッション履歴の統合設定は適用されませんでした（live 設定の書き換えに失敗）: {{detail}}",
+      "updaterInit": "アップデーターの初期化に失敗しました: {{detail}}",
+      "updateCheck": "アップデートの確認に失敗しました: {{detail}}",
+      "updateDownload": "アップデートのダウンロードに失敗しました: {{detail}}",
+      "updateInstall": "アップデートのインストールに失敗しました: {{detail}}",
+      "updateInstallWindows": "Windows アップデートのインストールに失敗しました: {{detail}}。終了前のクリーンアップは実行済みのため、プロキシまたは Live の引き継ぎが停止している可能性があります。アプリを再起動するか、プロキシを再度オンにしてからやり直してください。",
+      "dataDirNotAbsolute": "データディレクトリは絶対パスである必要があります: {{path}}",
+      "dataDirNotDirectory": "データディレクトリがフォルダーではありません: {{path}}",
+      "dataDirCreate": "データディレクトリ {{path}} を作成できません: {{detail}}",
+      "dataDirNotWritable": "データディレクトリ {{path}} に書き込めません: {{detail}}",
+      "autoLaunchEnable": "ログイン時の自動起動を有効にできませんでした: {{detail}}",
+      "autoLaunchDisable": "ログイン時の自動起動を無効にできませんでした: {{detail}}",
+      "autoLaunchStatus": "ログイン時の自動起動の状態を取得できませんでした: {{detail}}"
     }
   },
   "apps": {

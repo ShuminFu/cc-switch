@@ -49,6 +49,24 @@ const sources = listSourceFiles(srcDir).map((file) => ({
   text: readFileSync(file, "utf8"),
 }));
 
+// Keys the backend sends as `AppError` codes (CCS-089) are referenced from
+// Rust: `AppError::localized("key", …)` / `localized_with("key", …)`.
+const listRustFiles = (dir: string): string[] =>
+  readdirSync(dir).flatMap((name) => {
+    const full = path.join(dir, name);
+    if (statSync(full).isDirectory()) return listRustFiles(full);
+    return name.endsWith(".rs") ? [full] : [];
+  });
+const backendKeyLiterals = new Set(
+  listRustFiles(path.join(repoRoot, "src-tauri/src")).flatMap((file) =>
+    [
+      ...readFileSync(file, "utf8").matchAll(
+        /\blocalized(?:_with)?\(\s*"([A-Za-z][\w-]*(?:\.[\w-]+)+)"/g,
+      ),
+    ].map((m) => m[1]),
+  ),
+);
+
 const readJson = <T>(file: string, fallback: T): T =>
   existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as T) : fallback;
 
@@ -101,7 +119,7 @@ const findOrphans = (): string[] => {
     readFileSync(path.join(localesDir, "en.json"), "utf8"),
   ) as LocaleTree;
   const { leaves, groups } = flattenLeaves(en);
-  const literals = new Set<string>();
+  const literals = new Set<string>(backendKeyLiterals);
   const prefixes = new Set<string>();
   for (const { text } of sources) {
     for (const m of text.matchAll(/["'`]([A-Za-z][\w-]*(?:\.[\w-]+)+)["'`]/g)) {

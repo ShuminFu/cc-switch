@@ -1089,6 +1089,24 @@
       "inUse": "In use: {{path}} ({{source}})",
       "missing": "Directory does not exist yet",
       "override": "cc-switch setting"
+    },
+    "errors": {
+      "patchNotObject": "The settings patch must be a JSON object",
+      "invalidPatch": "Invalid settings patch: {{detail}}",
+      "unknownField": "Unknown settings field: {{field}}",
+      "unifyCodexNotApplied": "The unified Codex session history setting was not applied (rewriting the live config failed): {{detail}}",
+      "updaterInit": "Failed to initialize the updater: {{detail}}",
+      "updateCheck": "Failed to check for updates: {{detail}}",
+      "updateDownload": "Failed to download the update: {{detail}}",
+      "updateInstall": "Failed to install the update: {{detail}}",
+      "updateInstallWindows": "Installing the Windows update failed: {{detail}}. CC Switch already ran its exit cleanup, so the proxy or live takeover may be paused; restart the app or turn the proxy back on and try again.",
+      "dataDirNotAbsolute": "The data directory must be an absolute path: {{path}}",
+      "dataDirNotDirectory": "The data directory is not a folder: {{path}}",
+      "dataDirCreate": "Cannot create the data directory {{path}}: {{detail}}",
+      "dataDirNotWritable": "The data directory is not writable {{path}}: {{detail}}",
+      "autoLaunchEnable": "Failed to enable launch at login: {{detail}}",
+      "autoLaunchDisable": "Failed to disable launch at login: {{detail}}",
+      "autoLaunchStatus": "Failed to read the launch-at-login state: {{detail}}"
     }
   },
   "apps": {

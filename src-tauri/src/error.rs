@@ -56,6 +56,16 @@ pub enum AppError {
         zh: String,
         en: String,
     },
+    /// Like [`AppError::Localized`], plus interpolation values for the
+    /// translation of `key` (`{{detail}}`, `{{path}}`, ...), so a message with
+    /// runtime detail can be translated without losing it (CCS-089).
+    #[error("{zh} ({en})")]
+    LocalizedWith {
+        key: &'static str,
+        zh: String,
+        en: String,
+        params: Vec<(&'static str, String)>,
+    },
     #[error("数据库错误: {0}")]
     Database(String),
     #[error("OMO 配置文件不存在")]
@@ -93,6 +103,25 @@ impl AppError {
             key,
             zh: zh.into(),
             en: en.into(),
+        }
+    }
+
+    /// A localized error whose translation interpolates `params`. The `zh`
+    /// and `en` texts stay the fallback for a key without a translation.
+    pub fn localized_with(
+        key: &'static str,
+        zh: impl Into<String>,
+        en: impl Into<String>,
+        params: &[(&'static str, &dyn std::fmt::Display)],
+    ) -> Self {
+        Self::LocalizedWith {
+            key,
+            zh: zh.into(),
+            en: en.into(),
+            params: params
+                .iter()
+                .map(|(name, value)| (*name, value.to_string()))
+                .collect(),
         }
     }
 }
@@ -147,7 +176,7 @@ impl AppError {
             Self::McpValidation(_) => "errors.mcpValidation",
             Self::Message(_) => "errors.message",
             Self::HttpStatus { .. } => "errors.httpStatus",
-            Self::Localized { key, .. } => key,
+            Self::Localized { key, .. } | Self::LocalizedWith { key, .. } => key,
             Self::Database(_) => "errors.database",
             Self::OmoConfigNotFound => "errors.omoConfigNotFound",
             Self::AllProvidersCircuitOpen => "errors.allProvidersCircuitOpen",
@@ -182,6 +211,16 @@ impl AppError {
                 vec![("status", status.to_string()), ("body", body.clone())]
             }
             Self::Localized { zh, en, .. } => vec![("zh", zh.clone()), ("en", en.clone())],
+            Self::LocalizedWith { zh, en, params, .. } => {
+                let mut pairs = vec![("zh", zh.clone()), ("en", en.clone())];
+                pairs.extend(
+                    params
+                        .iter()
+                        .filter(|(name, _)| *name != "zh" && *name != "en")
+                        .map(|(name, value)| (*name, value.clone())),
+                );
+                pairs
+            }
             Self::OmoConfigNotFound
             | Self::AllProvidersCircuitOpen
             | Self::NoProvidersConfigured => Vec::new(),
@@ -278,6 +317,29 @@ mod tests {
         assert_eq!(
             value["params"]["zh"],
             "远端数据自上次同步后已被其他设备更新"
+        );
+    }
+
+    #[test]
+    fn localized_with_carries_its_params_next_to_the_fallbacks() {
+        let err = AppError::localized_with(
+            "settings.errors.dataDirNotWritable",
+            "数据目录不可写 /x: denied",
+            "The data directory is not writable: /x: denied",
+            &[("path", &"/x"), ("detail", &"denied")],
+        );
+        let value = serde_json::to_value(&err).unwrap();
+        assert_eq!(value["code"], "settings.errors.dataDirNotWritable");
+        assert_eq!(value["params"]["path"], "/x");
+        assert_eq!(value["params"]["detail"], "denied");
+        assert_eq!(
+            value["params"]["en"],
+            "The data directory is not writable: /x: denied"
+        );
+        assert_eq!(value["params"]["zh"], "数据目录不可写 /x: denied");
+        assert_eq!(
+            err.to_string(),
+            "数据目录不可写 /x: denied (The data directory is not writable: /x: denied)"
         );
     }
 

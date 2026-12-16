@@ -1089,6 +1089,24 @@
       "inUse": "使用中：{{path}}（{{source}}）",
       "missing": "目錄尚不存在",
       "override": "cc-switch 設定"
+    },
+    "errors": {
+      "patchNotObject": "設定修補必須是 JSON 物件",
+      "invalidPatch": "設定修補無效: {{detail}}",
+      "unknownField": "未知的設定欄位: {{field}}",
+      "unifyCodexNotApplied": "統一 Codex 工作階段歷史開關未生效（live 設定重寫失敗）: {{detail}}",
+      "updaterInit": "初始化更新程式失敗: {{detail}}",
+      "updateCheck": "檢查更新失敗: {{detail}}",
+      "updateDownload": "下載更新失敗: {{detail}}",
+      "updateInstall": "安裝更新失敗: {{detail}}",
+      "updateInstallWindows": "Windows 更新安裝失敗: {{detail}}。已執行結束前清理，代理或 Live 接管可能已暫停；請重新啟動應用程式或重新開啟代理後再試。",
+      "dataDirNotAbsolute": "資料目錄必須是絕對路徑: {{path}}",
+      "dataDirNotDirectory": "資料目錄不是資料夾: {{path}}",
+      "dataDirCreate": "無法建立資料目錄 {{path}}: {{detail}}",
+      "dataDirNotWritable": "資料目錄不可寫入 {{path}}: {{detail}}",
+      "autoLaunchEnable": "啟用開機自動啟動失敗: {{detail}}",
+      "autoLaunchDisable": "停用開機自動啟動失敗: {{detail}}",
+      "autoLaunchStatus": "取得開機自動啟動狀態失敗: {{detail}}"
     }
   },
   "apps": {

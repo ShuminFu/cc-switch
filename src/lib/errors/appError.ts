@@ -36,8 +36,9 @@ function isChineseLanguage(language: string | undefined): boolean {
 
 /**
  * English templates for the generic `AppError` variants (`AppError::code()` in
- * `src-tauri/src/error.rs`). They are the `defaultValue` until the `errors.*`
- * keys are translated; `{{detail}}` etc. come from `params`.
+ * `src-tauri/src/error.rs`). The `errors.*` keys are translated in all four
+ * locales (CCS-089); these stay the `defaultValue` when a translation cannot
+ * be looked up. `{{detail}}` etc. come from `params`.
  * `errors.message` is a free-form message, so its template is the detail alone.
  */
 export const APP_ERROR_DEFAULTS: Record<string, string> = {

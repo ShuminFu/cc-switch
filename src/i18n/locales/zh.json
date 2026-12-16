@@ -1089,6 +1089,24 @@
       "inUse": "使用中：{{path}}（{{source}}）",
       "missing": "目录尚不存在",
       "override": "cc-switch 设置"
+    },
+    "errors": {
+      "patchNotObject": "设置补丁必须是 JSON 对象",
+      "invalidPatch": "设置补丁无效: {{detail}}",
+      "unknownField": "未知的设置字段: {{field}}",
+      "unifyCodexNotApplied": "统一 Codex 会话历史开关未生效（live 配置重写失败）: {{detail}}",
+      "updaterInit": "初始化更新器失败: {{detail}}",
+      "updateCheck": "检查更新失败: {{detail}}",
+      "updateDownload": "下载更新失败: {{detail}}",
+      "updateInstall": "安装更新失败: {{detail}}",
+      "updateInstallWindows": "Windows 更新安装失败: {{detail}}。已执行退出前清理，代理或 Live 接管可能已暂停；请重启应用或重新开启代理后再试。",
+      "dataDirNotAbsolute": "数据目录必须是绝对路径: {{path}}",
+      "dataDirNotDirectory": "数据目录不是文件夹: {{path}}",
+      "dataDirCreate": "无法创建数据目录 {{path}}: {{detail}}",
+      "dataDirNotWritable": "数据目录不可写 {{path}}: {{detail}}",
+      "autoLaunchEnable": "启用开机自启失败: {{detail}}",
+      "autoLaunchDisable": "禁用开机自启失败: {{detail}}",
+      "autoLaunchStatus": "获取开机自启状态失败: {{detail}}"
     }
   },
   "apps": {

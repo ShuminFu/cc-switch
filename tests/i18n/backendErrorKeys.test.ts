@@ -44,9 +44,9 @@ function withoutTestModule(source: string): string {
 
 // `AppError::localized("key", …)` and the sync protocol's `localized("key", …)`,
 // or the same with a `const NAME: &str = "key";` as the first argument.
-const LOCALIZED_RE = /\blocalized\(\s*"([A-Za-z0-9_.-]+)"/g;
+const LOCALIZED_RE = /\blocalized(?:_with)?\(\s*"([A-Za-z0-9_.-]+)"/g;
 const LOCALIZED_CONST_RE =
-  /\blocalized\(\s*(?:[a-z_]+::)*([A-Z][A-Z0-9_]*)\s*,/g;
+  /\blocalized(?:_with)?\(\s*(?:[a-z_]+::)*([A-Z][A-Z0-9_]*)\s*,/g;
 const KEY_CONST_RE =
   /\bconst\s+([A-Z][A-Z0-9_]*)\s*:\s*&(?:'static\s+)?str\s*=\s*"([^"]+)"/g;
 

@@ -1530,7 +1530,7 @@ async deleteSession(providerId: string, sessionId: string, sourcePath: string) :
 /**
  * 是否存在统一会话开关的迁移备份（决定关闭弹窗里是否显示"恢复备份"勾选）。
  */
-async hasCodexUnifyHistoryBackup() : Promise<Result<boolean, string>> {
+async hasCodexUnifyHistoryBackup() : Promise<Result<boolean, AppErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("has_codex_unify_history_backup") };
 } catch (e) {
@@ -1542,7 +1542,7 @@ async hasCodexUnifyHistoryBackup() : Promise<Result<boolean, string>> {
  * 按迁移备份账本把当时迁入共享桶的官方会话还原回 "openai" 桶。
  * 由关闭统一会话开关的确认弹窗触发；幂等，可安全重试。
  */
-async restoreCodexUnifiedHistory() : Promise<Result<CodexUnifyHistoryRestoreResult, string>> {
+async restoreCodexUnifiedHistory() : Promise<Result<CodexUnifyHistoryRestoreResult, AppErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("restore_codex_unified_history") };
 } catch (e) {
@@ -1553,7 +1553,7 @@ async restoreCodexUnifiedHistory() : Promise<Result<CodexUnifyHistoryRestoreResu
 /**
  * 重启应用程序（当 app_config_dir 变更后使用）
  */
-async restartApp() : Promise<Result<boolean, string>> {
+async restartApp() : Promise<Result<boolean, AppErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("restart_app") };
 } catch (e) {
@@ -1570,7 +1570,7 @@ async restartApp() : Promise<Result<boolean, string>> {
  * the keys in `patch`; backend-owned fields (current-provider pointers,
  * migrations, sync secrets) are still protected by `merge_settings_for_save`.
  */
-async patchSettings(patch: JsonValue) : Promise<Result<boolean, string>> {
+async patchSettings(patch: JsonValue) : Promise<Result<boolean, AppErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("patch_settings", { patch }) };
 } catch (e) {
@@ -1584,7 +1584,7 @@ async patchSettings(patch: JsonValue) : Promise<Result<boolean, string>> {
  * keychain support (CCS-024). Until the app restarts, saves keep them there.
  * Returns how many credentials were written.
  */
-async exportSyncCredentialsToSettingsFile() : Promise<Result<number, string>> {
+async exportSyncCredentialsToSettingsFile() : Promise<Result<number, AppErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("export_sync_credentials_to_settings_file") };
 } catch (e) {
@@ -1599,7 +1599,7 @@ async exportSyncCredentialsToSettingsFile() : Promise<Result<number, string>> {
  * `process.relaunch()`，旧进程可能已经处在 bundle 被替换后的不稳定窗口期。
  * 这里把退出清理、安装和重启串在同一个后端流程中，避免依赖旧前端继续执行。
  */
-async installUpdateAndRestart() : Promise<Result<boolean, string>> {
+async installUpdateAndRestart() : Promise<Result<boolean, AppErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("install_update_and_restart") };
 } catch (e) {
@@ -1614,7 +1614,7 @@ async installUpdateAndRestart() : Promise<Result<boolean, string>> {
  * 已是最新版本，但数据库仍不兼容（通常由第三方客户端或更高版本创建），应提示用户
  * 升级无法解决，而不是让其反复尝试。
  */
-async checkAppUpdateAvailable() : Promise<Result<string | null, string>> {
+async checkAppUpdateAvailable() : Promise<Result<string | null, AppErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("check_app_update_available") };
 } catch (e) {
@@ -1627,7 +1627,7 @@ async checkAppUpdateAvailable() : Promise<Result<string | null, string>> {
  * the updater plugin's JS API, so the webview needs no `updater:*` grant.
  * `timeout_ms` defaults to 30 s.
  */
-async checkAppUpdate(timeoutMs: number | null) : Promise<Result<AppUpdateInfo | null, string>> {
+async checkAppUpdate(timeoutMs: number | null) : Promise<Result<AppUpdateInfo | null, AppErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("check_app_update", { timeoutMs }) };
 } catch (e) {
@@ -1644,7 +1644,7 @@ async checkAppUpdate(timeoutMs: number | null) : Promise<Result<AppUpdateInfo | 
  * in the old one, and an unmounted override silently reverted to the default
  * (CMD-43).
  */
-async getAppConfigDirOverride() : Promise<Result<string | null, string>> {
+async getAppConfigDirOverride() : Promise<Result<string | null, AppErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_app_config_dir_override") };
 } catch (e) {
@@ -1658,7 +1658,7 @@ async getAppConfigDirOverride() : Promise<Result<string | null, string>> {
  * The new directory takes effect after a restart (the frontend offers it);
  * the running process keeps using the directory its database was opened in.
  */
-async setAppConfigDirOverride(path: string | null) : Promise<Result<boolean, string>> {
+async setAppConfigDirOverride(path: string | null) : Promise<Result<boolean, AppErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("set_app_config_dir_override", { path }) };
 } catch (e) {
@@ -1669,7 +1669,7 @@ async setAppConfigDirOverride(path: string | null) : Promise<Result<boolean, str
 /**
  * 设置开机自启
  */
-async setAutoLaunch(enabled: boolean) : Promise<Result<boolean, string>> {
+async setAutoLaunch(enabled: boolean) : Promise<Result<boolean, AppErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("set_auto_launch", { enabled }) };
 } catch (e) {
@@ -1680,7 +1680,7 @@ async setAutoLaunch(enabled: boolean) : Promise<Result<boolean, string>> {
 /**
  * 获取开机自启状态
  */
-async getAutoLaunchStatus() : Promise<Result<boolean, string>> {
+async getAutoLaunchStatus() : Promise<Result<boolean, AppErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_auto_launch_status") };
 } catch (e) {
