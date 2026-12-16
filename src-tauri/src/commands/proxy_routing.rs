@@ -15,6 +15,7 @@ fn app_key(app_type: &str) -> Result<String, String> {
 
 /// Read one app's routing config (the default reproduces the priority list).
 #[tauri::command]
+#[specta::specta]
 pub async fn get_proxy_routing_config(
     state: tauri::State<'_, AppState>,
     app_type: String,
@@ -25,6 +26,7 @@ pub async fn get_proxy_routing_config(
 
 /// Store one app's routing config.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_proxy_routing_config(
     state: tauri::State<'_, AppState>,
     app_type: String,

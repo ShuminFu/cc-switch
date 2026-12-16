@@ -116,25 +116,25 @@ export const proxyApi = {
   // ========== Routing (PROXY-19) ==========
 
   async getRoutingConfig(appType: string): Promise<RoutingConfig> {
-    return invoke("get_proxy_routing_config", { appType });
+    return call(commands.getProxyRoutingConfig(appType));
   },
 
   async setRoutingConfig(
     appType: string,
     config: RoutingConfig,
   ): Promise<void> {
-    return invoke("set_proxy_routing_config", { appType, config });
+    return call(commands.setProxyRoutingConfig(appType, config));
   },
 
   // ========== Flight recorder (PROXY-21) ==========
 
   /** The proxy's last requests (in memory, newest first, no bodies). */
   async listRecentRequests(): Promise<ProxyRequestRecord[]> {
-    return invoke("list_recent_proxy_requests");
+    return call(commands.listRecentProxyRequests());
   },
 
   /** The same records as JSON Lines, oldest first, for bug reports. */
   async exportRecentRequests(): Promise<string> {
-    return invoke("export_recent_proxy_requests");
+    return call(commands.exportRecentProxyRequests());
   },
 };

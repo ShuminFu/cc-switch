@@ -215,20 +215,19 @@ export const usageApi = {
     currency: string,
     inputModalities: string[] | null,
   ): Promise<void> => {
-    return invoke("set_model_pricing_metadata", {
-      modelId,
-      currency,
-      inputModalities,
-    });
+    return call(
+      commands.setModelPricingMetadata(modelId, currency, inputModalities),
+    );
   },
 
   /** FX rates as units of each currency per 1 USD. */
   getPricingFxRates: async (): Promise<Record<string, string>> => {
-    return invoke("get_pricing_fx_rates");
+    // A Rust BTreeMap has no missing values; the bindings type every map as Partial.
+    return (await call(commands.getPricingFxRates())) as Record<string, string>;
   },
 
   setPricingFxRates: async (rates: Record<string, string>): Promise<void> => {
-    return invoke("set_pricing_fx_rates", { rates });
+    return call(commands.setPricingFxRates(rates));
   },
 
   checkProviderLimits: async (

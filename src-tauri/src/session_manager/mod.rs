@@ -43,7 +43,7 @@ pub struct SessionMeta {
     pub session_key: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionMessage {
     pub role: String,

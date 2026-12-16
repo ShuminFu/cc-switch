@@ -31,7 +31,7 @@ const PROTOCOL_VERSION: &str = "2025-06-18";
 const STDERR_TAIL_BYTES: usize = 2048;
 
 /// One tool advertised by the server.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct McpToolInfo {
     pub name: String,
@@ -40,7 +40,7 @@ pub struct McpToolInfo {
 }
 
 /// Outcome of `test_mcp_server`.
-#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+#[derive(Debug, Clone, Serialize, Default, PartialEq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct McpTestResult {
     pub ok: bool,

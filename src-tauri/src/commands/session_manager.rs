@@ -57,6 +57,7 @@ pub async fn search_sessions(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn get_session_messages(
     providerId: String,
     sourcePath: String,
@@ -74,6 +75,7 @@ pub async fn get_session_messages(
 /// listed in `truncated` (ask again with a larger `maxContentBytes` and
 /// `limit: 1` to load one message in full).
 #[tauri::command]
+#[specta::specta]
 pub async fn get_session_messages_page(
     providerId: String,
     sourcePath: String,
@@ -114,6 +116,7 @@ pub async fn get_session_usage_summaries(
 /// Table of contents for a transcript: role, timestamp and a 160-char preview
 /// per message (SESS-14).
 #[tauri::command]
+#[specta::specta]
 pub async fn list_session_turns(
     providerId: String,
     sourcePath: String,

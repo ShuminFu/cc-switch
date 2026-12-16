@@ -31,7 +31,7 @@ use crate::proxy::routing::ModelRoutingRule;
 pub const CLAUDE_CODE_ROUTER: &str = "claude-code-router";
 
 /// One provider a source would create.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalProviderCandidate {
     /// Provider id to create (stable for the same source entry).
@@ -51,7 +51,7 @@ pub struct ExternalProviderCandidate {
 }
 
 /// What importing one source would do.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalImportPreview {
     pub source: String,

@@ -15,7 +15,7 @@ import {
 interface TocItem {
   index: number;
   preview: string;
-  ts?: number;
+  ts?: number | null;
 }
 
 interface SessionTocSidebarProps {

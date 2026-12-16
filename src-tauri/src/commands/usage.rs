@@ -269,6 +269,7 @@ pub async fn delete_model_pricing(handle: AppHandle, model_id: String) -> Result
 /// Set a pricing row's currency and declared input modalities
 /// (PRODUCT-40, PROV-33). `input_modalities: None` means unknown.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_model_pricing_metadata(
     handle: AppHandle,
     model_id: String,
@@ -289,6 +290,7 @@ pub async fn set_model_pricing_metadata(
 
 /// Effective FX rates for pricing rows not quoted in USD (units per 1 USD).
 #[tauri::command]
+#[specta::specta]
 pub async fn get_pricing_fx_rates(
     handle: AppHandle,
 ) -> Result<std::collections::BTreeMap<String, String>, AppError> {
@@ -300,6 +302,7 @@ pub async fn get_pricing_fx_rates(
 
 /// Store FX rates (units per 1 USD) used to convert non-USD pricing rows.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_pricing_fx_rates(
     handle: AppHandle,
     rates: std::collections::BTreeMap<String, String>,

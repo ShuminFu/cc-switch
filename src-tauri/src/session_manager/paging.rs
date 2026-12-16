@@ -28,7 +28,7 @@ pub const MAX_PAGE_BYTES: usize = 8 * 1024 * 1024;
 pub const TURN_PREVIEW_CHARS: usize = 160;
 
 /// One page of a transcript.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionMessagePage {
     pub messages: Vec<SessionMessage>,
@@ -43,7 +43,7 @@ pub struct SessionMessagePage {
 }
 
 /// A lightweight table-of-contents entry.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionTurn {
     pub index: usize,

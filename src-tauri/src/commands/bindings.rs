@@ -33,6 +33,19 @@ pub fn builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new()
         .error_handling(ErrorHandlingMode::Result)
         .commands(collect_commands![
+            super::get_proxy_routing_config,
+            super::set_proxy_routing_config,
+            super::list_recent_proxy_requests,
+            super::export_recent_proxy_requests,
+            super::get_session_messages,
+            super::get_session_messages_page,
+            super::list_session_turns,
+            super::scan_external_imports,
+            super::import_external_config,
+            super::test_mcp_server,
+            super::set_model_pricing_metadata,
+            super::get_pricing_fx_rates,
+            super::set_pricing_fx_rates,
             super::auth_start_login,
             super::auth_poll_for_account,
             super::auth_cancel_login,

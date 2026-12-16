@@ -31,7 +31,7 @@ export interface SessionUsageSummary {
 export interface SessionTurn {
   index: number;
   role: string;
-  ts?: number;
+  ts?: number | null;
   preview: string;
   contentBytes: number;
 }
@@ -56,7 +56,7 @@ export const sessionsApi = {
     providerId: string,
     sourcePath: string,
   ): Promise<SessionMessage[]> {
-    return await invoke("get_session_messages", { providerId, sourcePath });
+    return await call(commands.getSessionMessages(providerId, sourcePath));
   },
 
   async getMessagesPage(
@@ -64,11 +64,15 @@ export const sessionsApi = {
     sourcePath: string,
     options: { offset?: number; limit?: number; maxContentBytes?: number } = {},
   ): Promise<SessionMessagePage> {
-    return await invoke("get_session_messages_page", {
-      providerId,
-      sourcePath,
-      ...options,
-    });
+    return await call(
+      commands.getSessionMessagesPage(
+        providerId,
+        sourcePath,
+        options.offset ?? null,
+        options.limit ?? null,
+        options.maxContentBytes ?? null,
+      ),
+    );
   },
 
   /** Usage per session id; ids without usage are absent. */
@@ -82,7 +86,7 @@ export const sessionsApi = {
     providerId: string,
     sourcePath: string,
   ): Promise<SessionTurn[]> {
-    return await invoke("list_session_turns", { providerId, sourcePath });
+    return await call(commands.listSessionTurns(providerId, sourcePath));
   },
 
   async delete(options: DeleteSessionOptions): Promise<boolean> {

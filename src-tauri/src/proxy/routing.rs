@@ -71,7 +71,7 @@ pub const FAILOVER_HOLD: Duration = Duration::from_secs(10 * 60);
 pub const LATENCY_FAILURE_PENALTY: Duration = Duration::from_secs(30);
 
 /// Which available provider a request tries first.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum RoutingStrategy {
     /// Failover queue order (today's behaviour).
@@ -88,7 +88,7 @@ pub enum RoutingStrategy {
 }
 
 /// Route requests for matching models to specific providers (PRODUCT-13).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ModelRoutingRule {
     /// Label shown in the request trace; defaults to the pattern.
@@ -159,7 +159,7 @@ pub struct RoutingDecision {
 }
 
 /// Per-app routing settings. Every default reproduces the fixed priority list.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RoutingConfig {
     pub strategy: RoutingStrategy,

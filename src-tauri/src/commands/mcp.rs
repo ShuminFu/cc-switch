@@ -58,6 +58,7 @@ pub async fn validate_mcp_command(cmd: String) -> Result<bool, AppError> {
 /// Takes the server `id`, not a spec, so the webview cannot make the backend
 /// spawn an arbitrary command. `timeoutMs` defaults to 20 s (max 60 s).
 #[tauri::command]
+#[specta::specta]
 pub async fn test_mcp_server(
     state: State<'_, AppState>,
     id: String,

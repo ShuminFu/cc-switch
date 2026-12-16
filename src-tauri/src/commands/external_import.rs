@@ -24,7 +24,7 @@ use crate::store::AppState;
 use super::{timed_blocking, timed_blocking_with_state};
 
 /// Outcome of `import_external_config`.
-#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+#[derive(Debug, Clone, Serialize, Default, PartialEq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalImportResult {
     /// Provider ids created.
@@ -68,6 +68,7 @@ pub fn masked(mut preview: ExternalImportPreview) -> ExternalImportPreview {
 /// Detected configs of other tools and what importing them would create
 /// (dry run, keys masked).
 #[tauri::command]
+#[specta::specta]
 pub async fn scan_external_imports() -> Result<Vec<ExternalImportPreview>, AppError> {
     timed_blocking("scan_external_imports", || {
         Ok::<_, AppError>(
@@ -165,6 +166,7 @@ pub fn import_preview(
 /// Import providers (all, or the `providerIds` subset) and optionally the
 /// routing rules from `source` (e.g. `claude-code-router`).
 #[tauri::command]
+#[specta::specta]
 pub async fn import_external_config(
     app_handle: AppHandle,
     source: String,

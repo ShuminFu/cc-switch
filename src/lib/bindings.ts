@@ -8,6 +8,159 @@
 
 
 export const commands = {
+/**
+ * Read one app's routing config (the default reproduces the priority list).
+ */
+async getProxyRoutingConfig(appType: string) : Promise<Result<RoutingConfig, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_proxy_routing_config", { appType }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Store one app's routing config.
+ */
+async setProxyRoutingConfig(appType: string, config: RoutingConfig) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_proxy_routing_config", { appType, config }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The last requests handled by the proxy, newest first.
+ */
+async listRecentProxyRequests() : Promise<Result<RequestRecord[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_recent_proxy_requests") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The same records as JSON Lines (oldest first), for bug reports.
+ */
+async exportRecentProxyRequests() : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("export_recent_proxy_requests") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getSessionMessages(providerId: string, sourcePath: string) : Promise<Result<SessionMessage[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_session_messages", { providerId, sourcePath }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * One bounded page of a transcript (SESS-14). `offset` defaults to 0,
+ * `limit` to 200 messages and `maxContentBytes` to 64 KiB per message; a page
+ * never carries more than 8 MiB of content. Indices whose content was cut are
+ * listed in `truncated` (ask again with a larger `maxContentBytes` and
+ * `limit: 1` to load one message in full).
+ */
+async getSessionMessagesPage(providerId: string, sourcePath: string, offset: number | null, limit: number | null, maxContentBytes: number | null) : Promise<Result<SessionMessagePage, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_session_messages_page", { providerId, sourcePath, offset, limit, maxContentBytes }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Table of contents for a transcript: role, timestamp and a 160-char preview
+ * per message (SESS-14).
+ */
+async listSessionTurns(providerId: string, sourcePath: string) : Promise<Result<SessionTurn[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_session_turns", { providerId, sourcePath }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Detected configs of other tools and what importing them would create
+ * (dry run, keys masked).
+ */
+async scanExternalImports() : Promise<Result<ExternalImportPreview[], AppErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("scan_external_imports") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Import providers (all, or the `providerIds` subset) and optionally the
+ * routing rules from `source` (e.g. `claude-code-router`).
+ */
+async importExternalConfig(source: string, providerIds: string[] | null, importRoutingRules: boolean | null) : Promise<Result<ExternalImportResult, AppErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("import_external_config", { source, providerIds, importRoutingRules }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Test a saved MCP server (PRODUCT-23): run the MCP `initialize` +
+ * `tools/list` handshake (spawning a stdio server, or POSTing to an HTTP
+ * one) and report server info, tools, latency and errors.
+ * 
+ * Takes the server `id`, not a spec, so the webview cannot make the backend
+ * spawn an arbitrary command. `timeoutMs` defaults to 20 s (max 60 s).
+ */
+async testMcpServer(id: string, timeoutMs: number | null) : Promise<Result<McpTestResult, AppErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("test_mcp_server", { id, timeoutMs }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Set a pricing row's currency and declared input modalities
+ * (PRODUCT-40, PROV-33). `input_modalities: None` means unknown.
+ */
+async setModelPricingMetadata(modelId: string, currency: string, inputModalities: string[] | null) : Promise<Result<null, AppErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_model_pricing_metadata", { modelId, currency, inputModalities }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Effective FX rates for pricing rows not quoted in USD (units per 1 USD).
+ */
+async getPricingFxRates() : Promise<Result<Partial<{ [key in string]: string }>, AppErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_pricing_fx_rates") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Store FX rates (units per 1 USD) used to convert non-USD pricing rows.
+ */
+async setPricingFxRates(rates: Partial<{ [key in string]: string }>) : Promise<Result<null, AppErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_pricing_fx_rates", { rates }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async authStartLogin(authProvider: string, githubDomain: string | null, targetAccountId: string | null) : Promise<Result<ManagedAuthDeviceCodeResponse, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("auth_start_login", { authProvider, githubDomain, targetAccountId }) };
@@ -2035,6 +2188,24 @@ notes: string | null;
  * `pub_date` of the update manifest, as published.
  */
 pubDate: string | null }
+export type AttemptRecord = { providerId: string; providerName: string; result: AttemptResult; status: number | null; error: string | null; durationMs: number }
+export type AttemptResult = 
+/**
+ * The provider answered and the response was returned to the client.
+ */
+"served" | 
+/**
+ * The attempt failed and the next provider was tried.
+ */
+"failover" | 
+/**
+ * The attempt failed with an error that is not retried.
+ */
+"aborted" | 
+/**
+ * Skipped before sending (budget or concurrency limit).
+ */
+"skipped"
 /**
  * 通用认证绑定
  */
@@ -2166,6 +2337,58 @@ proxyType: string;
  */
 port: number }
 /**
+ * What importing one source would do.
+ */
+export type ExternalImportPreview = { source: string; path: string; providers: ExternalProviderCandidate[]; 
+/**
+ * Routing rules for the target app (provider ids refer to `id_hint`s).
+ */
+routingRules: ModelRoutingRule[]; 
+/**
+ * English notes about entries that could not be mapped.
+ */
+warnings: string[] }
+/**
+ * Outcome of `import_external_config`.
+ */
+export type ExternalImportResult = { 
+/**
+ * Provider ids created.
+ */
+imported: string[]; 
+/**
+ * Provider ids skipped because the same endpoint+key (or id) exists.
+ */
+skipped: string[]; 
+/**
+ * Routing rules appended to the target app's routing config.
+ */
+rulesImported: number }
+/**
+ * One provider a source would create.
+ */
+export type ExternalProviderCandidate = { 
+/**
+ * Provider id to create (stable for the same source entry).
+ */
+idHint: string; name: string; 
+/**
+ * Target app (`claude` for claude-code-router).
+ */
+app: string; settingsConfig: JsonValue; 
+/**
+ * `meta.apiFormat` to store.
+ */
+apiFormat: string; baseUrl: string; models: string[]; 
+/**
+ * Endpoint+key hash for de-duplication; never contains the key.
+ */
+fingerprint: string; 
+/**
+ * Whether the entry carries an API key.
+ */
+hasKey: boolean }
+/**
  * 超额使用信息
  */
 export type ExtraUsage = { isEnabled: boolean; monthlyLimit: number | null; usedCredits: number | null; utilization: number | null; currency: string | null }
@@ -2246,12 +2469,62 @@ export type McpStatus = { userConfigPath: string; userConfigExists: boolean; ser
  */
 export type McpSyncSkip = { app: string; missingDir: string }
 /**
+ * Outcome of `test_mcp_server`.
+ */
+export type McpTestResult = { ok: boolean; 
+/**
+ * `stdio`, `http` or `sse`.
+ */
+transport: string; 
+/**
+ * Wall time of the whole test.
+ */
+latencyMs: number; serverName?: string | null; serverVersion?: string | null; protocolVersion?: string | null; tools: McpToolInfo[]; 
+/**
+ * English error text when `ok` is false.
+ */
+error?: string | null; 
+/**
+ * Last bytes the stdio server wrote to stderr (a typo in `args` usually
+ * shows up here).
+ */
+stderrTail?: string | null }
+/**
+ * One tool advertised by the server.
+ */
+export type McpToolInfo = { name: string; description?: string | null }
+/**
  * Which of Hermes' two memory files to operate on. Tauri deserializes this
  * directly from the `"memory"` / `"user"` strings the frontend sends, so an
  * unknown value is rejected at the IPC boundary instead of deep in the stack.
  */
 export type MemoryKind = "memory" | "user"
 export type ModelPricingInfo = { modelId: string; displayName: string; inputCostPerMillion: string; outputCostPerMillion: string; cacheReadCostPerMillion: string; cacheCreationCostPerMillion: string }
+/**
+ * Route requests for matching models to specific providers (PRODUCT-13).
+ */
+export type ModelRoutingRule = { 
+/**
+ * Label shown in the request trace; defaults to the pattern.
+ */
+name: string; 
+/**
+ * Glob on the requested model, `*` matches any run of characters
+ * (case-insensitive), e.g. `claude-haiku-*`.
+ */
+pattern: string; 
+/**
+ * Candidate provider ids in preference order; empty = all providers.
+ */
+providers: string[]; 
+/**
+ * Strategy among the candidates; `None` = the app's strategy.
+ */
+strategy: RoutingStrategy | null; 
+/**
+ * Never fall back to providers outside `providers`.
+ */
+exclusive: boolean }
 export type ModelsDevSyncConfig = { autoSyncEnabled?: boolean; includeCommonModels?: boolean; selectedModelKeys?: string[]; excludedCommonModelKeys?: string[]; lastSyncAt?: number | null; lastSyncError?: string | null }
 export type ModelsDevSyncState = { config: ModelsDevSyncConfig; configPath: string }
 export type OpenCodeModelRef = { providerId: string; modelId: string }
@@ -2484,10 +2757,100 @@ usedValueUsd?: number | null;
  * ZenMux: 窗口上限（USD）
  */
 maxValueUsd?: number | null }
+export type RequestRecord = { 
+/**
+ * Monotonic per process.
+ */
+id: number; appType: string; method: string; 
+/**
+ * Path only; the query string is dropped (it can carry API keys).
+ */
+endpoint: string; 
+/**
+ * Unix milliseconds.
+ */
+startedAt: number; durationMs: number; success: boolean; attempts: AttemptRecord[]; 
+/**
+ * Routing rules, rectifiers and format bridges applied (PRODUCT-57).
+ */
+trace: TraceEntry[] }
+/**
+ * Per-app routing settings. Every default reproduces the fixed priority list.
+ */
+export type RoutingConfig = { strategy: RoutingStrategy; stickySessions: boolean; 
+/**
+ * Sticky pin lifetime after its last use; 0 means [`DEFAULT_STICKY_TTL_SECS`].
+ */
+stickyTtlSecs: number; 
+/**
+ * In-flight requests allowed per provider; 0 = unlimited.
+ */
+maxConcurrentPerProvider: number; 
+/**
+ * Provider id -> weight for [`RoutingStrategy::Weighted`]; missing = 1, 0 = never first.
+ */
+weights: Partial<{ [key in string]: number }>; 
+/**
+ * Model-aware rules, first match wins (PRODUCT-13).
+ */
+modelRules: ModelRoutingRule[] }
+/**
+ * Which available provider a request tries first.
+ */
+export type RoutingStrategy = 
+/**
+ * Failover queue order (today's behaviour).
+ */
+"priority" | 
+/**
+ * Rotate the first provider per request.
+ */
+"roundRobin" | 
+/**
+ * Smooth weighted round-robin over [`RoutingConfig::weights`].
+ */
+"weighted" | 
+/**
+ * Lowest recent latency first (EWMA of successful attempts).
+ */
+"leastLatency" | 
+/**
+ * Lowest `costMultiplier` first.
+ */
+"cheapest"
+export type SessionMessage = { role: string; content: string; ts?: number | null }
+/**
+ * One page of a transcript.
+ */
+export type SessionMessagePage = { messages: SessionMessage[]; 
+/**
+ * Index of `messages[0]` in the whole transcript.
+ */
+offset: number; 
+/**
+ * Number of messages in the whole transcript.
+ */
+total: number; 
+/**
+ * Whether messages after this page exist.
+ */
+hasMore: boolean; 
+/**
+ * Transcript indices whose content was cut at `max_content_bytes`.
+ */
+truncated: number[] }
 /**
  * 同步结果
  */
 export type SessionSyncResult = { imported: number; skipped: number; filesScanned: number; suspectedDuplicates: number; deferredFiles: number; errors: string[] }
+/**
+ * A lightweight table-of-contents entry.
+ */
+export type SessionTurn = { index: number; role: string; ts?: number | null; preview: string; 
+/**
+ * Full content length in bytes.
+ */
+contentBytes: number }
 export type SkillsMigrationPayload = { count: number; error?: string | null }
 /**
  * A non-fatal problem found during startup that the UI should explain:
@@ -2500,6 +2863,22 @@ export type StartupWarning = { kind: string; appType?: string | null; path?: str
  * 订阅额度查询结果
  */
 export type SubscriptionQuota = { tool: string; credentialStatus: CredentialStatus; credentialMessage: string | null; success: boolean; tiers: QuotaTier[]; extraUsage: ExtraUsage | null; error: string | null; queriedAt: number | null }
+/**
+ * One decision or rewrite the proxy made for a request (PRODUCT-57).
+ */
+export type TraceEntry = { 
+/**
+ * `routingRule`, `rectifier`, `mediaFallback` or `bridge`.
+ */
+kind: string; 
+/**
+ * Short English detail (rule label, rectifier name, API format...).
+ */
+detail: string; 
+/**
+ * Provider the entry applies to, when it is provider-specific.
+ */
+providerId?: string | null }
 /**
  * 出站代理状态信息
  */

@@ -21,7 +21,7 @@ pub const CAPACITY: usize = 200;
 /// Longest error excerpt kept per attempt (characters).
 pub const MAX_ERROR_CHARS: usize = 500;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum AttemptResult {
     /// The provider answered and the response was returned to the client.
@@ -34,7 +34,7 @@ pub enum AttemptResult {
     Skipped,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AttemptRecord {
     pub provider_id: String,
@@ -46,7 +46,7 @@ pub struct AttemptRecord {
 }
 
 /// One decision or rewrite the proxy made for a request (PRODUCT-57).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TraceEntry {
     /// `routingRule`, `rectifier`, `mediaFallback` or `bridge`.
@@ -68,7 +68,7 @@ impl TraceEntry {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestRecord {
     /// Monotonic per process.

@@ -22,5 +22,5 @@ export type SessionSource =
 export interface SessionMessage {
   role: string;
   content: string;
-  ts?: number;
+  ts?: number | null;
 }
