@@ -170,10 +170,25 @@ pub(crate) fn to_json_string<T: Serialize>(value: &T) -> Result<String, AppError
 /// 安全地获取 Mutex 锁，避免 unwrap panic
 macro_rules! lock_conn {
     ($mutex:expr) => {
-        $mutex
-            .lock()
-            .map_err(|e| AppError::Database(format!("Mutex lock failed: {}", e)))?
+        $crate::database::lock_recovering(&$mutex)
     };
+}
+
+/// Lock a connection mutex, recovering from poisoning (CCS-092 / B6-11).
+///
+/// A panic while the guard was held used to poison the main connection
+/// mutex, and every later DB call failed until restart. rusqlite rolls back
+/// an open `Transaction`/`Savepoint` when it is dropped during unwinding, so
+/// the connection itself is consistent: clear the flag and keep going.
+pub(crate) fn lock_recovering<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => {
+            log::warn!("[DB] Recovering a database mutex poisoned by an earlier panic");
+            mutex.clear_poison();
+            poisoned.into_inner()
+        }
+    }
 }
 
 // 导出宏供子模块使用
@@ -730,6 +745,47 @@ mod connection_pragma_tests {
         // WAL 持久化在库文件中：重新打开的连接（未调用 configure）仍是 WAL。
         let reopened = Connection::open(&path).expect("reopen file db");
         assert_eq!(pragma_string(&reopened, "journal_mode"), "wal");
+    }
+
+    /// CCS-092: the app database opened by `Database::init` is
+    /// `cc-switch.db` in WAL mode with a non-zero busy timeout.
+    #[test]
+    #[serial_test::serial]
+    fn init_opens_cc_switch_db_in_wal_with_busy_timeout() {
+        let dir = TempDir::new().expect("temp dir");
+        let previous = std::env::var_os("CC_SWITCH_TEST_HOME");
+        std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+        let result = Database::init();
+        let db_path = get_app_config_dir().join("cc-switch.db");
+        match previous {
+            Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
+        let db = result.expect("init");
+        assert!(db_path.starts_with(dir.path()) && db_path.exists());
+        let conn = db.conn.lock().expect("lock");
+        assert_eq!(pragma_string(&conn, "journal_mode"), "wal");
+        assert!(pragma_i64(&conn, "busy_timeout") > 0);
+        drop(conn);
+        assert!(db.read_conn().expect("read conn").is_pooled());
+    }
+
+    /// CCS-092 / B6-11: a panic while the main connection was locked no
+    /// longer makes every later DB call fail.
+    #[test]
+    fn poisoned_main_connection_is_recovered() {
+        let db = Database::memory().expect("memory db");
+        std::thread::scope(|scope| {
+            let _ = scope
+                .spawn(|| {
+                    let _guard = db.conn.lock().unwrap();
+                    panic!("poison the main connection");
+                })
+                .join();
+        });
+        assert!(db.conn.is_poisoned());
+        assert!(db.is_mcp_table_empty().expect("DB call after a panic"));
+        assert!(!db.conn.is_poisoned());
     }
 
     #[test]

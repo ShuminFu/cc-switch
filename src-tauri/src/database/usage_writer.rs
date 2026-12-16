@@ -155,7 +155,12 @@ impl UsageWriter {
             .lock()
             .map_err(|e| AppError::Database(format!("usage writer lock poisoned: {e}")))?;
         if let Some(running) = guard.as_ref() {
-            return Ok(running.tx.clone());
+            // CCS-092: a writer thread that died (it should not: job panics
+            // are caught) is replaced instead of failing every later job.
+            if !running.handle.is_finished() {
+                return Ok(running.tx.clone());
+            }
+            log::warn!("[usage-writer] 写线程已退出，重新启动");
         }
         let (tx, rx) = mpsc::sync_channel::<Msg>(self.capacity);
         let conn = Arc::clone(&self.conn);
@@ -275,15 +280,8 @@ fn push_msg(msg: Msg, batch: &mut Vec<WriteJob>, acks: &mut Vec<SyncSender<()>>)
 
 fn write_batch(conn: &Mutex<Connection>, batch: &mut Vec<WriteJob>, counters: &Counters) {
     let total = batch.len() as u64;
-    let mut guard = match conn.lock() {
-        Ok(g) => g,
-        Err(e) => {
-            log::error!("[usage-writer] 数据库锁已毒化，丢弃 {total} 条记录: {e}");
-            counters.failed.fetch_add(total, Ordering::Relaxed);
-            batch.clear();
-            return;
-        }
-    };
+    // CCS-092: a mutex poisoned elsewhere no longer drops every batch.
+    let mut guard = super::lock_recovering(conn);
 
     let mut tx = match guard.transaction() {
         Ok(tx) => tx,
@@ -306,7 +304,12 @@ fn write_batch(conn: &Mutex<Connection>, batch: &mut Vec<WriteJob>, counters: &C
             run,
         } = job;
         let result = match tx.savepoint() {
-            Ok(sp) => match run(&sp) {
+            // CCS-092 / P4-04: a panicking job must not unwind through the
+            // connection guard (that would poison the main mutex and kill
+            // this thread). It counts as failed; its savepoint rolls back.
+            Ok(sp) => match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&sp)))
+                .unwrap_or_else(|_| Err(AppError::Database("写入任务 panic".to_string())))
+            {
                 Ok(did_change) => sp
                     .commit()
                     .map(|()| did_change)
@@ -396,6 +399,69 @@ mod tests {
         assert_eq!(stats.enqueued, 10);
         assert_eq!(stats.written, 10);
         assert_eq!(stats.failed, 0);
+    }
+
+    /// CCS-092: a job that panics leaves the connection mutex unpoisoned
+    /// and the writer alive; its own row is rolled back, and the jobs queued
+    /// with it and after it are written.
+    #[test]
+    fn panicking_job_does_not_poison_the_mutex_or_stop_the_writer() {
+        let conn = test_conn();
+        let writer = UsageWriter::new(Arc::clone(&conn));
+        let release = block_writer(&writer);
+        writer.enqueue(insert_job(1)).expect("enqueue");
+        writer
+            .enqueue(WriteJob::new("panics", |conn| {
+                conn.execute("INSERT INTO t (id, v) VALUES (2, 'x')", [])
+                    .map_err(|e| AppError::Database(e.to_string()))?;
+                panic!("injected job panic");
+            }))
+            .expect("enqueue panicking job");
+        writer.enqueue(insert_job(3)).expect("enqueue");
+        release.send(()).unwrap();
+        writer.flush(Duration::from_secs(5)).expect("flush");
+
+        assert!(!conn.is_poisoned(), "the main mutex stays unpoisoned");
+        writer
+            .enqueue(insert_job(4))
+            .expect("writer still accepts jobs");
+        writer.flush(Duration::from_secs(5)).expect("flush");
+        let ids: Vec<i64> = conn
+            .lock()
+            .unwrap()
+            .prepare("SELECT id FROM t ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            ids,
+            vec![1, 3, 4],
+            "the panicking job's row was rolled back"
+        );
+        let stats = writer.stats();
+        assert_eq!(stats.failed, 1);
+        assert_eq!(stats.written, 4, "blocker + 3 inserts");
+    }
+
+    /// CCS-092: a mutex poisoned by a panic elsewhere is recovered: later
+    /// jobs are still written instead of the whole batch being dropped.
+    #[test]
+    fn poisoned_connection_mutex_is_recovered() {
+        let conn = test_conn();
+        let poisoner = Arc::clone(&conn);
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoner.lock().unwrap();
+            panic!("poison the mutex");
+        })
+        .join();
+        assert!(conn.is_poisoned());
+        let writer = UsageWriter::new(Arc::clone(&conn));
+        writer.enqueue(insert_job(1)).expect("enqueue");
+        writer.flush(Duration::from_secs(5)).expect("flush");
+        assert!(!conn.is_poisoned());
+        assert_eq!(count(&conn), 1);
     }
 
     /// 入队一个会阻塞写线程的任务，返回后写线程确定正在执行它；

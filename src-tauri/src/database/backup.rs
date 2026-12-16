@@ -986,7 +986,8 @@ impl Database {
 
     /// 创建内存快照以避免长时间持有数据库锁
     pub(crate) fn snapshot_to_memory(&self) -> Result<Connection, AppError> {
-        let conn = lock_conn!(self.conn);
+        // CCS-092: a WAL read snapshot; the main connection stays free.
+        let conn = self.read_conn()?;
         let mut snapshot =
             Connection::open_in_memory().map_err(|e| AppError::Database(e.to_string()))?;
 
@@ -1356,10 +1357,16 @@ impl Database {
                     &[],
                 )?;
             } else {
+                // CCS-092: only Auto backups count; a Safety backup taken
+                // before an import (or a Manual / PreMigration one) must not
+                // postpone the next periodic backup.
                 let latest = fs::read_dir(&backup_dir).ok().and_then(|entries| {
                     entries
                         .filter_map(|e| e.ok())
-                        .filter(|e| e.path().extension().map(|ext| ext == "db").unwrap_or(false))
+                        .filter(|e| {
+                            BackupKind::from_filename(&e.file_name().to_string_lossy())
+                                == Some(BackupKind::Auto)
+                        })
                         .filter_map(|e| e.metadata().ok().and_then(|m| m.modified().ok()))
                         .max()
                 });
@@ -1473,8 +1480,37 @@ impl Database {
         target: &BackupTarget,
         protected_paths: &[&Path],
     ) -> Result<Option<PathBuf>, AppError> {
-        let conn = lock_conn!(self.conn);
-        Self::backup_database_file_from_conn(backup_file_guard, &conn, target, protected_paths)
+        self.backup_database_file_locked_with_hook(
+            backup_file_guard,
+            target,
+            protected_paths,
+            |_, _| Ok(()),
+        )
+    }
+
+    /// CCS-092: with WAL, the backup reads from a dedicated read-only
+    /// connection (the read pool): the Backup API copies one consistent read
+    /// snapshot while writers on the main connection keep committing. Without
+    /// WAL (memory DB, rollback journal) `read_conn` is the locked main
+    /// connection, as before.
+    fn backup_database_file_locked_with_hook<F>(
+        &self,
+        backup_file_guard: &BackupFileOperationGuard,
+        target: &BackupTarget,
+        protected_paths: &[&Path],
+        before_publish: F,
+    ) -> Result<Option<PathBuf>, AppError>
+    where
+        F: FnOnce(&Path, &Path) -> Result<(), AppError>,
+    {
+        let conn = self.read_conn()?;
+        Self::backup_database_file_from_conn_with_hook(
+            backup_file_guard,
+            &conn,
+            target,
+            protected_paths,
+            before_publish,
+        )
     }
 
     /// Create a safety backup from a connection whose caller already owns both
@@ -4865,6 +4901,124 @@ mod tests {
             backup_count_after, backup_count_before,
             "staging failure should occur before creating a redundant safety backup"
         );
+        Ok(())
+    }
+
+    /// CCS-092: the periodic due-check only looks at Auto backups. A fresh
+    /// Safety (or Manual / PreMigration) file does not postpone it.
+    #[test]
+    #[serial]
+    fn periodic_due_check_ignores_non_auto_backups() -> Result<(), AppError> {
+        let test_home = TestHomeGuard::new();
+        let previous = get_settings();
+        update_settings(AppSettings {
+            backup_interval_hours: Some(24),
+            ..AppSettings::default()
+        })
+        .expect("enable auto backup");
+        let backup_dir = test_home.path().join(".cc-switch").join("backups");
+        std::fs::create_dir_all(&backup_dir).map_err(|e| AppError::io(&backup_dir, e))?;
+        for name in [
+            "db_safety_20261216_000000.db",
+            "db_manual_20261216_000000.db",
+            "db_premigration_20261216_000000.db",
+        ] {
+            std::fs::write(backup_dir.join(name), b"").map_err(|e| AppError::io(name, e))?;
+        }
+
+        let db = Database::memory()?;
+        db.periodic_backup_if_needed()?;
+        let autos = std::fs::read_dir(&backup_dir)
+            .map_err(|e| AppError::io(&backup_dir, e))?
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                BackupKind::from_filename(&e.file_name().to_string_lossy())
+                    == Some(BackupKind::Auto)
+            })
+            .count();
+        update_settings(previous).expect("restore settings");
+        assert_eq!(
+            autos, 1,
+            "an Auto backup is due despite the fresh Safety file"
+        );
+        Ok(())
+    }
+
+    /// CCS-092 (WAL): a backup reads from its own read-only connection, so
+    /// writes on the main connection complete while it is in progress, and
+    /// a writer holding the main connection does not block the backup.
+    #[test]
+    fn wal_backup_does_not_hold_the_main_connection() -> Result<(), AppError> {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let dir = tempfile::tempdir().map_err(|e| AppError::io("tempdir", e))?;
+        let db = Database::open_file(&dir.path().join("cc-switch.db"))?;
+        assert!(
+            db.read_conn()?.is_pooled(),
+            "file DB in WAL mode has a read pool"
+        );
+        let target = BackupTarget {
+            config_dir: dir.path().to_path_buf(),
+            retain: 5,
+            kind: BackupKind::Auto,
+        };
+
+        // 1. A write on the main connection while the backup is in progress
+        //    (image copied, not yet published).
+        let guard = lock_backup_file_operations()?;
+        let backup = std::thread::scope(|scope| {
+            db.backup_database_file_locked_with_hook(&guard, &target, &[], |_, _| {
+                let (tx, rx) = mpsc::channel();
+                let db = &db;
+                scope.spawn(move || {
+                    let wrote = db.write(|conn| {
+                        conn.execute(
+                            "INSERT INTO settings (key, value) VALUES ('during_backup', '1')",
+                            [],
+                        )
+                        .map_err(|e| AppError::Database(e.to_string()))
+                    });
+                    let _ = tx.send(wrote.is_ok());
+                });
+                let wrote = rx.recv_timeout(Duration::from_secs(10)).unwrap_or(false);
+                assert!(
+                    wrote,
+                    "the main-connection write completed during the backup"
+                );
+                Ok(())
+            })
+        })?;
+        drop(guard);
+        assert!(backup.is_some());
+
+        // 2. A writer holds the main connection with an open transaction; the
+        //    backup still completes and holds only committed data.
+        let main = crate::database::lock_conn!(db.conn);
+        main.execute_batch(
+            "BEGIN IMMEDIATE; INSERT INTO settings (key, value) VALUES ('uncommitted', '1');",
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+        let (tx, rx) = mpsc::channel();
+        let path = std::thread::scope(|scope| {
+            let db = &db;
+            let target = &target;
+            scope.spawn(move || {
+                let guard = lock_backup_file_operations().unwrap();
+                let _ = tx.send(db.backup_database_file_locked(&guard, target, &[]));
+            });
+            rx.recv_timeout(Duration::from_secs(10))
+                .expect("backup completed while the main connection was held")
+        })?
+        .expect("backup path");
+        main.execute_batch("ROLLBACK;")
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        drop(main);
+        let copy = Connection::open(&path).map_err(|e| AppError::Database(e.to_string()))?;
+        let keys: Vec<String> = copy
+            .prepare("SELECT key FROM settings WHERE key IN ('during_backup', 'uncommitted')")
+            .and_then(|mut stmt| stmt.query_map([], |r| r.get(0))?.collect())
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        assert_eq!(keys, vec!["during_backup".to_string()]);
         Ok(())
     }
 
