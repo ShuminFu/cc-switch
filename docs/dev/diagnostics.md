@@ -135,3 +135,26 @@ this text.
 A "Health" section in Settings → About lists the checks with their status and fix buttons, plus a
 "Copy diagnostics" button that copies the text above. The component lives in
 `src/components/settings/` and calls the command through `src/lib/api`.
+
+## Crash reports and debug symbols (CCS-095)
+
+- `panic_hook.rs` writes each panic to `crash.log` as a `[PANIC] <time> in
+  thread '<name>'` entry with a force-captured backtrace. Panics in
+  background threads and tokio tasks are logged the same way; the app may have
+  survived them. The same panic gets one `ERROR [PANIC] thread '<name>'
+  panicked at <file:line:col>: <message>` line in `cc-switch.log`, which keeps
+  the previous runs across restarts (size-based rotation only).
+- `crash.log` never grows past 5 MiB: before appending, it is rotated to
+  `crash.log.1` / `crash.log.2` when the new entry would cross the cap, and a
+  single oversized entry is cut to the cap.
+- The hook does not set `RUST_BACKTRACE`, so processes the app starts (CLIs,
+  terminals, installers) do not inherit it.
+- Release builds keep the symbol table (`strip = "debuginfo"`), so macOS and
+  Linux backtraces show function names. The release workflow additionally
+  builds line-table debug info into separate files and publishes them as
+  `CC-Switch-<version>-<platform>-debug-symbols.zip`: the `cc-switch.dSYM`
+  bundles (macOS), `cc_switch.pdb` plus the exe (Windows; the exe carries no
+  symbol table, so Windows backtraces need the PDB) and `cc-switch` plus
+  `cc-switch.dwp` (Linux). Symbolicate with `atos -o cc-switch.dSYM/...`,
+  `llvm-symbolizer --obj=cc-switch` or WinDbg / `llvm-pdbutil` respectively.
+  These archives are not mirrored to R2.

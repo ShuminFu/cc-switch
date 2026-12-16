@@ -94,9 +94,37 @@ describe(".github/workflows/release.yml", () => {
   it("keeps publishing as a prerelease so promotion drives sync-r2", () => {
     expect(RELEASE).toContain("--draft=false --prerelease --latest=false");
   });
+
+  it("builds separate debug files and publishes them per platform (CCS-095)", () => {
+    for (const os of ["macOS", "Windows", "Linux"]) {
+      const start = RELEASE.indexOf(`- name: Build Tauri App (${os})`);
+      expect(start).toBeGreaterThan(0);
+      const build = RELEASE.slice(start, RELEASE.indexOf("run: |", start));
+      expect(build).toContain("CARGO_PROFILE_RELEASE_DEBUG: line-tables-only");
+      expect(build).toContain("CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: packed");
+      expect(build).toContain("CARGO_PROFILE_RELEASE_STRIP: none");
+      expect(RELEASE).toContain(`- name: Collect debug symbols (${os})`);
+    }
+    expect(RELEASE).toContain("cc-switch.dSYM");
+    expect(RELEASE).toContain("'*.pdb'");
+    expect(RELEASE).toContain("cc-switch.dwp");
+    // Collected into release-assets, which is uploaded to the release.
+    expect(
+      RELEASE.match(/release-assets\/CC-Switch-[^"]*-debug-symbols\.zip/g),
+    ).toHaveLength(3);
+    expect(
+      RELEASE.indexOf("- name: Collect debug symbols (Linux)"),
+    ).toBeLessThan(
+      RELEASE.indexOf("- name: Upload release artifacts to workflow"),
+    );
+  });
 });
 
 describe(".github/workflows/sync-r2.yml", () => {
+  it("keeps debug symbols off the R2 mirror (CCS-095)", () => {
+    expect(SYNC_R2).toContain('--exclude "*-debug-symbols.zip"');
+  });
+
   it("runs on promotion and can be called by another workflow", () => {
     expect(SYNC_R2).toMatch(/release:\n\s+types: \[released\]/);
     expect(SYNC_R2).toMatch(/workflow_call:\n\s+inputs:\n\s+tag:/);

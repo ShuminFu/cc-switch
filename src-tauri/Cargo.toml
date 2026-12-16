@@ -155,7 +155,9 @@ opt-level = "s"
 panic = "unwind"
 # Strip debug info but keep the symbol table, so the backtrace that
 # panic_hook.rs force-captures into crash.log shows function names instead of
-# bare addresses (CI-13). Costs ~1-2 MB of binary size.
+# bare addresses (CI-13). Costs ~1-2 MB of binary size. On Windows (MSVC) any
+# strip level also drops the PDB, so release.yml overrides debug/strip/
+# split-debuginfo per build to publish separate debug files (CCS-095).
 strip = "debuginfo"
 
 [dev-dependencies]

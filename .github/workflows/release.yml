@@ -417,6 +417,12 @@ jobs:
         shell: bash
         timeout-minutes: 60
         env:
+          # Debug info as separate files, archived below as a
+          # *-debug-symbols.zip release asset so crash.log backtraces can be
+          # symbolicated (CCS-095): PDB on Windows, dSYM on macOS, .dwp on Linux.
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+          CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: packed
+          CARGO_PROFILE_RELEASE_STRIP: none
           KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
@@ -460,6 +466,12 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         env:
+          # Debug info as separate files, archived below as a
+          # *-debug-symbols.zip release asset so crash.log backtraces can be
+          # symbolicated (CCS-095): PDB on Windows, dSYM on macOS, .dwp on Linux.
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+          CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: packed
+          CARGO_PROFILE_RELEASE_STRIP: none
           WINDOWS_RELEASE_ARCH: ${{ matrix.arch || 'x86_64' }}
           KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
@@ -491,6 +503,12 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         env:
+          # Debug info as separate files, archived below as a
+          # *-debug-symbols.zip release asset so crash.log backtraces can be
+          # symbolicated (CCS-095): PDB on Windows, dSYM on macOS, .dwp on Linux.
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+          CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: packed
+          CARGO_PROFILE_RELEASE_STRIP: none
           KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
@@ -834,6 +852,62 @@ jobs:
           bash scripts/ci/smoke-deb.sh "release-assets/CC-Switch-${ASSET_VERSION}-Linux-${ARCH}.deb"
 
       # Which tool versions produced this build, for reproducibility (CI-47).
+      # CCS-095: the separate debug files of this build, as one release asset
+      # per platform. Missing files only warn, so a toolchain change cannot
+      # block a release; check the first release after changing the profile.
+      - name: Collect debug symbols (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets debug-symbols
+          shopt -s nullglob
+          for dsym in src-tauri/target/*-apple-darwin/release/cc-switch.dSYM; do
+            arch_dir=$(basename "$(dirname "$(dirname "$dsym")")")
+            mkdir -p "debug-symbols/$arch_dir"
+            cp -R "$dsym" "debug-symbols/$arch_dir/"
+          done
+          if [ -z "$(ls -A debug-symbols)" ]; then
+            echo "::warning::No cc-switch.dSYM found; the release has no macOS debug symbols"
+            exit 0
+          fi
+          (cd debug-symbols && zip -qr "../release-assets/CC-Switch-${ASSET_VERSION}-macOS-debug-symbols.zip" .)
+
+      - name: Collect debug symbols (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_RELEASE_ARCH: ${{ matrix.arch || 'x86_64' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          $isArm64 = $env:WINDOWS_RELEASE_ARCH -eq 'arm64'
+          $targetRoot = if ($isArm64) { 'src-tauri/target/aarch64-pc-windows-msvc/release' } else { 'src-tauri/target/release' }
+          $assetSuffix = if ($isArm64) { '-arm64' } else { '' }
+          $pdbs = @(Get-ChildItem -Path $targetRoot -Filter '*.pdb' -File -ErrorAction SilentlyContinue)
+          if ($pdbs.Count -eq 0) {
+            Write-Output "::warning::No .pdb found under $targetRoot; the release has no Windows debug symbols"
+            exit 0
+          }
+          $files = @($pdbs.FullName) + @((Join-Path $targetRoot 'cc-switch.exe'))
+          Compress-Archive -Path $files -DestinationPath "release-assets/CC-Switch-$($env:ASSET_VERSION)-Windows$assetSuffix-debug-symbols.zip" -Force
+
+      - name: Collect debug symbols (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch || 'x86_64' }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          root=src-tauri/target/release
+          if [ ! -f "$root/cc-switch.dwp" ]; then
+            echo "::warning::No cc-switch.dwp found; the release has no Linux debug symbols"
+            exit 0
+          fi
+          # The unstripped binary carries the skeleton units the .dwp belongs to.
+          (cd "$root" && zip -q "$OLDPWD/release-assets/CC-Switch-${ASSET_VERSION}-Linux-${ARCH}-debug-symbols.zip" cc-switch cc-switch.dwp)
+
       - name: Record build tool versions
         if: always()
         shell: bash

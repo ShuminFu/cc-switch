@@ -45,8 +45,11 @@ fn rotated_crash_log_path(path: &Path, index: usize) -> PathBuf {
     PathBuf::from(rotated)
 }
 
+/// Rotate `path` when appending `incoming` more bytes would make it larger
+/// than `max_size`, so crash.log never exceeds the cap (CCS-095).
 fn rotate_crash_log_if_needed_with_limit(
     path: &Path,
+    incoming: u64,
     max_size: u64,
     archives_to_keep: usize,
 ) -> std::io::Result<()> {
@@ -55,8 +58,12 @@ fn rotate_crash_log_if_needed_with_limit(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
     };
-    if size < max_size || archives_to_keep == 0 {
+    if size == 0 || size.saturating_add(incoming) <= max_size {
         return Ok(());
+    }
+    if archives_to_keep == 0 {
+        // No archives wanted: start over instead of growing past the cap.
+        return fs::remove_file(path);
     }
 
     for index in (1..=archives_to_keep).rev() {
@@ -79,8 +86,55 @@ fn rotate_crash_log_if_needed_with_limit(
     Ok(())
 }
 
-fn rotate_crash_log_if_needed(path: &Path) -> std::io::Result<()> {
-    rotate_crash_log_if_needed_with_limit(path, CRASH_LOG_MAX_SIZE, CRASH_LOG_ARCHIVES_TO_KEEP)
+/// Cut `entry` to at most `max_size` bytes (on a char boundary), so even a
+/// single huge report cannot push crash.log past the cap.
+fn cap_crash_entry(entry: &str, max_size: u64) -> &str {
+    let max = usize::try_from(max_size).unwrap_or(usize::MAX);
+    if entry.len() <= max {
+        return entry;
+    }
+    let mut end = max;
+    while end > 0 && !entry.is_char_boundary(end) {
+        end -= 1;
+    }
+    &entry[..end]
+}
+
+/// Append one report to crash.log, rotating first so the file stays within
+/// `max_size` bytes.
+fn append_crash_entry_with_limit(
+    path: &Path,
+    entry: &str,
+    max_size: u64,
+    archives_to_keep: usize,
+) -> std::io::Result<()> {
+    let entry = cap_crash_entry(entry, max_size);
+    rotate_crash_log_if_needed_with_limit(path, entry.len() as u64, max_size, archives_to_keep)?;
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    file.write_all(entry.as_bytes())?;
+    file.flush()
+}
+
+fn append_crash_entry(path: &Path, entry: &str) -> std::io::Result<()> {
+    append_crash_entry_with_limit(path, entry, CRASH_LOG_MAX_SIZE, CRASH_LOG_ARCHIVES_TO_KEEP)
+}
+
+/// Longest panic message copied into cc-switch.log; the full text is in
+/// crash.log.
+const PANIC_LOG_MESSAGE_MAX_CHARS: usize = 500;
+
+/// The ERROR line written to cc-switch.log for a panic (CCS-095), so the app
+/// log shows where and in which thread it happened next to the surrounding
+/// log lines.
+fn panic_log_line(thread_name: &str, location: &str, message: &str, crash_log: &Path) -> String {
+    let mut short: String = message.chars().take(PANIC_LOG_MESSAGE_MAX_CHARS).collect();
+    if short.len() < message.len() {
+        short.push('…');
+    }
+    format!(
+        "[PANIC] thread '{thread_name}' panicked at {location}: {short} (backtrace in {})",
+        crash_log.display()
+    )
 }
 
 /// 获取日志目录路径
@@ -123,11 +177,10 @@ fn get_system_info() -> String {
 /// - 发生位置（文件:行号）
 /// - Backtrace（完整调用栈）
 pub fn setup_panic_hook() {
-    // 启用 backtrace（确保 release 模式也能捕获）
-    if std::env::var("RUST_BACKTRACE").is_err() {
-        std::env::set_var("RUST_BACKTRACE", "1");
-    }
-
+    // The backtrace is captured with `Backtrace::force_capture`, which ignores
+    // RUST_BACKTRACE. The variable is deliberately not set: it would be
+    // inherited by every process the app spawns (Claude/Codex CLIs,
+    // terminals, installers) and make them print backtraces (CCS-095).
     let default_hook = panic::take_hook();
 
     panic::set_hook(Box::new(move |panic_info| {
@@ -166,6 +219,13 @@ pub fn setup_panic_hook() {
             format!("{panic_info}")
         };
 
+        let thread = std::thread::current();
+        let thread_name = thread.name().unwrap_or("unnamed").to_string();
+        let short_location = panic_info
+            .location()
+            .map(|loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()))
+            .unwrap_or_else(|| "unknown location".to_string());
+
         // 获取位置信息
         let location = if let Some(loc) = panic_info.location() {
             format!(
@@ -188,7 +248,8 @@ pub fn setup_panic_hook() {
         let crash_entry = format!(
             r#"
 {separator}
-[CRASH REPORT] {timestamp}
+[PANIC] {timestamp} in thread '{thread_name}'
+A panic in a background thread or task may not have closed the app.
 {separator}
 
 {sub_separator}
@@ -217,16 +278,14 @@ Stack Trace (Backtrace)
         let crash_log_guard = CRASH_LOG_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let _ = rotate_crash_log_if_needed(&log_path);
-        let saved =
-            if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&log_path) {
-                let _ = file.write_all(crash_entry.as_bytes());
-                let _ = file.flush();
-                true
-            } else {
-                false
-            };
+        let saved = append_crash_entry(&log_path, &crash_entry).is_ok();
         drop(crash_log_guard);
+
+        // A marker in cc-switch.log, after crash.log is safely written.
+        log::error!(
+            "{}",
+            panic_log_line(&thread_name, &short_location, &message, &log_path)
+        );
 
         if saved {
             eprintln!("\n[CC-Switch] Crash log saved to: {}", log_path.display());
@@ -265,7 +324,7 @@ mod tests {
         let path = dir.path().join("crash.log");
 
         fs::write(&path, b"first").unwrap();
-        rotate_crash_log_if_needed_with_limit(&path, 4, 2).unwrap();
+        rotate_crash_log_if_needed_with_limit(&path, 0, 4, 2).unwrap();
         assert!(!path.exists());
         assert_eq!(
             fs::read(rotated_crash_log_path(&path, 1)).unwrap(),
@@ -273,7 +332,7 @@ mod tests {
         );
 
         fs::write(&path, b"second").unwrap();
-        rotate_crash_log_if_needed_with_limit(&path, 4, 2).unwrap();
+        rotate_crash_log_if_needed_with_limit(&path, 0, 4, 2).unwrap();
         assert_eq!(
             fs::read(rotated_crash_log_path(&path, 1)).unwrap(),
             b"second"
@@ -284,7 +343,7 @@ mod tests {
         );
 
         fs::write(&path, b"third").unwrap();
-        rotate_crash_log_if_needed_with_limit(&path, 4, 2).unwrap();
+        rotate_crash_log_if_needed_with_limit(&path, 0, 4, 2).unwrap();
         assert_eq!(
             fs::read(rotated_crash_log_path(&path, 1)).unwrap(),
             b"third"
@@ -294,5 +353,131 @@ mod tests {
             b"second"
         );
         assert!(!rotated_crash_log_path(&path, 3).exists());
+    }
+
+    #[test]
+    fn crash_log_never_exceeds_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("crash.log");
+        let max = 100;
+        let entry = "x".repeat(30);
+        for _ in 0..20 {
+            append_crash_entry_with_limit(&path, &entry, max, 2).unwrap();
+            assert!(fs::metadata(&path).unwrap().len() <= max);
+        }
+        // Three entries fit (90 bytes); the fourth starts a new file.
+        assert_eq!(fs::metadata(&path).unwrap().len() % 30, 0);
+        assert!(rotated_crash_log_path(&path, 1).exists());
+        assert!(
+            fs::metadata(rotated_crash_log_path(&path, 1))
+                .unwrap()
+                .len()
+                <= max
+        );
+        assert!(!rotated_crash_log_path(&path, 3).exists());
+
+        // A single report larger than the cap is cut to it.
+        let huge = "é".repeat(200); // 400 bytes
+        append_crash_entry_with_limit(&path, &huge, max, 2).unwrap();
+        let len = fs::metadata(&path).unwrap().len();
+        assert!(len <= max, "len {len}");
+        assert!(fs::read_to_string(&path).is_ok(), "cut on a char boundary");
+    }
+
+    #[test]
+    fn panic_log_line_names_thread_and_location() {
+        let line = panic_log_line(
+            "tokio-runtime-worker",
+            "src/proxy/server.rs:10:5",
+            "boom",
+            Path::new("/tmp/crash.log"),
+        );
+        assert!(line.starts_with(
+            "[PANIC] thread 'tokio-runtime-worker' panicked at src/proxy/server.rs:10:5: boom"
+        ));
+        assert!(line.contains("crash.log"));
+        let long = panic_log_line("t", "l", &"m".repeat(2000), Path::new("c"));
+        assert!(long.chars().count() < 700);
+    }
+
+    const PROBE_ENV: &str = "CC_SWITCH_PANIC_HOOK_PROBE_DIR";
+
+    /// Runs only in a child process started by `panic_hook_end_to_end`: the
+    /// panic hook and logger are process-global, so they are installed in a
+    /// separate process instead of the shared test binary.
+    #[test]
+    fn panic_hook_probe_child() {
+        let Some(dir) = std::env::var_os(PROBE_ENV).map(PathBuf::from) else {
+            return;
+        };
+        struct Capture(Mutex<Vec<String>>);
+        impl log::Log for Capture {
+            fn enabled(&self, _: &log::Metadata) -> bool {
+                true
+            }
+            fn log(&self, record: &log::Record) {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(format!("{} {}", record.level(), record.args()));
+            }
+            fn flush(&self) {}
+        }
+        static CAPTURE: OnceLock<Capture> = OnceLock::new();
+        let capture = CAPTURE.get_or_init(|| Capture(Mutex::new(Vec::new())));
+        log::set_logger(capture).unwrap();
+        log::set_max_level(log::LevelFilter::Info);
+
+        init_app_config_dir(dir.clone());
+        setup_panic_hook();
+        let joined = std::thread::Builder::new()
+            .name("probe-worker".into())
+            .spawn(|| panic!("probe panic"))
+            .unwrap()
+            .join();
+        assert!(joined.is_err());
+
+        let records = capture.0.lock().unwrap().join("\n");
+        let env = match std::env::var_os("RUST_BACKTRACE") {
+            Some(value) => format!("set:{}", value.to_string_lossy()),
+            None => "unset".to_string(),
+        };
+        fs::write(dir.join("probe.txt"), format!("{env}\n{records}")).unwrap();
+    }
+
+    #[test]
+    fn panic_hook_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "panic_hook::tests::panic_hook_probe_child",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env(PROBE_ENV, dir.path())
+            .env_remove("RUST_BACKTRACE")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let probe = fs::read_to_string(dir.path().join("probe.txt")).unwrap();
+        let (env, records) = probe.split_once('\n').unwrap();
+        // Children the app spawns would inherit an app-set RUST_BACKTRACE.
+        assert_eq!(env, "unset");
+        assert!(
+            records.lines().any(|line| line
+                .starts_with("ERROR [PANIC] thread 'probe-worker' panicked at")
+                && line.contains("probe panic")),
+            "{records}"
+        );
+
+        let crash = fs::read_to_string(dir.path().join("crash.log")).unwrap();
+        assert!(crash.contains("[PANIC] "), "{crash}");
+        assert!(crash.contains("in thread 'probe-worker'"));
+        assert!(crash.contains("Message: probe panic"));
+        assert!(!crash.contains("[CRASH REPORT]"));
     }
 }
