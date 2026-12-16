@@ -9,16 +9,23 @@ import {
   type DeepLinkAction,
 } from "@/components/deeplink-actions/DeepLinkActionHandler";
 import { server } from "../msw/server";
-import { getCurrentProviderId, resetProviderState } from "../msw/state";
+import {
+  getCurrentProviderId,
+  getProviders,
+  resetProviderState,
+  updateProvider,
+} from "../msw/state";
 import { emitTauriEvent } from "../msw/tauriMocks";
 import type { Provider } from "@/types";
 
 const toastError = vi.fn();
+const toastSuccess = vi.fn();
+const toastWarning = vi.fn();
 vi.mock("sonner", () => ({
   toast: {
-    success: vi.fn(),
+    success: (...args: unknown[]) => toastSuccess(...args),
     error: (...args: unknown[]) => toastError(...args),
-    warning: vi.fn(),
+    warning: (...args: unknown[]) => toastWarning(...args),
     info: vi.fn(),
   },
 }));
@@ -56,6 +63,8 @@ describe("DeepLinkActionHandler (PRODUCT-20)", () => {
     resetProviderState();
     queue.length = 0;
     toastError.mockReset();
+    toastSuccess.mockReset();
+    toastWarning.mockReset();
     useActionQueue();
   });
 
@@ -102,5 +111,58 @@ describe("DeepLinkActionHandler (PRODUCT-20)", () => {
       expect(toastError).toHaveBeenCalledWith(expect.stringContaining("nope")),
     );
     expect(getCurrentProviderId("claude")).toBe("claude-1");
+  });
+
+  it("uses the live proxy state: a routed provider switches with the normal success toast (CCS-070)", async () => {
+    const custom = getProviders("claude")["claude-2"] as Provider;
+    updateProvider("claude", {
+      ...custom,
+      meta: { ...custom.meta, apiFormat: "openai_chat" },
+    });
+    server.use(
+      http.post("http://tauri.local/get_proxy_overview", () =>
+        HttpResponse.json({
+          status: {
+            running: true,
+            address: "127.0.0.1",
+            port: 15721,
+            active_connections: 0,
+            total_requests: 0,
+            success_requests: 0,
+            failed_requests: 0,
+            success_rate: 0,
+            uptime_seconds: 1,
+            current_provider: null,
+            current_provider_id: null,
+            last_request_at: null,
+            last_error: null,
+            failover_count: 0,
+            active_targets: [],
+          },
+          takeover: {
+            claude: true,
+            codex: false,
+            gemini: false,
+            grokbuild: false,
+            opencode: false,
+            openclaw: false,
+            hermes: false,
+          },
+        }),
+      ),
+    );
+    renderHandler();
+    queue.push({ kind: "switch", app: "claude", provider: "claude-2" });
+    emitTauriEvent("deeplink-action", null);
+
+    expect(
+      await screen.findByText(/switch Claude to “Claude Custom”/),
+    ).toBeInTheDocument();
+    // Let the proxy status queries settle before confirming.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    fireEvent.click(screen.getByRole("button", { name: "Switch" }));
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalled());
+    expect(toastWarning).not.toHaveBeenCalled();
+    expect(getCurrentProviderId("claude")).toBe("claude-2");
   });
 });

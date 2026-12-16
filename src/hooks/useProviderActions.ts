@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import {
@@ -37,7 +37,7 @@ import {
   supportsOfficialProxyTakeover,
 } from "@/utils/providerCapabilities";
 import { isOAuthProviderType } from "@/config/constants";
-import { queryKeys } from "@/lib/query/keys";
+import { mutationKeys, queryKeys } from "@/lib/query/keys";
 import { appHas } from "@/config/apps";
 
 /**
@@ -56,6 +56,11 @@ export function useProviderActions(
   const updateProviderMutation = useUpdateProviderMutation(activeApp);
   const deleteProviderMutation = useDeleteProviderMutation(activeApp);
   const switchProviderMutation = useSwitchProviderMutation(activeApp);
+  // CCS-070: a switch started by another instance (command palette, deep
+  // link) also counts as pending here.
+  const pendingSwitches = useIsMutating({
+    mutationKey: mutationKeys.switchProvider(activeApp),
+  });
 
   // Claude 插件同步逻辑
   const syncClaudePlugin = useCallback(
@@ -189,6 +194,30 @@ export function useProviderActions(
     [updateProviderMutation],
   );
 
+  // Codex official account cards can reuse the active native ChatGPT login
+  // through local routing. Other apps' official providers remain blocked.
+  // Returns true (and tells the user) when the switch must not happen.
+  const blockedByTakeover = useCallback(
+    (provider: Provider) => {
+      if (
+        isProxyTakeover &&
+        provider.category === "official" &&
+        !supportsOfficialProxyTakeover(activeApp, provider)
+      ) {
+        toast.error(
+          t("notifications.officialBlockedByProxy", {
+            defaultValue:
+              "Cannot switch to official provider while local routing is active. Using routing with official APIs may cause account bans.",
+          }),
+          { duration: 6000 },
+        );
+        return true;
+      }
+      return false;
+    },
+    [activeApp, isProxyTakeover, t],
+  );
+
   // 切换供应商
   const switchProvider = useCallback(
     async (provider: Provider) => {
@@ -289,26 +318,7 @@ export function useProviderActions(
         );
       }
 
-      // Codex official account cards can reuse the active native ChatGPT login
-      // through local routing. Other apps' official providers remain blocked.
-      const officialSupportsTakeover = supportsOfficialProxyTakeover(
-        activeApp,
-        provider,
-      );
-      if (
-        isProxyTakeover &&
-        provider.category === "official" &&
-        !officialSupportsTakeover
-      ) {
-        toast.error(
-          t("notifications.officialBlockedByProxy", {
-            defaultValue:
-              "Cannot switch to official provider while local routing is active. Using routing with official APIs may cause account bans.",
-          }),
-          { duration: 6000 },
-        );
-        return;
-      }
+      if (blockedByTakeover(provider)) return;
 
       // Remember who was current so the success toast can offer Undo
       // (FE-ARCH-17). Additive apps add to the live config instead.
@@ -327,6 +337,10 @@ export function useProviderActions(
           ? {
               label: t("common.undo", { defaultValue: "Undo" }),
               onClick: () => {
+                // CCS-070: Undo is a switch and goes through the same guard.
+                if (previousProvider && blockedByTakeover(previousProvider)) {
+                  return;
+                }
                 void switchProviderMutation
                   .mutateAsync(previousId)
                   .then(async () => {
@@ -432,6 +446,7 @@ export function useProviderActions(
     [
       switchProviderMutation,
       syncClaudePlugin,
+      blockedByTakeover,
       activeApp,
       isProxyRunning,
       isProxyTakeover,
@@ -568,6 +583,7 @@ export function useProviderActions(
       addProviderMutation.isPending ||
       updateProviderMutation.isPending ||
       deleteProviderMutation.isPending ||
-      switchProviderMutation.isPending,
+      switchProviderMutation.isPending ||
+      pendingSwitches > 0,
   };
 }

@@ -23,7 +23,7 @@ import { redactSecrets } from "@/utils/redact";
 import { generateUUID } from "@/utils/uuid";
 import { invalidateHermesProviderCaches } from "./hermes";
 import { invalidatePiProviderCaches } from "@/lib/query/pi";
-import { queryKeys } from "./keys";
+import { mutationKeys, queryKeys } from "./keys";
 import { GROKBUILD_OFFICIAL_PROVIDER_ID } from "@/utils/providerCapabilities";
 
 /**
@@ -350,7 +350,14 @@ export const useDeleteProviderMutation = (appId: AppId) => {
       );
     },
     onError: (error: unknown, _providerId, context) => {
-      if (context?.previous) {
+      // Roll back only when no other switch of this app is queued: a later
+      // switch snapshotted this one's optimistic value, and rolling back
+      // under it would highlight a provider the backend is not on. The
+      // refetch in onSettled brings the cache back to the backend's state.
+      const pendingSwitches = queryClient.isMutating({
+        mutationKey: mutationKeys.switchProvider(appId),
+      });
+      if (context?.previous && pendingSwitches <= 1) {
         queryClient.setQueryData(cacheKey, context.previous);
       }
       void queryClient.invalidateQueries({ queryKey: cacheKey });
@@ -381,6 +388,11 @@ export const useSwitchProviderMutation = (appId: AppId) => {
   const { t } = useTranslation();
 
   return useMutation({
+    // CCS-070: switches of one app run one after another (the palette, the
+    // page and a deep link each own a mutation instance) and share a key so
+    // every instance can show the pending state.
+    mutationKey: mutationKeys.switchProvider(appId),
+    scope: { id: `switch-${appId}` },
     mutationFn: async (providerId: string): Promise<SwitchResult> => {
       return await providersApi.switch(providerId, appId);
     },
@@ -401,8 +413,6 @@ export const useSwitchProviderMutation = (appId: AppId) => {
       return { previous };
     },
     onSuccess: async () => {
-      await invalidateProviderCaches(queryClient, appId, "switch");
-
       try {
         await providersApi.updateTrayMenu();
       } catch (trayError) {
@@ -413,7 +423,14 @@ export const useSwitchProviderMutation = (appId: AppId) => {
       }
     },
     onError: (error: unknown, _providerId, context) => {
-      if (context?.previous) {
+      // Roll back only when no other switch of this app is queued: a later
+      // switch snapshotted this one's optimistic value, and rolling back
+      // under it would highlight a provider the backend is not on. The
+      // refetch in onSettled brings the cache back to the backend's state.
+      const pendingSwitches = queryClient.isMutating({
+        mutationKey: mutationKeys.switchProvider(appId),
+      });
+      if (context?.previous && pendingSwitches <= 1) {
         queryClient.setQueryData(
           queryKeys.providers.byApp(appId),
           context.previous,
@@ -441,6 +458,9 @@ export const useSwitchProviderMutation = (appId: AppId) => {
       );
     },
     onSettled: async () => {
+      // CCS-070: refetch after a failed switch too, so a rolled-back (or
+      // skipped) optimistic value never outlives the request.
+      await invalidateProviderCaches(queryClient, appId, "switch");
       if (appId === "pi") {
         await invalidatePiProviderCaches(queryClient);
       }

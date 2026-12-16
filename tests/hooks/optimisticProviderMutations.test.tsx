@@ -91,6 +91,88 @@ describe("optimistic provider mutations", () => {
     expect(toastMocks.error).toHaveBeenCalledTimes(1);
   });
 
+  it("runs two overlapping switches of one app one after another (CCS-070)", async () => {
+    const resolvers: Array<(v: unknown) => void> = [];
+    api.switch.mockImplementation(
+      () => new Promise((resolve) => resolvers.push(resolve)),
+    );
+    const { wrapper } = setup();
+    const first = renderHook(() => useSwitchProviderMutation("claude"), {
+      wrapper,
+    });
+    const second = renderHook(() => useSwitchProviderMutation("claude"), {
+      wrapper,
+    });
+
+    act(() => {
+      first.result.current.mutate("b");
+      second.result.current.mutate("a");
+    });
+    await waitFor(() => expect(api.switch).toHaveBeenCalledTimes(1));
+    expect(api.switch).toHaveBeenLastCalledWith("b", "claude");
+
+    await act(async () => {
+      resolvers[0]({ warnings: [] });
+    });
+    await waitFor(() => expect(api.switch).toHaveBeenCalledTimes(2));
+    expect(api.switch).toHaveBeenLastCalledWith("a", "claude");
+    await act(async () => {
+      resolvers[1]({ warnings: [] });
+    });
+  });
+
+  it("refetches the providers cache after a failed switch (CCS-070)", async () => {
+    api.switch.mockRejectedValue("port in use");
+    const { queryClient, wrapper } = setup();
+    const { result } = renderHook(() => useSwitchProviderMutation("claude"), {
+      wrapper,
+    });
+
+    await act(async () => {
+      await result.current.mutateAsync("b").catch(() => undefined);
+    });
+    expect(queryClient.invalidateQueries).toHaveBeenCalledWith({
+      queryKey: queryKeys.providers.byApp("claude"),
+    });
+  });
+
+  it("does not roll back under a queued switch of the same app (CCS-070)", async () => {
+    const rejects: Array<(e: unknown) => void> = [];
+    api.switch.mockImplementation(
+      () => new Promise((_, reject) => rejects.push(reject)),
+    );
+    const { queryClient, wrapper } = setup();
+    const first = renderHook(() => useSwitchProviderMutation("claude"), {
+      wrapper,
+    });
+    const second = renderHook(() => useSwitchProviderMutation("claude"), {
+      wrapper,
+    });
+    queryClient.setQueryData(queryKeys.providers.byApp("claude"), {
+      providers: { a, b, c: { ...b, id: "c", name: "C" } },
+      currentProviderId: "a",
+    });
+
+    act(() => {
+      first.result.current.mutate("b");
+      second.result.current.mutate("c");
+    });
+    await waitFor(() =>
+      expect(cache(queryClient)?.currentProviderId).toBe("c"),
+    );
+    // B fails while C is still queued: C stays highlighted.
+    await act(async () => {
+      rejects[0]("b failed");
+    });
+    await waitFor(() => expect(api.switch).toHaveBeenCalledTimes(2));
+    expect(cache(queryClient)?.currentProviderId).toBe("c");
+    // C fails too: the last one rolls back to what it saw.
+    await act(async () => {
+      rejects[1]("c failed");
+    });
+    await waitFor(() => expect(toastMocks.error).toHaveBeenCalledTimes(2));
+  });
+
   it("delete removes the card at once and restores it on failure", async () => {
     api.delete.mockRejectedValue("locked");
     const { queryClient, wrapper } = setup();

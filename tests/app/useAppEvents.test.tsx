@@ -40,4 +40,35 @@ describe("useAppEvents", () => {
     expect(keys).toContainEqual(queryKeys.settings.all);
     expect(keys).toContainEqual(queryKeys.providers.byApp("claude"));
   });
+
+  it("invalidates every switch-derived cache on provider-switched (CCS-070)", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    renderHook(() => useAppEvents(), { wrapper });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    invalidate.mockClear();
+
+    await act(async () => {
+      emitTauriEvent("provider-switched", {
+        appType: "claude-desktop",
+        providerId: "b",
+        source: "tray",
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const keys = invalidate.mock.calls.map((call) => call[0]?.queryKey);
+    expect(keys).toContainEqual(queryKeys.providers.byApp("claude-desktop"));
+    expect(keys).toContainEqual(queryKeys.proxy.status);
+    expect(keys).toContainEqual(queryKeys.providers.claudeDesktopStatus);
+  });
 });

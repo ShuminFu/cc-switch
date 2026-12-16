@@ -416,3 +416,12 @@ export const liveProviderIdsKey = (appId: AppId) => {
       return null;
   }
 };
+
+/**
+ * Mutation keys (CCS-070). A shared key lets every `useProviderActions`
+ * instance (provider page, command palette, deep-link dialog) see a switch
+ * started by another one through `useIsMutating`.
+ */
+export const mutationKeys = {
+  switchProvider: (appId: AppId | string) => ["switchProvider", appId] as const,
+} as const;

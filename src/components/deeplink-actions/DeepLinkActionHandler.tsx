@@ -14,6 +14,7 @@ import {
 import { APP_REGISTRY, isAppId } from "@/config/apps";
 import { useNavigation, type ViewId } from "@/app/navigation";
 import { useProviderActions } from "@/hooks/useProviderActions";
+import { useProxyStatus } from "@/hooks/useProxyStatus";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { extractErrorMessage } from "@/utils/errorUtils";
 
@@ -186,7 +187,18 @@ function SwitchConfirm({
   onDone: () => void;
 }) {
   const { t } = useTranslation();
-  const { switchProvider } = useProviderActions(pending.app);
+  // P7-08 (CCS-070): the same live proxy state as the provider page and the
+  // command palette, so guards and toasts match a switch made there.
+  const { isRunning, takeoverStatus } = useProxyStatus();
+  const takeover =
+    (takeoverStatus as Partial<Record<AppId, boolean>> | undefined)?.[
+      pending.app
+    ] ?? false;
+  const { switchProvider } = useProviderActions(
+    pending.app,
+    isRunning,
+    isRunning && takeover,
+  );
   const [busy, setBusy] = useState(false);
   return (
     <ConfirmDialog

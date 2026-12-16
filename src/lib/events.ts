@@ -12,6 +12,8 @@ import type { SubscriptionQuota } from "@/types/subscription";
 export interface ProviderSwitchedPayload {
   appType: AppId;
   providerId: string;
+  /** What switched it (e.g. `"failover"`, tray, deep link); optional. */
+  source?: string;
 }
 
 export type UsageCacheUpdatedPayload =

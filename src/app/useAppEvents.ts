@@ -7,6 +7,7 @@ import { providersApi } from "@/lib/api";
 import { queryKeys } from "@/lib/query/keys";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { invalidatePiProviderCaches } from "@/lib/query/pi";
+import { invalidateProviderCaches } from "@/lib/query/mutations";
 
 import type { SyncStatusUpdatedPayload } from "@/lib/events";
 
@@ -21,9 +22,9 @@ export function useAppEvents() {
   // Tray / failover / deep-link switches: refresh that app's provider list
   // whether or not the providers page is mounted.
   useTauriEvent("provider-switched", async (event) => {
-    await queryClient.invalidateQueries({
-      queryKey: queryKeys.providers.byApp(event.appType),
-    });
+    // CCS-070: the same caches a switch from the UI refreshes (proxy status,
+    // Claude Desktop status, additive live ids, default models, ...).
+    await invalidateProviderCaches(queryClient, event.appType, "switch");
     // CCS-061: the switch moved a current-provider pointer in settings; a
     // settings page holding the old copy must not save it back.
     await queryClient.invalidateQueries({ queryKey: queryKeys.settings.all });

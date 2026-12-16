@@ -1,11 +1,11 @@
 import type { ReactNode } from "react";
-import { renderHook, act } from "@testing-library/react";
+import { renderHook, act, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { useProviderActions } from "@/hooks/useProviderActions";
 import type { Provider, UsageScript } from "@/types";
 import { makeProvider } from "../factories";
-import { queryKeys } from "@/lib/query/keys";
+import { mutationKeys, queryKeys } from "@/lib/query/keys";
 
 const toastSuccessMock = vi.fn();
 const toastErrorMock = vi.fn();
@@ -271,6 +271,66 @@ describe("useProviderActions", () => {
     expect(switchProviderMutateAsync).toHaveBeenLastCalledWith("official");
     expect(settingsApiApplyMock).toHaveBeenLastCalledWith({ official: true });
     expect(settingsApiApplyMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("Undo to an official provider is blocked during takeover like a normal switch (CCS-070)", async () => {
+    switchProviderMutateAsync.mockResolvedValue(undefined);
+    const { wrapper, queryClient } = createWrapper();
+    const official = createProvider({ id: "official", category: "official" });
+    const thirdParty = createProvider({ id: "third", category: "custom" });
+    queryClient.setQueryData(queryKeys.providers.byApp("claude"), {
+      providers: { official, third: thirdParty },
+      currentProviderId: "official",
+    });
+
+    const { result } = renderHook(
+      () => useProviderActions("claude", true, true),
+      { wrapper },
+    );
+    await act(async () => {
+      await result.current.switchProvider(thirdParty);
+    });
+    const options = toastSuccessMock.mock.calls[0]?.[1] as {
+      action?: { label: string; onClick: () => void };
+    };
+    expect(options.action?.label).toBe("Undo");
+    switchProviderMutateAsync.mockClear();
+
+    await act(async () => {
+      options.action?.onClick();
+      await Promise.resolve();
+    });
+    expect(switchProviderMutateAsync).not.toHaveBeenCalled();
+    expect(toastErrorMock).toHaveBeenCalledWith(
+      expect.stringContaining("official"),
+      expect.anything(),
+    );
+  });
+
+  it("reports a switch started by another instance as pending (CCS-070)", async () => {
+    const { wrapper, queryClient } = createWrapper();
+    const { result } = renderHook(() => useProviderActions("claude"), {
+      wrapper,
+    });
+    expect(result.current.isLoading).toBe(false);
+
+    let finish!: () => void;
+    const mutation = queryClient.getMutationCache().build(queryClient, {
+      mutationKey: mutationKeys.switchProvider("claude"),
+      mutationFn: () => new Promise<void>((resolve) => (finish = resolve)),
+    });
+    let running!: Promise<unknown>;
+    await act(async () => {
+      running = mutation.execute(undefined);
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(result.current.isLoading).toBe(true));
+
+    await act(async () => {
+      finish();
+      await running;
+    });
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
   });
 
   it("warns but still switches providers that require proxy when proxy is not running", async () => {
