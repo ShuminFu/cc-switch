@@ -30,6 +30,8 @@ export function KeyboardShortcutsDialog() {
       id: "shell.shortcuts",
       keys: "shift+?",
       label: t("shortcuts.show", { defaultValue: "Show keyboard shortcuts" }),
+      // The help overlay changes nothing behind an open panel.
+      allowInPanels: true,
     },
     () => setOpen((value) => !value),
   );

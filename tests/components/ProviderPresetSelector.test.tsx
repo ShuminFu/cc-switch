@@ -365,6 +365,16 @@ describe("ProviderPresetSelector", () => {
     ]);
   });
 
+  it("exposes the selected preset with aria-pressed (CCS-091, F1-20)", () => {
+    renderSelector();
+    expect(
+      screen.getByRole("button", { name: "Custom Configuration" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getByRole("button", { name: "Beta Gateway" }),
+    ).toHaveAttribute("aria-pressed", "false");
+  });
+
   it("搜索只过滤普通 preset，自定义配置始终保留", async () => {
     const user = userEvent.setup();
     renderSelector();

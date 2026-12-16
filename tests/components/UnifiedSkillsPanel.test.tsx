@@ -6,6 +6,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import UnifiedSkillsPanel, {
   type UnifiedSkillsPanelHandle,
 } from "@/components/skills/UnifiedSkillsPanel";
+import { axeViolations } from "../a11y/axe";
 import type {
   InstalledSkill,
   SkillBackupEntry,
@@ -226,6 +227,27 @@ describe("UnifiedSkillsPanel", () => {
         },
       ]);
     });
+  });
+
+  it("opens the import dialog as a named, axe-clean modal (CCS-091)", async () => {
+    const ref = createRef<UnifiedSkillsPanelHandle>();
+    render(
+      <UnifiedSkillsPanel
+        ref={ref}
+        onOpenDiscovery={() => {}}
+        currentApp="claude"
+      />,
+    );
+    await act(async () => {
+      await ref.current?.openImport();
+    });
+    const dialog = await screen.findByRole("dialog", {
+      name: "Import Existing",
+    });
+    await waitFor(() =>
+      expect(dialog.contains(document.activeElement)).toBe(true),
+    );
+    expect(await axeViolations(dialog)).toEqual([]);
   });
 
   it("passes only the installed Skill ID to uninstall", async () => {

@@ -515,6 +515,7 @@ export function ProviderPresetSelector({
         <button
           type="button"
           onClick={() => onPresetChange("custom")}
+          aria-pressed={selectedPresetId === "custom"}
           className={`inline-flex items-center justify-start gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors w-full ${
             selectedPresetId === "custom"
               ? "bg-blue-500 text-white dark:bg-blue-600"
@@ -546,6 +547,7 @@ export function ProviderPresetSelector({
               key={entry.id}
               type="button"
               onClick={() => onPresetChange(entry.id)}
+              aria-pressed={isSelected}
               className={`${getPresetButtonClass(isSelected, entry.preset)} relative`}
               style={getPresetButtonStyle(isSelected, entry.preset)}
               title={

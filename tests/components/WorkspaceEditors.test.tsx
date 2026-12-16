@@ -8,6 +8,7 @@ import {
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import WorkspaceFileEditor from "@/components/workspace/WorkspaceFileEditor";
 import DailyMemoryPanel from "@/components/workspace/DailyMemoryPanel";
+import { axeViolations } from "../a11y/axe";
 
 const api = vi.hoisted(() => ({
   readFile: vi.fn(),
@@ -171,6 +172,17 @@ describe("DailyMemoryPanel search", () => {
     sizeBytes: 1,
     snippet: filename,
     matchCount: 1,
+  });
+
+  it("has no axe violations in the file list and search bar (CCS-091)", async () => {
+    const { container } = render(<DailyMemoryPanel isOpen onClose={vi.fn()} />);
+    await screen.findByText("2026-01-01");
+    expect(await axeViolations(container)).toEqual([]);
+    fireEvent.click(
+      screen.getByTitle("Full-text search across all daily memories. ⌘F"),
+    );
+    await screen.findByPlaceholderText("Search full content...");
+    expect(await axeViolations(container)).toEqual([]);
   });
 
   it("ignores results that arrive for an older query (FE-UI-57)", async () => {

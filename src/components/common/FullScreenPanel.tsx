@@ -13,6 +13,7 @@ import {
 import { isTextEditableTarget } from "@/utils/domUtils";
 import { cn } from "@/lib/utils";
 import { DialogLayerContext } from "@/components/ui/dialogLayer";
+import { isTopPanel, pushPanel, removePanel } from "@/lib/panelStack";
 
 interface FullScreenPanelProps {
   isOpen: boolean;
@@ -31,10 +32,15 @@ interface FullScreenPanelProps {
   motionPreset?: "fade" | "slide-from-right";
 }
 
-// Open panels in open order. Only the top-most panel reacts to Escape, so a
-// nested panel (speed test, common config, ...) does not also close its
-// parent and discard the parent's unsaved edits (FE-PROV-41).
-const openPanelStack: symbol[] = [];
+const TABBABLE =
+  'a[href], area[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), iframe, [tabindex], [contenteditable="true"]';
+
+const tabbableIn = (container: HTMLElement): HTMLElement[] =>
+  Array.from(container.querySelectorAll<HTMLElement>(TABBABLE)).filter(
+    (element) =>
+      element.tabIndex >= 0 &&
+      !element.closest("[inert], [hidden], [aria-hidden='true']"),
+  );
 
 let bodyScrollLockCount = 0;
 let bodyOverflowBeforeFirstLock: string | null = null;
@@ -87,6 +93,7 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
 
   const titleId = React.useId();
   const backButtonRef = React.useRef<HTMLButtonElement>(null);
+  const panelRef = React.useRef<HTMLDivElement>(null);
 
   // Move focus into the panel on open and give it back on close, so keyboard
   // and screen-reader users are not left behind the overlay (FE-UI-12).
@@ -119,11 +126,43 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
     if (!isOpen) return;
 
     const panelToken = Symbol("full-screen-panel");
-    openPanelStack.push(panelToken);
+    pushPanel(panelToken, () => panelRef.current);
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Tab" && isTopPanel(panelToken)) {
+        // Focus containment (CCS-091): Tab and Shift+Tab loop inside the
+        // top-most panel. Focus in a dialog or popup layered above the panel
+        // (outside it and outside the app root) is left to that layer.
+        const panel = panelRef.current;
+        if (!panel || event.defaultPrevented) return;
+        const active = document.activeElement;
+        const root = document.getElementById("root");
+        const escaped =
+          !active ||
+          active === document.body ||
+          (root?.contains(active) ?? false);
+        if (!panel.contains(active) && !escaped) return;
+        const items = tabbableIn(panel);
+        if (items.length === 0) {
+          event.preventDefault();
+          return;
+        }
+        const first = items[0];
+        const last = items[items.length - 1];
+        if (!panel.contains(active)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        } else if (event.shiftKey && active === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && active === last) {
+          event.preventDefault();
+          first.focus();
+        }
+        return;
+      }
       if (event.key === "Escape") {
-        if (openPanelStack[openPanelStack.length - 1] !== panelToken) {
+        if (!isTopPanel(panelToken)) {
           return;
         }
         // 子组件（例如 Radix 的 Select/Dialog/Dropdown）如果已经消费了 ESC，就不要再关闭整个面板
@@ -144,8 +183,7 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
     window.addEventListener("keydown", handleKeyDown, false);
     return () => {
       window.removeEventListener("keydown", handleKeyDown, false);
-      const index = openPanelStack.lastIndexOf(panelToken);
-      if (index >= 0) openPanelStack.splice(index, 1);
+      removePanel(panelToken);
     };
   }, [isOpen]);
 
@@ -169,6 +207,7 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
           }
           className="fixed inset-0 z-[60] flex flex-col"
           style={{ backgroundColor: "hsl(var(--background))" }}
+          ref={panelRef}
           role="dialog"
           aria-modal="true"
           aria-labelledby={titleId}

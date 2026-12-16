@@ -97,4 +97,10 @@ describe("BasicFormFields", () => {
       ).toBe("失焦提交");
     },
   );
+
+  it("names the icon picker dialog with a DialogTitle (CCS-091, F1-20)", () => {
+    renderBasicForm();
+    fireEvent.click(screen.getByTitle("Click to select icon"));
+    expect(screen.getByRole("dialog", { name: "Select Icon" })).toBeTruthy();
+  });
 });

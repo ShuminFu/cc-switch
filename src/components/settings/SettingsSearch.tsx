@@ -57,6 +57,10 @@ export function SettingsSearch({ onSelect }: SettingsSearchProps) {
   };
 
   const open = query.trim().length > 0;
+  const hasResults = open && results.length > 0;
+  // ARIA combobox (P7-10): focus stays in the input and the highlighted
+  // option is announced through aria-activedescendant.
+  const optionId = (index: number) => `${listId}-option-${index}`;
 
   return (
     <div className="relative mb-4">
@@ -91,47 +95,56 @@ export function SettingsSearch({ onSelect }: SettingsSearchProps) {
           defaultValue: "Search settings",
         })}
         role="combobox"
-        aria-expanded={open}
-        aria-controls={listId}
+        aria-expanded={hasResults}
+        aria-controls={hasResults ? listId : undefined}
+        aria-activedescendant={
+          hasResults && results[active] ? optionId(active) : undefined
+        }
         aria-autocomplete="list"
         className="pl-9"
       />
-      {open && (
+      {open && results.length === 0 && (
+        <div
+          role="status"
+          className="absolute z-50 mt-1 w-full rounded-md border border-border bg-popover px-3 py-2 text-sm text-muted-foreground shadow-md"
+        >
+          {t("settings.search.noResults", {
+            defaultValue: "No matching settings",
+          })}
+        </div>
+      )}
+      {hasResults && (
         <ul
           id={listId}
           role="listbox"
+          aria-label={t("settings.search.label", {
+            defaultValue: "Search settings",
+          })}
           className="absolute z-50 mt-1 max-h-72 w-full overflow-y-auto rounded-md border border-border bg-popover p-1 shadow-md"
         >
-          {results.length === 0 ? (
-            <li className="px-3 py-2 text-sm text-muted-foreground">
-              {t("settings.search.noResults", {
-                defaultValue: "No matching settings",
-              })}
-            </li>
-          ) : (
-            results.map((entry, index) => {
-              const [tabKey, tabDefault] = TAB_LABEL_KEYS[entry.tab];
-              return (
-                <li
-                  key={entry.id}
-                  role="option"
-                  aria-selected={index === active}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onMouseEnter={() => setActive(index)}
-                  onClick={() => choose(entry)}
-                  className={cn(
-                    "flex cursor-pointer items-center justify-between gap-3 rounded-sm px-3 py-2 text-sm",
-                    index === active && "bg-muted",
-                  )}
-                >
-                  <span>{settingsEntryTitle(entry, t)}</span>
-                  <span className="text-xs text-muted-foreground">
-                    {t(tabKey, { defaultValue: tabDefault })}
-                  </span>
-                </li>
-              );
-            })
-          )}
+          {results.map((entry, index) => {
+            const [tabKey, tabDefault] = TAB_LABEL_KEYS[entry.tab];
+            return (
+              <li
+                key={entry.id}
+                id={optionId(index)}
+                role="option"
+                aria-selected={index === active}
+                onMouseDown={(e) => e.preventDefault()}
+                onMouseEnter={() => setActive(index)}
+                onClick={() => choose(entry)}
+                className={cn(
+                  "flex cursor-pointer items-center justify-between gap-3 rounded-sm px-3 py-2 text-sm",
+                  index === active && "bg-muted",
+                )}
+              >
+                <span>{settingsEntryTitle(entry, t)}</span>
+                <span className="text-xs text-muted-foreground">
+                  {t(tabKey, { defaultValue: tabDefault })}
+                </span>
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>

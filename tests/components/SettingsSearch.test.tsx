@@ -5,6 +5,7 @@ import { WindowSettings } from "@/components/settings/WindowSettings";
 import { focusSettingByTitle } from "@/components/settings/focusSetting";
 import { KeyboardShortcutsDialog } from "@/components/common/KeyboardShortcutsDialog";
 import { useShortcut } from "@/lib/shortcuts";
+import { axeViolations } from "../a11y/axe";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -29,6 +30,38 @@ describe("SettingsSearch (FE-UI-38)", () => {
       expect.objectContaining({ id: "skipClaudeOnboarding", tab: "general" }),
     );
     expect(box).toHaveValue("");
+  });
+
+  it("announces the highlighted option with aria-activedescendant (CCS-091, P7-10)", async () => {
+    const { container } = render(<SettingsSearch onSelect={vi.fn()} />);
+    const box = screen.getByRole("combobox", { name: "Search settings" });
+    expect(box).toHaveAttribute("aria-expanded", "false");
+    expect(box).not.toHaveAttribute("aria-activedescendant");
+
+    fireEvent.change(box, { target: { value: "proxy" } });
+    const listbox = screen.getByRole("listbox");
+    const options = screen.getAllByRole("option");
+    expect(options.length).toBeGreaterThan(1);
+    expect(box).toHaveAttribute("aria-expanded", "true");
+    expect(box).toHaveAttribute("aria-controls", listbox.id);
+    expect(box).toHaveAttribute("aria-activedescendant", options[0].id);
+
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    expect(box).toHaveAttribute("aria-activedescendant", options[1].id);
+    expect(options[1]).toHaveAttribute("aria-selected", "true");
+
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("has no axe violations when nothing matches", async () => {
+    const { container } = render(<SettingsSearch onSelect={vi.fn()} />);
+    fireEvent.change(screen.getByRole("combobox"), {
+      target: { value: "zzzz-nothing" },
+    });
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "No matching settings",
+    );
+    expect(await axeViolations(container)).toEqual([]);
   });
 
   it("says when nothing matches", () => {

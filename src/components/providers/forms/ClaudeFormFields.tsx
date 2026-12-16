@@ -866,7 +866,7 @@ export function ClaudeFormFields({
 
             {/* 认证字段选择器 */}
             <div className="space-y-2">
-              <FormLabel>
+              <FormLabel htmlFor="claudeApiKeyField">
                 {t("providerForm.authField", { defaultValue: "Auth Field" })}
               </FormLabel>
               <Select
@@ -875,7 +875,7 @@ export function ClaudeFormFields({
                   onApiKeyFieldChange(v as ClaudeApiKeyField)
                 }
               >
-                <SelectTrigger>
+                <SelectTrigger id="claudeApiKeyField">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -1014,6 +1014,10 @@ export function ClaudeFormFields({
                     </div>
                     {row.displayNameField ? (
                       <Input
+                        aria-label={`${row.label} · ${t(
+                          "providerForm.modelDisplayNameLabel",
+                          { defaultValue: "Display name" },
+                        )}`}
                         value={row.displayName ?? ""}
                         onChange={(event) =>
                           onModelChange(
@@ -1036,6 +1040,11 @@ export function ClaudeFormFields({
                         })}
                       </div>
                     )}
+                    <label htmlFor={row.inputId} className="sr-only">
+                      {`${row.label} · ${t("providerForm.requestModelLabel", {
+                        defaultValue: "Requested model",
+                      })}`}
+                    </label>
                     {renderModelInput(
                       row.inputId,
                       modelBase,

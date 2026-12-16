@@ -16,6 +16,7 @@ import {
   DialogContent,
   DialogTrigger,
   DialogClose,
+  DialogTitle,
 } from "@/components/ui/dialog";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import { IconPicker } from "@/components/IconPicker";
@@ -95,11 +96,12 @@ export function BasicFormFields({
                       <ArrowLeft className="h-4 w-4" />
                     </Button>
                   </DialogClose>
-                  <p className="text-lg font-semibold leading-tight">
+                  {/* Names the dialog for screen readers (F1-20). */}
+                  <DialogTitle className="text-lg font-semibold leading-tight">
                     {t("providerIcon.selectIcon", {
                       defaultValue: "Select Icon",
                     })}
-                  </p>
+                  </DialogTitle>
                 </div>
               </div>
               <div className="flex-1 overflow-y-auto">

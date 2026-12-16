@@ -261,6 +261,7 @@ export function CommonConfigEditor({
           </label>
         </div>
         <JsonEditor
+          id="settingsConfig"
           value={localValue}
           onChange={handleLocalChange}
           ariaLabel={t("provider.configJson")}

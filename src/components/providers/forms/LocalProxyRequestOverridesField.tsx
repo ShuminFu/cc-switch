@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import { FormLabel } from "@/components/ui/form";
 import { Textarea } from "@/components/ui/textarea";
@@ -20,6 +21,9 @@ export function LocalProxyRequestOverridesField({
   onBodyJsonChange,
 }: LocalProxyRequestOverridesFieldProps) {
   const { t } = useTranslation();
+  const id = useId();
+  const headersId = `${id}-headers`;
+  const bodyId = `${id}-body`;
   const headerError = parseHeaderOverrideJson(headersJson).error;
   const bodyError = parseBodyOverrideJson(bodyJson).error;
 
@@ -41,12 +45,16 @@ export function LocalProxyRequestOverridesField({
 
       <div className="grid gap-3 md:grid-cols-2">
         <div className="space-y-2">
-          <FormLabel className="text-xs text-muted-foreground">
+          <FormLabel
+            htmlFor={headersId}
+            className="text-xs text-muted-foreground"
+          >
             {t("providerForm.localProxyHeaderOverrides", {
               defaultValue: "Header overrides",
             })}
           </FormLabel>
           <Textarea
+            id={headersId}
             value={headersJson}
             onChange={(event) => onHeadersJsonChange(event.target.value)}
             placeholder={'{\n  "X-Provider": "cc-switch"\n}'}
@@ -64,12 +72,13 @@ export function LocalProxyRequestOverridesField({
         </div>
 
         <div className="space-y-2">
-          <FormLabel className="text-xs text-muted-foreground">
+          <FormLabel htmlFor={bodyId} className="text-xs text-muted-foreground">
             {t("providerForm.localProxyBodyOverrides", {
               defaultValue: "Body overrides",
             })}
           </FormLabel>
           <Textarea
+            id={bodyId}
             value={bodyJson}
             onChange={(event) => onBodyJsonChange(event.target.value)}
             placeholder={'{\n  "temperature": 0.2\n}'}

@@ -232,6 +232,7 @@ function OpenCodeAdapterBody({ ctx }: { ctx: ProviderFormAdapterContext }) {
       <div className="space-y-2">
         <Label htmlFor="settingsConfig">{t("provider.configJson")}</Label>
         <JsonEditor
+          id="settingsConfig"
           value={ctx.settingsConfig}
           onChange={ctx.setSettingsConfig}
           placeholder={OPENCODE_CONFIG_PLACEHOLDER}

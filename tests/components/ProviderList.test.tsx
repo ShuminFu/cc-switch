@@ -5,6 +5,8 @@ import type { ReactElement } from "react";
 import { http, HttpResponse } from "msw";
 import type { Provider } from "@/types";
 import { ProviderList } from "@/components/providers/ProviderList";
+import { FullScreenPanel } from "@/components/common/FullScreenPanel";
+import userEvent from "@testing-library/user-event";
 import { server } from "../msw/server";
 
 const TAURI_ENDPOINT = "http://tauri.local";
@@ -782,6 +784,100 @@ describe("ProviderList Component", () => {
     expect(screen.queryByTestId("provider-card-p119")).not.toBeInTheDocument();
     heightSpy.mockRestore();
     widthSpy.mockRestore();
+  });
+
+  it("lets keyboard-only users reach the 60th card of a virtualised list (CCS-091, P7-09)", async () => {
+    const heightSpy = vi
+      .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+      .mockReturnValue(800);
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, "offsetWidth", "get")
+      .mockReturnValue(800);
+    const many = Array.from({ length: 60 }, (_, i) =>
+      createProvider({ id: `p${i}`, name: `Provider ${i}` }),
+    );
+    useDragSortMock.mockReturnValue({
+      sortedProviders: many,
+      sensors: [],
+      handleDragEnd: vi.fn(),
+    });
+
+    renderWithQueryClient(
+      <ProviderList
+        providers={Object.fromEntries(many.map((p) => [p.id, p]))}
+        currentProviderId="p0"
+        appId="claude"
+        onSwitch={vi.fn()}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+        onDuplicate={vi.fn()}
+        onOpenWebsite={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("provider-list-virtual")).toBeInTheDocument();
+    expect(screen.queryByTestId("provider-card-p59")).not.toBeInTheDocument();
+
+    const user = userEvent.setup();
+    screen.getByTestId("switch-p0").focus();
+    for (let i = 0; i < 600; i += 1) {
+      if (
+        screen
+          .queryByTestId("provider-card-p59")
+          ?.contains(document.activeElement)
+      )
+        break;
+      await user.tab();
+    }
+    expect(
+      screen.getByTestId("provider-card-p59").contains(document.activeElement),
+    ).toBe(true);
+    // The focused card stays mounted, so focus is never dropped to <body>.
+    expect(document.activeElement).not.toBe(document.body);
+    heightSpy.mockRestore();
+    widthSpy.mockRestore();
+  });
+
+  it("ignores Ctrl+F while a full-screen panel is open (CCS-091)", async () => {
+    const provider = createProvider({ id: "alpha", name: "Alpha Labs" });
+    useDragSortMock.mockReturnValue({
+      sortedProviders: [provider],
+      sensors: [],
+      handleDragEnd: vi.fn(),
+    });
+
+    const list = (
+      <ProviderList
+        providers={{ alpha: provider }}
+        currentProviderId=""
+        appId="claude"
+        onSwitch={vi.fn()}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+        onDuplicate={vi.fn()}
+        onOpenWebsite={vi.fn()}
+      />
+    );
+    const { unmount } = renderWithQueryClient(
+      <>
+        {list}
+        <FullScreenPanel isOpen title="Add provider" onClose={vi.fn()}>
+          <p>form</p>
+        </FullScreenPanel>
+      </>,
+    );
+
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+    expect(
+      screen.queryByPlaceholderText("Search name, notes, or URL..."),
+    ).not.toBeInTheDocument();
+    unmount();
+
+    // Without a panel the shortcut still opens the search.
+    renderWithQueryClient(list);
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+    expect(
+      screen.getByPlaceholderText("Search name, notes, or URL..."),
+    ).toBeInTheDocument();
   });
 
   it("filters by category and failover-queue chips (FE-PROV-33)", () => {

@@ -15,10 +15,15 @@ import {
   useState,
   type CSSProperties,
   type ReactNode,
+  type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { useVirtualizer } from "@tanstack/react-virtual";
+import {
+  defaultRangeExtractor,
+  useVirtualizer,
+  type Range,
+} from "@tanstack/react-virtual";
 import { AlertTriangle, Search, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -462,8 +467,37 @@ export function ProviderList({
       scroller.scrollTop;
     if (Math.abs(margin - scrollMargin) > 1) setScrollMargin(margin);
   }, [shouldVirtualize, scrollElement, scrollMargin, filteredProviders]);
+  // P7-09: the card holding keyboard focus, and its neighbours, stay mounted
+  // even when scrolled out of the rendered window. Focus is never dropped to
+  // <body> by unmounting, and Tab / Shift+Tab always find the next card in
+  // DOM order, so keyboard users can walk the whole list.
+  const [focusedProviderId, setFocusedProviderId] = useState<string | null>(
+    null,
+  );
+  const focusedIndex = focusedProviderId
+    ? filteredProviders.findIndex((p) => p.id === focusedProviderId)
+    : -1;
+  const rangeExtractor = useCallback(
+    (range: Range) => {
+      const indexes = new Set(defaultRangeExtractor(range));
+      if (focusedIndex >= 0) {
+        for (let i = focusedIndex - 1; i <= focusedIndex + 1; i += 1) {
+          if (i >= 0 && i < range.count) indexes.add(i);
+        }
+      }
+      return Array.from(indexes).sort((a, b) => a - b);
+    },
+    [focusedIndex],
+  );
+  const handleListFocus = (event: ReactFocusEvent<HTMLElement>) => {
+    const id = (event.target as HTMLElement).closest<HTMLElement>(
+      "[data-provider-id]",
+    )?.dataset.providerId;
+    if (id && id !== focusedProviderId) setFocusedProviderId(id);
+  };
   const virtualizer = useVirtualizer({
     count: shouldVirtualize ? filteredProviders.length : 0,
+    rangeExtractor,
     getScrollElement: () => scrollElement,
     estimateSize: () => ESTIMATED_CARD_HEIGHT,
     overscan: 6,
@@ -681,6 +715,12 @@ export function ProviderList({
     if (index === -1 || !target) return;
     event.preventDefault();
     void reorder(id, target.id);
+    // Keep the moved card in view in a virtualised list.
+    if (shouldVirtualize) {
+      virtualizer.scrollToIndex(index + (event.key === "ArrowUp" ? -1 : 1), {
+        align: "auto",
+      });
+    }
   };
 
   const renderProviderList = () => (
@@ -697,6 +737,7 @@ export function ProviderList({
           <div
             ref={listRef}
             onKeyDown={handleReorderKey}
+            onFocus={handleListFocus}
             data-testid="provider-list-virtual"
             style={{
               height: virtualizer.getTotalSize(),

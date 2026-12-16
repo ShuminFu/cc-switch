@@ -1075,7 +1075,7 @@ export function CodexFormFields({
                 )}
               >
                 <div className="space-y-2">
-                  <FormLabel>
+                  <FormLabel htmlFor="codex-prompt-cache-routing">
                     {t("codexConfig.promptCacheRoutingLabel", {
                       defaultValue: "Prompt cache routing",
                     })}
@@ -1088,7 +1088,7 @@ export function CodexFormFields({
                       )
                     }
                   >
-                    <SelectTrigger>
+                    <SelectTrigger id="codex-prompt-cache-routing">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>

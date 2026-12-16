@@ -1,5 +1,6 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { isTextEditableTarget } from "@/utils/domUtils";
+import { isAnyPanelOpen } from "@/lib/panelStack";
 
 /**
  * Keyboard shortcut registry (FE-ARCH-16). Components register shortcuts
@@ -20,6 +21,12 @@ export interface ShortcutDefinition {
   label: string;
   /** Fire even while a text field has focus (default: only with a modifier). */
   allowInInput?: boolean;
+  /**
+   * Fire while a full-screen panel is open. Off by default: the page behind
+   * the panel is hidden and inert, so its shortcuts must not change it or
+   * pull focus behind the panel (CCS-091).
+   */
+  allowInPanels?: boolean;
   /** Return false to let the event continue to other handlers. */
   handler: (event: KeyboardEvent) => void | boolean;
 }
@@ -66,8 +73,10 @@ function handleKeyDown(event: KeyboardEvent) {
   if (event.defaultPrevented) return;
   // Later registrations win (a page shortcut overrides a shell one).
   const entries = Array.from(registry.values()).reverse();
+  const panelOpen = isAnyPanelOpen();
   for (const shortcut of entries) {
     if (!matchesShortcut(event, shortcut.keys)) continue;
+    if (panelOpen && !shortcut.allowInPanels) continue;
     const hasModifier = parseKeys(shortcut.keys).mod;
     if (
       !shortcut.allowInInput &&
@@ -113,7 +122,7 @@ export function useShortcut(
 ): void {
   const handlerRef = useRef(handler);
   handlerRef.current = handler;
-  const { id, keys, label, allowInInput } = definition;
+  const { id, keys, label, allowInInput, allowInPanels } = definition;
 
   useEffect(() => {
     if (!enabled) return;
@@ -122,9 +131,10 @@ export function useShortcut(
       keys,
       label,
       allowInInput,
+      allowInPanels,
       handler: (event) => handlerRef.current(event),
     });
-  }, [id, keys, label, allowInInput, enabled]);
+  }, [id, keys, label, allowInInput, allowInPanels, enabled]);
 }
 
 /** Currently registered shortcuts (for a help overlay or the palette). */

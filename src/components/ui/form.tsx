@@ -82,13 +82,16 @@ const FormLabel = React.forwardRef<
   React.ElementRef<typeof LabelPrimitive.Root>,
   React.ComponentPropsWithoutRef<typeof LabelPrimitive.Root>
 >(({ className, ...props }, ref) => {
-  const { error, formItemId } = useFormField();
+  const { error, formItemId, id } = useFormField();
 
   return (
     <LabelPrimitive.Root
       ref={ref}
       className={cn(error && "text-destructive", className)}
-      htmlFor={formItemId}
+      // Outside a FormItem there is no generated control id: point nowhere
+      // rather than at "undefined-form-item" (CCS-091). Pass htmlFor to
+      // associate such a label with its control.
+      htmlFor={id ? formItemId : undefined}
       {...props}
     />
   );
