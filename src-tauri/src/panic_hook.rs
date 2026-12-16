@@ -139,7 +139,14 @@ fn panic_log_line(thread_name: &str, location: &str, message: &str, crash_log: &
 }
 
 /// How long the panic hook waits for the app logger before it moves on.
-const PANIC_LOG_TIMEOUT: Duration = Duration::from_millis(500);
+///
+/// Normally the logging thread finishes in well under a millisecond and the
+/// hook returns as soon as it does, so this bound only matters when the logger
+/// cannot make progress, i.e. the panic started inside the logger while it
+/// held its lock. It is kept well above scheduler noise on a loaded machine so
+/// a slow but healthy logger still gets the line written before the process
+/// may exit (review B29).
+const PANIC_LOG_TIMEOUT: Duration = Duration::from_secs(5);
 
 thread_local! {
     /// Set while this thread runs the panic hook or is the hook's logging
@@ -442,6 +449,9 @@ mod tests {
     }
 
     const PROBE_ENV: &str = "CC_SWITCH_PANIC_HOOK_PROBE_DIR";
+    /// Milliseconds the probe child's logger sleeps per record, to stand in
+    /// for a slow logger on a loaded machine.
+    const PROBE_LOG_DELAY_ENV: &str = "CC_SWITCH_PANIC_HOOK_PROBE_LOG_DELAY_MS";
 
     /// Runs only in a child process started by `panic_hook_end_to_end`: the
     /// panic hook and logger are process-global, so they are installed in a
@@ -451,12 +461,13 @@ mod tests {
         let Some(dir) = std::env::var_os(PROBE_ENV).map(PathBuf::from) else {
             return;
         };
-        struct Capture(Mutex<Vec<String>>);
+        struct Capture(Mutex<Vec<String>>, Duration);
         impl log::Log for Capture {
             fn enabled(&self, _: &log::Metadata) -> bool {
                 true
             }
             fn log(&self, record: &log::Record) {
+                std::thread::sleep(self.1);
                 self.0
                     .lock()
                     .unwrap()
@@ -465,7 +476,12 @@ mod tests {
             fn flush(&self) {}
         }
         static CAPTURE: OnceLock<Capture> = OnceLock::new();
-        let capture = CAPTURE.get_or_init(|| Capture(Mutex::new(Vec::new())));
+        let delay = std::env::var(PROBE_LOG_DELAY_ENV)
+            .ok()
+            .and_then(|ms| ms.parse().ok())
+            .map(Duration::from_millis)
+            .unwrap_or_default();
+        let capture = CAPTURE.get_or_init(|| Capture(Mutex::new(Vec::new()), delay));
         log::set_logger(capture).unwrap();
         log::set_max_level(log::LevelFilter::Info);
 
@@ -486,8 +502,9 @@ mod tests {
         fs::write(dir.join("probe.txt"), format!("{env}\n{records}")).unwrap();
     }
 
-    #[test]
-    fn panic_hook_end_to_end() {
+    /// Run `panic_hook_probe_child` in a child process and return its
+    /// RUST_BACKTRACE state, the log records it captured, and the temp dir.
+    fn run_panic_hook_probe(log_delay_ms: u64) -> (String, String, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
@@ -497,6 +514,7 @@ mod tests {
                 "--nocapture",
             ])
             .env(PROBE_ENV, dir.path())
+            .env(PROBE_LOG_DELAY_ENV, log_delay_ms.to_string())
             .env_remove("RUST_BACKTRACE")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -506,20 +524,37 @@ mod tests {
 
         let probe = fs::read_to_string(dir.path().join("probe.txt")).unwrap();
         let (env, records) = probe.split_once('\n').unwrap();
+        (env.to_string(), records.to_string(), dir)
+    }
+
+    fn has_probe_panic_line(records: &str) -> bool {
+        records.lines().any(|line| {
+            line.starts_with("ERROR [PANIC] thread 'probe-worker' panicked at")
+                && line.contains("probe panic")
+        })
+    }
+
+    #[test]
+    fn panic_hook_end_to_end() {
+        let (env, records, dir) = run_panic_hook_probe(0);
         // Children the app spawns would inherit an app-set RUST_BACKTRACE.
         assert_eq!(env, "unset");
-        assert!(
-            records.lines().any(|line| line
-                .starts_with("ERROR [PANIC] thread 'probe-worker' panicked at")
-                && line.contains("probe panic")),
-            "{records}"
-        );
+        assert!(has_probe_panic_line(&records), "{records}");
 
         let crash = fs::read_to_string(dir.path().join("crash.log")).unwrap();
         assert!(crash.contains("[PANIC] "), "{crash}");
         assert!(crash.contains("in thread 'probe-worker'"));
         assert!(crash.contains("Message: probe panic"));
         assert!(!crash.contains("[CRASH REPORT]"));
+    }
+
+    /// A healthy logger that takes longer than scheduler noise (a loaded CI
+    /// runner) still gets the app-log line written before the hook returns
+    /// (review B29).
+    #[test]
+    fn panic_hook_waits_for_a_slow_logger() {
+        let (_, records, _dir) = run_panic_hook_probe(1500);
+        assert!(has_probe_panic_line(&records), "{records}");
     }
 
     const DEADLOCK_PROBE_ENV: &str = "CC_SWITCH_PANIC_HOOK_DEADLOCK_PROBE_DIR";
