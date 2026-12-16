@@ -36,11 +36,21 @@ pnpm check:rust     # creates dist/ if missing, cargo fmt --check, clippy (all t
 - Coverage: `pnpm test:coverage` writes `coverage/lcov.info` (V8). CI uploads it to Codecov
   (non-blocking) and publishes a JUnit summary.
 - `tests/contracts/` checks the IPC contract (every generated binding is registered in `lib.rs`).
+  `commandRegistry.test.ts` also inventories every `#[tauri::command]` (CCS-099): it must be
+  registered, typed with `#[specta::specta]` (and listed in `commands/bindings.rs`) or on
+  `untypedCommands.allowlist.json`, and have a frontend caller or a reasoned entry in
+  `uncalledCommands.allowlist.json`. Both lists may only shrink; refresh them with
+  `COMMAND_ALLOWLIST_WRITE=1 pnpm vitest run tests/contracts/commandRegistry.test.ts`.
 - `tests/i18n/` checks locale parity (plural `_one`/`_other` variants folded), key usage, plural
   forms, preset name keys and locale hygiene: `localeHygiene.test.ts` fails on a new Chinese
   `defaultValue` and on a new unreferenced en.json key. Both start from allowlists
   (`cjkDefaults.allowlist.json`, `orphanKeys.allowlist.json`) that may only shrink; refresh them
   with `I18N_ALLOWLIST_WRITE=1 pnpm vitest run tests/i18n/localeHygiene.test.ts`.
+  `backendErrorKeys.test.ts` (CCS-089) fails when a key the backend passes to
+  `AppError::localized`/`localized_with` is missing from any locale and not on
+  `backendErrorKeys.allowlist.json` (shrink-only; same `I18N_ALLOWLIST_WRITE=1` refresh). Use
+  `AppError::localized_with(key, zh, en, &[("detail", &e)])` for a message with runtime detail, so
+  the translation can interpolate `{{detail}}`.
 - `tests/scripts/` tests the repository scripts in `scripts/`.
 
 ## Backend (cargo test)
