@@ -263,9 +263,8 @@ describe("RoutingConfigPanel (PROXY-19)", () => {
       expect(api.callsTo("set_proxy_routing_config")).toHaveLength(1),
     );
     expect(
-      (
-        api.callsTo("set_proxy_routing_config")[0].args.config as RoutingConfig
-      ).modelRules[0].providers,
+      (api.callsTo("set_proxy_routing_config")[0].args.config as RoutingConfig)
+        .modelRules[0].providers,
     ).toEqual(["p1", "p2"]);
   });
 
@@ -303,9 +302,8 @@ describe("RoutingConfigPanel (PROXY-19)", () => {
       expect(api.callsTo("set_proxy_routing_config")).toHaveLength(1),
     );
     expect(
-      (
-        api.callsTo("set_proxy_routing_config")[0].args.config as RoutingConfig
-      ).modelRules[0].providers,
+      (api.callsTo("set_proxy_routing_config")[0].args.config as RoutingConfig)
+        .modelRules[0].providers,
     ).toEqual([]);
   });
 
