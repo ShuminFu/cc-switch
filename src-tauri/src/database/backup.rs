@@ -3477,6 +3477,68 @@ mod tests {
         Ok(())
     }
 
+    /// CCS-071 bench: a download that preserves 100k request-log rows copies
+    /// them into the on-disk staging database in one transaction, well under
+    /// 2 s in a release build. Debug builds get a looser bound.
+    #[test]
+    fn restore_tables_copies_100k_request_logs_quickly() -> Result<(), AppError> {
+        const ROWS: i64 = 100_000;
+        let dir = tempfile::tempdir().unwrap();
+        let source = Connection::open(dir.path().join("main.db"))?;
+        let target = Connection::open(dir.path().join("staging.db"))?;
+        let ddl = "CREATE TABLE proxy_request_logs (
+            request_id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, app_type TEXT NOT NULL,
+            model TEXT NOT NULL, request_model TEXT, input_tokens INTEGER NOT NULL DEFAULT 0,
+            output_tokens INTEGER NOT NULL DEFAULT 0, total_cost_usd TEXT NOT NULL DEFAULT '0',
+            latency_ms INTEGER NOT NULL, status_code INTEGER NOT NULL, error_message TEXT,
+            session_id TEXT, created_at INTEGER NOT NULL
+        )";
+        source.execute_batch(ddl)?;
+        target.execute_batch(ddl)?;
+        {
+            let tx = source.unchecked_transaction()?;
+            let mut stmt = tx.prepare(
+                "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model,
+                 request_model, input_tokens, output_tokens, total_cost_usd, latency_ms,
+                 status_code, session_id, created_at)
+                 VALUES (?1, 'p1', 'claude', 'claude-sonnet', 'alias', ?2, ?3, '0.0123',
+                         ?4, 200, 'session-abc', ?5)",
+            )?;
+            for i in 0..ROWS {
+                stmt.execute(rusqlite::params![
+                    format!("req-{i:08}"),
+                    i % 5000,
+                    i % 700,
+                    i % 900,
+                    1_700_000_000 + i
+                ])?;
+            }
+            drop(stmt);
+            tx.commit()?;
+        }
+
+        let started = std::time::Instant::now();
+        Database::restore_tables(&source, &target, &["proxy_request_logs"])?;
+        let elapsed = started.elapsed();
+
+        let copied: i64 =
+            target.query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |row| {
+                row.get(0)
+            })?;
+        assert_eq!(copied, ROWS);
+        let limit = if cfg!(debug_assertions) {
+            std::time::Duration::from_secs(10)
+        } else {
+            std::time::Duration::from_secs(2)
+        };
+        assert!(
+            elapsed < limit,
+            "restore_tables took {elapsed:?} for {ROWS} rows (limit {limit:?})"
+        );
+        eprintln!("restore_tables: {ROWS} rows in {elapsed:?}");
+        Ok(())
+    }
+
     #[test]
     fn dump_sql_loads_rows_before_creating_triggers() -> Result<(), AppError> {
         let source = Connection::open_in_memory()?;
