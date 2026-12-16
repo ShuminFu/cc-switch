@@ -150,7 +150,18 @@ fn sync_opencode_db(db: &Database, db_path: &Path) -> Result<SessionSyncResult, 
         });
 
         // 消息与会话游标在同一事务内提交；失败时整体回滚，下次重试。
-        match commit_session_rows(db, &OPENCODE_SESSION_SOURCE, &rows, &mut pricing, cursor) {
+        // A session (or the whole opencode.db) read by an earlier sync may
+        // re-list messages whose details were pruned (CCS-069, review B21).
+        let previously_synced =
+            cursors.contains_key(&sync_key) || cursors.contains_key(&db_path_str);
+        match commit_session_rows(
+            db,
+            &OPENCODE_SESSION_SOURCE,
+            &rows,
+            &mut pricing,
+            cursor,
+            previously_synced,
+        ) {
             Ok((imported, skipped)) => {
                 result.imported += imported;
                 result.skipped += skipped;

@@ -68,9 +68,17 @@ fn sync_gemini_dir(db: &Database, gemini_dir: &Path) -> Result<SessionSyncResult
 
     for file_path in &files {
         let key = file_path.to_string_lossy().to_string();
-        let last_modified = cursors.get(&key).map(|c| c.last_modified).unwrap_or(0);
+        let cursor = cursors.get(&key);
+        let previously_synced = cursor.is_some();
+        let last_modified = cursor.map(|c| c.last_modified).unwrap_or(0);
         discovered.insert(key);
-        match sync_single_gemini_file(db, file_path, last_modified, &mut pricing) {
+        match sync_single_gemini_file(
+            db,
+            file_path,
+            last_modified,
+            previously_synced,
+            &mut pricing,
+        ) {
             Ok((imported, skipped)) => {
                 result.imported += imported;
                 result.skipped += skipped;
@@ -146,6 +154,7 @@ fn sync_single_gemini_file(
     db: &Database,
     file_path: &Path,
     last_modified: i64,
+    previously_synced: bool,
     pricing: &mut PricingCache,
 ) -> Result<(u32, u32), AppError> {
     let file_path_str = file_path.to_string_lossy().to_string();
@@ -179,6 +188,7 @@ fn sync_single_gemini_file(
             last_modified: file_modified,
             last_offset: message_count,
         }),
+        previously_synced,
     )
 }
 
@@ -400,6 +410,61 @@ mod tests {
         Ok(())
     }
 
+    /// Review B21 (CCS-069): an existing database whose watermark was set by
+    /// pruning proxy rows only. The first sync of an old Gemini chat (Gemini
+    /// installed later) imports it once; rollups count it once, and a later
+    /// resume imports nothing again.
+    #[test]
+    fn test_first_sync_of_old_chat_imports_despite_watermark() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO proxy_request_logs (
+                    request_id, provider_id, app_type, model, request_model,
+                    input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                    total_cost_usd, latency_ms, status_code, created_at, data_source
+                ) VALUES ('old-proxy', 'p', 'claude', 'claude-sonnet-4-5', 'claude-sonnet-4-5',
+                          1, 1, 0, 0, '0', 10, 200, 1500000000, 'proxy')",
+                [],
+            )?;
+        }
+        assert_eq!(db.rollup_and_prune(30)?, 1);
+        let watermark = {
+            let conn = lock_conn!(db.conn);
+            crate::database::usage_rollup_watermark(&conn)?
+        };
+        assert!(
+            watermark.is_some_and(|w| w > 1_577_966_400),
+            "watermark set"
+        );
+        let proxy_only = summary(&db);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let file = write_session(
+            tmp.path(),
+            vec![
+                gemini_message(Some("m1"), 100, 5, 0, 0, "2020-01-02T10:00:00Z"),
+                gemini_message(Some("m2"), 200, 9, 0, 0, "2020-01-02T11:00:00Z"),
+            ],
+        );
+        let first = sync_gemini_dir(&db, tmp.path())?;
+        assert_eq!((first.imported, first.skipped), (2, 0));
+        let with_chat = summary(&db);
+        assert_eq!(with_chat.0, proxy_only.0 + 2);
+        assert_eq!(with_chat.2, proxy_only.2 + 14);
+
+        assert_eq!(db.rollup_and_prune(30)?, 2);
+        assert_eq!(summary(&db), with_chat, "rolled up once");
+
+        force_resync(&db, &file);
+        let resumed = sync_gemini_dir(&db, tmp.path())?;
+        assert_eq!((resumed.imported, resumed.skipped), (0, 2));
+        db.rollup_and_prune(30)?;
+        assert_eq!(summary(&db), with_chat, "not counted twice");
+        Ok(())
+    }
+
     #[test]
     fn test_messages_without_id_do_not_collide() -> Result<(), AppError> {
         // SESS-42：同一会话里两条无 id 的 gemini 消息应导入 2 行。
@@ -463,6 +528,7 @@ mod tests {
             &rows,
             &mut PricingCache::default(),
             None,
+            false,
         )?;
         assert_eq!(written, (0, 1));
 

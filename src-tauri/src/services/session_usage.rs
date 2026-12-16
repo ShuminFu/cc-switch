@@ -683,7 +683,7 @@ fn sync_single_file(
             msg.message_id
         );
 
-        match insert_session_log_entry_on_conn(&tx, &request_id, msg, pricing) {
+        match insert_session_log_entry_on_conn(&tx, &request_id, msg, pricing, cursor.is_some()) {
             Ok(true) => imported += 1,
             Ok(false) => skipped += 1,
             Err(e) => {
@@ -830,6 +830,7 @@ fn insert_session_log_entry_on_conn(
     request_id: &str,
     msg: &ParsedAssistantUsage,
     pricing: &mut PricingCache,
+    previously_synced: bool,
 ) -> Result<bool, AppError> {
     let row = SessionUsageRow {
         request_id: request_id.to_string(),
@@ -844,7 +845,13 @@ fn insert_session_log_entry_on_conn(
         precomputed_total_cost: None,
     };
     Ok(matches!(
-        write_session_usage_row(conn, &CLAUDE_SESSION_SOURCE, &row, pricing)?,
+        write_session_usage_row(
+            conn,
+            &CLAUDE_SESSION_SOURCE,
+            &row,
+            pricing,
+            previously_synced,
+        )?,
         WriteOutcome::Inserted | WriteOutcome::Updated
     ))
 }
@@ -1089,6 +1096,7 @@ mod tests {
                 "session:msg_1",
                 &msg,
                 &mut PricingCache::default(),
+                false,
             )?
         };
         assert!(!inserted);

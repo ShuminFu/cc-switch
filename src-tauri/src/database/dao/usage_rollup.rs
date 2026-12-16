@@ -15,8 +15,10 @@ use chrono::{Duration, Local, TimeZone};
 /// resumed Gemini chat or OpenCode session re-reads its old messages, which
 /// would then be inserted again and counted twice (once in the rollup, once as
 /// details, and permanently after the next rollup). Session rows older than
-/// this watermark are therefore skipped. Unset on a fresh database, so the
-/// first import still takes the full history.
+/// this watermark are therefore skipped when they come from a file/session an
+/// earlier sync already read (it has a sync cursor). Unset on a fresh
+/// database, and never applied to a source read for the first time, so the
+/// first import still takes the full history (review B21).
 pub(crate) const USAGE_ROLLUP_WATERMARK_KEY: &str = "usage_rollup_watermark";
 
 /// The stored rollup watermark, if any.

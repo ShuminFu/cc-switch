@@ -200,11 +200,16 @@ fn request_id_exists(conn: &Connection, request_id: &str) -> Result<bool, AppErr
 }
 
 /// Write one row on an open connection/transaction.
+///
+/// `previously_synced` says whether the file/session this row comes from was
+/// read by an earlier sync (it has a sync cursor). Only such rows can be
+/// re-reads of pruned details; see the watermark check below.
 pub(crate) fn write_session_usage_row(
     conn: &Connection,
     source: &SessionSource,
     row: &SessionUsageRow,
     pricing: &mut PricingCache,
+    previously_synced: bool,
 ) -> Result<WriteOutcome, AppError> {
     let exists = request_id_exists(conn, &row.request_id)?;
     if exists && source.policy == WritePolicy::InsertOnly {
@@ -212,9 +217,15 @@ pub(crate) fn write_session_usage_row(
     }
     if !exists {
         // CCS-069: details older than the rollup watermark were pruned (and
-        // counted in the rollups); a row that old is a re-read, not new usage.
-        if crate::database::usage_rollup_watermark(conn)?
-            .is_some_and(|watermark| row.created_at < watermark)
+        // counted in the rollups); a row that old from a file/session an
+        // earlier sync already read is a re-read, not new usage. A source
+        // never read before (Gemini installed later, a new project
+        // directory) still imports its whole history once (review B21): the
+        // watermark is device-wide and any prune, even of proxy rows only,
+        // advances it.
+        if previously_synced
+            && crate::database::usage_rollup_watermark(conn)?
+                .is_some_and(|watermark| row.created_at < watermark)
         {
             return Ok(WriteOutcome::Skipped);
         }
@@ -316,6 +327,8 @@ fn compute_costs(
 
 /// Write `rows` and (optionally) advance a sync cursor in one transaction.
 ///
+/// `previously_synced`: see [`write_session_usage_row`].
+///
 /// Returns `(imported, skipped)` where `imported` counts inserted and updated rows.
 /// Any write error rolls the whole batch back, so the cursor is not advanced past rows
 /// that failed and the next sync retries them (rows are idempotent on `request_id`).
@@ -325,6 +338,7 @@ pub(crate) fn commit_session_rows(
     rows: &[SessionUsageRow],
     pricing: &mut PricingCache,
     cursor: Option<CursorUpdate<'_>>,
+    previously_synced: bool,
 ) -> Result<(u32, u32), AppError> {
     if rows.is_empty() && cursor.is_none() {
         return Ok((0, 0));
@@ -338,7 +352,7 @@ pub(crate) fn commit_session_rows(
     let mut imported = 0u32;
     let mut skipped = 0u32;
     for row in rows {
-        match write_session_usage_row(&tx, source, row, pricing)? {
+        match write_session_usage_row(&tx, source, row, pricing, previously_synced)? {
             WriteOutcome::Inserted | WriteOutcome::Updated => imported += 1,
             WriteOutcome::Skipped => skipped += 1,
         }
@@ -441,17 +455,38 @@ mod tests {
         let db = Database::memory()?;
         let mut pricing = PricingCache::default();
         assert_eq!(
-            commit_session_rows(&db, &TEST_SOURCE, &[row("r1", 5)], &mut pricing, None)?,
+            commit_session_rows(
+                &db,
+                &TEST_SOURCE,
+                &[row("r1", 5)],
+                &mut pricing,
+                None,
+                false
+            )?,
             (1, 0)
         );
         assert_eq!(
-            commit_session_rows(&db, &TEST_SOURCE, &[row("r1", 50)], &mut pricing, None)?,
+            commit_session_rows(
+                &db,
+                &TEST_SOURCE,
+                &[row("r1", 50)],
+                &mut pricing,
+                None,
+                false
+            )?,
             (1, 0)
         );
         assert_eq!(output_of(&db, "r1"), 50);
         // A smaller (older) snapshot never overwrites a larger one.
         assert_eq!(
-            commit_session_rows(&db, &TEST_SOURCE, &[row("r1", 7)], &mut pricing, None)?,
+            commit_session_rows(
+                &db,
+                &TEST_SOURCE,
+                &[row("r1", 7)],
+                &mut pricing,
+                None,
+                false
+            )?,
             (0, 1)
         );
         assert_eq!(output_of(&db, "r1"), 50);
@@ -466,9 +501,9 @@ mod tests {
             ..TEST_SOURCE
         };
         let mut pricing = PricingCache::default();
-        commit_session_rows(&db, &source, &[row("r1", 5)], &mut pricing, None)?;
+        commit_session_rows(&db, &source, &[row("r1", 5)], &mut pricing, None, false)?;
         assert_eq!(
-            commit_session_rows(&db, &source, &[row("r1", 50)], &mut pricing, None)?,
+            commit_session_rows(&db, &source, &[row("r1", 50)], &mut pricing, None, false)?,
             (0, 1)
         );
         assert_eq!(output_of(&db, "r1"), 5);
@@ -480,7 +515,7 @@ mod tests {
         let db = Database::memory()?;
         let mut pricing = PricingCache::default();
         let rows: Vec<_> = (0..20).map(|i| row(&format!("r{i}"), 5)).collect();
-        commit_session_rows(&db, &TEST_SOURCE, &rows, &mut pricing, None)?;
+        commit_session_rows(&db, &TEST_SOURCE, &rows, &mut pricing, None, false)?;
         assert_eq!(pricing.len(), 1);
         Ok(())
     }
@@ -499,6 +534,7 @@ mod tests {
                 last_modified: 42,
                 last_offset: 3,
             }),
+            false,
         )?;
         let cursors = super::super::load_sync_cursors(&db)?;
         let cursor = cursors.get("/tmp/x.jsonl").expect("cursor stored");
