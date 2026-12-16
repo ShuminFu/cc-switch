@@ -34,12 +34,109 @@ function rustFiles(dir: string): string[] {
   return out;
 }
 
-/** Production code only: drop the trailing `#[cfg(test)] mod …` block. */
-function withoutTestModule(source: string): string {
-  const match = /#\[cfg\(test\)\]\s*(pub(\(crate\))?\s+)?mod\s+\w+/.exec(
-    source,
-  );
-  return match ? source.slice(0, match.index) : source;
+// `#[cfg(test)]` (plus any further attributes) on an inline `mod NAME {` or a
+// `mod NAME;` declaration.
+const TEST_MOD_RE =
+  /#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*([{;])/g;
+
+/**
+ * Index just past the `}` that closes the block whose `{` is at `open`.
+ * Skips string, raw string, char literals and comments so braces inside them
+ * do not count. Returns `source.length` when the block never closes.
+ */
+function matchingBraceEnd(source: string, open: number): number {
+  let depth = 0;
+  let i = open;
+  const isIdent = (c: string | undefined) => !!c && /[A-Za-z0-9_]/.test(c);
+  while (i < source.length) {
+    const c = source[i];
+    const next = source[i + 1];
+    if (c === "/" && next === "/") {
+      const eol = source.indexOf("\n", i);
+      i = eol === -1 ? source.length : eol + 1;
+      continue;
+    }
+    if (c === "/" && next === "*") {
+      let nest = 1;
+      i += 2;
+      while (i < source.length && nest > 0) {
+        if (source.startsWith("/*", i)) {
+          nest += 1;
+          i += 2;
+        } else if (source.startsWith("*/", i)) {
+          nest -= 1;
+          i += 2;
+        } else i += 1;
+      }
+      continue;
+    }
+    // Raw (byte) strings: r"…", r#"…"#, br##"…"##.
+    if (
+      c === "r" &&
+      !isIdent(source[i - 1] === "b" ? source[i - 2] : source[i - 1])
+    ) {
+      const raw = /^r(#*)"/.exec(source.slice(i, i + 260));
+      if (raw) {
+        const close = `"${raw[1]}`;
+        const end = source.indexOf(close, i + raw[0].length);
+        i = end === -1 ? source.length : end + close.length;
+        continue;
+      }
+    }
+    if (c === '"') {
+      i += 1;
+      while (i < source.length && source[i] !== '"') {
+        i += source[i] === "\\" ? 2 : 1;
+      }
+      i += 1;
+      continue;
+    }
+    if (c === "'") {
+      // Char literal ('x', '\n', '\u{7f}', '{') or a lifetime ('a).
+      if (next === "\\") {
+        const end = source.indexOf("'", i + 3);
+        i = end === -1 ? source.length : end + 1;
+        continue;
+      }
+      const cp = source.codePointAt(i + 1);
+      const width = cp !== undefined && cp > 0xffff ? 2 : 1;
+      if (source[i + 1 + width] === "'") {
+        i += 2 + width;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+    if (c === "{") depth += 1;
+    else if (c === "}") {
+      depth -= 1;
+      if (depth === 0) return i + 1;
+    }
+    i += 1;
+  }
+  return source.length;
+}
+
+/**
+ * Production code only: drop the body of every inline `#[cfg(test)] mod NAME
+ * { … }` block, wherever it sits in the file. `#[cfg(test)] mod NAME;`
+ * declarations and all code after a test module stay in place.
+ */
+function withoutTestModules(source: string): string {
+  let out = "";
+  let from = 0;
+  TEST_MOD_RE.lastIndex = 0;
+  for (;;) {
+    const match = TEST_MOD_RE.exec(source);
+    if (!match) break;
+    if (match[1] === ";") continue;
+    const open = match.index + match[0].length - 1;
+    const end = matchingBraceEnd(source, open);
+    out += source.slice(from, match.index);
+    from = end;
+    TEST_MOD_RE.lastIndex = end;
+  }
+  return out + source.slice(from);
 }
 
 // `AppError::localized("key", …)` and the sync protocol's `localized("key", …)`,
@@ -59,7 +156,7 @@ function emittedKeys(): Set<string> {
     for (const match of full.matchAll(KEY_CONST_RE)) {
       consts.set(match[1], match[2]);
     }
-    const text = withoutTestModule(full);
+    const text = withoutTestModules(full);
     for (const match of text.matchAll(LOCALIZED_RE)) keys.add(match[1]);
     for (const match of text.matchAll(LOCALIZED_CONST_RE)) {
       constRefs.push(match[1]);
@@ -97,6 +194,40 @@ describe("backend AppError::localized keys (CCS-089)", () => {
     expect(emitted.size).toBeGreaterThan(100);
     expect(emitted.has("sync.conflict.remote_changed")).toBe(true);
     expect(emitted.has("mcp.error.commandRequired")).toBe(true);
+    // Emitted after `#[cfg(test)] pub(crate) mod tests_support { … }` in
+    // codex_config.rs: production code past a test-support module counts.
+    expect(emitted.has("provider.codex.config.official_auth_fallback")).toBe(
+      true,
+    );
+    expect(emitted.has("codex.live.missing")).toBe(true);
+  });
+
+  it("strips only test module bodies, not code after them", () => {
+    const source = [
+      'fn a() { localized("keep.before", "", ""); }',
+      "#[cfg(test)]",
+      "#[allow(dead_code)]",
+      "pub(crate) mod tests_support {",
+      '    const S: &str = "}{"; let c = \'}\'; let r = r#"{"x"}"#;',
+      "    // } stray brace in a comment",
+      "    /* { nested /* } */ */",
+      "    fn inner<'a>(x: &'a str) { if true { let _ = x; } }",
+      '    fn t() { localized("drop.inside", "", ""); }',
+      "}",
+      "#[cfg(test)]",
+      "mod declared;",
+      'fn b() { localized("keep.after", "", ""); }',
+      "#[cfg(test)]",
+      'mod tests { fn t() { localized("drop.tests", "", ""); } }',
+      'fn c() { localized("keep.last", "", ""); }',
+    ].join("\n");
+    const kept = withoutTestModules(source);
+    expect(kept).toContain("keep.before");
+    expect(kept).toContain("mod declared;");
+    expect(kept).toContain("keep.after");
+    expect(kept).toContain("keep.last");
+    expect(kept).not.toContain("drop.inside");
+    expect(kept).not.toContain("drop.tests");
   });
 
   it("every emitted key is translated in all four locales or allowlisted", () => {
