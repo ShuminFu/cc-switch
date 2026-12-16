@@ -170,23 +170,41 @@ pub(crate) fn to_json_string<T: Serialize>(value: &T) -> Result<String, AppError
 /// 安全地获取 Mutex 锁，避免 unwrap panic
 macro_rules! lock_conn {
     ($mutex:expr) => {
-        $crate::database::lock_recovering(&$mutex)
+        $crate::database::lock_conn_recovering(&$mutex)
     };
 }
 
 /// Lock a connection mutex, recovering from poisoning (CCS-092 / B6-11).
 ///
 /// A panic while the guard was held used to poison the main connection
-/// mutex, and every later DB call failed until restart. rusqlite rolls back
-/// an open `Transaction`/`Savepoint` when it is dropped during unwinding, so
-/// the connection itself is consistent: clear the flag and keep going.
-pub(crate) fn lock_recovering<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+/// mutex, and every later DB call failed until restart. Clearing the flag
+/// alone is not enough: rusqlite only rolls back RAII `Transaction` /
+/// `Savepoint` guards on unwind, while some code opens raw `SAVEPOINT`s or
+/// turns `foreign_keys` off temporarily (review B22). So on the poisoned
+/// path the connection is brought back to its standard state first: any
+/// open transaction is rolled back (losing the panicking operation's
+/// partial writes, as an RAII guard would) and `foreign_keys = ON` is
+/// re-asserted. Only then is the poison cleared.
+pub(crate) fn lock_conn_recovering(
+    mutex: &Mutex<Connection>,
+) -> std::sync::MutexGuard<'_, Connection> {
     match mutex.lock() {
         Ok(guard) => guard,
         Err(poisoned) => {
             log::warn!("[DB] Recovering a database mutex poisoned by an earlier panic");
+            let guard = poisoned.into_inner();
+            if !guard.is_autocommit() {
+                if let Err(e) = guard.execute_batch("ROLLBACK") {
+                    log::warn!(
+                        "[DB] Rolling back the transaction left open by a panic failed: {e}"
+                    );
+                }
+            }
+            if let Err(e) = guard.execute_batch("PRAGMA foreign_keys = ON;") {
+                log::warn!("[DB] Re-enabling foreign keys after a panic failed: {e}");
+            }
             mutex.clear_poison();
-            poisoned.into_inner()
+            guard
         }
     }
 }
@@ -786,6 +804,63 @@ mod connection_pragma_tests {
         assert!(db.conn.is_poisoned());
         assert!(db.is_mcp_table_empty().expect("DB call after a panic"));
         assert!(!db.conn.is_poisoned());
+    }
+
+    /// Review B22: a panic while a raw `SAVEPOINT` was open (as in
+    /// `usage_rollup` / `reset_codex_usage`) used to leave the recovered
+    /// connection inside a never-committed transaction. Recovery now rolls
+    /// it back and re-enables foreign keys, so later writes commit.
+    #[test]
+    fn poisoned_connection_with_open_savepoint_is_rolled_back() {
+        let db = Database::memory().expect("memory db");
+        std::thread::scope(|scope| {
+            let _ = scope
+                .spawn(|| {
+                    let conn = db.conn.lock().unwrap();
+                    conn.execute_batch(
+                        "SAVEPOINT x;
+                         INSERT INTO settings (key, value) VALUES ('half-done', '1');
+                         PRAGMA foreign_keys = OFF;",
+                    )
+                    .expect("open savepoint");
+                    assert!(!conn.is_autocommit());
+                    panic!("poison inside a raw savepoint");
+                })
+                .join();
+        });
+        assert!(db.conn.is_poisoned());
+        {
+            let conn = lock_conn!(db.conn);
+            assert!(conn.is_autocommit(), "open savepoint was rolled back");
+            assert_eq!(pragma_i64(&conn, "foreign_keys"), 1);
+            let half_done: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM settings WHERE key = 'half-done'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(half_done, 0, "the panicking operation's row is gone");
+        }
+        assert!(!db.conn.is_poisoned());
+        db.with_transaction(|tx| {
+            tx.execute(
+                "INSERT INTO settings (key, value) VALUES ('after-panic', '1')",
+                [],
+            )?;
+            Ok(())
+        })
+        .expect("a transaction after recovery commits");
+        let conn = lock_conn!(db.conn);
+        assert!(conn.is_autocommit());
+        let committed: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM settings WHERE key = 'after-panic'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(committed, 1);
     }
 
     #[test]

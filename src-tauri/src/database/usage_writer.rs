@@ -281,7 +281,7 @@ fn push_msg(msg: Msg, batch: &mut Vec<WriteJob>, acks: &mut Vec<SyncSender<()>>)
 fn write_batch(conn: &Mutex<Connection>, batch: &mut Vec<WriteJob>, counters: &Counters) {
     let total = batch.len() as u64;
     // CCS-092: a mutex poisoned elsewhere no longer drops every batch.
-    let mut guard = super::lock_recovering(conn);
+    let mut guard = super::lock_conn_recovering(conn);
 
     let mut tx = match guard.transaction() {
         Ok(tx) => tx,
@@ -462,6 +462,38 @@ mod tests {
         writer.flush(Duration::from_secs(5)).expect("flush");
         assert!(!conn.is_poisoned());
         assert_eq!(count(&conn), 1);
+    }
+
+    /// Review B22: poisoned while a raw `SAVEPOINT` was open. The writer's
+    /// own transaction used to fail with "cannot start a transaction within
+    /// a transaction" and every batch was dropped.
+    #[test]
+    fn poisoned_mutex_with_open_savepoint_still_commits_batches() {
+        let conn = test_conn();
+        let poisoner = Arc::clone(&conn);
+        let _ = std::thread::spawn(move || {
+            let guard = poisoner.lock().unwrap();
+            guard
+                .execute_batch("SAVEPOINT x; INSERT INTO t (id, v) VALUES (99, 'half');")
+                .unwrap();
+            panic!("poison inside a raw savepoint");
+        })
+        .join();
+        assert!(conn.is_poisoned());
+        let writer = UsageWriter::new(Arc::clone(&conn));
+        writer.enqueue(insert_job(1)).expect("enqueue");
+        writer.flush(Duration::from_secs(5)).expect("flush");
+        assert_eq!(writer.stats().failed, 0);
+        let guard = conn.lock().unwrap();
+        assert!(guard.is_autocommit());
+        let ids: Vec<i64> = guard
+            .prepare("SELECT id FROM t ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(ids, vec![1], "half-done row rolled back, job committed");
     }
 
     /// 入队一个会阻塞写线程的任务，返回后写线程确定正在执行它；
