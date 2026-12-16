@@ -20,7 +20,7 @@ use super::sync_protocol::{
     capture_local_fingerprint, effective_db_compat_version, ensure_local_unchanged,
     ensure_no_encryption_downgrade, evaluate_upload_precondition, is_blob_key,
     local_unchanged_since_sync, next_sequence, open_artifact, remote_changed_error,
-    remote_encryption_info, seal_manifest, sha256_hex, upload_key, upload_passphrase,
+    remote_encryption_info, run_blocking, seal_manifest, sha256_hex, upload_key, upload_passphrase,
     validate_artifact_size_limit, validate_manifest_compat, verify_artifact, ArtifactMeta,
     RemoteLayout, RemoteManifestView, SyncBaseline, SyncManifest, MAX_MANIFEST_BYTES,
     MAX_SYNC_ARTIFACT_BYTES, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
@@ -219,7 +219,8 @@ async fn upload_inner<T: SyncTransport>(
     let encryption = upload_passphrase()?
         .map(|passphrase| upload_key(&passphrase))
         .transpose()?;
-    let mut snapshot = build_snapshot(db, encryption.as_ref())?;
+    // CCS-090: building reads and seals the artifacts; keep it off the worker.
+    let mut snapshot = run_blocking(|| build_snapshot(db, encryption.as_ref()))?;
     let local_fingerprint = snapshot.local_fingerprint.clone();
     op.step("snapshot", StepOutcome::Ok, None);
     if skip_if_unchanged && local_unchanged_since_sync(status, &local_fingerprint) {
@@ -395,7 +396,7 @@ pub(crate) async fn download<T: SyncTransport>(
     force: bool,
     allow_unverified: bool,
 ) -> Result<SyncBaseline, AppError> {
-    ensure_local_unchanged(db, status, force)?;
+    run_blocking(|| ensure_local_unchanged(db, status, force))?;
     let snapshot = fetch_manifest(transport)
         .await?
         .ok_or_else(|| remote_empty_error(transport))?;
@@ -540,10 +541,17 @@ async fn download_snapshot_inner<T: SyncTransport>(
     let db_sql = download_and_verify(transport, REMOTE_DB_SQL, &manifest.artifacts).await?;
     let skills_zip = download_and_verify(transport, REMOTE_SKILLS_ZIP, &manifest.artifacts).await?;
     op.step("artifacts_verified", StepOutcome::Ok, None);
-    let db_sql = open_artifact(key.as_ref(), REMOTE_DB_SQL, db_sql)?;
-    let skills_zip = open_artifact(key.as_ref(), REMOTE_SKILLS_ZIP, skills_zip)?;
+    // CCS-090: decryption is CPU-bound; keep it off the worker too.
+    let (db_sql, skills_zip) = run_blocking(|| {
+        Ok::<_, AppError>((
+            open_artifact(key.as_ref(), REMOTE_DB_SQL, db_sql)?,
+            open_artifact(key.as_ref(), REMOTE_SKILLS_ZIP, skills_zip)?,
+        ))
+    })?;
 
-    let applied = apply_snapshot(db, &db_sql, &skills_zip);
+    // CCS-090: applying replaces the skills and imports the SQL; keep it off
+    // the worker.
+    let applied = run_blocking(|| apply_snapshot(db, &db_sql, &skills_zip));
     op.step_result("apply_snapshot", &applied);
     applied?;
 
@@ -551,7 +559,7 @@ async fn download_snapshot_inner<T: SyncTransport>(
         manifest_hash: sha256_hex(&manifest_bytes),
         sequence: manifest.sequence,
         etag: manifest_etag,
-        local_fingerprint: capture_local_fingerprint(db),
+        local_fingerprint: run_blocking(|| capture_local_fingerprint(db)),
     })
 }
 
@@ -950,6 +958,58 @@ mod tests {
             None,
         );
         db.save_provider("claude", &provider).unwrap();
+    }
+
+    /// CCS-090: upload and download run their snapshot work through
+    /// `run_blocking`, which uses `block_in_place` on a multi-thread runtime
+    /// (the app's). An encrypted round trip works there, and the encrypted
+    /// snapshot's local fingerprint equals the plaintext one.
+    #[test]
+    #[serial_test::serial]
+    fn encrypted_round_trip_on_a_multi_thread_runtime() {
+        let _home = TestHome::new();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let db = crate::database::Database::memory().expect("memory db");
+        save_provider(&db, "https://first.example");
+        set_encryption(None);
+        let plain = crate::services::sync_protocol::build_local_snapshot(&db).unwrap();
+        set_encryption(Some("multi thread passphrase"));
+        let remote = InMemoryTransport::default();
+        let baseline = uploaded(
+            runtime
+                .block_on(upload(
+                    &remote,
+                    &db,
+                    &WebDavSyncStatus::default(),
+                    false,
+                    false,
+                ))
+                .unwrap(),
+        );
+        assert_eq!(
+            baseline.local_fingerprint.as_deref(),
+            Some(plain.local_fingerprint.as_str()),
+            "sealing does not change the fingerprint"
+        );
+        assert!(crate::secrets::envelope::is_sealed(
+            &remote.artifact(REMOTE_DB_SQL).unwrap()
+        ));
+
+        save_provider(&db, "https://changed-locally.example");
+        let status = sync_status_from_baseline(baseline);
+        runtime
+            .block_on(download(&remote, &db, &status, true, false))
+            .expect("download");
+        let provider = db.get_provider_by_id("p1", "claude").unwrap().unwrap();
+        assert_eq!(
+            provider.settings_config["env"]["ANTHROPIC_BASE_URL"],
+            "https://first.example"
+        );
+        set_encryption(None);
     }
 
     /// CCS-036: with encryption on, a plaintext remote snapshot (an attacker

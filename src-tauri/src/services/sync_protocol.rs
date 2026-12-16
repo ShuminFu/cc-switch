@@ -259,6 +259,19 @@ impl RemoteLayout {
 
 // ─── Snapshot building ───────────────────────────────────────
 
+/// Run CPU- and disk-heavy synchronous sync work (building or applying a
+/// snapshot) from async code without stalling a tokio worker (CCS-090): on a
+/// multi-thread runtime `block_in_place` hands the worker's other tasks (the
+/// proxy, other commands) to another thread first. Elsewhere it runs inline.
+pub(crate) fn run_blocking<R>(work: impl FnOnce() -> R) -> R {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(work)
+        }
+        _ => work(),
+    }
+}
+
 pub(crate) fn build_local_snapshot(
     db: &crate::database::Database,
 ) -> Result<LocalSnapshot, AppError> {
@@ -289,15 +302,28 @@ pub(crate) fn build_snapshot(
     })?;
     let skills_zip_path = tmp.path().join(REMOTE_SKILLS_ZIP);
     zip_skills_ssot(&skills_zip_path)?;
+    // CCS-090: the SQL is sealed (and its plaintext dropped) before the
+    // skills archive is read, and each plaintext is dropped right after its
+    // sealed copy exists, so at most one plaintext artifact is alive next to
+    // its ciphertext.
+    let db_sql_fingerprint = sql_body_sha256(&db_sql);
+    let db_sql = match encryption {
+        Some(enc) => {
+            let sealed = seal_artifact(enc, REMOTE_DB_SQL, &db_sql)?;
+            drop(db_sql);
+            sealed
+        }
+        None => db_sql,
+    };
     let skills_zip = fs::read(&skills_zip_path).map_err(|e| AppError::io(&skills_zip_path, e))?;
-    let local_fingerprint = local_content_fingerprint(&db_sql, &skills_zip);
-
-    let (db_sql, skills_zip) = match encryption {
-        Some(enc) => (
-            seal_artifact(enc, REMOTE_DB_SQL, &db_sql)?,
-            seal_skills_reusing_unchanged(enc, &skills_zip)?,
-        ),
-        None => (db_sql, skills_zip),
+    let local_fingerprint = fingerprint_from_hashes(&db_sql_fingerprint, &sha256_hex(&skills_zip));
+    let skills_zip = match encryption {
+        Some(enc) => {
+            let sealed = seal_skills_reusing_unchanged(enc, &skills_zip)?;
+            drop(skills_zip);
+            sealed
+        }
+        None => skills_zip,
     };
 
     // Build artifact map and compute hashes
@@ -795,7 +821,14 @@ pub(crate) fn evaluate_upload_precondition(
 ///
 /// The SQL dump starts with `--` comment lines that include the export
 /// timestamp; they are skipped so unchanged data yields the same fingerprint.
+#[cfg(test)]
 pub(crate) fn local_content_fingerprint(db_sql: &[u8], skills_zip: &[u8]) -> String {
+    fingerprint_from_hashes(&sql_body_sha256(db_sql), &sha256_hex(skills_zip))
+}
+
+/// SHA-256 of the SQL dump without its leading `--` comment lines (the
+/// header carries a timestamp).
+fn sql_body_sha256(db_sql: &[u8]) -> String {
     let mut body = db_sql;
     while body.starts_with(b"--") {
         match body.iter().position(|b| *b == b'\n') {
@@ -806,10 +839,16 @@ pub(crate) fn local_content_fingerprint(db_sql: &[u8], skills_zip: &[u8]) -> Str
             }
         }
     }
+    sha256_hex(body)
+}
+
+/// [`local_content_fingerprint`] from the two artifact hashes, so the
+/// plaintexts need not be alive at the same time (CCS-090).
+fn fingerprint_from_hashes(sql_body_sha256: &str, skills_zip_sha256: &str) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(sha256_hex(body).as_bytes());
+    hasher.update(sql_body_sha256.as_bytes());
     hasher.update(b"|");
-    hasher.update(sha256_hex(skills_zip).as_bytes());
+    hasher.update(skills_zip_sha256.as_bytes());
     format!("{LOCAL_FINGERPRINT_PREFIX}{:x}", hasher.finalize())
 }
 
@@ -1284,6 +1323,45 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CCS-090: heavy sync work on a runtime worker must not starve the
+    /// worker's other tasks. With one worker, a task queued behind the
+    /// blocking work only runs if `run_blocking` hands the worker off.
+    #[test]
+    fn run_blocking_lets_the_workers_other_tasks_run() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let ran = runtime.block_on(async {
+            tokio::spawn(async {
+                let (tx, rx) = std::sync::mpsc::channel();
+                // Queued on this (only) worker.
+                tokio::spawn(async move {
+                    let _ = tx.send(());
+                });
+                run_blocking(|| rx.recv_timeout(std::time::Duration::from_secs(10)).is_ok())
+            })
+            .await
+            .unwrap()
+        });
+        assert!(ran, "the queued task ran while the blocking work waited");
+        // Outside a runtime it simply runs inline.
+        assert_eq!(run_blocking(|| 7), 7);
+    }
+
+    /// CCS-090: the fingerprint built from the two hashes (so both plaintexts
+    /// need not be alive together) equals the one over the plaintexts.
+    #[test]
+    fn fingerprint_from_hashes_matches_the_plaintext_fingerprint() {
+        let sql = b"-- header 1\n-- header 2\nINSERT INTO t VALUES (1);";
+        let zip = b"PK\x03\x04zip";
+        assert_eq!(
+            fingerprint_from_hashes(&sql_body_sha256(sql), &sha256_hex(zip)),
+            local_content_fingerprint(sql, zip)
+        );
+    }
 
     // Holds the global sync lock: serial with the transport lock tests that
     // assert the lock is free (commands::s3_sync / commands::webdav_sync).

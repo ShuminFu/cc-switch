@@ -197,7 +197,9 @@ pub async fn download(
         &settings.profile,
     )?;
     let insecure = warn_if_insecure("WebDAV", &settings.base_url);
-    ensure_local_unchanged(db, &settings.status, force)?;
+    crate::services::sync_protocol::run_blocking(|| {
+        ensure_local_unchanged(db, &settings.status, force)
+    })?;
     let (transport, snapshot) = find_remote_snapshot(settings)
         .await?
         .ok_or_else(|| sync_transport::remote_empty_error(&WebDavTransport::new(settings)))?;

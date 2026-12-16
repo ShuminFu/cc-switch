@@ -2412,6 +2412,48 @@ mod tests {
         }
     }
 
+    /// CCS-090 / X2-08: what export_sql_string_for_sync holds in memory (the
+    /// scratch snapshot and the dump) does not grow with proxy_request_logs:
+    /// with many log rows the snapshot has the same page count and the export
+    /// the same size as with none. (20k rows keep the debug-build test fast;
+    /// the assertion is equality, so it holds for any row count.)
+    #[test]
+    fn sync_export_memory_does_not_depend_on_log_table_size() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        seed_provider(&db, "p1");
+        let page_count = |conn: &Connection| -> Result<i64, AppError> {
+            conn.query_row("PRAGMA page_count", [], |r| r.get(0))
+                .map_err(|e| AppError::Database(e.to_string()))
+        };
+        let strip_time = |sql: String| {
+            sql.lines()
+                .filter(|l| !l.starts_with("-- 生成时间"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let empty_pages = page_count(&db.snapshot_to_memory_without_rows_of(SYNC_SKIP_TABLES)?)?;
+        let empty_export = strip_time(db.export_sql_string_for_sync()?);
+        db.conn.lock().unwrap().execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 19999)
+             INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model,
+                 input_tokens, output_tokens, total_cost_usd, latency_ms, status_code, created_at)
+             SELECT printf('req-%08d', i), 'p1', 'claude', 'model-name', 100, 200, '0.0123',
+                    321, 200, 1000 + i FROM n;",
+        )?;
+        let logs: i64 = db.conn.lock().unwrap().query_row(
+            "SELECT COUNT(*) FROM proxy_request_logs",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(logs, 20_000);
+        assert_eq!(
+            page_count(&db.snapshot_to_memory_without_rows_of(SYNC_SKIP_TABLES)?)?,
+            empty_pages
+        );
+        assert_eq!(strip_time(db.export_sql_string_for_sync()?), empty_export);
+        Ok(())
+    }
+
     /// DB-43: the sync snapshot copies schema for every table but rows only
     /// for synced tables, and dumps exactly like the full snapshot did.
     #[test]
