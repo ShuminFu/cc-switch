@@ -1,5 +1,7 @@
-//! Layering guard (TEST-30): the service, proxy and database layers must not
-//! depend on the Tauri command layer (`crate::commands`).
+//! Layering guard (TEST-30): the service, proxy and database layers, and the
+//! `ccs` CLI (CCS-100), must not depend on the Tauri command layer
+//! (`crate::commands`). The CLI also must not name `tauri` itself, as the
+//! first step towards a ccs built without Tauri/WebKit.
 //!
 //! UI-thread guard (CCS-071): Tauri runs a plain `#[tauri::command] fn`
 //! inline on the main/UI thread, so every command must be `async` (and hand
@@ -18,7 +20,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Layers that must stay independent of `crate::commands`.
-const GUARDED_LAYERS: &[&str] = &["services", "proxy", "database"];
+const GUARDED_LAYERS: &[&str] = &["services", "proxy", "database", "cli"];
 
 /// `(file relative to src/, offending path)` pairs that predate the guard.
 /// Remove an entry once the dependency is gone (the test enforces that).
@@ -254,7 +256,7 @@ fn guarded_layers_do_not_depend_on_commands() {
     }
     assert!(
         unexpected.is_empty(),
-        "service/proxy/database code must not depend on the commands layer \
+        "service/proxy/database/cli code must not depend on the commands layer \
          (move the shared type into the lower layer instead):\n{}",
         unexpected.join("\n")
     );
@@ -263,6 +265,61 @@ fn guarded_layers_do_not_depend_on_commands() {
         stale.is_empty(),
         "these ALLOWED entries are no longer needed; delete them: {stale:?}"
     );
+}
+
+/// Every textual use of the `tauri` crates in `code` (comments and strings
+/// already stripped): `tauri::`, `tauri_plugin_*`, `::tauri` or `AppHandle`.
+fn tauri_paths(code: &str) -> Vec<String> {
+    let mut hits = Vec::new();
+    for token in code.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':')) {
+        let token = token.trim_matches(':');
+        let first = token.split("::").next().unwrap_or_default();
+        if first == "tauri" || first.starts_with("tauri_plugin") || token.contains("AppHandle") {
+            hits.push(token.to_string());
+        }
+    }
+    hits
+}
+
+/// First decoupling step of CCS-100: the ccs CLI (src/cli, src/bin/ccs.rs)
+/// reaches the app only through services, database and config, never through
+/// Tauri, so it can later move to a crate without Tauri/WebKit.
+#[test]
+fn ccs_cli_does_not_use_tauri_directly() {
+    let root = src_root();
+    let mut files = vec![root.join("bin/ccs.rs")];
+    rust_files(&root.join("cli"), &mut files);
+    assert!(files.len() >= 5, "is the src layout different? {files:?}");
+    let mut violations = Vec::new();
+    for file in files {
+        let code = strip_comments_and_strings(&fs::read_to_string(&file).unwrap());
+        for hit in tauri_paths(&code) {
+            violations.push(format!("{}: {hit}", file.display()));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "the ccs CLI must not depend on Tauri; go through services instead:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn tauri_guard_detects_tauri_paths() {
+    let samples = [
+        ("use tauri::Manager;", 1),
+        ("fn f(app: &tauri::AppHandle) {}", 1),
+        ("tauri_plugin_store::StoreExt::store(&app)", 1),
+        ("let h: AppHandle = todo!();", 1),
+        ("use crate::store::AppState;", 0),
+        ("let tauri_like = 1;", 0),
+    ];
+    for (code, expected) in samples {
+        let code = strip_comments_and_strings(code);
+        assert_eq!(tauri_paths(&code).len(), expected, "{code}");
+    }
+    let ignored = strip_comments_and_strings("// tauri::Manager\nlet s = \"tauri::AppHandle\";");
+    assert!(tauri_paths(&ignored).is_empty(), "{ignored}");
 }
 
 #[test]

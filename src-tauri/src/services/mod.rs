@@ -17,6 +17,7 @@ pub mod omo;
 pub mod operation_log;
 pub mod pi_prompt_files;
 pub(crate) mod pi_state;
+pub(crate) mod post_import_sync;
 pub mod profile;
 pub mod project_binding;
 pub mod prompt;

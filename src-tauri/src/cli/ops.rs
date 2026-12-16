@@ -618,7 +618,7 @@ pub fn import(ctx: &Context, file: &Path) -> Result<Output, CliError> {
     // Same post-import sync as the GUI: live provider files, prompts, model
     // pricing and the settings cache.
     let state = AppState::new(db);
-    let warning = crate::commands::sync_support::run_post_import_sync(&state)
+    let warning = crate::services::post_import_sync::run_post_import_sync(&state)
         .err()
         .map(|e| format!("Imported, but syncing live config files failed: {e}"));
     let mut text = format!(
