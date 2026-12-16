@@ -2306,7 +2306,22 @@
     "reloadInterface": "重新加载界面",
     "configLoadFailedRestoreGuide": "如何手动恢复备份：\n{{url}}",
     "detailsCopied": "已复制详情",
-    "copyDetails": "复制详情"
+    "copyDetails": "复制详情",
+    "config": "配置错误: {{detail}}",
+    "invalidInput": "无效输入: {{detail}}",
+    "conflict": "并发冲突: {{detail}}",
+    "io": "IO 错误: {{path}}: {{detail}}",
+    "ioContext": "{{context}}: {{detail}}",
+    "json": "JSON 解析错误: {{path}}: {{detail}}",
+    "jsonSerialize": "JSON 序列化失败: {{detail}}",
+    "toml": "TOML 解析错误: {{path}}: {{detail}}",
+    "lock": "锁获取失败: {{detail}}",
+    "mcpValidation": "MCP 校验失败: {{detail}}",
+    "httpStatus": "HTTP {{status}}: {{body}}",
+    "database": "数据库错误: {{detail}}",
+    "omoConfigNotFound": "OMO 配置文件不存在",
+    "allProvidersCircuitOpen": "所有供应商已熔断，无可用渠道",
+    "noProvidersConfigured": "未配置供应商"
   },
   "presetSelector": {
     "title": "选择配置类型",

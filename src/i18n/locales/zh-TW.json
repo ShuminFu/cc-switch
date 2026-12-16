@@ -2306,7 +2306,22 @@
     "reloadInterface": "重新載入介面",
     "configLoadFailedRestoreGuide": "如何手動還原備份：\n{{url}}",
     "detailsCopied": "已複製詳細資訊",
-    "copyDetails": "複製詳細資訊"
+    "copyDetails": "複製詳細資訊",
+    "config": "設定錯誤: {{detail}}",
+    "invalidInput": "無效輸入: {{detail}}",
+    "conflict": "並行衝突: {{detail}}",
+    "io": "IO 錯誤: {{path}}: {{detail}}",
+    "ioContext": "{{context}}: {{detail}}",
+    "json": "JSON 解析錯誤: {{path}}: {{detail}}",
+    "jsonSerialize": "JSON 序列化失敗: {{detail}}",
+    "toml": "TOML 解析錯誤: {{path}}: {{detail}}",
+    "lock": "鎖定取得失敗: {{detail}}",
+    "mcpValidation": "MCP 驗證失敗: {{detail}}",
+    "httpStatus": "HTTP {{status}}: {{body}}",
+    "database": "資料庫錯誤: {{detail}}",
+    "omoConfigNotFound": "OMO 設定檔不存在",
+    "allProvidersCircuitOpen": "所有供應商已熔斷，無可用管道",
+    "noProvidersConfigured": "未設定供應商"
   },
   "presetSelector": {
     "title": "選擇設定類型",

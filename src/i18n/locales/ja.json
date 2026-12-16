@@ -2306,7 +2306,22 @@
     "reloadInterface": "画面を再読み込み",
     "configLoadFailedRestoreGuide": "バックアップを手動で復元する方法：\n{{url}}",
     "detailsCopied": "詳細をコピーしました",
-    "copyDetails": "詳細をコピー"
+    "copyDetails": "詳細をコピー",
+    "config": "設定エラー: {{detail}}",
+    "invalidInput": "入力が無効です: {{detail}}",
+    "conflict": "同時変更が検出されました: {{detail}}",
+    "io": "I/O エラー: {{path}}: {{detail}}",
+    "ioContext": "{{context}}: {{detail}}",
+    "json": "JSON 解析エラー: {{path}}: {{detail}}",
+    "jsonSerialize": "JSON のシリアライズに失敗しました: {{detail}}",
+    "toml": "TOML 解析エラー: {{path}}: {{detail}}",
+    "lock": "ロックの取得に失敗しました: {{detail}}",
+    "mcpValidation": "MCP の検証に失敗しました: {{detail}}",
+    "httpStatus": "HTTP {{status}}: {{body}}",
+    "database": "データベースエラー: {{detail}}",
+    "omoConfigNotFound": "OMO 設定ファイルが存在しません",
+    "allProvidersCircuitOpen": "すべてのプロバイダーがサーキットブレーカーで遮断され、利用できるプロバイダーがありません",
+    "noProvidersConfigured": "プロバイダーが設定されていません"
   },
   "presetSelector": {
     "title": "設定タイプを選択",

@@ -2308,7 +2308,22 @@
     "reloadInterface": "Reload interface",
     "configLoadFailedRestoreGuide": "How to restore a backup by hand:\n{{url}}",
     "detailsCopied": "Details copied",
-    "copyDetails": "Copy details"
+    "copyDetails": "Copy details",
+    "config": "Configuration error: {{detail}}",
+    "invalidInput": "Invalid input: {{detail}}",
+    "conflict": "Concurrent change detected: {{detail}}",
+    "io": "I/O error: {{path}}: {{detail}}",
+    "ioContext": "{{context}}: {{detail}}",
+    "json": "JSON parse error: {{path}}: {{detail}}",
+    "jsonSerialize": "JSON serialization failed: {{detail}}",
+    "toml": "TOML parse error: {{path}}: {{detail}}",
+    "lock": "Failed to acquire a lock: {{detail}}",
+    "mcpValidation": "MCP validation failed: {{detail}}",
+    "httpStatus": "HTTP {{status}}: {{body}}",
+    "database": "Database error: {{detail}}",
+    "omoConfigNotFound": "The OMO config file does not exist",
+    "allProvidersCircuitOpen": "All providers are circuit-broken; no provider is available",
+    "noProvidersConfigured": "No provider is configured"
   },
   "presetSelector": {
     "title": "Select Configuration Type",

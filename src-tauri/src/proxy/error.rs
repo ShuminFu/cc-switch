@@ -350,10 +350,8 @@ mod tests {
         assert!(proxy_error.to_string().contains("column"));
     }
 
-    #[test]
-    fn display_strings_are_ascii_for_api_clients() {
-        // PROXY-31: these messages reach API clients verbatim.
-        let errors = [
+    fn every_variant() -> Vec<ProxyError> {
+        vec![
             ProxyError::AlreadyRunning,
             ProxyError::NotRunning,
             ProxyError::BindFailed("x".into()),
@@ -378,10 +376,47 @@ mod tests {
             ProxyError::AuthError("x".into()),
             ProxyError::Internal("x".into()),
             ProxyError::ResponseBodyTooLarge(1),
-        ];
-        for error in errors {
+            ProxyError::RequestBodyTooLarge,
+        ]
+    }
+
+    #[test]
+    fn display_strings_are_ascii_for_api_clients() {
+        // PROXY-31: these messages reach API clients verbatim.
+        for error in every_variant() {
             assert!(error.to_string().is_ascii(), "{error}");
             assert!(error.code().starts_with("cc_switch_"));
+        }
+    }
+
+    fn has_cjk(text: &str) -> bool {
+        text.chars().any(|c| {
+            matches!(c as u32,
+                0x3040..=0x30FF // kana
+                | 0x3400..=0x4DBF
+                | 0x4E00..=0x9FFF
+                | 0xF900..=0xFAFF
+                | 0xFF00..=0xFFEF) // full-width forms
+        })
+    }
+
+    /// CCS-089 AC5 (X4-08): the bodies CLI clients receive, in both the
+    /// generic and the Anthropic rendering, carry no CJK text.
+    #[tokio::test]
+    async fn error_response_bodies_contain_no_cjk() {
+        assert!(has_cjk("配置"), "detector sanity");
+        for render in [0, 1] {
+            for error in every_variant() {
+                let label = error.to_string();
+                let response = if render == 0 {
+                    error.into_response()
+                } else {
+                    error.into_anthropic_response()
+                };
+                let bytes = response.into_body().collect().await.unwrap().to_bytes();
+                let body = String::from_utf8(bytes.to_vec()).unwrap();
+                assert!(!has_cjk(&body), "{label} (render {render}): {body}");
+            }
         }
     }
 
