@@ -1,0 +1,158 @@
+{
+  "ids": [
+    "claude:claude-official",
+    "claude:kimi",
+    "claude:kimi-for-coding",
+    "claude:packycode",
+    "claude:zetaapi",
+    "claude:apinebula",
+    "claude:aicodemirror",
+    "claude:patewayai",
+    "claude:fennoai",
+    "claude:runapi",
+    "claude:shengsuanyun",
+    "claude:aigocode",
+    "claude:qiniu",
+    "claude:aicoding",
+    "claude:subrouter",
+    "claude:apikey-fun",
+    "claude:9527code",
+    "claude:claudeapi",
+    "claude:code0",
+    "claude:teamorouter",
+    "claude:ppio",
+    "claude:claudecn",
+    "claude:火山-agent-plan",
+    "claude:火山-coding-plan",
+    "claude:byteplus",
+    "claude:volcengine-doubao",
+    "claude:siliconflow",
+    "claude:siliconflow-en",
+    "claude:a6api",
+    "claude:compshare",
+    "claude:compshare-coding-plan",
+    "claude:ccsub",
+    "claude:sssaicode",
+    "claude:soleapi",
+    "claude:micu",
+    "claude:rightcode",
+    "claude:etok-ai",
+    "claude:cubence",
+    "claude:crazyrouter",
+    "claude:dmxapi",
+    "claude:sudocode-chat",
+    "claude:sudocode-us",
+    "claude:xycai",
+    "claude:amux",
+    "claude:atlascloud",
+    "claude:gemini-native",
+    "claude:deepseek",
+    "claude:opencode-go",
+    "claude:tencent-token-plan",
+    "claude:tencent-token-plan-intl",
+    "claude:tencent-token-plan-enterprise-pro",
+    "claude:tencent-token-plan-enterprise-pro-intl",
+    "claude:tencent-token-plan-enterprise-lite",
+    "claude:tencent-token-plan-enterprise-lite-intl",
+    "claude:zhipu-glm",
+    "claude:zhipu-glm-en",
+    "claude:baidu-qianfan-coding-plan",
+    "claude:baidu-qianfan-token-plan",
+    "claude:千问ai平台",
+    "claude:千问ai平台-coding-plan",
+    "claude:千问ai平台-token-plan",
+    "claude:qwencloud",
+    "claude:qwencloud-for-coding",
+    "claude:qwencloud-token-plan",
+    "claude:stepfun",
+    "claude:stepfun-en",
+    "claude:modelscope",
+    "claude:kat-coder",
+    "claude:longcat",
+    "claude:minimax",
+    "claude:minimax-en",
+    "claude:bailing",
+    "claude:aihubmix",
+    "claude:cherryin",
+    "claude:relaxycode",
+    "claude:e-flowcode",
+    "claude:openrouter",
+    "claude:therouter",
+    "claude:novita-ai",
+    "claude:github-copilot",
+    "claude:codex",
+    "claude:xai-grok",
+    "claude:nvidia",
+    "claude:pipellm",
+    "claude:xiaomi-mimo",
+    "claude:xiaomi-mimo-token-plan-china",
+    "claude:aws-bedrock-aksk",
+    "claude:aws-bedrock-api-key",
+    "claude:jiekou-ai",
+    "claude:aicodewith"
+  ],
+  "vendors": {
+    "packycode": {
+      "apiKeyUrl": "https://www.packyapi.ai/register?aff=cc-switch",
+      "category": "third_party",
+      "endpointCandidates": [
+        "https://www.packyapi.ai",
+        "https://cf.api.fan",
+        "https://slb-v1.api.fan",
+        "https://www.packyapi.com"
+      ],
+      "icon": "packycode",
+      "isPartner": true,
+      "name": "PackyCode",
+      "partnerPromotionKey": "packycode",
+      "settingsConfig": {
+        "env": {
+          "ANTHROPIC_AUTH_TOKEN": "",
+          "ANTHROPIC_BASE_URL": "https://www.packyapi.ai"
+        }
+      },
+      "websiteUrl": "https://www.packyapi.ai"
+    },
+    "aigocode": {
+      "apiKeyUrl": "https://aigocode.app/invite/CC-SWITCH",
+      "category": "third_party",
+      "endpointCandidates": [
+        "https://api.aigocode.app"
+      ],
+      "icon": "aigocode",
+      "iconColor": "#5B7FFF",
+      "isPartner": true,
+      "name": "AIGoCode",
+      "partnerPromotionKey": "aigocode",
+      "settingsConfig": {
+        "env": {
+          "ANTHROPIC_AUTH_TOKEN": "",
+          "ANTHROPIC_BASE_URL": "https://api.aigocode.app"
+        }
+      },
+      "websiteUrl": "https://aigocode.app"
+    },
+    "cubence": {
+      "apiKeyUrl": "https://cubence.com/signup?code=CCSWITCH&source=ccs",
+      "category": "third_party",
+      "endpointCandidates": [
+        "https://api.cubence.com",
+        "https://api-cf.cubence.com",
+        "https://api-dmit.cubence.com",
+        "https://api-bwg.cubence.com"
+      ],
+      "icon": "cubence",
+      "iconColor": "#000000",
+      "isPartner": true,
+      "name": "Cubence",
+      "partnerPromotionKey": "cubence",
+      "settingsConfig": {
+        "env": {
+          "ANTHROPIC_AUTH_TOKEN": "",
+          "ANTHROPIC_BASE_URL": "https://api.cubence.com"
+        }
+      },
+      "websiteUrl": "https://cubence.com"
+    }
+  }
+}

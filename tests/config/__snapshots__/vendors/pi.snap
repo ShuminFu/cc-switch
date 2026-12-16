@@ -1,0 +1,244 @@
+{
+  "ids": [
+    "pi:kimi",
+    "pi:kimi-for-coding",
+    "pi:packycode",
+    "pi:zetaapi",
+    "pi:apinebula",
+    "pi:aicodemirror",
+    "pi:fennoai",
+    "pi:runapi",
+    "pi:shengsuanyun",
+    "pi:aigocode",
+    "pi:qiniu",
+    "pi:aicoding",
+    "pi:subrouter",
+    "pi:apikey-fun",
+    "pi:9527code",
+    "pi:code0",
+    "pi:teamorouter",
+    "pi:ppio",
+    "pi:claudecn",
+    "pi:火山agentplan",
+    "pi:byteplus",
+    "pi:volcengine-doubao",
+    "pi:a6api",
+    "pi:ccsub",
+    "pi:sssaicode",
+    "pi:soleapi",
+    "pi:micu",
+    "pi:rightcode",
+    "pi:etok-ai",
+    "pi:cubence",
+    "pi:crazyrouter",
+    "pi:dmxapi",
+    "pi:sudocode-chat",
+    "pi:sudocode-us",
+    "pi:amux",
+    "pi:atlascloud",
+    "pi:deepseek",
+    "pi:zhipu-glm",
+    "pi:zhipu-glm-en",
+    "pi:千问ai平台",
+    "pi:千问ai平台-token-plan",
+    "pi:qwencloud",
+    "pi:qwencloud-for-coding",
+    "pi:qwencloud-token-plan",
+    "pi:stepfun",
+    "pi:stepfun-en",
+    "pi:stepfun-step-plan",
+    "pi:modelscope",
+    "pi:kat-coder",
+    "pi:longcat",
+    "pi:minimax",
+    "pi:minimax-en",
+    "pi:bailing",
+    "pi:xiaomi-mimo",
+    "pi:xiaomi-mimo-token-plan-china",
+    "pi:opencode-go",
+    "pi:aihubmix",
+    "pi:cherryin",
+    "pi:openrouter",
+    "pi:therouter",
+    "pi:novita-ai",
+    "pi:nvidia",
+    "pi:pipellm",
+    "pi:aicodewith",
+    "pi:e-flowcode",
+    "pi:aws-bedrock",
+    "pi:tencent-token-plan",
+    "pi:tencent-token-plan-intl",
+    "pi:tencent-token-plan-enterprise-pro",
+    "pi:tencent-token-plan-enterprise-pro-intl",
+    "pi:tencent-token-plan-enterprise-lite",
+    "pi:tencent-token-plan-enterprise-lite-intl",
+    "pi:tencent-tokenhub",
+    "pi:tencent-tokenhub-intl"
+  ],
+  "vendors": {
+    "packycode": {
+      "apiKeyUrl": "https://www.packyapi.ai/register?aff=cc-switch",
+      "category": "third_party",
+      "icon": "packycode",
+      "isPartner": true,
+      "name": "PackyCode",
+      "partnerPromotionKey": "packycode",
+      "providerKey": "cc-switch-packy-code",
+      "settingsConfig": {
+        "api": "anthropic-messages",
+        "apiKey": "",
+        "baseUrl": "https://www.packyapi.ai",
+        "models": [
+          {
+            "compat": {
+              "forceAdaptiveThinking": true
+            },
+            "contextWindow": 1000000,
+            "id": "claude-sonnet-5",
+            "input": [
+              "text",
+              "image"
+            ],
+            "maxTokens": 128000,
+            "name": "Claude Sonnet 5",
+            "reasoning": true,
+            "thinkingLevelMap": {
+              "max": "max",
+              "xhigh": "xhigh"
+            }
+          },
+          {
+            "compat": {
+              "forceAdaptiveThinking": true
+            },
+            "contextWindow": 1000000,
+            "id": "claude-opus-5",
+            "input": [
+              "text",
+              "image"
+            ],
+            "maxTokens": 128000,
+            "name": "Claude Opus 5",
+            "reasoning": true,
+            "thinkingLevelMap": {
+              "max": "max",
+              "xhigh": "xhigh"
+            }
+          }
+        ],
+        "name": "PackyCode"
+      },
+      "websiteUrl": "https://www.packyapi.ai"
+    },
+    "aigocode": {
+      "apiKeyUrl": "https://aigocode.app/invite/CC-SWITCH",
+      "category": "third_party",
+      "icon": "aigocode",
+      "iconColor": "#5B7FFF",
+      "isPartner": true,
+      "name": "AIGoCode",
+      "partnerPromotionKey": "aigocode",
+      "providerKey": "cc-switch-aigo-code",
+      "settingsConfig": {
+        "api": "anthropic-messages",
+        "apiKey": "",
+        "baseUrl": "https://api.aigocode.app",
+        "models": [
+          {
+            "compat": {
+              "forceAdaptiveThinking": true
+            },
+            "contextWindow": 1000000,
+            "id": "claude-sonnet-5",
+            "input": [
+              "text",
+              "image"
+            ],
+            "maxTokens": 128000,
+            "name": "Claude Sonnet 5",
+            "reasoning": true,
+            "thinkingLevelMap": {
+              "max": "max",
+              "xhigh": "xhigh"
+            }
+          },
+          {
+            "compat": {
+              "forceAdaptiveThinking": true
+            },
+            "contextWindow": 1000000,
+            "id": "claude-opus-5",
+            "input": [
+              "text",
+              "image"
+            ],
+            "maxTokens": 128000,
+            "name": "Claude Opus 5",
+            "reasoning": true,
+            "thinkingLevelMap": {
+              "max": "max",
+              "xhigh": "xhigh"
+            }
+          }
+        ],
+        "name": "AIGoCode"
+      },
+      "websiteUrl": "https://aigocode.app"
+    },
+    "cubence": {
+      "apiKeyUrl": "https://cubence.com/signup?code=CCSWITCH&source=ccs",
+      "category": "third_party",
+      "icon": "cubence",
+      "iconColor": "#000000",
+      "isPartner": true,
+      "name": "Cubence",
+      "partnerPromotionKey": "cubence",
+      "providerKey": "cc-switch-cubence",
+      "settingsConfig": {
+        "api": "anthropic-messages",
+        "apiKey": "",
+        "baseUrl": "https://api.cubence.com",
+        "models": [
+          {
+            "compat": {
+              "forceAdaptiveThinking": true
+            },
+            "contextWindow": 1000000,
+            "id": "claude-sonnet-5",
+            "input": [
+              "text",
+              "image"
+            ],
+            "maxTokens": 128000,
+            "name": "Claude Sonnet 5",
+            "reasoning": true,
+            "thinkingLevelMap": {
+              "max": "max",
+              "xhigh": "xhigh"
+            }
+          },
+          {
+            "compat": {
+              "forceAdaptiveThinking": true
+            },
+            "contextWindow": 1000000,
+            "id": "claude-opus-5",
+            "input": [
+              "text",
+              "image"
+            ],
+            "maxTokens": 128000,
+            "name": "Claude Opus 5",
+            "reasoning": true,
+            "thinkingLevelMap": {
+              "max": "max",
+              "xhigh": "xhigh"
+            }
+          }
+        ],
+        "name": "Cubence"
+      },
+      "websiteUrl": "https://cubence.com"
+    }
+  }
+}

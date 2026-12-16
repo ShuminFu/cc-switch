@@ -1,0 +1,192 @@
+{
+  "ids": [
+    "hermes:kimi",
+    "hermes:kimi-for-coding",
+    "hermes:packycode",
+    "hermes:zetaapi",
+    "hermes:apinebula",
+    "hermes:aicodemirror",
+    "hermes:fennoai",
+    "hermes:runapi",
+    "hermes:shengsuanyun",
+    "hermes:aigocode",
+    "hermes:qiniu",
+    "hermes:aicoding",
+    "hermes:subrouter",
+    "hermes:apikey-fun",
+    "hermes:9527code",
+    "hermes:code0",
+    "hermes:teamorouter",
+    "hermes:ppio",
+    "hermes:claudecn",
+    "hermes:火山-agent-plan",
+    "hermes:火山-coding-plan",
+    "hermes:byteplus",
+    "hermes:volcengine-doubao",
+    "hermes:siliconflow",
+    "hermes:siliconflow-en",
+    "hermes:a6api",
+    "hermes:compshare",
+    "hermes:compshare-coding-plan",
+    "hermes:ccsub",
+    "hermes:sssaicode",
+    "hermes:soleapi",
+    "hermes:micu",
+    "hermes:rightcode",
+    "hermes:etok-ai",
+    "hermes:cubence",
+    "hermes:crazyrouter",
+    "hermes:dmxapi",
+    "hermes:sudocode-chat",
+    "hermes:sudocode-us",
+    "hermes:xycai",
+    "hermes:amux",
+    "hermes:atlascloud",
+    "hermes:openrouter",
+    "hermes:deepseek",
+    "hermes:together-ai",
+    "hermes:nous-research",
+    "hermes:zhipu-glm",
+    "hermes:zhipu-glm-en",
+    "hermes:tencent-token-plan",
+    "hermes:tencent-token-plan-intl",
+    "hermes:tencent-token-plan-enterprise-pro",
+    "hermes:tencent-token-plan-enterprise-pro-intl",
+    "hermes:tencent-token-plan-enterprise-lite",
+    "hermes:tencent-token-plan-enterprise-lite-intl",
+    "hermes:baidu-qianfan-token-plan",
+    "hermes:千问ai平台",
+    "hermes:千问ai平台-coding-plan",
+    "hermes:千问ai平台-token-plan",
+    "hermes:qwencloud",
+    "hermes:qwencloud-for-coding",
+    "hermes:qwencloud-token-plan",
+    "hermes:stepfun",
+    "hermes:modelscope",
+    "hermes:kat-coder",
+    "hermes:longcat",
+    "hermes:minimax",
+    "hermes:minimax-en",
+    "hermes:bailing",
+    "hermes:aihubmix",
+    "hermes:cherryin",
+    "hermes:e-flowcode",
+    "hermes:therouter",
+    "hermes:novita-ai",
+    "hermes:nvidia",
+    "hermes:pipellm",
+    "hermes:xiaomi-mimo",
+    "hermes:xiaomi-mimo-token-plan-china",
+    "hermes:jiekou-ai",
+    "hermes:aicodewith"
+  ],
+  "vendors": {
+    "packycode": {
+      "apiKeyUrl": "https://www.packyapi.ai/register?aff=cc-switch",
+      "category": "third_party",
+      "icon": "packycode",
+      "isPartner": true,
+      "name": "PackyCode",
+      "partnerPromotionKey": "packycode",
+      "settingsConfig": {
+        "api_key": "",
+        "api_mode": "anthropic_messages",
+        "base_url": "https://www.packyapi.ai",
+        "models": [
+          {
+            "id": "claude-opus-5",
+            "name": "Claude Opus 5"
+          },
+          {
+            "id": "claude-sonnet-5",
+            "name": "Claude Sonnet 5"
+          },
+          {
+            "id": "claude-haiku-4-5-20251001",
+            "name": "Claude Haiku 4.5"
+          }
+        ],
+        "name": "packycode"
+      },
+      "suggestedDefaults": {
+        "model": {
+          "default": "claude-opus-5",
+          "provider": "packycode"
+        }
+      },
+      "websiteUrl": "https://www.packyapi.ai"
+    },
+    "aigocode": {
+      "apiKeyUrl": "https://aigocode.app/invite/CC-SWITCH",
+      "category": "third_party",
+      "icon": "aigocode",
+      "iconColor": "#5B7FFF",
+      "isPartner": true,
+      "name": "AIGoCode",
+      "partnerPromotionKey": "aigocode",
+      "settingsConfig": {
+        "api_key": "",
+        "api_mode": "anthropic_messages",
+        "base_url": "https://api.aigocode.app",
+        "models": [
+          {
+            "id": "claude-opus-5",
+            "name": "Claude Opus 5"
+          },
+          {
+            "id": "claude-sonnet-5",
+            "name": "Claude Sonnet 5"
+          },
+          {
+            "id": "claude-haiku-4-5-20251001",
+            "name": "Claude Haiku 4.5"
+          }
+        ],
+        "name": "aigocode"
+      },
+      "suggestedDefaults": {
+        "model": {
+          "default": "claude-opus-5",
+          "provider": "aigocode"
+        }
+      },
+      "websiteUrl": "https://aigocode.app"
+    },
+    "cubence": {
+      "apiKeyUrl": "https://cubence.com/signup?code=CCSWITCH&source=ccs",
+      "category": "third_party",
+      "icon": "cubence",
+      "iconColor": "#000000",
+      "isPartner": true,
+      "name": "Cubence",
+      "partnerPromotionKey": "cubence",
+      "settingsConfig": {
+        "api_key": "",
+        "api_mode": "anthropic_messages",
+        "base_url": "https://api.cubence.com",
+        "models": [
+          {
+            "id": "claude-opus-5",
+            "name": "Claude Opus 5"
+          },
+          {
+            "id": "claude-sonnet-5",
+            "name": "Claude Sonnet 5"
+          },
+          {
+            "id": "claude-haiku-4-5-20251001",
+            "name": "Claude Haiku 4.5"
+          }
+        ],
+        "name": "cubence"
+      },
+      "suggestedDefaults": {
+        "model": {
+          "default": "claude-opus-5",
+          "provider": "cubence"
+        }
+      },
+      "websiteUrl": "https://cubence.com"
+    }
+  }
+}

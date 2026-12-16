@@ -1,0 +1,257 @@
+{
+  "ids": [
+    "openclaw:kimi",
+    "openclaw:kimi-for-coding",
+    "openclaw:packycode",
+    "openclaw:zetaapi",
+    "openclaw:apinebula",
+    "openclaw:aicodemirror",
+    "openclaw:fennoai",
+    "openclaw:runapi",
+    "openclaw:shengsuanyun",
+    "openclaw:aigocode",
+    "openclaw:qiniu",
+    "openclaw:aicoding",
+    "openclaw:subrouter",
+    "openclaw:apikey-fun",
+    "openclaw:9527code",
+    "openclaw:code0",
+    "openclaw:teamorouter",
+    "openclaw:ppio",
+    "openclaw:claudecn",
+    "openclaw:火山-agent-plan",
+    "openclaw:火山-coding-plan",
+    "openclaw:byteplus",
+    "openclaw:volcengine-doubao",
+    "openclaw:siliconflow",
+    "openclaw:siliconflow-en",
+    "openclaw:a6api",
+    "openclaw:compshare",
+    "openclaw:compshare-coding-plan",
+    "openclaw:ccsub",
+    "openclaw:sssaicode",
+    "openclaw:soleapi",
+    "openclaw:micu",
+    "openclaw:rightcode",
+    "openclaw:etok-ai",
+    "openclaw:cubence",
+    "openclaw:crazyrouter",
+    "openclaw:dmxapi",
+    "openclaw:sudocode-chat",
+    "openclaw:sudocode-us",
+    "openclaw:xycai",
+    "openclaw:amux",
+    "openclaw:atlascloud",
+    "openclaw:deepseek",
+    "openclaw:zhipu-glm",
+    "openclaw:zhipu-glm-en",
+    "openclaw:tencent-token-plan",
+    "openclaw:tencent-token-plan-intl",
+    "openclaw:tencent-token-plan-enterprise-pro",
+    "openclaw:tencent-token-plan-enterprise-pro-intl",
+    "openclaw:tencent-token-plan-enterprise-lite",
+    "openclaw:tencent-token-plan-enterprise-lite-intl",
+    "openclaw:baidu-qianfan-token-plan",
+    "openclaw:千问ai平台",
+    "openclaw:千问ai平台-token-plan",
+    "openclaw:qwencloud",
+    "openclaw:qwencloud-for-coding",
+    "openclaw:qwencloud-token-plan",
+    "openclaw:stepfun",
+    "openclaw:stepfun-en",
+    "openclaw:minimax",
+    "openclaw:minimax-en",
+    "openclaw:kat-coder",
+    "openclaw:longcat",
+    "openclaw:bailing",
+    "openclaw:xiaomi-mimo",
+    "openclaw:xiaomi-mimo-token-plan-china",
+    "openclaw:aihubmix",
+    "openclaw:cherryin",
+    "openclaw:openrouter",
+    "openclaw:therouter",
+    "openclaw:modelscope",
+    "openclaw:novita-ai",
+    "openclaw:nvidia",
+    "openclaw:pipellm",
+    "openclaw:e-flowcode",
+    "openclaw:aws-bedrock",
+    "openclaw:jiekou-ai",
+    "openclaw:aicodewith"
+  ],
+  "vendors": {
+    "packycode": {
+      "apiKeyUrl": "https://www.packyapi.ai/register?aff=cc-switch",
+      "category": "third_party",
+      "icon": "packycode",
+      "isPartner": true,
+      "name": "PackyCode",
+      "partnerPromotionKey": "packycode",
+      "settingsConfig": {
+        "api": "anthropic-messages",
+        "apiKey": "",
+        "baseUrl": "https://www.packyapi.ai",
+        "models": [
+          {
+            "contextWindow": 1000000,
+            "cost": {
+              "input": 5,
+              "output": 25
+            },
+            "id": "claude-opus-5",
+            "name": "Claude Opus 5"
+          },
+          {
+            "contextWindow": 1000000,
+            "cost": {
+              "input": 3,
+              "output": 15
+            },
+            "id": "claude-sonnet-5",
+            "name": "Claude Sonnet 5"
+          }
+        ]
+      },
+      "suggestedDefaults": {
+        "model": {
+          "fallbacks": [
+            "packycode/claude-sonnet-5"
+          ],
+          "primary": "packycode/claude-opus-5"
+        },
+        "modelCatalog": {
+          "packycode/claude-opus-5": {
+            "alias": "Opus"
+          },
+          "packycode/claude-sonnet-5": {
+            "alias": "Sonnet"
+          }
+        }
+      },
+      "templateValues": {
+        "apiKey": {
+          "editorValue": "",
+          "label": "API Key",
+          "placeholder": ""
+        }
+      },
+      "websiteUrl": "https://www.packyapi.ai"
+    },
+    "aigocode": {
+      "apiKeyUrl": "https://aigocode.app/invite/CC-SWITCH",
+      "category": "third_party",
+      "icon": "aigocode",
+      "iconColor": "#5B7FFF",
+      "isPartner": true,
+      "name": "AIGoCode",
+      "partnerPromotionKey": "aigocode",
+      "settingsConfig": {
+        "api": "anthropic-messages",
+        "apiKey": "",
+        "baseUrl": "https://api.aigocode.app",
+        "models": [
+          {
+            "contextWindow": 1000000,
+            "cost": {
+              "input": 5,
+              "output": 25
+            },
+            "id": "claude-opus-5",
+            "name": "Claude Opus 5"
+          },
+          {
+            "contextWindow": 1000000,
+            "cost": {
+              "input": 3,
+              "output": 15
+            },
+            "id": "claude-sonnet-5",
+            "name": "Claude Sonnet 5"
+          }
+        ]
+      },
+      "suggestedDefaults": {
+        "model": {
+          "fallbacks": [
+            "aigocode/claude-sonnet-5"
+          ],
+          "primary": "aigocode/claude-opus-5"
+        },
+        "modelCatalog": {
+          "aigocode/claude-opus-5": {
+            "alias": "Opus"
+          },
+          "aigocode/claude-sonnet-5": {
+            "alias": "Sonnet"
+          }
+        }
+      },
+      "templateValues": {
+        "apiKey": {
+          "editorValue": "",
+          "label": "API Key",
+          "placeholder": ""
+        }
+      },
+      "websiteUrl": "https://aigocode.app"
+    },
+    "cubence": {
+      "apiKeyUrl": "https://cubence.com/signup?code=CCSWITCH&source=ccs",
+      "category": "third_party",
+      "icon": "cubence",
+      "iconColor": "#000000",
+      "isPartner": true,
+      "name": "Cubence",
+      "partnerPromotionKey": "cubence",
+      "settingsConfig": {
+        "api": "anthropic-messages",
+        "apiKey": "",
+        "baseUrl": "https://api.cubence.com",
+        "models": [
+          {
+            "contextWindow": 1000000,
+            "cost": {
+              "input": 5,
+              "output": 25
+            },
+            "id": "claude-opus-5",
+            "name": "Claude Opus 5"
+          },
+          {
+            "contextWindow": 1000000,
+            "cost": {
+              "input": 3,
+              "output": 15
+            },
+            "id": "claude-sonnet-5",
+            "name": "Claude Sonnet 5"
+          }
+        ]
+      },
+      "suggestedDefaults": {
+        "model": {
+          "fallbacks": [
+            "cubence/claude-sonnet-5"
+          ],
+          "primary": "cubence/claude-opus-5"
+        },
+        "modelCatalog": {
+          "cubence/claude-opus-5": {
+            "alias": "Opus"
+          },
+          "cubence/claude-sonnet-5": {
+            "alias": "Sonnet"
+          }
+        }
+      },
+      "templateValues": {
+        "apiKey": {
+          "editorValue": "",
+          "label": "API Key",
+          "placeholder": ""
+        }
+      },
+      "websiteUrl": "https://cubence.com"
+    }
+  }
+}

@@ -1,0 +1,185 @@
+{
+  "ids": [
+    "opencode:kimi",
+    "opencode:kimi-for-coding",
+    "opencode:packycode",
+    "opencode:zetaapi",
+    "opencode:apinebula",
+    "opencode:aicodemirror",
+    "opencode:fennoai",
+    "opencode:runapi",
+    "opencode:shengsuanyun",
+    "opencode:aigocode",
+    "opencode:qiniu",
+    "opencode:aicoding",
+    "opencode:subrouter",
+    "opencode:apikey-fun",
+    "opencode:9527code",
+    "opencode:code0",
+    "opencode:teamorouter",
+    "opencode:ppio",
+    "opencode:claudecn",
+    "opencode:火山-agent-plan",
+    "opencode:火山-coding-plan",
+    "opencode:byteplus",
+    "opencode:volcengine-doubao",
+    "opencode:a6api",
+    "opencode:ccsub",
+    "opencode:sssaicode",
+    "opencode:soleapi",
+    "opencode:micu",
+    "opencode:rightcode",
+    "opencode:etok-ai",
+    "opencode:cubence",
+    "opencode:crazyrouter",
+    "opencode:dmxapi",
+    "opencode:sudocode-chat",
+    "opencode:sudocode-us",
+    "opencode:xycai",
+    "opencode:amux",
+    "opencode:atlascloud",
+    "opencode:deepseek",
+    "opencode:zhipu-glm",
+    "opencode:zhipu-glm-en",
+    "opencode:tencent-token-plan",
+    "opencode:tencent-token-plan-intl",
+    "opencode:tencent-token-plan-enterprise-pro",
+    "opencode:tencent-token-plan-enterprise-pro-intl",
+    "opencode:tencent-token-plan-enterprise-lite",
+    "opencode:tencent-token-plan-enterprise-lite-intl",
+    "opencode:baidu-qianfan-token-plan",
+    "opencode:千问ai平台",
+    "opencode:千问ai平台-token-plan",
+    "opencode:qwencloud",
+    "opencode:qwencloud-for-coding",
+    "opencode:qwencloud-token-plan",
+    "opencode:stepfun",
+    "opencode:stepfun-en",
+    "opencode:stepfun-step-plan",
+    "opencode:modelscope",
+    "opencode:kat-coder",
+    "opencode:longcat",
+    "opencode:minimax",
+    "opencode:minimax-en",
+    "opencode:bailing",
+    "opencode:xiaomi-mimo",
+    "opencode:xiaomi-mimo-token-plan-china",
+    "opencode:opencode-go",
+    "opencode:aihubmix",
+    "opencode:cherryin",
+    "opencode:openrouter",
+    "opencode:therouter",
+    "opencode:novita-ai",
+    "opencode:nvidia",
+    "opencode:pipellm",
+    "opencode:e-flowcode",
+    "opencode:aws-bedrock",
+    "opencode:oh-my-opencode",
+    "opencode:oh-my-opencode-slim",
+    "opencode:jiekou-ai",
+    "opencode:aicodewith"
+  ],
+  "vendors": {
+    "packycode": {
+      "apiKeyUrl": "https://www.packyapi.ai/register?aff=cc-switch",
+      "category": "third_party",
+      "icon": "packycode",
+      "isPartner": true,
+      "name": "PackyCode",
+      "partnerPromotionKey": "packycode",
+      "settingsConfig": {
+        "models": {
+          "claude-opus-5": {
+            "name": "Claude Opus 5"
+          },
+          "claude-sonnet-5": {
+            "name": "Claude Sonnet 5"
+          }
+        },
+        "name": "PackyCode",
+        "npm": "@ai-sdk/anthropic",
+        "options": {
+          "apiKey": "",
+          "baseURL": "https://www.packyapi.ai/v1",
+          "setCacheKey": true
+        }
+      },
+      "templateValues": {
+        "apiKey": {
+          "editorValue": "",
+          "label": "API Key",
+          "placeholder": ""
+        }
+      },
+      "websiteUrl": "https://www.packyapi.ai"
+    },
+    "aigocode": {
+      "apiKeyUrl": "https://aigocode.app/invite/CC-SWITCH",
+      "category": "third_party",
+      "icon": "aigocode",
+      "iconColor": "#5B7FFF",
+      "isPartner": true,
+      "name": "AIGoCode",
+      "partnerPromotionKey": "aigocode",
+      "settingsConfig": {
+        "models": {
+          "claude-opus-5": {
+            "name": "Claude Opus 5"
+          },
+          "claude-sonnet-5": {
+            "name": "Claude Sonnet 5"
+          }
+        },
+        "name": "AIGoCode",
+        "npm": "@ai-sdk/anthropic",
+        "options": {
+          "apiKey": "",
+          "baseURL": "https://api.aigocode.app",
+          "setCacheKey": true
+        }
+      },
+      "templateValues": {
+        "apiKey": {
+          "editorValue": "",
+          "label": "API Key",
+          "placeholder": ""
+        }
+      },
+      "websiteUrl": "https://aigocode.app"
+    },
+    "cubence": {
+      "apiKeyUrl": "https://cubence.com/signup?code=CCSWITCH&source=ccs",
+      "category": "third_party",
+      "icon": "cubence",
+      "iconColor": "#000000",
+      "isPartner": true,
+      "name": "Cubence",
+      "partnerPromotionKey": "cubence",
+      "settingsConfig": {
+        "models": {
+          "claude-opus-5": {
+            "name": "Claude Opus 5"
+          },
+          "claude-sonnet-5": {
+            "name": "Claude Sonnet 5"
+          }
+        },
+        "name": "Cubence",
+        "npm": "@ai-sdk/anthropic",
+        "options": {
+          "apiKey": "",
+          "baseURL": "https://api.cubence.com/v1",
+          "setCacheKey": true
+        }
+      },
+      "templateValues": {
+        "apiKey": {
+          "editorValue": "",
+          "label": "API Key",
+          "placeholder": ""
+        }
+      },
+      "websiteUrl": "https://cubence.com"
+    }
+  }
+}

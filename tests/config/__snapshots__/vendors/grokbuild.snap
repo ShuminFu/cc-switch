@@ -1,0 +1,102 @@
+{
+  "ids": [
+    "grokbuild:grok-official",
+    "grokbuild:packycode",
+    "grokbuild:zetaapi",
+    "grokbuild:apinebula",
+    "grokbuild:aicodemirror",
+    "grokbuild:patewayai",
+    "grokbuild:fennoai",
+    "grokbuild:runapi",
+    "grokbuild:shengsuanyun",
+    "grokbuild:aigocode",
+    "grokbuild:qiniu",
+    "grokbuild:subrouter",
+    "grokbuild:apikey-fun",
+    "grokbuild:9527code",
+    "grokbuild:code0",
+    "grokbuild:teamorouter",
+    "grokbuild:claudecn",
+    "grokbuild:a6api",
+    "grokbuild:compshare",
+    "grokbuild:compshare-coding-plan",
+    "grokbuild:ccsub",
+    "grokbuild:sssaicode",
+    "grokbuild:soleapi",
+    "grokbuild:micu",
+    "grokbuild:rightcode",
+    "grokbuild:etok-ai",
+    "grokbuild:cubence",
+    "grokbuild:crazyrouter",
+    "grokbuild:dmxapi",
+    "grokbuild:sudocode-chat",
+    "grokbuild:sudocode-us",
+    "grokbuild:xai-grok",
+    "grokbuild:amux",
+    "grokbuild:aihubmix",
+    "grokbuild:cherryin",
+    "grokbuild:relaxycode",
+    "grokbuild:e-flowcode",
+    "grokbuild:pipellm",
+    "grokbuild:openrouter",
+    "grokbuild:therouter"
+  ],
+  "vendors": {
+    "packycode": {
+      "apiKeyUrl": "https://www.packyapi.ai/register?aff=cc-switch",
+      "auth": {
+        "OPENAI_API_KEY": ""
+      },
+      "category": "third_party",
+      "config": "model_provider = \"custom\"\nmodel = \"grok-4.5\"\n\n[model_providers.custom]\nname = \"PackyCode\"\nbase_url = \"https://www.packyapi.ai/v1\"\nwire_api = \"responses\"\nrequires_openai_auth = true",
+      "endpointCandidates": [
+        "https://www.packyapi.ai/v1",
+        "https://cf.api.fan/v1",
+        "https://slb-v1.api.fan/v1",
+        "https://www.packyapi.com/v1"
+      ],
+      "icon": "packycode",
+      "isPartner": true,
+      "name": "PackyCode",
+      "partnerPromotionKey": "packycode",
+      "websiteUrl": "https://www.packyapi.ai"
+    },
+    "aigocode": {
+      "apiKeyUrl": "https://aigocode.app/invite/CC-SWITCH",
+      "auth": {
+        "OPENAI_API_KEY": ""
+      },
+      "category": "third_party",
+      "config": "model_provider = \"custom\"\nmodel = \"grok-4.5\"\n\n[model_providers.custom]\nname = \"AIGoCode\"\nbase_url = \"https://api.aigocode.app\"\nwire_api = \"responses\"\nrequires_openai_auth = true",
+      "endpointCandidates": [
+        "https://api.aigocode.app"
+      ],
+      "icon": "aigocode",
+      "iconColor": "#5B7FFF",
+      "isPartner": true,
+      "name": "AIGoCode",
+      "partnerPromotionKey": "aigocode",
+      "websiteUrl": "https://aigocode.app"
+    },
+    "cubence": {
+      "apiKeyUrl": "https://cubence.com/signup?code=CCSWITCH&source=ccs",
+      "auth": {
+        "OPENAI_API_KEY": ""
+      },
+      "category": "third_party",
+      "config": "model_provider = \"custom\"\nmodel = \"grok-4.5\"\n\n[model_providers.custom]\nname = \"Cubence\"\nbase_url = \"https://api.cubence.com/v1\"\nwire_api = \"responses\"\nrequires_openai_auth = true",
+      "endpointCandidates": [
+        "https://api.cubence.com/v1",
+        "https://api-cf.cubence.com/v1",
+        "https://api-dmit.cubence.com/v1",
+        "https://api-bwg.cubence.com/v1"
+      ],
+      "icon": "cubence",
+      "iconColor": "#000000",
+      "isPartner": true,
+      "name": "Cubence",
+      "partnerPromotionKey": "cubence",
+      "websiteUrl": "https://cubence.com"
+    }
+  }
+}

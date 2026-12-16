@@ -1,0 +1,197 @@
+{
+  "ids": [
+    "claude-desktop:claude-desktop-official",
+    "claude-desktop:kimi",
+    "claude-desktop:kimi-for-coding",
+    "claude-desktop:packycode",
+    "claude-desktop:zetaapi",
+    "claude-desktop:apinebula",
+    "claude-desktop:aicodemirror",
+    "claude-desktop:patewayai",
+    "claude-desktop:fennoai",
+    "claude-desktop:runapi",
+    "claude-desktop:shengsuanyun",
+    "claude-desktop:aigocode",
+    "claude-desktop:qiniu",
+    "claude-desktop:aicoding",
+    "claude-desktop:subrouter",
+    "claude-desktop:apikey-fun",
+    "claude-desktop:9527code",
+    "claude-desktop:claudeapi",
+    "claude-desktop:code0",
+    "claude-desktop:teamorouter",
+    "claude-desktop:ppio",
+    "claude-desktop:claudecn",
+    "claude-desktop:火山-agent-plan",
+    "claude-desktop:火山-coding-plan",
+    "claude-desktop:byteplus",
+    "claude-desktop:volcengine-doubao",
+    "claude-desktop:siliconflow",
+    "claude-desktop:siliconflow-en",
+    "claude-desktop:a6api",
+    "claude-desktop:compshare",
+    "claude-desktop:compshare-coding-plan",
+    "claude-desktop:ccsub",
+    "claude-desktop:sssaicode",
+    "claude-desktop:soleapi",
+    "claude-desktop:micu",
+    "claude-desktop:rightcode",
+    "claude-desktop:etok-ai",
+    "claude-desktop:cubence",
+    "claude-desktop:crazyrouter",
+    "claude-desktop:dmxapi",
+    "claude-desktop:sudocode-chat",
+    "claude-desktop:sudocode-us",
+    "claude-desktop:xycai",
+    "claude-desktop:amux",
+    "claude-desktop:atlascloud",
+    "claude-desktop:gemini-native",
+    "claude-desktop:github-copilot",
+    "claude-desktop:codex",
+    "claude-desktop:xai-grok",
+    "claude-desktop:deepseek",
+    "claude-desktop:opencode-go",
+    "claude-desktop:tencent-token-plan",
+    "claude-desktop:tencent-token-plan-intl",
+    "claude-desktop:tencent-token-plan-enterprise-pro",
+    "claude-desktop:tencent-token-plan-enterprise-pro-intl",
+    "claude-desktop:tencent-token-plan-enterprise-lite",
+    "claude-desktop:tencent-token-plan-enterprise-lite-intl",
+    "claude-desktop:zhipu-glm",
+    "claude-desktop:zhipu-glm-en",
+    "claude-desktop:baidu-qianfan-coding-plan",
+    "claude-desktop:baidu-qianfan-token-plan",
+    "claude-desktop:千问ai平台",
+    "claude-desktop:千问ai平台-coding-plan",
+    "claude-desktop:千问ai平台-token-plan",
+    "claude-desktop:qwencloud",
+    "claude-desktop:qwencloud-for-coding",
+    "claude-desktop:qwencloud-token-plan",
+    "claude-desktop:stepfun",
+    "claude-desktop:stepfun-en",
+    "claude-desktop:modelscope",
+    "claude-desktop:longcat",
+    "claude-desktop:minimax",
+    "claude-desktop:minimax-en",
+    "claude-desktop:bailing",
+    "claude-desktop:aihubmix",
+    "claude-desktop:cherryin",
+    "claude-desktop:relaxycode",
+    "claude-desktop:e-flowcode",
+    "claude-desktop:openrouter",
+    "claude-desktop:therouter",
+    "claude-desktop:novita-ai",
+    "claude-desktop:nvidia",
+    "claude-desktop:pipellm",
+    "claude-desktop:xiaomi-mimo",
+    "claude-desktop:xiaomi-mimo-token-plan-china",
+    "claude-desktop:jiekou-ai",
+    "claude-desktop:aicodewith"
+  ],
+  "vendors": {
+    "packycode": {
+      "apiFormat": "anthropic",
+      "apiKeyUrl": "https://www.packyapi.ai/register?aff=cc-switch",
+      "baseUrl": "https://www.packyapi.ai",
+      "category": "third_party",
+      "endpointCandidates": [
+        "https://www.packyapi.ai",
+        "https://cf.api.fan",
+        "https://slb-v1.api.fan",
+        "https://www.packyapi.com"
+      ],
+      "icon": "packycode",
+      "isPartner": true,
+      "mode": "direct",
+      "modelRoutes": [
+        {
+          "routeId": "claude-sonnet-5",
+          "supports1m": false,
+          "upstreamModel": "claude-sonnet-5"
+        },
+        {
+          "routeId": "claude-opus-5",
+          "supports1m": false,
+          "upstreamModel": "claude-opus-5"
+        },
+        {
+          "routeId": "claude-haiku-4-5",
+          "supports1m": false,
+          "upstreamModel": "claude-haiku-4-5"
+        }
+      ],
+      "name": "PackyCode",
+      "partnerPromotionKey": "packycode",
+      "websiteUrl": "https://www.packyapi.ai"
+    },
+    "aigocode": {
+      "apiFormat": "anthropic",
+      "apiKeyUrl": "https://aigocode.app/invite/CC-SWITCH",
+      "baseUrl": "https://api.aigocode.app",
+      "category": "third_party",
+      "endpointCandidates": [
+        "https://api.aigocode.app"
+      ],
+      "icon": "aigocode",
+      "iconColor": "#5B7FFF",
+      "isPartner": true,
+      "mode": "direct",
+      "modelRoutes": [
+        {
+          "routeId": "claude-sonnet-5",
+          "supports1m": false,
+          "upstreamModel": "claude-sonnet-5"
+        },
+        {
+          "routeId": "claude-opus-5",
+          "supports1m": false,
+          "upstreamModel": "claude-opus-5"
+        },
+        {
+          "routeId": "claude-haiku-4-5",
+          "supports1m": false,
+          "upstreamModel": "claude-haiku-4-5"
+        }
+      ],
+      "name": "AIGoCode",
+      "partnerPromotionKey": "aigocode",
+      "websiteUrl": "https://aigocode.app"
+    },
+    "cubence": {
+      "apiFormat": "anthropic",
+      "apiKeyUrl": "https://cubence.com/signup?code=CCSWITCH&source=ccs",
+      "baseUrl": "https://api.cubence.com",
+      "category": "third_party",
+      "endpointCandidates": [
+        "https://api.cubence.com",
+        "https://api-cf.cubence.com",
+        "https://api-dmit.cubence.com",
+        "https://api-bwg.cubence.com"
+      ],
+      "icon": "cubence",
+      "iconColor": "#000000",
+      "isPartner": true,
+      "mode": "direct",
+      "modelRoutes": [
+        {
+          "routeId": "claude-sonnet-5",
+          "supports1m": false,
+          "upstreamModel": "claude-sonnet-5"
+        },
+        {
+          "routeId": "claude-opus-5",
+          "supports1m": false,
+          "upstreamModel": "claude-opus-5"
+        },
+        {
+          "routeId": "claude-haiku-4-5",
+          "supports1m": false,
+          "upstreamModel": "claude-haiku-4-5"
+        }
+      ],
+      "name": "Cubence",
+      "partnerPromotionKey": "cubence",
+      "websiteUrl": "https://cubence.com"
+    }
+  }
+}

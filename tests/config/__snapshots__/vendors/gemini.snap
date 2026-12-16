@@ -1,0 +1,103 @@
+{
+  "ids": [
+    "gemini:google-official",
+    "gemini:packycode",
+    "gemini:apinebula",
+    "gemini:aicodemirror",
+    "gemini:shengsuanyun",
+    "gemini:aigocode",
+    "gemini:qiniu",
+    "gemini:aicoding",
+    "gemini:subrouter",
+    "gemini:apikey-fun",
+    "gemini:9527code",
+    "gemini:code0",
+    "gemini:a6api",
+    "gemini:sssaicode",
+    "gemini:soleapi",
+    "gemini:etok-ai",
+    "gemini:cubence",
+    "gemini:crazyrouter",
+    "gemini:sudocode-us",
+    "gemini:xycai",
+    "gemini:e-flowcode",
+    "gemini:cherryin",
+    "gemini:openrouter",
+    "gemini:therouter",
+    "gemini:aicodewith",
+    "gemini:自定义"
+  ],
+  "vendors": {
+    "packycode": {
+      "apiKeyUrl": "https://www.packyapi.ai/register?aff=cc-switch",
+      "baseURL": "https://www.packyapi.ai",
+      "category": "third_party",
+      "description": "PackyCode",
+      "endpointCandidates": [
+        "https://www.packyapi.ai",
+        "https://cf.api.fan",
+        "https://slb-v1.api.fan",
+        "https://www.packyapi.com"
+      ],
+      "icon": "packycode",
+      "isPartner": true,
+      "model": "gemini-3.6-flash",
+      "name": "PackyCode",
+      "partnerPromotionKey": "packycode",
+      "settingsConfig": {
+        "env": {
+          "GEMINI_MODEL": "gemini-3.6-flash",
+          "GOOGLE_GEMINI_BASE_URL": "https://www.packyapi.ai"
+        }
+      },
+      "websiteUrl": "https://www.packyapi.ai"
+    },
+    "aigocode": {
+      "apiKeyUrl": "https://aigocode.app/invite/CC-SWITCH",
+      "baseURL": "https://api.aigocode.app",
+      "category": "third_party",
+      "description": "AIGoCode",
+      "endpointCandidates": [
+        "https://api.aigocode.app"
+      ],
+      "icon": "aigocode",
+      "iconColor": "#5B7FFF",
+      "isPartner": true,
+      "model": "gemini-3.6-flash",
+      "name": "AIGoCode",
+      "partnerPromotionKey": "aigocode",
+      "settingsConfig": {
+        "env": {
+          "GEMINI_MODEL": "gemini-3.6-flash",
+          "GOOGLE_GEMINI_BASE_URL": "https://api.aigocode.app"
+        }
+      },
+      "websiteUrl": "https://aigocode.app"
+    },
+    "cubence": {
+      "apiKeyUrl": "https://cubence.com/signup?code=CCSWITCH&source=ccs",
+      "baseURL": "https://api.cubence.com",
+      "category": "third_party",
+      "description": "Cubence",
+      "endpointCandidates": [
+        "https://api.cubence.com/v1",
+        "https://api-cf.cubence.com/v1",
+        "https://api-dmit.cubence.com/v1",
+        "https://api-bwg.cubence.com/v1"
+      ],
+      "icon": "cubence",
+      "iconColor": "#000000",
+      "isPartner": true,
+      "model": "gemini-3.6-flash",
+      "name": "Cubence",
+      "partnerPromotionKey": "cubence",
+      "settingsConfig": {
+        "env": {
+          "GEMINI_MODEL": "gemini-3.6-flash",
+          "GOOGLE_GEMINI_BASE_URL": "https://api.cubence.com"
+        }
+      },
+      "websiteUrl": "https://cubence.com"
+    }
+  }
+}
