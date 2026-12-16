@@ -5,7 +5,6 @@
 use crate::app_config::AppType;
 use crate::error::AppError;
 use crate::provider::{UsageData, UsageResult, UsageScript};
-use crate::settings;
 use crate::store::AppState;
 use crate::usage_script;
 
@@ -69,9 +68,7 @@ pub(crate) async fn execute_and_format_usage_result(
                 }
             }
 
-            let lang = settings::get_settings()
-                .language
-                .unwrap_or_else(|| crate::tray::detect_system_tray_language().to_string());
+            let lang = crate::i18n::backend_language();
             let msg = localized_error_message(err, &lang);
 
             Ok(UsageResult {

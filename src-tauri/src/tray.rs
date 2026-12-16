@@ -65,53 +65,6 @@ pub struct TrayTexts {
     pub no_project_label: &'static str,
 }
 
-/// 将系统区域标识映射为托盘支持的语言码。
-///
-/// 镜像前端 `i18n/getInitialLanguage` 的判定顺序，确保首次安装
-/// （`settings.language` 尚未写入）时托盘语言与界面语言一致：
-/// 繁中系统（zh-TW/HK/MO/Hant）→ `zh-TW`，其余 zh → `zh`，
-/// 日文 → `ja`，英文 → `en`，其余未知区域（de/fr/ko 等）回退到 `en`
-/// （与前端默认一致）。
-fn map_locale_to_tray_language(locale: &str) -> &'static str {
-    // 部分平台返回 POSIX 风格的 `zh_TW`，统一成 BCP 47 的连字符形式。
-    let locale = locale.to_lowercase().replace('_', "-");
-    if locale == "zh" {
-        "zh"
-    } else if locale.starts_with("zh-tw")
-        || locale.starts_with("zh-hk")
-        || locale.starts_with("zh-mo")
-        || locale.starts_with("zh-hant")
-    {
-        "zh-TW"
-    } else if locale.starts_with("zh") {
-        "zh"
-    } else if locale.starts_with("ja") {
-        "ja"
-    } else {
-        // 英文以及所有未知区域
-        "en"
-    }
-}
-
-/// 读取系统区域并映射为应用语言码；取不到区域时回退到 `en`。
-///
-/// 后端其它在 `settings.language` 未设置时需要选择提示语言的地方也复用它。
-pub(crate) fn detect_system_tray_language() -> &'static str {
-    sys_locale::get_locale()
-        .as_deref()
-        .map(map_locale_to_tray_language)
-        .unwrap_or("en")
-}
-
-/// The one backend language source (CMD-17): `settings.language` when set,
-/// otherwise the system locale. Used by the tray and the startup dialogs.
-pub(crate) fn backend_language() -> String {
-    crate::settings::get_settings()
-        .language
-        .filter(|l| !l.trim().is_empty())
-        .unwrap_or_else(|| detect_system_tray_language().to_string())
-}
-
 impl TrayTexts {
     pub fn from_language(language: &str) -> Self {
         match language {
@@ -942,11 +895,8 @@ fn collect_tray_model_with(
 ) -> Result<(TrayModel, bool), AppError> {
     // 用户未显式设置语言（首次安装）时，按系统区域回退而非硬编码简体，
     // 否则繁中系统的托盘会固定显示简体直到用户手动切换一次。
-    let language: &str = match app_settings.language.as_deref() {
-        Some(lang) => lang,
-        None => detect_system_tray_language(),
-    };
-    let texts = TrayTexts::from_language(language);
+    let language = crate::i18n::language_from_settings(&app_settings);
+    let texts = TrayTexts::from_language(&language);
 
     // Get visible apps setting, default to all visible
     let visible_apps = app_settings.visible_apps.unwrap_or_default();
@@ -1236,7 +1186,7 @@ fn commit_tray_model(model: Option<TrayModel>, handles: SectionHandles) {
 /// 启动早期使用的骨架菜单：只含不依赖数据库的固定项，供应商/项目分区由
 /// 后台初始化完成后的重建补齐。
 pub fn create_startup_tray_menu(app: &tauri::AppHandle) -> Result<Menu<tauri::Wry>, AppError> {
-    let language = backend_language();
+    let language = crate::i18n::backend_language();
     let model = TrayModel {
         texts: TrayTexts::from_language(&language),
         sections: Vec::new(),
@@ -1902,7 +1852,7 @@ mod tests {
 
     #[test]
     fn locale_maps_traditional_chinese_variants_to_zh_tw() {
-        use super::map_locale_to_tray_language;
+        use crate::i18n::map_locale_to_language as map_locale_to_tray_language;
         for locale in [
             "zh-TW",
             "zh-HK",
@@ -1921,7 +1871,7 @@ mod tests {
 
     #[test]
     fn locale_maps_simplified_chinese_variants_to_zh() {
-        use super::map_locale_to_tray_language;
+        use crate::i18n::map_locale_to_language as map_locale_to_tray_language;
         for locale in ["zh", "zh-CN", "zh-SG", "zh-Hans", "zh-Hans-CN"] {
             assert_eq!(
                 map_locale_to_tray_language(locale),
@@ -1933,7 +1883,7 @@ mod tests {
 
     #[test]
     fn locale_maps_japanese_and_english() {
-        use super::map_locale_to_tray_language;
+        use crate::i18n::map_locale_to_language as map_locale_to_tray_language;
         assert_eq!(map_locale_to_tray_language("ja-JP"), "ja");
         assert_eq!(map_locale_to_tray_language("ja"), "ja");
         assert_eq!(map_locale_to_tray_language("en-US"), "en");
@@ -1942,7 +1892,7 @@ mod tests {
 
     #[test]
     fn locale_unknown_falls_back_to_en() {
-        use super::map_locale_to_tray_language;
+        use crate::i18n::map_locale_to_language as map_locale_to_tray_language;
         // 与前端 getInitialLanguage 的默认值保持一致：未知区域回退到英文。
         for locale in ["de-DE", "fr", "ko-KR", "es-ES", "pt-BR", "ru-RU", ""] {
             assert_eq!(
@@ -1955,7 +1905,7 @@ mod tests {
 
     #[test]
     fn locale_accepts_posix_underscore_form() {
-        use super::map_locale_to_tray_language;
+        use crate::i18n::map_locale_to_language as map_locale_to_tray_language;
         assert_eq!(map_locale_to_tray_language("zh_TW"), "zh-TW");
         assert_eq!(map_locale_to_tray_language("zh_CN"), "zh");
         assert_eq!(map_locale_to_tray_language("ja_JP"), "ja");

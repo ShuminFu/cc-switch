@@ -7,7 +7,6 @@ use tauri_plugin_opener::OpenerExt;
 use crate::app_config::AppType;
 use crate::codex_config;
 use crate::config::{self, get_claude_settings_path, ConfigStatus};
-use crate::settings;
 use crate::store::AppState;
 
 #[tauri::command]
@@ -20,9 +19,7 @@ use std::str::FromStr;
 /// 当前提示语言：优先用户设置，未设置（首次安装）时按系统区域推断，
 /// 未知区域回退到英文（与前端 `getInitialLanguage` 和托盘一致）。
 fn current_message_language() -> String {
-    settings::get_settings()
-        .language
-        .unwrap_or_else(|| crate::tray::detect_system_tray_language().to_string())
+    crate::i18n::backend_language()
 }
 
 fn format_error_message(lang: &str, format: &str, error: &dyn std::fmt::Display) -> String {

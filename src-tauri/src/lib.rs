@@ -23,6 +23,7 @@ mod gemini_config;
 mod gemini_mcp;
 mod grok_config;
 pub mod hermes_config;
+mod i18n;
 mod init_status;
 mod lightweight;
 #[cfg(target_os = "linux")]
@@ -2586,11 +2587,11 @@ struct StartupDialogTexts {
     exit: &'static str,
 }
 
-/// The startup dialogs follow the tray's language source (`settings.language`
-/// → system locale via `sys_locale`, CMD-17) and support all four UI
+/// The startup dialogs follow the backend language source (`crate::i18n`:
+/// the language setting, then the system locale; CMD-17) and support all four UI
 /// languages.
 fn startup_dialog_language() -> String {
-    normalize_dialog_language(&tray::backend_language()).to_string()
+    normalize_dialog_language(&i18n::backend_language()).to_string()
 }
 
 fn normalize_dialog_language(language: &str) -> &'static str {

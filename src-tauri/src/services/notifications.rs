@@ -168,12 +168,7 @@ enum Lang {
 }
 
 fn current_lang() -> Lang {
-    let settings = crate::settings::get_settings();
-    let language = match settings.language.as_deref() {
-        Some(lang) => lang.to_string(),
-        None => crate::tray::detect_system_tray_language().to_string(),
-    };
-    lang_from(&language)
+    lang_from(&crate::i18n::backend_language())
 }
 
 fn lang_from(language: &str) -> Lang {
