@@ -74,9 +74,11 @@ pub struct ProviderRouter {
     /// Sticky sessions / strategy / concurrency state (PROXY-19).
     routing: Arc<RoutingState>,
     /// When a healthy success was last written to `provider_health`, per
-    /// circuit key (CCS-093). A failure or a breaker reset removes the entry,
-    /// so the next success writes again.
-    healthy_writes: std::sync::Mutex<HashMap<String, Instant>>,
+    /// circuit key (CCS-093), with the database's provider-health generation
+    /// at that time. A failure or a breaker reset removes the entry; a
+    /// generation change (health rows deleted anywhere, review B26) makes it
+    /// stale, so the next success writes again.
+    healthy_writes: std::sync::Mutex<HashMap<String, (Instant, u64)>>,
 }
 
 impl ProviderRouter {
@@ -95,7 +97,7 @@ impl ProviderRouter {
         }
     }
 
-    fn healthy_writes(&self) -> std::sync::MutexGuard<'_, HashMap<String, Instant>> {
+    fn healthy_writes(&self) -> std::sync::MutexGuard<'_, HashMap<String, (Instant, u64)>> {
         self.healthy_writes
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -104,9 +106,12 @@ impl ProviderRouter {
     /// Whether a healthy success for `circuit_key` was written recently enough
     /// that another one can be skipped.
     fn healthy_write_is_fresh(&self, circuit_key: &str) -> bool {
+        let generation = self.db.provider_health_generation();
         self.healthy_writes()
             .get(circuit_key)
-            .is_some_and(|at| at.elapsed() < HEALTHY_WRITE_INTERVAL)
+            .is_some_and(|(at, written_gen)| {
+                *written_gen == generation && at.elapsed() < HEALTHY_WRITE_INTERVAL
+            })
     }
 
     /// Routing state shared across requests (PROXY-19).
@@ -308,6 +313,9 @@ impl ProviderRouter {
         if !success {
             self.healthy_writes().remove(&circuit_key);
         }
+        // Read before the write: a delete racing with it then leaves a stale
+        // generation, and the next success writes again.
+        let health_generation = self.db.provider_health_generation();
         let db = Arc::clone(&self.db);
         let provider_id = provider_id.to_string();
         let app_type = app_type.to_string();
@@ -324,7 +332,8 @@ impl ProviderRouter {
         .map_err(|e| AppError::Database(format!("更新供应商健康状态任务失败: {e}")))??;
 
         if success {
-            self.healthy_writes().insert(circuit_key, Instant::now());
+            self.healthy_writes()
+                .insert(circuit_key, (Instant::now(), health_generation));
         }
         Ok(())
     }
@@ -1316,6 +1325,67 @@ mod tests {
         assert!(health.is_healthy);
         assert_eq!(health.consecutive_failures, 0);
         assert!(health.last_success_at.is_some());
+    }
+
+    /// Review B26: health rows deleted outside the router (takeover off,
+    /// failover-queue removal, a whole-database replacement) are recreated by
+    /// the next success instead of staying missing for up to a minute.
+    #[tokio::test]
+    #[serial]
+    async fn success_recreates_health_rows_deleted_outside_the_router() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        let provider =
+            Provider::with_id("a".to_string(), "Provider A".to_string(), json!({}), None);
+        db.save_provider("claude", &provider).unwrap();
+        db.set_current_provider("claude", "a").unwrap();
+        let router = ProviderRouter::new(db.clone());
+        let succeed = || async {
+            router
+                .record_result("a", "claude", false, true, None)
+                .await
+                .unwrap();
+        };
+        let has_row = || async {
+            db.get_provider_health("a", "claude")
+                .await
+                .unwrap()
+                .last_success_at
+                .is_some()
+        };
+
+        succeed().await;
+        assert!(has_row().await);
+
+        db.clear_provider_health_for_app("claude").await.unwrap();
+        assert!(!has_row().await);
+        succeed().await;
+        assert!(
+            has_row().await,
+            "row recreated after clear_provider_health_for_app"
+        );
+
+        db.add_to_failover_queue("claude", "a").unwrap();
+        db.remove_from_failover_queue("claude", "a").unwrap();
+        assert!(!has_row().await);
+        succeed().await;
+        assert!(
+            has_row().await,
+            "row recreated after failover-queue removal"
+        );
+
+        // Whole-database replacements fire no row hooks; their explicit
+        // invalidation also moves the health generation.
+        let before = db.provider_health_generation();
+        db.invalidate_proxy_request_cache();
+        assert_ne!(db.provider_health_generation(), before);
+        succeed().await;
+        assert!(has_row().await);
+
+        // Steady state still skips the write.
+        let trace = SqlTrace::start(&db);
+        succeed().await;
+        assert_eq!(health_writes(&trace.take()), 0);
     }
 
     /// CCS-093: a provider edit is seen by the next request without a restart.

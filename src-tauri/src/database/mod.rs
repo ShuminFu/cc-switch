@@ -256,13 +256,20 @@ pub(crate) fn schema_has_input_modalities(conn: &Connection) -> Result<bool, App
     .map_err(|e| AppError::Database(e.to_string()))
 }
 
-fn register_db_change_hook(conn: &mut Connection, config_generation: Arc<AtomicU64>) {
+fn register_db_change_hook(
+    conn: &mut Connection,
+    config_generation: Arc<AtomicU64>,
+    health_deletes: Arc<AtomicU64>,
+) {
     let registered = conn.update_hook(Some(
         move |action: Action, database: &str, table: &str, _row_id: i64| match action {
             // DB-43: writes to attached scratch schemas (the sync export
             // snapshot) are not changes to the app's data.
             _ if database != "main" => {}
             Action::SQLITE_INSERT | Action::SQLITE_UPDATE | Action::SQLITE_DELETE => {
+                if action == Action::SQLITE_DELETE && table == "provider_health" {
+                    health_deletes.fetch_add(1, Ordering::AcqRel);
+                }
                 if !request_cache::is_volatile_table(table) {
                     config_generation.fetch_add(1, Ordering::AcqRel);
                 }
@@ -457,7 +464,11 @@ impl Database {
         let vault_namespace = Self::read_vault_namespace(&conn);
         let request_cache = request_cache::RequestCache::new();
         if change_hook {
-            register_db_change_hook(&mut conn, request_cache.generation_handle());
+            register_db_change_hook(
+                &mut conn,
+                request_cache.generation_handle(),
+                request_cache.health_deletes_handle(),
+            );
         }
         let conn = Arc::new(Mutex::new(conn));
         Self {

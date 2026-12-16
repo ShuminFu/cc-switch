@@ -77,6 +77,10 @@ struct Entry {
 
 pub(crate) struct RequestCache {
     generation: Arc<AtomicU64>,
+    /// Bumped whenever `provider_health` rows are deleted (or the whole
+    /// database is replaced), so the router knows a cached "healthy row
+    /// written" marker no longer matches the table (review B26).
+    health_deletes: Arc<AtomicU64>,
     entries: RwLock<HashMap<String, Entry>>,
     builds: AtomicU64,
 }
@@ -85,6 +89,7 @@ impl RequestCache {
     pub(crate) fn new() -> Self {
         Self {
             generation: Arc::new(AtomicU64::new(0)),
+            health_deletes: Arc::new(AtomicU64::new(0)),
             entries: RwLock::new(HashMap::new()),
             builds: AtomicU64::new(0),
         }
@@ -95,8 +100,15 @@ impl RequestCache {
         Arc::clone(&self.generation)
     }
 
+    /// Counter the `update_hook` closure bumps on `provider_health` deletes.
+    pub(crate) fn health_deletes_handle(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.health_deletes)
+    }
+
     pub(crate) fn invalidate(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
+        // A whole-database replacement also replaces `provider_health`.
+        self.health_deletes.fetch_add(1, Ordering::AcqRel);
     }
 
     fn lookup(&self, app_type: &str) -> Option<Arc<ProxyRequestSnapshot>> {
@@ -154,6 +166,12 @@ impl Database {
     /// 使所有 app 的请求配置快照失效（整库替换等不触发行级 hook 的写入后调用）。
     pub fn invalidate_proxy_request_cache(&self) {
         self.request_cache.invalidate();
+    }
+
+    /// Changes whenever `provider_health` rows may have been removed: a row
+    /// delete on the main connection or a whole-database replacement.
+    pub(crate) fn provider_health_generation(&self) -> u64 {
+        self.request_cache.health_deletes.load(Ordering::Acquire)
     }
 
     /// 快照重建次数（测试/诊断用）。
