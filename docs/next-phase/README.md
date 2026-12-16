@@ -189,3 +189,89 @@ How the converged line resolves the key decisions:
   - The OpenClaw skills toggle is hidden.
   - The live-write preview has no Pi planner.
 - **Next schema change:** register it as fork migration v32 (v30 and v31 are taken), by name, with a probe and an `undo_migration` entry.
+## 10. Ticket status
+
+_Updated 2026-12-16, after the PR #1 integration (S01–S37) and ticket batches B01–B29 with their review fixes._
+
+Each ticket in [tickets.json](tickets.json) and [tickets.csv](tickets.csv) now has a `state` (`done` / `partial` / `already-done` / `blocked` / `not-started`) and a `resolution` (commits, or what is left). [TICKETS.md](TICKETS.md) shows the state in its index and on a "Ticket status" line per ticket, and [backlog.csv](backlog.csv) has a `ticket_state` column for findings that belong to a ticket. The older `status` object (`main` / `pr1` / `cray` / `upstream`) is still the audit's branch status from section 8.
+
+CCS-001–009, 016–022 and 031 were handled by the PR #1 integration (section 9). All the other tickets were handled by the ticket batches.
+
+| State        | Tickets |
+| ------------ | ------: |
+| done         |      77 |
+| partial      |      23 |
+| already-done |       0 |
+| blocked      |       0 |
+| not-started  |       0 |
+
+"done" means every acceptance criterion that can be checked in the repository is met. Some done tickets still have a maintainer step (for example CCS-013's real signing keys) or a check that needs a CI run; those steps are listed under "Needs the maintainer" below. Partial means at least one in-repo criterion is still open. For the XL tickets (CCS-089, 090, 098, 099, 100) that is by design: the first increment from the proposal landed.
+
+The port maps and duplicate/modify-delete ledgers for CCS-005, 006, 016, 017 and 018 are in the slice merge commits and the integration reports. They are not committed under `docs/`.
+
+### Partial tickets: what remains
+
+| Ticket  | Topic                                   | What remains                                                                                                                                                                                          |
+| ------- | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| CCS-006 | Upstream proxy fixes in pipeline stages | Commit the S19 port map as `docs/integration/proxy-port-map.md`. Add an explicit router-construction test (routes already use axum 0.8 `{*path}`).                                                    |
+| CCS-009 | Sync compatibility test matrix          | A CI job that runs the five upgrade/downgrade/mixed-peer scenarios headless, a pre-release checklist entry that requires it, and the 20-VACUUM backup test. The schema fixture tests already exist.   |
+| CCS-019 | Converter fixes in the IR codecs        | A `tool_result_media` golden fixture for every request bridge.                                                                                                                                        |
+| CCS-023 | cray harvest                            | Check the 73 follow-up rows in `docs/integration/cray-map.md`, the cray frontend features and the proxy client token (D7). The maintainer archives cray.                                              |
+| CCS-025 | Flatpak build                           | Confirm the Flatpak build and smoke jobs are green in CI. Check the tray icon and the keyring-stored WebDAV password on a desktop session.                                                            |
+| CCS-026 | CodeQL baseline                         | Maintainer: triage and dismiss the baseline alerts, add a ruleset that requires CodeQL, and check it with a test PR. Then remove `continue-on-error` from the Rust leg.                               |
+| CCS-027 | Release and nightly workflows           | Confirm the sync-r2 updater-endpoint check on the next stable promotion. The verify stage still restores the Rust caches.                                                                             |
+| CCS-030 | Context7 key                            | Maintainer: revoke the key (it is still in git history). check-repo does not decode base64 deep-link payloads.                                                                                        |
+| CCS-031 | Pricing data model                      | A check that compares the model ids in `model_pricing.json` with future upstream seed lists.                                                                                                          |
+| CCS-035 | Export/share redaction                  | Vault `providers.meta` and the MCP specs, so that byte scans of the DB, SQL export and sync `db.sql` find no pool, usage-script or MCP secrets. Merge the SQL export redactor into `features/redact`. |
+| CCS-041 | Host matching                           | Maintainer: confirm 0 CodeQL substring-sanitization alerts under `src/`. Some substring checks that do not involve credentials remain (`s3.rs`, `webdav.rs`, Codex heuristics).                       |
+| CCS-048 | Proxy token lifecycle                   | In strict mode, takeover writes the real token instead of `PROXY_MANAGED`, and every placeholder detector recognises it. Per-app route enforcement.                                                   |
+| CCS-057 | Codex tool-history conversion           | Failover before commit for unparsable, non-truncated tool arguments (`validate_buffered_success`). Product decision on canonicalizing pretty-printed string outputs.                                  |
+| CCS-059 | Proxy e2e coverage                      | A managed-auth resolver seam in `pipeline/auth.rs` for Copilot, Codex and xAI scenarios. Golden fixtures for the `codex_chat` quirks. Definitions for quirks C5, C6, C10, C11 and C13.                |
+| CCS-068 | SQL import keeps device state           | AC4: the main-mutex hold time of import, restore and sync import still grows with the local log tables (500k-row benchmark).                                                                          |
+| CCS-080 | MCP lifecycle                           | Maintainer decision: keep the atomic MCP upsert or switch to partial apply.                                                                                                                           |
+| CCS-081 | OpenCode / OMO                          | Remember plugin pins across Slim/standard switches. `delete_config_file` still removes every candidate file. Compile the macOS login-shell capture on a macOS runner.                                 |
+| CCS-084 | Sync tombstones and triggers            | Maintainer approval of the row-merge design (HLC, tie-break, tombstone export, retention) before any merge code.                                                                                      |
+| CCS-089 | Structured IPC errors (XL)              | Move 184 allowlisted keys to `localized_with` and translate them. Migrate the commands that still return `String`. Remove the frontend error-text matching.                                           |
+| CCS-090 | Streamed sync artifacts                 | Stream artifacts through temp files with a chunked AEAD (manifest v5), to meet the RSS < 64 MB criterion.                                                                                             |
+| CCS-098 | Vendor registry (XL)                    | Move the other shared vendors. Add per-vendor model lists and protocol facts. Single-source the model ids. Move vendor hosts out of `src-tauri`. Add promotion expiry dates.                          |
+| CCS-099 | specta command registry                 | Type the 182 allowlisted commands, replace `generate_handler!`, and remove or wire the 26 uncalled commands.                                                                                          |
+| CCS-100 | ccs without Tauri (XL)                  | A `cc-switch-core` crate without tauri. Delegate ccs writes to the running app. Put ccs on PATH on macOS and Windows. Run the full CLI tests against the release binary.                              |
+
+### Needs the maintainer
+
+These need the maintainer's accounts, secrets, repository settings or a decision. The in-repo part of each one is done.
+
+- **Main branch (CCS-001, CCS-004):** merge `claude/quirky-feynman-gro9h2` into `main` once CI is green.
+- **Signing keys:**
+  - Updater (CCS-013): generate the fork minisign key, put its public key in `tauri.conf.json`, and set `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+  - Catalog (CCS-013): generate the catalog key, fill `CATALOG_PUBLIC_KEYS`, and set `CATALOG_SIGNING_KEY` and `CATALOG_SIGNING_KEY_PASSWORD`.
+  - ccs and app signing (CCS-100): the `APPLE_CERTIFICATE` / notarization and `WINDOWS_CERTIFICATE` secrets.
+- **Key revocation (CCS-030):** revoke the Context7 key in the Context7 dashboard. It stays in git history. Optionally, turn on GitHub secret scanning or add a gitleaks rule for `ctx7sk` keys.
+- **CodeQL (CCS-026, CCS-041, CCS-099):**
+  - Run CodeQL on `main` and triage every alert, using the reasons in `docs/security/codeql.md`.
+  - Dismiss the known false positives: the `generate_handler!` / `collect_commands!` "hard-coded cryptographic value" alerts in `lib.rs` and `commands/bindings.rs`, and the `secrets/envelope.rs` salt and output buffers.
+  - Confirm there are 0 "Incomplete URL substring sanitization" / "Missing regular expression anchor" alerts under `src/`.
+  - Then remove `continue-on-error` from the Rust CodeQL leg.
+- **Required checks and rulesets:**
+  - A ruleset on `main` that requires CodeQL (High and above). Check it with a test PR that hard-codes a key (CCS-026).
+  - Optionally make "Backend Checks" (proxy e2e, CCS-059) and "Clippy (Windows cross-check)" (CCS-011) required.
+- **Buckets and hosting:**
+  - R2 (CCS-027): on the next stable promotion, confirm that sync-r2's updater-endpoint check passes against dl.ccswitch.io. It needs the R2 secrets.
+  - S3 (CCS-083): run the ignored `live_s3_roundtrip_with_special_profile` test with `S3_TEST_*` credentials against MinIO or R2, and against AWS.
+  - Pages (CCS-027): set Settings → Pages to "GitHub Actions", then set the repository variable `PAGES_ENABLED=true`.
+- **Upstream mirror (CCS-045):** optionally set the `UPSTREAM_SYNC_BASE` and `UPSTREAM_MIRROR` variables. Before `UPSTREAM_MIRROR=true`, create the `UPSTREAM_MIRROR_TOKEN` secret (Contents and Workflows write).
+- **cray (CCS-023):** archive the cray branch as `refs/archive/cray/2e719a5`, then open follow-up PRs from `docs/integration/cray-map.md`.
+- **Behaviour changes (CCS-024):** link an accepted issue for each slice that changes a default, and review `behaviour-changes.md` before each pre-release.
+- **Decisions:**
+  - CCS-084: the row-merge design (HLC with a device-id tie-break, tombstone export, retention for devices that are offline longer than 90 days).
+  - CCS-080: keep the atomic MCP upsert, or switch to partial apply.
+  - CCS-057: whether pretty-printed string tool outputs are forwarded verbatim. This interacts with the rare `anthropic_responses_chat_matches_direct_chat` proptest failure ("0E0" becomes "0.0"): canonicalize scalars, or narrow the generator.
+  - CCS-059: name quirks C5, C6, C10, C11 and C13 from the upstream #2234 review list. Decide whether a bare `[DONE]` without `finish_reason` counts as truncation.
+  - CCS-087: check the vendor docs for the OpenClaw Compshare, Compshare Coding Plan and CrazyRouter `/v1` base URLs, then fix them or move them to the documented exceptions.
+- **Checks on real CI runs and machines:**
+  - The first CI run (CCS-010, CCS-011, CCS-032): the keychain round trip on ubuntu-22.04, the Windows ARM64 clippy leg, macos-14, and the Supply Chain, Flatpak and CodeQL workflows.
+  - Flatpak (CCS-025): the tray icon and the keyring-stored WebDAV password on a desktop session.
+  - Windows (CCS-066): close the console window that runs `ccs proxy start` during a Claude takeover, then check that `~/.claude/settings.json` is restored. Watch the first windows-2022 run of `windows_cwd_line_enters_directory_with_metacharacters` (CCS-096).
+  - CCS-042: switch a Codex provider that has an auth-header MCP server, then check that `cc-switch.log` holds no token.
+  - Release dry run (CCS-100): `workflow_dispatch` with `dry_run: true` before the next tag, for the macOS and Windows ccs steps.
+  - First tagged release (CCS-095): check for the three `*-debug-symbols.zip` assets, and symbolicate one address per platform.
