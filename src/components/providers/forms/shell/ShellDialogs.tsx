@@ -1,9 +1,12 @@
+import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { queryKeys } from "@/lib/query/keys";
 import { useTranslation } from "react-i18next";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { settingsApi } from "@/lib/api";
 import { useSettingsQuery } from "@/lib/query";
+import { extractErrorMessage } from "@/utils/errorUtils";
 
 /**
  * One-time notice explaining the "common config" snippet. Rendered only by
@@ -13,22 +16,30 @@ export function CommonConfigNotice({ enabled }: { enabled: boolean }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { data: settingsData } = useSettingsQuery();
+  // Closes at once, whether or not saving the flag works (F1-17, CCS-085).
+  const [dismissed, setDismissed] = useState(false);
   const isOpen =
     enabled &&
+    !dismissed &&
     settingsData != null &&
     settingsData.commonConfigConfirmed !== true;
 
   const confirm = async () => {
+    setDismissed(true);
     try {
-      if (settingsData) {
-        const { webdavSync: _, ...rest } = settingsData;
-        await settingsApi.save({ ...rest, commonConfigConfirmed: true });
-        await queryClient.invalidateQueries({
-          queryKey: queryKeys.settings.all,
-        });
-      }
+      // Only the one flag: saving the whole cached settings object could
+      // write back stale values.
+      await settingsApi.patch({ commonConfigConfirmed: true });
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.settings.all,
+      });
     } catch (error) {
       console.error("Failed to save commonConfigConfirmed:", error);
+      toast.error(
+        t("confirm.commonConfig.saveFailed", {
+          error: extractErrorMessage(error) || t("common.unknown"),
+        }),
+      );
     }
   };
 

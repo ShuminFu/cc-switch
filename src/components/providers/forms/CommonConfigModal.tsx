@@ -8,7 +8,7 @@ import JsonEditor from "@/components/JsonEditor";
 
 type EditorLanguage = "json" | "toml" | "dotenv";
 
-interface CommonConfigModalBaseProps {
+export interface CommonConfigModalProps {
   isOpen: boolean;
   onClose: () => void;
   title: string;
@@ -18,27 +18,24 @@ interface CommonConfigModalBaseProps {
   language: EditorLanguage;
   placeholder: string;
   error?: string;
-  onExtract?: () => void;
+  /**
+   * Fill the draft from the provider being edited. A returned string replaces
+   * the draft (nothing is saved until Save); `void` leaves it to the caller.
+   */
+  onExtract?: () =>
+    | void
+    | string
+    | undefined
+    | Promise<void | string | undefined>;
   isExtracting?: boolean;
   extractLabel?: string;
-}
-
-/**
- * Draft mode: edits stay local until Save; `onSave` returns whether the
- * snippet was accepted (the modal closes only then).
- */
-interface DraftModeProps extends CommonConfigModalBaseProps {
+  /**
+   * Save the draft; returns whether the snippet was accepted (the modal
+   * closes only then). Edits stay local until Save, and Cancel/Esc discard
+   * them, for every app (CCS-085).
+   */
   onSave: (value: string) => boolean | Promise<boolean>;
-  onChange?: never;
 }
-
-/** Live mode: every edit is applied at once; Save only closes. */
-interface LiveModeProps extends CommonConfigModalBaseProps {
-  onChange: (value: string) => void;
-  onSave?: never;
-}
-
-export type CommonConfigModalProps = DraftModeProps | LiveModeProps;
 
 const isEmptySnippet = (value: string) => {
   const trimmed = value.trim();
@@ -49,47 +46,40 @@ const isEmptySnippet = (value: string) => {
  * The one editor for an app's common-config snippet (Claude JSON, Codex TOML,
  * Gemini env JSON), replacing three copied modals (FE-PROV-18).
  */
-export function CommonConfigModal(props: CommonConfigModalProps) {
-  const {
-    isOpen,
-    onClose,
-    title,
-    hint,
-    value,
-    language,
-    placeholder,
-    error,
-    onExtract,
-    isExtracting,
-    extractLabel,
-  } = props;
+export function CommonConfigModal({
+  isOpen,
+  onClose,
+  title,
+  hint,
+  value,
+  language,
+  placeholder,
+  error,
+  onExtract,
+  isExtracting,
+  extractLabel,
+  onSave,
+}: CommonConfigModalProps) {
   const { t } = useTranslation();
   const isDarkMode = useDarkMode();
-  const isLive = typeof props.onChange === "function";
   const [draftValue, setDraftValue] = useState(value);
 
   useEffect(() => {
     if (isOpen) setDraftValue(value);
   }, [isOpen, value]);
 
-  const shown = isLive ? value : draftValue;
-
-  const handleChange = (next: string) => {
-    if (props.onChange) props.onChange(next);
-    else setDraftValue(next);
-  };
-
   const handleClose = () => {
-    if (!isLive) setDraftValue(value);
+    setDraftValue(value);
     onClose();
   };
 
   const handleSave = async () => {
-    if (props.onSave) {
-      if (await props.onSave(draftValue)) onClose();
-      return;
-    }
-    onClose();
+    if (await onSave(draftValue)) onClose();
+  };
+
+  const handleExtract = async () => {
+    const extracted = await onExtract?.();
+    if (typeof extracted === "string") setDraftValue(extracted);
   };
 
   return (
@@ -103,7 +93,7 @@ export function CommonConfigModal(props: CommonConfigModalProps) {
             <Button
               type="button"
               variant="outline"
-              onClick={onExtract}
+              onClick={() => void handleExtract()}
               disabled={isExtracting}
               className="gap-2"
             >
@@ -147,7 +137,7 @@ export function CommonConfigModal(props: CommonConfigModalProps) {
           </p>
         </div>
         {hint}
-        {isEmptySnippet(shown) && (
+        {isEmptySnippet(draftValue) && (
           <div className="flex flex-col items-center justify-center py-6 text-center text-muted-foreground">
             <Package className="h-8 w-8 mb-2 opacity-40" />
             <p className="text-sm font-medium">
@@ -158,8 +148,8 @@ export function CommonConfigModal(props: CommonConfigModalProps) {
         )}
 
         <JsonEditor
-          value={shown}
-          onChange={handleChange}
+          value={draftValue}
+          onChange={setDraftValue}
           placeholder={placeholder}
           ariaLabel={title}
           darkMode={isDarkMode}

@@ -116,6 +116,23 @@ pub struct SwitchResult {
     pub warnings: Vec<String>,
 }
 
+/// Whether a common-config snippet carries nothing (empty text, `{}` or an
+/// empty TOML table). Such a snippet is a subset of every settings object,
+/// so the legacy migration must not take it as evidence that a provider uses
+/// common config (CCS-085): that flagged every provider at once.
+fn snippet_has_no_content(snippet: &str) -> bool {
+    let trimmed = snippet.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        return value.as_object().is_some_and(|obj| obj.is_empty());
+    }
+    trimmed
+        .parse::<toml::Table>()
+        .is_ok_and(|table| table.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6537,7 +6554,7 @@ impl ProviderService {
         app_type: AppType,
         legacy_snippet: &str,
     ) -> Result<(), AppError> {
-        if app_type.is_additive_mode() || legacy_snippet.trim().is_empty() {
+        if app_type.is_additive_mode() || snippet_has_no_content(legacy_snippet) {
             return Ok(());
         }
 

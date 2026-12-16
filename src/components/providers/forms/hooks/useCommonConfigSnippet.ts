@@ -201,86 +201,80 @@ export function useCommonConfigSnippet({
     [settingsConfig, commonConfigSnippet, onConfigChange],
   );
 
-  // 处理通用配置片段变化
-  const handleCommonConfigSnippetChange = useCallback(
-    (value: string) => {
+  // Save the modal's draft (CCS-085). Nothing is persisted while the user
+  // types: the modal keeps a draft, and Cancel/Esc discard it. Returns
+  // whether the snippet was accepted; on failure the modal stays open with
+  // commonConfigError set.
+  const saveCommonConfigSnippet = useCallback(
+    async (value: string): Promise<boolean> => {
       const previousSnippet = commonConfigSnippet;
-      setCommonConfigSnippetState(value);
+      const cleared = !value.trim();
 
-      if (!value.trim()) {
-        setCommonConfigError("");
-        // 保存到 config.json（清空）
-        configApi
-          .setCommonConfigSnippet("claude", "")
-          .catch((error: unknown) => {
-            console.error("保存通用配置失败:", error);
-            setCommonConfigError(
-              t("claudeConfig.saveFailed", { error: String(error) }),
-            );
-          });
-
-        if (useCommonConfig) {
-          const { updatedConfig } = updateCommonConfigSnippet(
-            settingsConfig,
-            previousSnippet,
-            false,
-          );
-          onConfigChange(updatedConfig);
-          setUseCommonConfig(false);
+      if (!cleared) {
+        const validationError = validateJsonConfig(
+          value,
+          t("providerForm.validation.fieldCommonConfigSnippet"),
+        );
+        if (validationError) {
+          setCommonConfigError(validationError);
+          return false;
         }
-        return;
       }
 
-      // 验证JSON格式
-      const validationError = validateJsonConfig(
-        value,
-        t("providerForm.validation.fieldCommonConfigSnippet"),
-      );
-      if (validationError) {
-        setCommonConfigError(validationError);
-      } else {
-        setCommonConfigError("");
-        // 保存到 config.json
-        configApi
-          .setCommonConfigSnippet("claude", value)
-          .catch((error: unknown) => {
-            console.error("保存通用配置失败:", error);
-            setCommonConfigError(
-              t("claudeConfig.saveFailed", { error: String(error) }),
-            );
-          });
-      }
-
-      // 若当前启用通用配置且格式正确，需要替换为最新片段
-      if (useCommonConfig && !validationError) {
+      // Work out the form change before saving, so a failure changes nothing.
+      let nextConfig: string | undefined;
+      if (useCommonConfig) {
         const removeResult = updateCommonConfigSnippet(
           settingsConfig,
           previousSnippet,
           false,
         );
-        if (removeResult.error) {
+        if (removeResult.error && !cleared) {
           setCommonConfigError(removeResult.error);
-          return;
+          return false;
         }
-        const addResult = updateCommonConfigSnippet(
-          removeResult.updatedConfig,
-          value,
-          true,
+        if (cleared) {
+          nextConfig = removeResult.error
+            ? undefined
+            : removeResult.updatedConfig;
+        } else {
+          const addResult = updateCommonConfigSnippet(
+            removeResult.updatedConfig,
+            value,
+            true,
+          );
+          if (addResult.error) {
+            setCommonConfigError(addResult.error);
+            return false;
+          }
+          nextConfig = addResult.updatedConfig;
+        }
+      }
+
+      try {
+        await configApi.setCommonConfigSnippet("claude", cleared ? "" : value);
+      } catch (error) {
+        console.error("保存通用配置失败:", error);
+        setCommonConfigError(
+          t("claudeConfig.saveFailed", { error: String(error) }),
         );
+        return false;
+      }
 
-        if (addResult.error) {
-          setCommonConfigError(addResult.error);
-          return;
-        }
-
+      setCommonConfigError("");
+      setCommonConfigSnippetState(cleared ? "" : value);
+      if (cleared && useCommonConfig) {
+        setUseCommonConfig(false);
+      }
+      if (nextConfig !== undefined) {
         // 标记正在通过通用配置更新，避免触发状态检查
         isUpdatingFromCommonConfig.current = true;
-        onConfigChange(addResult.updatedConfig);
-        // 在下一个事件循环中重置标记
+        onConfigChange(nextConfig);
         setTimeout(() => {
           isUpdatingFromCommonConfig.current = false;
         }, 0);
       }
+      return true;
     },
     [commonConfigSnippet, settingsConfig, useCommonConfig, onConfigChange, t],
   );
@@ -298,8 +292,9 @@ export function useCommonConfigSnippet({
     setUseCommonConfig(hasCommon);
   }, [enabled, settingsConfig, commonConfigSnippet, isLoading]);
 
-  // 从编辑器当前内容提取通用配置片段
-  const handleExtract = useCallback(async () => {
+  // 从编辑器当前内容提取通用配置片段。The result only fills the modal's
+  // draft; it is saved with the draft (CCS-085).
+  const handleExtract = useCallback(async (): Promise<string | undefined> => {
     setIsExtracting(true);
     setCommonConfigError("");
 
@@ -310,7 +305,7 @@ export function useCommonConfigSnippet({
 
       if (!extracted || extracted === "{}") {
         setCommonConfigError(t("claudeConfig.extractNoCommonConfig"));
-        return;
+        return undefined;
       }
 
       // 验证 JSON 格式
@@ -320,19 +315,16 @@ export function useCommonConfigSnippet({
       );
       if (validationError) {
         setCommonConfigError(validationError);
-        return;
+        return undefined;
       }
 
-      // 更新片段状态
-      setCommonConfigSnippetState(extracted);
-
-      // 保存到后端
-      await configApi.setCommonConfigSnippet("claude", extracted);
+      return extracted;
     } catch (error) {
       console.error("提取通用配置失败:", error);
       setCommonConfigError(
         t("claudeConfig.extractFailed", { error: String(error) }),
       );
+      return undefined;
     } finally {
       setIsExtracting(false);
     }
@@ -345,7 +337,7 @@ export function useCommonConfigSnippet({
     isLoading,
     isExtracting,
     handleCommonConfigToggle,
-    handleCommonConfigSnippetChange,
+    saveCommonConfigSnippet,
     handleExtract,
   };
 }

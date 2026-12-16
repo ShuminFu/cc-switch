@@ -11,12 +11,14 @@ interface CommonConfigEditorProps {
   useCommonConfig: boolean;
   onCommonConfigToggle: (checked: boolean) => void;
   commonConfigSnippet: string;
-  onCommonConfigSnippetChange: (value: string) => void;
+  /** Save the modal's draft (CCS-085); resolves to whether it was accepted. */
+  onCommonConfigSnippetSave: (value: string) => boolean | Promise<boolean>;
   commonConfigError: string;
   onEditClick: () => void;
   isModalOpen: boolean;
   onModalClose: () => void;
-  onExtract?: () => void;
+  /** Resolves to the extracted snippet, which fills the modal's draft. */
+  onExtract?: () => Promise<string | undefined> | string | undefined | void;
   isExtracting?: boolean;
 }
 
@@ -26,7 +28,7 @@ export function CommonConfigEditor({
   useCommonConfig,
   onCommonConfigToggle,
   commonConfigSnippet,
-  onCommonConfigSnippetChange,
+  onCommonConfigSnippetSave,
   commonConfigError,
   onEditClick,
   isModalOpen,
@@ -282,7 +284,7 @@ export function CommonConfigEditor({
           defaultValue: "Edit Common Config Snippet",
         })}
         value={commonConfigSnippet}
-        onChange={onCommonConfigSnippetChange}
+        onSave={onCommonConfigSnippetSave}
         language="json"
         placeholder={`{
   "env": {

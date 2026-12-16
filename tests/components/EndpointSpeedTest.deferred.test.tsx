@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import EndpointSpeedTest from "@/components/providers/forms/EndpointSpeedTest";
@@ -68,6 +69,68 @@ describe("EndpointSpeedTest in edit mode (FE-PROV-10)", () => {
     expect(api.removeCustomEndpoint).not.toHaveBeenCalled();
     expect(onCustomEndpointsChange).toHaveBeenCalledTimes(1);
     expect(onCustomEndpointsChange.mock.calls[0][0]).not.toContain(
+      "https://stored.example",
+    );
+  });
+
+  it("removing the selected stored endpoint keeps it removed, selects a fallback, and Save removes it (F1-08, CCS-085)", async () => {
+    const onCustomEndpointsChange = vi.fn();
+    const seen: string[] = [];
+    function Parent() {
+      const [value, setValue] = useState("https://stored.example");
+      seen.push(value);
+      // A new array on every render, as the real form builds it.
+      const initialEndpoints = [
+        { url: "https://main.example" },
+        { url: value },
+      ];
+      return (
+        <EndpointSpeedTest
+          appId="claude"
+          providerId="p1"
+          value={value}
+          onChange={setValue}
+          initialEndpoints={initialEndpoints}
+          visible
+          onClose={vi.fn()}
+          autoSelect={false}
+          onAutoSelectChange={vi.fn()}
+          onCustomEndpointsChange={onCustomEndpointsChange}
+        />
+      );
+    }
+    render(<Parent />);
+    await screen.findByText("https://stored.example");
+    await waitFor(() => expect(api.getCustomEndpoints).toHaveBeenCalled());
+
+    const removeStored = screen
+      .getAllByRole("button", {
+        name: /Remove endpoint|endpointTest\.removeEndpoint/,
+      })
+      .find((button) =>
+        button.parentElement?.parentElement?.textContent?.includes(
+          "stored.example",
+        ),
+      );
+    fireEvent.click(removeStored!);
+
+    await waitFor(() =>
+      expect(seen[seen.length - 1]).toBe("https://main.example"),
+    );
+    // Give a reload (if any) time to resurrect the entry.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByText("https://stored.example")).toBeNull();
+    expect(api.getCustomEndpoints).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /^Save$/ }));
+    expect(onCustomEndpointsChange).toHaveBeenCalledTimes(1);
+    const saved = onCustomEndpointsChange.mock.calls[0][0] as string[];
+    expect(saved).not.toContain("https://stored.example");
+
+    await applyCustomEndpoints("claude", "p1", saved);
+    expect(api.removeCustomEndpoint).toHaveBeenCalledWith(
+      "claude",
+      "p1",
       "https://stored.example",
     );
   });

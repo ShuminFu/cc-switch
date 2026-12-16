@@ -304,7 +304,14 @@ function ClaudeAdapterBody({ ctx }: { ctx: ProviderFormAdapterContext }) {
       };
     },
     applyPreset: (entry, formValues) => {
-      if (!entry) return formValues;
+      if (!entry) {
+        // Custom: drop what the previous preset set, or it leaks into meta
+        // (F1-09, CCS-085).
+        setApiFormat("anthropic");
+        setApiKeyField("ANTHROPIC_AUTH_TOKEN");
+        setIsFullUrl(false);
+        return formValues;
+      }
       const preset = entry.preset as ProviderPreset;
       setApiFormat(preset.apiFormat ?? "anthropic");
       setApiKeyField(preset.apiKeyField ?? "ANTHROPIC_AUTH_TOKEN");
@@ -405,9 +412,7 @@ function ClaudeAdapterBody({ ctx }: { ctx: ProviderFormAdapterContext }) {
         useCommonConfig={commonConfig.useCommonConfig}
         onCommonConfigToggle={commonConfig.handleCommonConfigToggle}
         commonConfigSnippet={commonConfig.commonConfigSnippet}
-        onCommonConfigSnippetChange={
-          commonConfig.handleCommonConfigSnippetChange
-        }
+        onCommonConfigSnippetSave={commonConfig.saveCommonConfigSnippet}
         commonConfigError={commonConfig.commonConfigError}
         onEditClick={() => setIsCommonConfigModalOpen(true)}
         isModalOpen={isCommonConfigModalOpen}

@@ -22,6 +22,51 @@ fn sanitize_provider_name(name: &str) -> String {
         .to_lowercase()
 }
 
+/// CCS-085: an empty `{}` snippet is a subset of every settings object; the
+/// legacy migration that runs when the snippet changes must not take it as a
+/// sign that every provider uses common config.
+#[test]
+fn set_common_config_snippet_after_empty_object_does_not_flag_providers() {
+    let _env = TestEnv::new();
+    let _home = ensure_test_home();
+
+    let mut config = MultiAppConfig::default();
+    {
+        let manager = config
+            .get_manager_mut(&AppType::Claude)
+            .expect("claude manager");
+        manager.current = "p".to_string();
+        manager.providers.insert(
+            "p".to_string(),
+            Provider::with_id(
+                "p".to_string(),
+                "P".to_string(),
+                json!({ "env": { "ANTHROPIC_API_KEY": "k" } }),
+                None,
+            ),
+        );
+    }
+    let state = create_test_state_with_config(&config).expect("create test state");
+    state
+        .db
+        .set_config_snippet(AppType::Claude.as_str(), Some("{}".to_string()))
+        .expect("set empty snippet");
+
+    ProviderService::migrate_legacy_common_config_usage_if_needed(&state, AppType::Claude)
+        .expect("migrate");
+
+    let provider = state
+        .db
+        .get_provider_by_id("p", AppType::Claude.as_str())
+        .unwrap()
+        .expect("provider");
+    assert_eq!(
+        provider.meta.as_ref().and_then(|m| m.common_config_enabled),
+        None,
+        "an empty snippet must not flag providers"
+    );
+}
+
 #[test]
 fn migrate_legacy_common_config_usage_marks_historical_provider_enabled() {
     let _env = TestEnv::new();

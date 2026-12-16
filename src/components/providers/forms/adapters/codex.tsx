@@ -505,6 +505,9 @@ function CodexAdapterBody({ ctx }: { ctx: ProviderFormAdapterContext }) {
       };
     },
     applyPreset: (entry, formValues) => {
+      // Full-URL mode belongs to the provider being set up; no preset sets
+      // it, so every preset change starts without it (F1-09, CCS-085).
+      setIsFullUrl(false);
       if (!entry) {
         const template = applyCustomTemplate();
         setApiFormat(

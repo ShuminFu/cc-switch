@@ -877,6 +877,10 @@ export const handlers = [
     success(false),
   ),
   http.post(`${TAURI_ENDPOINT}/get_common_config_snippet`, () => success(null)),
+  http.post(`${TAURI_ENDPOINT}/set_common_config_snippet`, () => success(null)),
+  http.post(`${TAURI_ENDPOINT}/extract_common_config_snippet`, () =>
+    success("{}"),
+  ),
   // OMO model source: runtime `opencode models` output.
   http.post(`${TAURI_ENDPOINT}/get_opencode_models`, () => success([])),
   http.post(`${TAURI_ENDPOINT}/auth_get_status`, async ({ request }) => {

@@ -203,9 +203,12 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
       cancelled = true;
     };
     // pendingCustomEndpoints is read once per mount (the panel remounts on
-    // every open), so later changes must not reload the list.
+    // every open), so later changes must not reload the list. Neither may a
+    // new initialEndpoints array: selecting or removing an endpoint changes
+    // the parent's base URL, which rebuilds it, and reloading then brought
+    // back endpoints the user had just removed (F1-08, CCS-085).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [appId, providerId, t, initialEndpoints]);
+  }, [appId, providerId, t]);
 
   // 新建模式：将自定义端点变化透传给父组件（仅限 isCustom）
   // 编辑模式：不使用此回调，端点已通过 API 直接保存
@@ -306,17 +309,16 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
       // 清空之前的错误提示
       setLastError(null);
 
-      // 更新本地状态（延迟保存，点击保存按钮时统一处理）
-      setEntries((prev) => {
-        const next = prev.filter((item) => item.id !== entry.id);
-        if (entry.url === normalizedSelected) {
-          const fallback = next[0];
-          onChange(fallback ? fallback.url : "");
-        }
-        return next;
-      });
+      // 更新本地状态（延迟保存，点击保存按钮时统一处理）。The parent is told
+      // about the fallback outside the state updater, which must stay pure.
+      const next = entries.filter((item) => item.id !== entry.id);
+      setEntries((prev) => prev.filter((item) => item.id !== entry.id));
+      if (entry.url === normalizedSelected) {
+        const fallback = next[0];
+        onChange(fallback ? fallback.url : "");
+      }
     },
-    [normalizedSelected, onChange],
+    [entries, normalizedSelected, onChange],
   );
 
   const runSpeedTest = useCallback(async () => {

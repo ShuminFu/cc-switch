@@ -92,9 +92,10 @@ describe("CommonConfigModal (FE-PROV-18)", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
-  it("live mode applies every edit and Save just closes", () => {
-    const onChange = vi.fn();
+  it("Claude uses the same draft mode: typing saves nothing, Extract fills the draft (CCS-085)", async () => {
+    const onSave = vi.fn().mockResolvedValue(true);
     const onClose = vi.fn();
+    const onExtract = vi.fn().mockResolvedValue('{"env":{"A":"1"}}');
     render(
       <CommonConfigModal
         isOpen
@@ -103,17 +104,29 @@ describe("CommonConfigModal (FE-PROV-18)", () => {
         value="{}"
         language="json"
         placeholder=""
-        onChange={onChange}
-        onExtract={vi.fn()}
+        onSave={onSave}
+        onExtract={onExtract}
         extractLabel="Extract"
       />,
     );
     fireEvent.change(screen.getByLabelText("editor-json"), {
       target: { value: '{"env":{}}' },
     });
-    expect(onChange).toHaveBeenCalledWith('{"env":{}}');
-    expect(screen.getByRole("button", { name: "Extract" })).toBeInTheDocument();
+    expect(onSave).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Extract" }));
+    await waitFor(() =>
+      expect(screen.getByLabelText("editor-json")).toHaveValue(
+        '{"env":{"A":"1"}}',
+      ),
+    );
+    expect(onSave).not.toHaveBeenCalled();
+
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(onClose).toHaveBeenCalled();
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledWith('{"env":{"A":"1"}}'),
+    );
+    expect(onSave).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
   });
 });

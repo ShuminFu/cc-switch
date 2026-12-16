@@ -266,3 +266,78 @@ describe("ProviderForm preset application (add mode)", () => {
     });
   }
 });
+
+// F1-09 (CCS-085): choosing Custom after a preset must not keep the preset's
+// apiFormat / apiKeyField in the saved meta.
+describe("ProviderForm preset reset", () => {
+  it("Claude: Gemini Native, then Custom, saves the default format and key field", async () => {
+    const onSubmit = vi.fn();
+    renderWithClient(
+      <ProviderForm
+        appId="claude"
+        submitLabel="add"
+        onSubmit={onSubmit}
+        onCancel={() => {}}
+      />,
+    );
+    // Dismiss the one-time common-config notice (it hides the page).
+    fireEvent.click(await screen.findByRole("button", { name: "Got it" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Gemini Native/ }),
+    );
+    await waitFor(() =>
+      expect(
+        (document.querySelector('input[name="name"]') as HTMLInputElement)
+          .value,
+      ).toBe("Gemini Native"),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: /Custom Configuration/ }),
+    );
+    fireEvent.change(
+      document.querySelector('input[name="name"]') as HTMLInputElement,
+      { target: { value: "Mine" } },
+    );
+    const payload = await submitAndCapture(onSubmit);
+    const meta = (payload.meta ?? {}) as Record<string, unknown>;
+    expect([undefined, "anthropic"]).toContain(meta.apiFormat);
+    expect(meta.apiKeyField).toBeUndefined();
+  });
+});
+
+describe("ProviderForm Codex preset reset", () => {
+  it("Codex: a preset change drops full-URL mode (F1-09, CCS-085)", async () => {
+    const onSubmit = vi.fn();
+    renderWithClient(
+      <ProviderForm
+        appId="codex"
+        submitLabel="add"
+        onSubmit={onSubmit}
+        onCancel={() => {}}
+      />,
+    );
+    const notice = await screen
+      .findByRole("button", { name: "Got it" }, { timeout: 1000 })
+      .catch(() => null);
+    if (notice) fireEvent.click(notice);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Custom Configuration/ }),
+    );
+    fireEvent.click(await screen.findByRole("switch", { name: "Full URL" }));
+    await waitFor(() =>
+      expect(screen.getByRole("switch", { name: "Full URL" })).toHaveAttribute(
+        "aria-checked",
+        "true",
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Shengsuanyun/ }));
+    await waitFor(() =>
+      expect(
+        (document.querySelector('input[name="name"]') as HTMLInputElement)
+          .value,
+      ).not.toBe(""),
+    );
+    const payload = await submitAndCapture(onSubmit);
+    expect((payload.meta ?? {}).isFullUrl).toBeUndefined();
+  });
+});
