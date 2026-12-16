@@ -7,7 +7,8 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::panic;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{mpsc, Mutex, OnceLock};
+use std::time::Duration;
 
 /// 应用版本号（从 Cargo.toml 读取）
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -137,6 +138,38 @@ fn panic_log_line(thread_name: &str, location: &str, message: &str, crash_log: &
     )
 }
 
+/// How long the panic hook waits for the app logger before it moves on.
+const PANIC_LOG_TIMEOUT: Duration = Duration::from_millis(500);
+
+thread_local! {
+    /// Set while this thread runs the panic hook or is the hook's logging
+    /// thread, so a panic raised from inside the logger never calls the
+    /// logger again on the same thread.
+    static IN_PANIC_LOG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Write `line` to the app log without risking a hang on the panicking
+/// thread. The logger (fern via tauri-plugin-log) holds a std Mutex while it
+/// formats a record; if the panic started inside the logger, logging again
+/// on this thread would lock that Mutex a second time and deadlock. The line
+/// is therefore written from a short-lived thread, and the hook waits at most
+/// `timeout` for it (review B27, CCS-095). The caller skips this when the
+/// hook is re-entered on a thread that is already logging a panic.
+fn log_panic_line_bounded(line: String, timeout: Duration) -> bool {
+    let (tx, rx) = mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("panic-log".into())
+        .spawn(move || {
+            IN_PANIC_LOG.with(|flag| flag.set(true));
+            log::error!("{line}");
+            let _ = tx.send(());
+        });
+    if spawned.is_err() {
+        return false;
+    }
+    rx.recv_timeout(timeout).is_ok()
+}
+
 /// 获取日志目录路径
 pub fn get_log_dir() -> PathBuf {
     get_app_config_dir().join("logs")
@@ -184,6 +217,9 @@ pub fn setup_panic_hook() {
     let default_hook = panic::take_hook();
 
     panic::set_hook(Box::new(move |panic_info| {
+        // A panic inside the hook's own logging thread, or a nested panic
+        // while this thread is already in the hook, skips the app logger.
+        let reentered = IN_PANIC_LOG.with(|flag| flag.replace(true));
         let log_path = get_crash_log_path();
 
         // 确保目录存在
@@ -282,10 +318,12 @@ Stack Trace (Backtrace)
         drop(crash_log_guard);
 
         // A marker in cc-switch.log, after crash.log is safely written.
-        log::error!(
-            "{}",
-            panic_log_line(&thread_name, &short_location, &message, &log_path)
-        );
+        if !reentered {
+            log_panic_line_bounded(
+                panic_log_line(&thread_name, &short_location, &message, &log_path),
+                PANIC_LOG_TIMEOUT,
+            );
+        }
 
         if saved {
             eprintln!("\n[CC-Switch] Crash log saved to: {}", log_path.display());
@@ -296,6 +334,9 @@ Stack Trace (Backtrace)
 
         // 调用默认 hook
         default_hook(panic_info);
+        if !reentered {
+            IN_PANIC_LOG.with(|flag| flag.set(false));
+        }
     }));
 }
 
@@ -479,5 +520,83 @@ mod tests {
         assert!(crash.contains("in thread 'probe-worker'"));
         assert!(crash.contains("Message: probe panic"));
         assert!(!crash.contains("[CRASH REPORT]"));
+    }
+
+    const DEADLOCK_PROBE_ENV: &str = "CC_SWITCH_PANIC_HOOK_DEADLOCK_PROBE_DIR";
+
+    /// Child of `panic_hook_survives_a_panic_inside_the_logger`: a log
+    /// argument's Display impl panics while the logger holds its Mutex, as
+    /// fern does while it formats a record.
+    #[test]
+    fn panic_hook_logger_deadlock_probe_child() {
+        let Some(dir) = std::env::var_os(DEADLOCK_PROBE_ENV).map(PathBuf::from) else {
+            return;
+        };
+        struct LockingLogger(Mutex<Vec<String>>);
+        impl log::Log for LockingLogger {
+            fn enabled(&self, _: &log::Metadata) -> bool {
+                true
+            }
+            fn log(&self, record: &log::Record) {
+                let mut lines = self.0.lock().unwrap_or_else(|p| p.into_inner());
+                // Formats while the lock is held.
+                lines.push(format!("{} {}", record.level(), record.args()));
+            }
+            fn flush(&self) {}
+        }
+        struct Bomb;
+        impl std::fmt::Display for Bomb {
+            fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                panic!("display bomb")
+            }
+        }
+        static LOGGER: OnceLock<LockingLogger> = OnceLock::new();
+        let logger = LOGGER.get_or_init(|| LockingLogger(Mutex::new(Vec::new())));
+        log::set_logger(logger).unwrap();
+        log::set_max_level(log::LevelFilter::Info);
+
+        init_app_config_dir(dir.clone());
+        setup_panic_hook();
+        let joined = std::thread::Builder::new()
+            .name("bomb-worker".into())
+            .spawn(|| log::error!("value: {}", Bomb))
+            .unwrap()
+            .join();
+        assert!(joined.is_err());
+        fs::write(dir.join("survived.txt"), b"ok").unwrap();
+    }
+
+    #[test]
+    fn panic_hook_survives_a_panic_inside_the_logger() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "panic_hook::tests::panic_hook_logger_deadlock_probe_child",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env(DEADLOCK_PROBE_ENV, dir.path())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break Some(status);
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let status = status.expect("the child hung in the panic hook");
+        assert!(status.success(), "{status:?}");
+        assert!(dir.path().join("survived.txt").exists());
+        let crash = fs::read_to_string(dir.path().join("crash.log")).unwrap();
+        assert!(crash.contains("Message: display bomb"), "{crash}");
     }
 }
