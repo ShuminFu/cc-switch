@@ -492,6 +492,56 @@ fn gemini_switch_back_does_not_resurrect_mcp_servers_or_revert_preferences() {
     );
 }
 
+/// Review B21: a key the user added to a Gemini provider's config on purpose
+/// (`tools`) is kept in the stored row on switch-away and written again on
+/// switch-back.
+#[test]
+fn gemini_hand_added_provider_key_survives_switch_away_and_back() {
+    let _env = TestEnv::new();
+    let home = ensure_test_home();
+
+    let gemini_dir = home.join(".gemini");
+    fs::create_dir_all(&gemini_dir).unwrap();
+    let settings_path = gemini_dir.join("settings.json");
+    fs::write(
+        gemini_dir.join(".env"),
+        "GEMINI_API_KEY=a-key\nGOOGLE_GEMINI_BASE_URL=https://example.com\n",
+    )
+    .unwrap();
+    fs::write(&settings_path, "{}\n").unwrap();
+
+    let mut a = gemini_provider("a", true);
+    a.settings_config["config"] = json!({
+        "model": { "name": "gemini-2.5-pro" },
+        "tools": { "sandbox": true }
+    });
+    let config = gemini_config(vec![a, gemini_provider("b", true)], "a");
+    let state = create_test_state_with_config(&config).expect("create test state");
+    ProviderService::switch(&state, AppType::Gemini, "a").expect("activate A");
+
+    ProviderService::switch(&state, AppType::Gemini, "b").expect("switch to B");
+    let stored_a = state
+        .db
+        .get_provider_by_id("a", "gemini")
+        .unwrap()
+        .expect("A row");
+    assert_eq!(
+        stored_a.settings_config["config"]["tools"],
+        json!({ "sandbox": true }),
+        "hand-added key must stay in the source of truth: {}",
+        stored_a.settings_config
+    );
+
+    ProviderService::switch(&state, AppType::Gemini, "a").expect("switch back to A");
+    let text = fs::read_to_string(&settings_path).unwrap();
+    let value: serde_json::Value = json_five::from_str(&text).unwrap();
+    assert_eq!(
+        value.pointer("/tools/sandbox").and_then(|v| v.as_bool()),
+        Some(true),
+        "hand-added key is written again:\n{text}"
+    );
+}
+
 /// Review B19 (CCS-079): the auto-imported Gemini `default` provider stores
 /// only provider settings. A theme changed while on B survives switching back
 /// to `default`.

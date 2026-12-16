@@ -145,12 +145,14 @@ impl AppAdapter for GeminiAdapter {
     /// - `mcpServers` is a projection of the `mcp_servers` table (McpService
     ///   re-projects it); storing it made servers deleted in the app come
     ///   back when switching back to this provider.
-    /// - Only [`PROVIDER_OWNED_PATHS`] the provider already stores are kept,
-    ///   with their current live values. Ownership is never derived from
-    ///   whatever else the row contains (review B19): rows imported before
-    ///   this fix may hold `ui.theme` and other preferences, and keeping
-    ///   them made switching back revert preferences changed under another
-    ///   provider. Such keys are dropped here, on the next switch-away.
+    /// - [`PROVIDER_OWNED_PATHS`] the provider already stores take their
+    ///   current live values.
+    /// - Every other key the stored row holds keeps its stored value (review
+    ///   B21): the provider form has a free-form config editor, so a key
+    ///   like `tools` may be there on purpose and must not be lost from the
+    ///   source of truth. It is not refreshed from live either, so a
+    ///   preference changed under another provider is not captured. The
+    ///   allowlist only limits what [`Self::import_live`] captures.
     fn backfill(&self, provider: &Provider, live: Value) -> Value {
         let stored = provider
             .settings_config
@@ -159,6 +161,20 @@ impl AppAdapter for GeminiAdapter {
             .unwrap_or(Value::Null);
         let mut snapshot = live;
         keep_owned_config(&mut snapshot, |path| lookup(&stored, path).is_some());
+        if let (Some(stored_obj), Some(config)) = (
+            stored.as_object(),
+            snapshot.get_mut("config").and_then(Value::as_object_mut),
+        ) {
+            let owned = Value::Object(std::mem::take(config));
+            let mut merged = stored_obj.clone();
+            merged.remove("mcpServers");
+            for path in PROVIDER_OWNED_PATHS {
+                if let Some(value) = lookup(&owned, path) {
+                    insert_path(&mut merged, path, value.clone());
+                }
+            }
+            *config = merged;
+        }
         snapshot
     }
 
@@ -218,10 +234,11 @@ mod tests {
         assert_eq!(owned_config(&Value::Null, |_| true), json!({}));
     }
 
-    /// Review B19: a row that stored user preferences (imported before the
-    /// allowlist) loses them on switch-away; they are not provider-owned.
+    /// Review B21: keys the stored row holds outside the allowlist keep
+    /// their stored value (they may be there on purpose); they are neither
+    /// dropped nor refreshed from live.
     #[test]
-    fn backfill_drops_preferences_stored_by_old_rows() {
+    fn backfill_keeps_other_stored_keys_with_stored_values() {
         let provider = Provider::with_id(
             "default".to_string(),
             "default".to_string(),
@@ -236,7 +253,46 @@ mod tests {
             "config": { "ui": { "theme": "Light" }, "general": { "vimMode": false } }
         });
         let stored = GeminiAdapter.backfill(&provider, live);
-        assert_eq!(stored["config"], json!({}));
+        assert_eq!(
+            stored["config"],
+            json!({ "ui": { "theme": "Dark" }, "general": { "vimMode": true } })
+        );
+    }
+
+    /// Review B21: a hand-added `tools` key survives switch-away.
+    #[test]
+    fn backfill_keeps_hand_added_tools_key() {
+        let provider = Provider::with_id(
+            "a".to_string(),
+            "A".to_string(),
+            json!({
+                "env": { "GEMINI_API_KEY": "k" },
+                "config": {
+                    "model": { "name": "old" },
+                    "general": { "previewFeatures": false, "checkpointing": { "enabled": true } },
+                    "tools": { "sandbox": true }
+                }
+            }),
+            None,
+        );
+        let live = json!({
+            "env": { "GEMINI_API_KEY": "k" },
+            "config": {
+                "model": { "name": "new" },
+                "general": { "previewFeatures": true, "checkpointing": { "enabled": false } },
+                "tools": { "sandbox": true },
+                "ui": { "theme": "Dark" }
+            }
+        });
+        let stored = GeminiAdapter.backfill(&provider, live);
+        assert_eq!(
+            stored["config"],
+            json!({
+                "model": { "name": "new" },
+                "general": { "previewFeatures": true, "checkpointing": { "enabled": true } },
+                "tools": { "sandbox": true }
+            })
+        );
     }
 
     /// CCS-079: the stored config keeps only the provider's own keys (with
