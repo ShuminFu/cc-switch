@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { ApiKeyPoolEditor } from "./ApiKeyPoolEditor";
+import { normalizeApiKeyPool } from "./shell/buildProviderPayload";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useTranslation } from "react-i18next";
@@ -21,6 +23,7 @@ import {
   formatRequestOverrideObject,
 } from "@/lib/requestOverrides";
 import type {
+  ApiKeyPoolEntry,
   ClaudeApiKeyField,
   CodexApiFormat,
   CodexChatReasoning,
@@ -140,6 +143,9 @@ export function GrokBuildProviderForm({
     formatRequestOverrideObject(
       initialData?.meta?.localProxyRequestOverrides?.body,
     ),
+  );
+  const [apiKeyPool, setApiKeyPool] = useState<ApiKeyPoolEntry[]>(
+    () => initialData?.meta?.apiKeyPool ?? [],
   );
   const [endpointAutoSelect, setEndpointAutoSelect] = useState(
     initialData?.meta?.endpointAutoSelect ?? true,
@@ -406,6 +412,8 @@ export function GrokBuildProviderForm({
           ? parsedMaxOutputTokens
           : undefined,
     };
+    meta.apiKeyPool = normalizeApiKeyPool(apiKeyPool);
+    if (meta.apiKeyPool === undefined) delete meta.apiKeyPool;
     if (!providerId && Object.keys(customEndpoints).length > 0) {
       meta.custom_endpoints = customEndpoints;
     }
@@ -554,6 +562,10 @@ export function GrokBuildProviderForm({
               )}
             </div>
           </>
+        )}
+
+        {category !== "official" && (
+          <ApiKeyPoolEditor entries={apiKeyPool} onChange={setApiKeyPool} />
         )}
 
         <FormField

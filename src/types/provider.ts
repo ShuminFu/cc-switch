@@ -178,7 +178,19 @@ export interface LocalProxyRequestOverrides {
  * a field for those apps (see `src/components/providers/forms/adapters`).
  * 字段名与后端一致；仅在列出的应用中有意义。
  */
+/** One extra key of a provider's key pool (PRODUCT-32). */
+export interface ApiKeyPoolEntry {
+  /** Short name shown in the request trace (never the key). */
+  label?: string;
+  key: string;
+}
+
 export interface ProviderMeta {
+  /**
+   * Extra API keys the proxy rotates through on 429/401 before failing over;
+   * the provider's own key is tried first as `primary` (PRODUCT-32).
+   */
+  apiKeyPool?: ApiKeyPoolEntry[];
   /** Custom endpoints keyed by URL (all apps; endpoint speed test). 自定义端点 */
   custom_endpoints?: Record<string, CustomEndpoint>;
   /** Apply the shared common-config snippet on switch/live sync (Claude, Codex, Gemini). 通用配置 */

@@ -9,6 +9,7 @@ import { Form, FormField, FormItem, FormMessage } from "@/components/ui/form";
 import { providerSchema, type ProviderFormData } from "@/lib/schemas/provider";
 import { useDarkMode } from "@/hooks/useDarkMode";
 import { isNonNegativeDecimalString } from "@/types/usage";
+import type { ApiKeyPoolEntry } from "@/types";
 import {
   CUSTOM_PRESET_ID,
   getPresetEntries,
@@ -17,6 +18,7 @@ import {
 import { ProviderPresetSelector } from "./ProviderPresetSelector";
 import { BasicFormFields } from "./BasicFormFields";
 import { ProviderAdvancedConfig } from "./ProviderAdvancedConfig";
+import { ApiKeyPoolEditor } from "./ApiKeyPoolEditor";
 import { useProviderCategory } from "./hooks";
 import { getProviderFormAdapter } from "./adapters";
 import type {
@@ -89,6 +91,9 @@ function ProviderFormShell({
   const [pricingConfig, setPricingConfig] = useState<PricingConfig>(() =>
     initialPricingConfig(initialData),
   );
+  const [apiKeyPool, setApiKeyPool] = useState<ApiKeyPoolEntry[]>(
+    () => initialData?.meta?.apiKeyPool ?? [],
+  );
   // Soft validation: business-rule issues the user may save anyway.
   const [softIssues, setSoftIssues] = useState<string[] | null>(null);
   const [pendingValues, setPendingValues] = useState<ProviderFormData | null>(
@@ -101,6 +106,7 @@ function ProviderFormShell({
     setSelectedPresetId(initialData ? null : CUSTOM_PRESET_ID);
     setActivePreset(null);
     setPricingConfig(initialPricingConfig(initialData));
+    setApiKeyPool(initialData?.meta?.apiKeyPool ?? []);
   }, [appId, initialData]);
 
   const { category } = useProviderCategory({
@@ -245,6 +251,7 @@ function ProviderFormShell({
         initialData,
         isEditMode,
         pricing: pricingConfig,
+        apiKeyPool: adapter.showPricing(category) ? apiKeyPool : undefined,
       }),
     );
   };
@@ -333,10 +340,17 @@ function ProviderFormShell({
           />
 
           {adapter.showPricing(category) && (
-            <ProviderAdvancedConfig
-              pricingConfig={pricingConfig}
-              onPricingConfigChange={setPricingConfig}
-            />
+            <>
+              <ProviderAdvancedConfig
+                pricingConfig={pricingConfig}
+                onPricingConfigChange={setPricingConfig}
+              />
+              <ApiKeyPoolEditor
+                key={`${appId}:${bodyKeyOf(initialData)}`}
+                entries={apiKeyPool}
+                onChange={setApiKeyPool}
+              />
+            </>
           )}
 
           {showButtons && (

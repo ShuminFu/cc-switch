@@ -2870,6 +2870,121 @@ mod tests {
         assert!(trace.iter().all(|t| !t.detail.contains("sk-pool")));
     }
 
+    /// CCS-097 / P2-16: a Grok Build provider keeps its key in the `config`
+    /// TOML; with a 2-key pool the proxy sends key2 after key1 gets a 429,
+    /// without failing over.
+    #[tokio::test]
+    async fn grok_build_key_pool_sends_key2_after_a_429_on_key1() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let seen_keys = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let app = {
+            let seen_keys = seen_keys.clone();
+            axum::Router::new().fallback(move |headers: HeaderMap| {
+                let seen_keys = seen_keys.clone();
+                async move {
+                    let auth = headers
+                        .get(http::header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default()
+                        .to_string();
+                    seen_keys.lock().unwrap().push(auth.clone());
+                    if auth.contains("xai-key1") {
+                        (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            [(http::header::CONTENT_TYPE, "application/json")],
+                            r#"{"error":{"message":"rate limited"}}"#.to_string(),
+                        )
+                    } else {
+                        (
+                            StatusCode::OK,
+                            [(http::header::CONTENT_TYPE, "application/json")],
+                            json!({
+                                "id": "resp_1",
+                                "object": "response",
+                                "status": "completed",
+                                "model": "grok-4.5",
+                                "output": [{
+                                    "type": "message",
+                                    "id": "msg_1",
+                                    "role": "assistant",
+                                    "status": "completed",
+                                    "content": [{"type": "output_text", "text": "ok", "annotations": []}]
+                                }],
+                                "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
+                            })
+                            .to_string(),
+                        )
+                    }
+                }
+            })
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let config = format!(
+            r#"[models]
+default = "grok-main"
+
+[model."grok-main"]
+model = "grok-4.5"
+base_url = "http://{addr}/v1"
+name = "xAI"
+api_key = "xai-key1"
+api_backend = "responses"
+context_window = 500000
+"#
+        );
+        let mut provider = test_provider_with_type(None);
+        provider.id = "grok-pool".to_string();
+        provider.name = "Grok pool".to_string();
+        provider.settings_config = json!({ "config": config });
+        provider.meta = Some(crate::provider::ProviderMeta {
+            api_key_pool: vec![crate::provider::ApiKeyPoolEntry {
+                label: "key2".to_string(),
+                key: "xai-key2".to_string(),
+            }],
+            ..Default::default()
+        });
+
+        let forwarder = test_forwarder(Duration::from_secs(5), Duration::from_secs(5));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+        let mut attempts = Vec::new();
+        let result = forwarder
+            .forward_with_retry_inner(
+                &AppType::GrokBuild,
+                http::Method::POST,
+                "/responses",
+                &json!({"model": "grok-main", "input": "hi", "stream": false}),
+                headers,
+                Extensions::new(),
+                vec![provider],
+                &mut attempts,
+            )
+            .await;
+        if let Err(err) = &result {
+            panic!("expected success on key2, got {}", err.error);
+        }
+        assert_eq!(attempts.len(), 1, "one provider attempt, no failover");
+        let seen = seen_keys.lock().unwrap().clone();
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert!(seen[0].contains("xai-key1"), "{seen:?}");
+        assert!(seen[1].contains("xai-key2"), "{seen:?}");
+        let trace = forwarder.take_trace();
+        assert!(
+            trace
+                .iter()
+                .any(|t| t.kind == "keyRotation" && t.detail == "primary → key2"),
+            "{trace:?}"
+        );
+    }
+
     fn sse_headers() -> HeaderMap {
         let mut headers = HeaderMap::new();
         headers.insert(

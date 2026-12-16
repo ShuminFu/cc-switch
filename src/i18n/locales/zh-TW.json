@@ -1778,7 +1778,18 @@
     "pricingModelSourceInherit": "繼承全域預設",
     "pricingModelSourceRequest": "請求模型",
     "pricingModelSourceResponse": "回傳模型",
-    "pricingModelSourceHint": "選擇依請求模型還是回傳模型進行定價比對"
+    "pricingModelSourceHint": "選擇依請求模型還是回傳模型進行定價比對",
+    "keyPool": {
+      "title": "API 金鑰池",
+      "count": "額外金鑰：{{n}}",
+      "description": "僅供本機代理使用。請求先使用供應商自身的金鑰，遇到 429 或 401 時依序改用下一個金鑰，全部失敗後才故障轉移。記錄中只顯示標籤，不顯示金鑰。",
+      "label": "標籤 {{position}}",
+      "key": "API 金鑰 {{position}}",
+      "moveUp": "上移金鑰 {{position}}",
+      "moveDown": "下移金鑰 {{position}}",
+      "remove": "刪除金鑰 {{position}}",
+      "add": "新增金鑰"
+    }
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",
@@ -3484,7 +3495,11 @@
       "hint": "代理啟動以來每個請求嘗試過的所有供應商。僅保存在記憶體中。",
       "ok": "成功",
       "served": "已回應",
-      "skipped": "已略過"
+      "skipped": "已略過",
+      "trace": {
+        "routingRule": "模型規則：{{detail}}",
+        "keyRotation": "金鑰輪換：{{detail}}"
+      }
     },
     "routing": {
       "description": "請求優先嘗試佇列中的哪個供應商。故障轉移仍會依序嘗試佇列中的其餘供應商。",
@@ -3497,11 +3512,37 @@
       "strategy": {
         "priority": "優先順序",
         "roundRobin": "輪詢",
-        "weighted": "加權"
+        "weighted": "加權",
+        "leastLatency": "最低延遲",
+        "cheapest": "最便宜"
       },
       "strategyLabel": "路由策略",
       "title": "路由",
-      "weightsHint": "權重越高，越常被優先嘗試。0 表示從不優先。"
+      "weightsHint": "權重越高，越常被優先嘗試。0 表示從不優先。",
+      "failoverOff": "此應用的自動故障轉移已關閉，請求一律送往目前供應商。請在上方開啟自動故障轉移後再使用路由策略、權重、工作階段黏滯和模型規則。",
+      "leastLatencyHint": "優先嘗試近期延遲最低的供應商。失敗的請求以慢速計入。",
+      "cheapestHint": "優先嘗試成本倍率最低的供應商。可在各供應商的進階設定中設定倍率。",
+      "costMultiplierDefault": "預設",
+      "rules": {
+        "title": "模型規則",
+        "description": "第一條符合所請求模型的規則決定使用哪些供應商。可使用 * 作為萬用字元，比對不區分大小寫。",
+        "empty": "尚無模型規則，所有模型都使用上方的策略。",
+        "position": "規則 {{position}}",
+        "moveUp": "上移規則 {{position}}",
+        "moveDown": "下移規則 {{position}}",
+        "delete": "刪除規則 {{position}}",
+        "pattern": "模型比對模式",
+        "name": "請求追蹤中顯示的名稱（選填）",
+        "providers": "供應商（不選 = 佇列中的全部供應商）",
+        "noQueue": "請先將供應商加入故障轉移佇列。",
+        "inheritStrategy": "沿用應用策略",
+        "strategy": "規則 {{position}} 的策略",
+        "exclusive": "僅使用這些供應商（不回退到佇列中的其他供應商）",
+        "add": "新增規則",
+        "testLabel": "測試模型",
+        "testMatch": "此模型由規則 {{position}}（{{label}}）處理。",
+        "testNoMatch": "沒有符合的規則，此模型使用上方的策略。"
+      }
     }
   },
   "streamCheck": {

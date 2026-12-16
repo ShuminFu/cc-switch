@@ -1,5 +1,5 @@
 import type { ProviderFormData } from "@/lib/schemas/provider";
-import type { ProviderMeta } from "@/types";
+import type { ApiKeyPoolEntry, ProviderMeta } from "@/types";
 import type { PresetEntry } from "@/config/presetRegistry";
 import type { PricingModelSourceOption } from "../ProviderAdvancedConfig";
 import { normalizePricingSource } from "../helpers/opencodeFormUtils";
@@ -50,6 +50,22 @@ export const initialPricingConfig = (
   ),
 });
 
+/**
+ * Key-pool entries as saved (CCS-097): blank keys dropped, keys and labels
+ * trimmed, an empty pool omitted (the backend skips an empty pool too).
+ */
+export function normalizeApiKeyPool(
+  entries: readonly ApiKeyPoolEntry[],
+): ApiKeyPoolEntry[] | undefined {
+  const cleaned = entries
+    .map((entry) => ({
+      label: (entry.label ?? "").trim(),
+      key: entry.key.trim(),
+    }))
+    .filter((entry) => entry.key !== "");
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
 interface BuildProviderPayloadInput {
   values: ProviderFormData;
   result: AdapterSerialization;
@@ -57,6 +73,8 @@ interface BuildProviderPayloadInput {
   initialData?: ProviderFormInitialData;
   isEditMode: boolean;
   pricing: PricingConfig;
+  /** The key-pool editor's entries; omitted keeps the saved pool. */
+  apiKeyPool?: readonly ApiKeyPoolEntry[];
 }
 
 /** Combine the shell's form values with the adapter's serialisation. */
@@ -67,6 +85,7 @@ export function buildProviderPayload({
   initialData,
   isEditMode,
   pricing,
+  apiKeyPool,
 }: BuildProviderPayloadInput): ProviderFormValues {
   const payload: ProviderFormValues = {
     ...values,
@@ -110,6 +129,10 @@ export function buildProviderPayload({
     ...result.meta,
   } satisfies Partial<ProviderMeta>);
   if (meta.codexFastMode === undefined) delete meta.codexFastMode;
+  if (apiKeyPool !== undefined) {
+    meta.apiKeyPool = normalizeApiKeyPool(apiKeyPool);
+    if (meta.apiKeyPool === undefined) delete meta.apiKeyPool;
+  }
   // Existing-provider edits never own endpoint membership: the backend
   // rejects endpoint-bearing update payloads, and add/remove/touch use their
   // dedicated commands (upstream #6535).

@@ -163,4 +163,48 @@ describe("RecentRequestsPanel (FE-UI-39)", () => {
       }),
     );
   });
+
+  it("names the model rule and key rotation from the request trace (CCS-097)", async () => {
+    mockInvoke({
+      get_request_logs: { data: [], total: 0, page: 0, pageSize: 10 },
+      list_recent_proxy_requests: [
+        {
+          id: 8,
+          appType: "claude",
+          method: "POST",
+          endpoint: "/v1/messages",
+          startedAt: Date.UTC(2026, 9, 31, 8, 0, 0),
+          durationMs: 200,
+          success: true,
+          attempts: [
+            {
+              providerId: "p1",
+              providerName: "Cheap",
+              result: "served",
+              status: 200,
+              error: null,
+              durationMs: 200,
+            },
+          ],
+          trace: [
+            {
+              kind: "routingRule",
+              detail: "haiku → cheapest",
+              providerId: null,
+            },
+            { kind: "keyRotation", detail: "primary → key2", providerId: "p1" },
+          ],
+        },
+      ],
+    });
+    renderPanel();
+
+    fireEvent.click(screen.getByRole("radio", { name: "Provider attempts" }));
+    expect(
+      await screen.findByText("Model rule: haiku → cheapest"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Key rotation: primary → key2"),
+    ).toBeInTheDocument();
+  });
 });

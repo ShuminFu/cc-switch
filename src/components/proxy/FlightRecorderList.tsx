@@ -6,7 +6,7 @@ import { proxyApi } from "@/lib/api/proxy";
 import { copyText } from "@/lib/clipboard";
 import { showError } from "@/lib/errors/showError";
 import { useRecentProxyRequests } from "@/lib/query/proxy";
-import type { ProxyAttemptRecord } from "@/types/proxy";
+import type { ProxyAttemptRecord, ProxyTraceEntry } from "@/types/proxy";
 import { cn } from "@/lib/utils";
 
 /** Rows shown; the recorder keeps up to 200 in memory. */
@@ -38,6 +38,23 @@ export function FlightRecorderList({ running }: { running: boolean }) {
       aborted: t("proxy.flightRecorder.aborted", { defaultValue: "aborted" }),
       skipped: t("proxy.flightRecorder.skipped", { defaultValue: "skipped" }),
     })[result];
+
+  const traceLabel = (entry: ProxyTraceEntry) => {
+    switch (entry.kind) {
+      case "routingRule":
+        return t("proxy.flightRecorder.trace.routingRule", {
+          defaultValue: "Model rule: {{detail}}",
+          detail: entry.detail,
+        });
+      case "keyRotation":
+        return t("proxy.flightRecorder.trace.keyRotation", {
+          defaultValue: "Key rotation: {{detail}}",
+          detail: entry.detail,
+        });
+      default:
+        return `${entry.kind}: ${entry.detail}`;
+    }
+  };
 
   const handleExport = async () => {
     try {
@@ -116,6 +133,16 @@ export function FlightRecorderList({ running }: { running: boolean }) {
                   {record.durationMs} ms
                 </span>
               </div>
+              {(record.trace?.length ?? 0) > 0 && (
+                <ul
+                  className="ml-[4.75rem] flex flex-wrap gap-x-3 text-[11px] text-sky-700 dark:text-sky-300"
+                  data-testid="flight-recorder-trace"
+                >
+                  {record.trace?.map((entry, index) => (
+                    <li key={`${entry.kind}-${index}`}>{traceLabel(entry)}</li>
+                  ))}
+                </ul>
+              )}
               {record.attempts.length > 0 && (
                 <ol className="ml-[4.75rem] flex flex-wrap items-center gap-x-1 text-[11px]">
                   {record.attempts.map((attempt, index) => (

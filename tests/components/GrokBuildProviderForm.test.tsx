@@ -216,6 +216,51 @@ context_window = 250000
     expect(onSubmit.mock.calls[0][0].meta.custom_endpoints).toBeUndefined();
   });
 
+  it("edits the key pool and saves it with the provider (CCS-097)", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    const config = `[models]
+default = "grok-main"
+
+[model."grok-main"]
+model = "grok-4.5"
+base_url = "https://api.x.ai/v1"
+name = "xAI"
+api_key = "xai-key1"
+api_backend = "responses"
+context_window = 500000
+`;
+    render(
+      <GrokBuildProviderForm
+        providerId="grok-pool"
+        submitLabel="Save"
+        onSubmit={onSubmit}
+        onCancel={() => {}}
+        initialData={{
+          name: "xAI",
+          settingsConfig: { config },
+          meta: { apiKeyPool: [{ label: "old", key: "xai-old" }] },
+        }}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Add key" }));
+    fireEvent.change(screen.getByLabelText("API key 2"), {
+      target: { value: "xai-key2" },
+    });
+    fireEvent.change(screen.getByLabelText("Label 2"), {
+      target: { value: "key2" },
+    });
+    await user.click(screen.getByRole("button", { name: "Move key 2 up" }));
+    await user.click(screen.getByRole("button", { name: "Remove key 2" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit.mock.calls[0][0].meta.apiKeyPool).toEqual([
+      { label: "key2", key: "xai-key2" },
+    ]);
+  });
+
   // #6427 复用 Codex 表单时把 Codex 专属文案原样带进了 Grok Build 表单。
   // 按 appId 分流后，Grok 表单不得再出现 Codex 字样或不适用条款（模型映射）。
   it("uses Grok-specific copy for the model field and collapsed advanced section", async () => {

@@ -8,10 +8,14 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { SegmentedControl } from "@/components/common/SegmentedControl";
 import { HelpLink } from "@/components/common/HelpLink";
+import type { SegmentedOption } from "@/components/common/SegmentedControl";
 import { useRoutingConfig, useSetRoutingConfig } from "@/lib/query/proxy";
-import { useFailoverQueue } from "@/lib/query/failover";
+import { useAutoFailoverEnabled, useFailoverQueue } from "@/lib/query/failover";
+import { useProvidersQuery } from "@/lib/query/queries";
 import { showError } from "@/lib/errors/showError";
+import type { AppId } from "@/lib/api";
 import type { RoutingConfig, RoutingStrategy } from "@/types/proxy";
+import { RoutingRulesEditor } from "./RoutingRulesEditor";
 
 interface RoutingConfigPanelProps {
   appType: string;
@@ -25,8 +29,12 @@ const toCount = (raw: string): number => {
 
 /**
  * Per-app routing (PROXY-19): which queued provider a request tries first,
- * sticky sessions and a per-provider concurrency cap. Every default keeps
- * today's fixed priority order.
+ * sticky sessions, model rules (PRODUCT-13) and a per-provider concurrency
+ * cap. Every default keeps today's fixed priority order.
+ *
+ * Strategy, weights, sticky sessions and rules only act on the failover
+ * queue, so they are disabled while the app's auto-failover is off
+ * (CCS-097); the concurrency cap applies either way.
  */
 export function RoutingConfigPanel({
   appType,
@@ -35,6 +43,8 @@ export function RoutingConfigPanel({
   const { t } = useTranslation();
   const { data: saved, isLoading } = useRoutingConfig(appType);
   const { data: queue = [] } = useFailoverQueue(appType);
+  const { data: autoFailoverEnabled = false } = useAutoFailoverEnabled(appType);
+  const { data: providersData } = useProvidersQuery(appType as AppId);
   const save = useSetRoutingConfig(appType);
   const [draft, setDraft] = useState<RoutingConfig | null>(null);
 
@@ -72,7 +82,10 @@ export function RoutingConfigPanel({
     }
   };
 
-  const strategies: { value: RoutingStrategy; label: string }[] = [
+  const routingDisabled = disabled || !autoFailoverEnabled;
+  const modelRules = draft.modelRules ?? [];
+
+  const strategies: SegmentedOption<RoutingStrategy>[] = [
     {
       value: "priority",
       label: t("proxy.routing.strategy.priority", {
@@ -89,6 +102,18 @@ export function RoutingConfigPanel({
       value: "weighted",
       label: t("proxy.routing.strategy.weighted", {
         defaultValue: "Weighted",
+      }),
+    },
+    {
+      value: "leastLatency",
+      label: t("proxy.routing.strategy.leastLatency", {
+        defaultValue: "Least latency",
+      }),
+    },
+    {
+      value: "cheapest",
+      label: t("proxy.routing.strategy.cheapest", {
+        defaultValue: "Cheapest",
       }),
     },
   ];
@@ -113,6 +138,18 @@ export function RoutingConfigPanel({
         </p>
       </div>
 
+      {!autoFailoverEnabled && (
+        <p
+          className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300"
+          data-testid={`routing-failover-off-${appType}`}
+        >
+          {t("proxy.routing.failoverOff", {
+            defaultValue:
+              "Auto-failover is off for this app, so requests always go to the current provider. Turn on auto-failover above to use the strategy, weights, sticky sessions and model rules.",
+          })}
+        </p>
+      )}
+
       <SegmentedControl
         ariaLabel={t("proxy.routing.strategyLabel", {
           defaultValue: "Routing strategy",
@@ -120,8 +157,51 @@ export function RoutingConfigPanel({
         options={strategies}
         value={draft.strategy}
         onChange={(strategy) => update({ strategy })}
-        disabled={disabled}
+        disabled={routingDisabled}
+        className="flex-wrap"
       />
+
+      {draft.strategy === "leastLatency" && (
+        <p className="text-xs text-muted-foreground">
+          {t("proxy.routing.leastLatencyHint", {
+            defaultValue:
+              "Tries the provider with the lowest recent latency first. Failed attempts count as slow.",
+          })}
+        </p>
+      )}
+
+      {draft.strategy === "cheapest" && queue.length > 0 && (
+        <div className="space-y-1" data-testid={`routing-cheapest-${appType}`}>
+          <p className="text-xs text-muted-foreground">
+            {t("proxy.routing.cheapestHint", {
+              defaultValue:
+                "Tries the provider with the lowest cost multiplier first. Set it in each provider's advanced settings.",
+            })}
+          </p>
+          <ul className="space-y-0.5 text-xs">
+            {queue.map((item) => {
+              const multiplier =
+                providersData?.providers[item.providerId]?.meta
+                  ?.costMultiplier ?? "";
+              return (
+                <li
+                  key={item.providerId}
+                  className="flex items-center justify-between gap-3"
+                >
+                  <span className="truncate">{item.providerName}</span>
+                  <span className="shrink-0 tabular-nums text-muted-foreground">
+                    {multiplier.trim() !== ""
+                      ? `×${multiplier}`
+                      : t("proxy.routing.costMultiplierDefault", {
+                          defaultValue: "default",
+                        })}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
 
       {draft.strategy === "weighted" && queue.length > 0 && (
         <div className="space-y-2">
@@ -143,7 +223,7 @@ export function RoutingConfigPanel({
                   type="number"
                   min={0}
                   className="h-8 w-24 text-xs"
-                  disabled={disabled}
+                  disabled={routingDisabled}
                   value={draft.weights[item.providerId] ?? 1}
                   onChange={(event) =>
                     update({
@@ -175,7 +255,7 @@ export function RoutingConfigPanel({
         <Switch
           id={stickyId}
           checked={draft.stickySessions}
-          disabled={disabled}
+          disabled={routingDisabled}
           onCheckedChange={(stickySessions) => update({ stickySessions })}
         />
       </div>
@@ -193,7 +273,7 @@ export function RoutingConfigPanel({
             type="number"
             min={0}
             className="h-8 w-28 text-xs"
-            disabled={disabled}
+            disabled={routingDisabled}
             value={draft.stickyTtlSecs}
             onChange={(event) =>
               update({ stickyTtlSecs: toCount(event.target.value) })
@@ -201,6 +281,15 @@ export function RoutingConfigPanel({
           />
         </div>
       )}
+
+      <RoutingRulesEditor
+        appType={appType}
+        rules={modelRules}
+        queue={queue}
+        strategies={strategies}
+        disabled={routingDisabled}
+        onChange={(rules) => update({ modelRules: rules })}
+      />
 
       <div className="flex items-center gap-3">
         <Label htmlFor={concurrencyId} className="flex-1 text-xs">

@@ -1778,7 +1778,18 @@
     "pricingModelSourceInherit": "グローバル設定を継承",
     "pricingModelSourceRequest": "リクエストモデル",
     "pricingModelSourceResponse": "レスポンスモデル",
-    "pricingModelSourceHint": "リクエストモデルまたはレスポンスモデルで価格を照合するかを選択"
+    "pricingModelSourceHint": "リクエストモデルまたはレスポンスモデルで価格を照合するかを選択",
+    "keyPool": {
+      "title": "API キープール",
+      "count": "追加キー: {{n}}",
+      "description": "ローカルプロキシ専用です。リクエストはプロバイダー自身のキーから始め、429 または 401 の後はフェイルオーバーの前に次のキーへ移ります。ログにはキーではなくラベルのみ表示されます。",
+      "label": "ラベル {{position}}",
+      "key": "API キー {{position}}",
+      "moveUp": "キー {{position}} を上へ移動",
+      "moveDown": "キー {{position}} を下へ移動",
+      "remove": "キー {{position}} を削除",
+      "add": "キーを追加"
+    }
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",
@@ -3484,7 +3495,11 @@
       "hint": "プロキシ起動以降、各リクエストが試行したすべてのプロバイダーです。メモリ内にのみ保持されます。",
       "ok": "OK",
       "served": "応答済み",
-      "skipped": "スキップ"
+      "skipped": "スキップ",
+      "trace": {
+        "routingRule": "モデルルール: {{detail}}",
+        "keyRotation": "キーのローテーション: {{detail}}"
+      }
     },
     "routing": {
       "description": "リクエストがキュー内のどのプロバイダーを最初に試すかを決めます。フェイルオーバーは引き続きキューの残りを順に試します。",
@@ -3497,11 +3512,37 @@
       "strategy": {
         "priority": "優先順位",
         "roundRobin": "ラウンドロビン",
-        "weighted": "重み付け"
+        "weighted": "重み付け",
+        "leastLatency": "最小レイテンシ",
+        "cheapest": "最安"
       },
       "strategyLabel": "ルーティング戦略",
       "title": "ルーティング",
-      "weightsHint": "重みが大きいほど最初に試される頻度が高くなります。0 は最初に試されないことを意味します。"
+      "weightsHint": "重みが大きいほど最初に試される頻度が高くなります。0 は最初に試されないことを意味します。",
+      "failoverOff": "このアプリの自動フェイルオーバーはオフのため、リクエストは常に現在のプロバイダーに送られます。戦略、重み、スティッキーセッション、モデルルールを使うには、上で自動フェイルオーバーをオンにしてください。",
+      "leastLatencyHint": "直近のレイテンシが最も低いプロバイダーを先に試します。失敗した試行は遅いものとして数えます。",
+      "cheapestHint": "コスト倍率が最も低いプロバイダーを先に試します。倍率は各プロバイダーの詳細設定で設定します。",
+      "costMultiplierDefault": "既定",
+      "rules": {
+        "title": "モデルルール",
+        "description": "リクエストされたモデルに最初に一致したルールが使用するプロバイダーを決めます。* はワイルドカードで、大文字小文字は区別しません。",
+        "empty": "モデルルールはありません。すべてのモデルに上の戦略が使われます。",
+        "position": "ルール {{position}}",
+        "moveUp": "ルール {{position}} を上へ移動",
+        "moveDown": "ルール {{position}} を下へ移動",
+        "delete": "ルール {{position}} を削除",
+        "pattern": "モデルパターン",
+        "name": "リクエストトレースに表示する名前（任意）",
+        "providers": "プロバイダー（未選択 = キュー内のすべて）",
+        "noQueue": "先にプロバイダーをフェイルオーバーキューに追加してください。",
+        "inheritStrategy": "アプリの既定",
+        "strategy": "ルール {{position}} の戦略",
+        "exclusive": "これらのプロバイダーのみ（キューの残りにはフォールバックしない）",
+        "add": "ルールを追加",
+        "testLabel": "モデルをテスト",
+        "testMatch": "このモデルはルール {{position}}（{{label}}）が処理します。",
+        "testNoMatch": "一致するルールはありません。このモデルには上の戦略が使われます。"
+      }
     }
   },
   "streamCheck": {

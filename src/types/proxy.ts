@@ -171,4 +171,14 @@ export interface ProxyRequestRecord {
   durationMs: number;
   success: boolean;
   attempts: ProxyAttemptRecord[];
+  /** Model rule, key rotation, rectifiers and bridges applied (PRODUCT-57). */
+  trace?: ProxyTraceEntry[];
+}
+
+/** One request-trace entry; `detail` never carries a key or a body. */
+export interface ProxyTraceEntry {
+  /** `routingRule`, `keyRotation`, `rectifier`, `mediaFallback` or `bridge`. */
+  kind: string;
+  detail: string;
+  providerId?: string | null;
 }

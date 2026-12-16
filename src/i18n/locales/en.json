@@ -1779,7 +1779,18 @@
     "pricingModelSourceInherit": "Inherit global default",
     "pricingModelSourceRequest": "Request model",
     "pricingModelSourceResponse": "Response model",
-    "pricingModelSourceHint": "Choose whether to match pricing by request model or response model"
+    "pricingModelSourceHint": "Choose whether to match pricing by request model or response model",
+    "keyPool": {
+      "title": "API key pool",
+      "count": "Extra keys: {{n}}",
+      "description": "Used by the local proxy only. Requests start with the provider's own key and move to the next key after a 429 or 401 before failing over. Labels, never keys, appear in logs.",
+      "label": "Label {{position}}",
+      "key": "API key {{position}}",
+      "moveUp": "Move key {{position}} up",
+      "moveDown": "Move key {{position}} down",
+      "remove": "Remove key {{position}}",
+      "add": "Add key"
+    }
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",
@@ -3486,7 +3497,11 @@
       "hint": "Every provider each request tried since the proxy started. Kept in memory only.",
       "ok": "OK",
       "served": "served",
-      "skipped": "skipped"
+      "skipped": "skipped",
+      "trace": {
+        "routingRule": "Model rule: {{detail}}",
+        "keyRotation": "Key rotation: {{detail}}"
+      }
     },
     "routing": {
       "description": "Which provider in the queue a request tries first. Failover still walks the rest of the queue.",
@@ -3499,11 +3514,37 @@
       "strategy": {
         "priority": "Priority",
         "roundRobin": "Round robin",
-        "weighted": "Weighted"
+        "weighted": "Weighted",
+        "leastLatency": "Least latency",
+        "cheapest": "Cheapest"
       },
       "strategyLabel": "Routing strategy",
       "title": "Routing",
-      "weightsHint": "Higher weights are tried first more often. 0 means never first."
+      "weightsHint": "Higher weights are tried first more often. 0 means never first.",
+      "failoverOff": "Auto-failover is off for this app, so requests always go to the current provider. Turn on auto-failover above to use the strategy, weights, sticky sessions and model rules.",
+      "leastLatencyHint": "Tries the provider with the lowest recent latency first. Failed attempts count as slow.",
+      "cheapestHint": "Tries the provider with the lowest cost multiplier first. Set it in each provider's advanced settings.",
+      "costMultiplierDefault": "default",
+      "rules": {
+        "title": "Model rules",
+        "description": "The first rule whose pattern matches the requested model picks the providers. Use * as a wildcard; matching ignores case.",
+        "empty": "No model rules. Every model uses the strategy above.",
+        "position": "Rule {{position}}",
+        "moveUp": "Move rule {{position}} up",
+        "moveDown": "Move rule {{position}} down",
+        "delete": "Delete rule {{position}}",
+        "pattern": "Model pattern",
+        "name": "Name in the request trace (optional)",
+        "providers": "Providers (none selected = every queued provider)",
+        "noQueue": "Add providers to the failover queue first.",
+        "inheritStrategy": "App default",
+        "strategy": "Strategy for rule {{position}}",
+        "exclusive": "Only these providers (never fall back to the rest of the queue)",
+        "add": "Add rule",
+        "testLabel": "Test a model",
+        "testMatch": "Rule {{position}} ({{label}}) handles this model.",
+        "testNoMatch": "No rule matches; the strategy above handles this model."
+      }
     }
   },
   "streamCheck": {

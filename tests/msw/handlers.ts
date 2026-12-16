@@ -703,6 +703,7 @@ export const handlers = [
       stickyTtlSecs: 0,
       maxConcurrentPerProvider: 0,
       weights: {},
+      modelRules: [],
     }),
   ),
   http.post(`${TAURI_ENDPOINT}/set_proxy_routing_config`, () => success(null)),

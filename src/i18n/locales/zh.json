@@ -1778,7 +1778,18 @@
     "pricingModelSourceInherit": "继承全局默认",
     "pricingModelSourceRequest": "请求模型",
     "pricingModelSourceResponse": "返回模型",
-    "pricingModelSourceHint": "选择按请求模型还是返回模型进行定价匹配"
+    "pricingModelSourceHint": "选择按请求模型还是返回模型进行定价匹配",
+    "keyPool": {
+      "title": "API 密钥池",
+      "count": "额外密钥：{{n}}",
+      "description": "仅供本地代理使用。请求先使用供应商自身的密钥，遇到 429 或 401 时依次换用下一个密钥，全部失败后才故障转移。日志中只显示标签，不显示密钥。",
+      "label": "标签 {{position}}",
+      "key": "API 密钥 {{position}}",
+      "moveUp": "上移密钥 {{position}}",
+      "moveDown": "下移密钥 {{position}}",
+      "remove": "删除密钥 {{position}}",
+      "add": "添加密钥"
+    }
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",
@@ -3484,7 +3495,11 @@
       "hint": "代理启动以来每个请求尝试过的所有供应商。仅保存在内存中。",
       "ok": "成功",
       "served": "已响应",
-      "skipped": "已跳过"
+      "skipped": "已跳过",
+      "trace": {
+        "routingRule": "模型规则：{{detail}}",
+        "keyRotation": "密钥轮换：{{detail}}"
+      }
     },
     "routing": {
       "description": "请求优先尝试队列中的哪个供应商。故障转移仍会依次尝试队列中的其余供应商。",
@@ -3497,11 +3512,37 @@
       "strategy": {
         "priority": "优先级",
         "roundRobin": "轮询",
-        "weighted": "加权"
+        "weighted": "加权",
+        "leastLatency": "最低延迟",
+        "cheapest": "最便宜"
       },
       "strategyLabel": "路由策略",
       "title": "路由",
-      "weightsHint": "权重越高，越常被优先尝试。0 表示从不优先。"
+      "weightsHint": "权重越高，越常被优先尝试。0 表示从不优先。",
+      "failoverOff": "此应用的自动故障转移已关闭，请求始终发往当前供应商。请在上方开启自动故障转移后再使用路由策略、权重、会话粘滞和模型规则。",
+      "leastLatencyHint": "优先尝试近期延迟最低的供应商。失败的请求按慢请求计入。",
+      "cheapestHint": "优先尝试成本倍率最低的供应商。可在各供应商的高级设置中配置倍率。",
+      "costMultiplierDefault": "默认",
+      "rules": {
+        "title": "模型规则",
+        "description": "第一条匹配所请求模型的规则决定使用哪些供应商。可使用 * 作为通配符，匹配不区分大小写。",
+        "empty": "暂无模型规则，所有模型都使用上方的策略。",
+        "position": "规则 {{position}}",
+        "moveUp": "上移规则 {{position}}",
+        "moveDown": "下移规则 {{position}}",
+        "delete": "删除规则 {{position}}",
+        "pattern": "模型匹配模式",
+        "name": "请求追踪中显示的名称（可选）",
+        "providers": "供应商（不选 = 队列中的全部供应商）",
+        "noQueue": "请先将供应商加入故障转移队列。",
+        "inheritStrategy": "沿用应用策略",
+        "strategy": "规则 {{position}} 的策略",
+        "exclusive": "仅使用这些供应商（不回退到队列中的其他供应商）",
+        "add": "添加规则",
+        "testLabel": "测试模型",
+        "testMatch": "该模型由规则 {{position}}（{{label}}）处理。",
+        "testNoMatch": "没有匹配的规则，该模型使用上方的策略。"
+      }
     }
   },
   "streamCheck": {
