@@ -1,5 +1,12 @@
-import { useState, useEffect, useMemo, useId, useRef } from "react";
-import { listen } from "@tauri-apps/api/event";
+import {
+  useState,
+  useEffect,
+  useMemo,
+  useId,
+  useRef,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import { type DeepLinkImportRequest, deeplinkApi } from "@/lib/api/deeplink";
 import { parseDeepLinkConfigPreview } from "@/utils/deepLinkConfigPreview";
 import {
@@ -60,11 +67,6 @@ const defaultChoices = (
     usageEnabled: false,
   }));
 
-interface DeeplinkError {
-  url: string;
-  error: string;
-}
-
 /** Shared decoder as a throwing function for `decodeDeeplinkPayload`. */
 const strictDecode = (value: string): string => {
   const result = decodeBase64Text(value);
@@ -72,7 +74,21 @@ const strictDecode = (value: string): string => {
   return result.text;
 };
 
-export function DeepLinkImportDialog() {
+export interface DeepLinkImportDialogProps {
+  /** Links waiting for review, filled by DeepLinkImportHost. */
+  queue: DeepLinkImportRequestV2[];
+  setQueue: Dispatch<SetStateAction<DeepLinkImportRequestV2[]>>;
+}
+
+/**
+ * Review dialog for deep-link imports. Loaded lazily by DeepLinkImportHost
+ * once the first link arrives (CCS-094), so its code stays out of the
+ * startup bundle.
+ */
+export function DeepLinkImportDialog({
+  queue,
+  setQueue,
+}: DeepLinkImportDialogProps) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [request, setRequest] = useState<DeepLinkImportRequestV2 | null>(null);
@@ -80,10 +96,24 @@ export function DeepLinkImportDialog() {
   const [isOpen, setIsOpen] = useState(false);
   // Links that arrive while a dialog is open or importing wait their turn
   // instead of replacing the request under review (SESS-39, SESS-30).
-  const [queue, setQueue] = useState<DeepLinkImportRequestV2[]>([]);
   const preparingRef = useRef(false);
   const [armed, setArmed] = useState(false);
-  const [bundleChoices, setBundleChoices] = useState<BundleItemChoice[]>([]);
+  // Bundle choices belong to the request they were made for: a new request
+  // starts from its defaults in the same render it appears in, so an early
+  // click cannot edit the previous (or empty) choice list.
+  const [choiceState, setChoiceState] = useState<{
+    request: DeepLinkImportRequestV2 | null;
+    choices: BundleItemChoice[];
+  }>({ request: null, choices: [] });
+  const bundleChoices = useMemo(
+    () =>
+      choiceState.request === request
+        ? choiceState.choices
+        : defaultChoices(request),
+    [choiceState, request],
+  );
+  const setBundleChoices = (choices: BundleItemChoice[]) =>
+    setChoiceState({ request, choices });
   const [promptEnableNow, setPromptEnableNow] = useState(false);
   const [trustPublisher, setTrustPublisher] = useState(false);
   const trustCheckboxId = useId();
@@ -106,7 +136,6 @@ export function DeepLinkImportDialog() {
     setUsageScriptEnabled(false);
     setPromptEnableNow(false);
     setTrustPublisher(false);
-    setBundleChoices(defaultChoices(request));
     setCurrentProviderId(null);
     setArmed(false);
     const armTimer = request
@@ -150,50 +179,6 @@ export function DeepLinkImportDialog() {
     );
   };
 
-  useEffect(() => {
-    const showRequest = (payload: DeepLinkImportRequestV2) => {
-      setQueue((current) => [...current, payload]);
-    };
-
-    const showError = (payload: DeeplinkError) => {
-      console.error("Deep link error:", payload);
-      toast.error(t("deeplink.parseError"), {
-        description: payload.error,
-      });
-    };
-
-    // Listen for deep link import events
-    const unlistenImport = listen<DeepLinkImportRequest>(
-      "deeplink-import",
-      (event) => showRequest(event.payload),
-    );
-
-    // Listen for deep link error events
-    const unlistenError = listen<DeeplinkError>("deeplink-error", (event) =>
-      showError(event.payload),
-    );
-
-    // Once both listeners exist, tell the backend and pick up any link that
-    // arrived before the webview was listening (cold start, lightweight mode).
-    Promise.all([unlistenImport, unlistenError])
-      .then(() => deeplinkApi.frontendReady())
-      .then((pending) => {
-        if (pending?.kind === "import") {
-          void showRequest(pending.request);
-        } else if (pending?.kind === "error") {
-          showError(pending);
-        }
-      })
-      .catch((error) => {
-        console.error("Failed to fetch pending deep link:", error);
-      });
-
-    return () => {
-      unlistenImport.then((fn) => fn());
-      unlistenError.then((fn) => fn());
-    };
-  }, [t]);
-
   // Show the next queued link once nothing is under review. The reviewed
   // request is frozen when it opens: later links only grow the queue.
   useEffect(() => {
@@ -222,7 +207,7 @@ export function DeepLinkImportDialog() {
       setRequest(prepared);
       setIsOpen(true);
     });
-  }, [isImporting, isOpen, queue, t]);
+  }, [isImporting, isOpen, queue, setQueue, t]);
 
   const finishBundleImport = async (results: BundleItemResult[]) => {
     const failed = results.filter((r) => !r.ok);

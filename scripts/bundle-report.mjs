@@ -19,15 +19,39 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-// Budgets in gzip KiB, ~25% above the v3.17 baseline (entry 719 KiB incl.
-// modulepreloaded vendor chunks, all JS 1269 KiB, largest chunk 473 KiB).
-// Raise them deliberately (with a reason in the PR) when a feature needs it;
-// lower them after a size win so it cannot regress.
+// Budgets in gzip KiB. The entry budget is the measured startup bundle plus
+// 5% (CCS-094): after lazy-loading the deep-link review dialog, first-run
+// wizard, command palette, shortcut list and cmdk, the entry (index + the
+// modulepreloaded vendor-core) measured 423 KiB gzip. Total JS and the
+// largest chunk stay ~25% above the v3.17 baseline (all JS 1269 KiB, largest
+// chunk 473 KiB). Raise ENTRY_BASELINE_GZIP_KIB deliberately (with a reason in
+// the PR) when a startup feature needs it; lower it after a size win so it
+// cannot regress.
+export const ENTRY_BASELINE_GZIP_KIB = 423;
+export const ENTRY_TOLERANCE = 0.05;
 export const BUDGETS = {
-  entryJsGzipKiB: 900,
+  entryJsGzipKiB: Math.round(ENTRY_BASELINE_GZIP_KIB * (1 + ENTRY_TOLERANCE)),
   totalJsGzipKiB: 1600,
   largestChunkGzipKiB: 600,
 };
+
+// Code that must stay out of the startup bundle (CCS-094): a string literal
+// that only the lazily loaded module contains, so a static import that pulls
+// the module back into the entry fails the check.
+export const ENTRY_FORBIDDEN = [
+  { name: "cmdk", marker: "cmdk-input" },
+  { name: "deep-link review dialog", marker: "deeplink-queue-notice" },
+  { name: "first-run wizard", marker: "onboarding.welcome.wizardHint" },
+  { name: "keyboard shortcut list", marker: "shortcuts.description" },
+];
+
+// Chunks that must exist on their own and load lazily (CCS-094, F5-12): the
+// non-English locales. Vite names them `<name>-<8-char hash>.js`.
+export const LAZY_REQUIRED = [
+  { name: "ja locale", pattern: /^assets\/ja-[\w-]{8}\.js$/ },
+  { name: "zh locale", pattern: /^assets\/zh-[\w-]{8}\.js$/ },
+  { name: "zh-TW locale", pattern: /^assets\/zh-TW-[\w-]{8}\.js$/ },
+];
 
 function walk(dir) {
   const out = [];
@@ -53,12 +77,17 @@ export function collect(distDir) {
     .map((f) => {
       const buf = fs.readFileSync(f);
       const rel = path.relative(distDir, f).split(path.sep).join("/");
+      const entry = entryRefs.has(rel);
+      const text = entry ? buf.toString("utf8") : "";
       return {
         file: rel,
         type: f.endsWith(".js") ? "js" : "css",
         bytes: buf.length,
         gzipBytes: zlib.gzipSync(buf, { level: 9 }).length,
-        entry: entryRefs.has(rel),
+        entry,
+        forbidden: ENTRY_FORBIDDEN.filter(({ marker }) =>
+          text.includes(marker),
+        ).map(({ name }) => name),
       };
     })
     .sort((a, b) => b.gzipBytes - a.gzipBytes);
@@ -80,6 +109,16 @@ export function evaluate(assets, budgets = BUDGETS) {
     failures.push(
       `entry JS ${fmt(totals.entryJsGzip)} > ${budgets.entryJsGzipKiB} KiB`,
     );
+  for (const { name, pattern } of LAZY_REQUIRED) {
+    if (!js.some((a) => !a.entry && pattern.test(a.file))) {
+      failures.push(`no separate lazy chunk for the ${name}`);
+    }
+  }
+  for (const asset of entryJs) {
+    for (const name of asset.forbidden ?? []) {
+      failures.push(`entry chunk ${asset.file} contains ${name} code`);
+    }
+  }
   if (kib(totals.totalJsGzip) > budgets.totalJsGzipKiB)
     failures.push(
       `total JS ${fmt(totals.totalJsGzip)} > ${budgets.totalJsGzipKiB} KiB`,

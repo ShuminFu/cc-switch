@@ -11,19 +11,20 @@ Playwright drives the real renderer (`vite` dev server) in Chromium. Tauri IPC i
 `withPage(app, name, run, { setup })` (see `e2e/harness.mjs`). On failure a screenshot and a
 Playwright trace are written to `e2e/artifacts/` and uploaded by CI.
 
-| Journey | Release-checklist item it replaces |
-| --- | --- |
-| J1 boot | App starts, provider list renders, no unmocked startup command |
-| J2 switch | Switching a Claude provider calls `switch_provider`, moves "In Use", refreshes the tray |
-| J3 apps | The app switcher loads each app's own providers |
-| J4 switch failure | A backend error shows the localized error toast and changes nothing |
-| J5 settings | The settings page opens with its tabs |
-| J6 add provider | The add-provider dialog opens with the preset catalog |
-| J7 switch per app | A Codex switch goes through `app: "codex"` and leaves Claude's current provider alone |
-| J8 settings save | Toggling a General setting saves it (`save_settings`) and the page shows the new value |
-| J9 export / import | SQL backup export writes to the chosen path; import asks for confirmation first and imports only after it |
-| J10 failover toggle | With takeover active, the header failover switch calls `set_auto_failover_enabled` for that app |
-| J11 deep link | A provider deep link shows a preview, imports only on confirm, and never switches without the opt-in |
+| Journey                  | Release-checklist item it replaces                                                                                             |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| J1 boot                  | App starts, provider list renders, no unmocked startup command                                                                 |
+| J2 switch                | Switching a Claude provider calls `switch_provider`, moves "In Use", refreshes the tray                                        |
+| J3 apps                  | The app switcher loads each app's own providers                                                                                |
+| J4 switch failure        | A backend error shows the localized error toast and changes nothing                                                            |
+| J5 settings              | The settings page opens with its tabs                                                                                          |
+| J6 add provider          | The add-provider dialog opens with the preset catalog                                                                          |
+| J7 switch per app        | A Codex switch goes through `app: "codex"` and leaves Claude's current provider alone                                          |
+| J8 settings save         | Toggling a General setting saves it (`save_settings`) and the page shows the new value                                         |
+| J9 export / import       | SQL backup export writes to the chosen path; import asks for confirmation first and imports only after it                      |
+| J10 failover toggle      | With takeover active, the header failover switch calls `set_auto_failover_enabled` for that app                                |
+| J11 deep link            | A provider deep link shows a preview, imports only on confirm, and never switches without the opt-in                           |
+| J12 deep link cold start | A link that arrived before the UI was listening (delivered by `deeplink_frontend_ready`) opens the lazily loaded review dialog |
 
 Run locally (Playwright is not a project dependency):
 

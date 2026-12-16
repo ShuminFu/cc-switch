@@ -18,7 +18,7 @@ import { settingsApi, type AppId } from "@/lib/api";
 import { useProviderActions } from "@/hooks/useProviderActions";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import type { VisibleApps } from "@/types";
-import { openFirstRunWizard, useFirstRun } from "./useFirstRun";
+import type { UseFirstRunResult } from "./useFirstRun";
 import {
   ONBOARDING_APPS,
   USER_MANUAL_URL,
@@ -152,10 +152,16 @@ function WizardAddProviderDialog({
  * Guided first-run setup (DOCS-13): welcome → tools → providers → what's next.
  * Opens automatically on a fresh install (`firstRunNoticeConfirmed` unset) and
  * can be re-opened with `openFirstRunWizard()`. Every step can be skipped.
+ * Loaded lazily by `FirstRunWizard` (FirstRunWizardHost.tsx) when it opens
+ * (CCS-094).
  */
-export function FirstRunWizard() {
+export function FirstRunWizardDialog({
+  firstRun,
+}: {
+  firstRun: UseFirstRunResult;
+}) {
   const { t } = useTranslation();
-  const { isOpen, settings, complete } = useFirstRun();
+  const { isOpen, settings, complete } = firstRun;
   const [step, setStep] = useState<WizardStep>("welcome");
   const [detected, setDetected] = useState<Set<string> | null>(null);
   const [detecting, setDetecting] = useState(false);
@@ -436,22 +442,5 @@ export function FirstRunWizard() {
         />
       )}
     </>
-  );
-}
-
-/** Small button that re-opens the setup wizard (used in Settings → About). */
-export function ReopenFirstRunButton({ className }: { className?: string }) {
-  const { t } = useTranslation();
-  return (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      className={className ?? "h-8 gap-1.5 text-xs"}
-      onClick={openFirstRunWizard}
-    >
-      <Sparkles className="h-3.5 w-3.5" />
-      {t("onboarding.reopen", { defaultValue: "Setup guide" })}
-    </Button>
   );
 }

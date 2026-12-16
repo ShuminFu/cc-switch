@@ -1,4 +1,5 @@
-export { FirstRunWizard, ReopenFirstRunButton } from "./FirstRunWizard";
+export { FirstRunWizard } from "./FirstRunWizardHost";
+export { ReopenFirstRunButton } from "./ReopenFirstRunButton";
 export {
   useFirstRun,
   openFirstRunWizard,

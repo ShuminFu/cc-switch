@@ -293,3 +293,49 @@ test("J11 deep link: a provider link previews, and imports only on confirm", asy
     assert.notEqual(call.args.request.enabled, true);
   });
 });
+
+test("J12 deep link cold start: a link buffered before the UI was ready opens the lazily loaded dialog", async () => {
+  await withPage(
+    app,
+    "J12-deeplink-cold-start",
+    async (page) => {
+      // The review dialog is a lazy chunk (CCS-094); the always-mounted host
+      // collects the buffered link from deeplink_frontend_ready on startup.
+      const dialog = page.getByRole("dialog");
+      await dialog.getByText("Cold Start Relay").first().waitFor();
+      assert.ok(
+        (await invokes(page, "deeplink_frontend_ready")).length >= 1,
+        "readiness is signalled to the backend",
+      );
+      await dialog.getByRole("button", { name: /^Import$/ }).click();
+      await page.getByText("Import successful").waitFor();
+      const [call] = await invokes(page, "import_from_deeplink_unified");
+      assert.equal(call.args.request.nonce, "e2e-cold-nonce");
+    },
+    {
+      setup: () => {
+        window.__E2E_SETUP__ = {
+          overrides: {
+            // No first-run wizard on top of the deep-link dialog.
+            get_settings: async (_args, next) => ({
+              ...(await next()),
+              firstRunNoticeConfirmed: true,
+            }),
+            deeplink_frontend_ready: {
+              kind: "import",
+              request: {
+                version: "v1",
+                resource: "provider",
+                app: "claude",
+                name: "Cold Start Relay",
+                endpoint: "https://cold.example.com",
+                apiKey: "sk-e2e-placeholder",
+                nonce: "e2e-cold-nonce",
+              },
+            },
+          },
+        };
+      },
+    },
+  );
+});

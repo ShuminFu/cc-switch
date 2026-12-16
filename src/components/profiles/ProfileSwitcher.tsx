@@ -1,26 +1,11 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  Check,
-  ChevronsUpDown,
-  FolderCog,
-  FolderOpen,
-  Plus,
-  X,
-} from "lucide-react";
+import { ChevronsUpDown, FolderOpen } from "lucide-react";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-} from "@/components/ui/command";
 import {
   Dialog,
   DialogContent,
@@ -40,9 +25,15 @@ import {
   useProfilesQuery,
 } from "@/lib/query/profiles";
 import { ProfileManageDialog } from "./ProfileManageDialog";
-import { APP_PROFILE_SCOPE, hasScopeSnapshot, scopePreview } from "./scope";
+import { APP_PROFILE_SCOPE } from "./scope";
 import { useProvidersQuery } from "@/lib/query/queries";
 import type { CurrentProfileIds, ProfileScope } from "@/lib/api/profiles";
+
+const ProfileSwitcherMenu = lazy(() =>
+  import("./ProfileSwitcherMenu").then((module) => ({
+    default: module.ProfileSwitcherMenu,
+  })),
+);
 
 const CURRENT_ID_KEY: Record<ProfileScope, keyof CurrentProfileIds> = {
   claude: "claude",
@@ -144,86 +135,28 @@ export function ProfileSwitcher({ activeApp }: ProfileSwitcherProps) {
           aria-label={t(`profiles.switcherTooltip.${scope}`)}
           className="z-[100] w-64 p-0"
         >
-          <Command label={t("profiles.searchPlaceholder")}>
-            <CommandInput placeholder={t("profiles.searchPlaceholder")} />
-            <CommandList>
-              <CommandEmpty>{t("profiles.empty")}</CommandEmpty>
-              {profiles.length > 0 && (
-                <CommandGroup>
-                  {profiles.map((profile) => (
-                    <CommandItem
-                      key={profile.id}
-                      value={profile.id}
-                      keywords={[profile.name]}
-                      onSelect={() => handleApply(profile.id)}
-                    >
-                      <Check
-                        className={cn(
-                          "mr-2 h-4 w-4 shrink-0",
-                          currentId === profile.id
-                            ? "opacity-100"
-                            : "opacity-0",
-                        )}
-                      />
-                      <span className="truncate">{profile.name}</span>
-                      {!hasScopeSnapshot(profile, scope) ? (
-                        <span className="ml-auto shrink-0 pl-2 text-xs text-muted-foreground">
-                          {t("profiles.noSnapshotForScope")}
-                        </span>
-                      ) : (
-                        <ProfileScopePreview
-                          preview={scopePreview(profile, scope)}
-                          providerName={(id) =>
-                            providersData?.providers?.[id]?.name ?? id
-                          }
-                        />
-                      )}
-                    </CommandItem>
-                  ))}
-                </CommandGroup>
-              )}
-              <div className="mx-1 my-1 h-px bg-border" />
-              <CommandGroup>
-                <CommandItem
-                  value="__create__"
-                  keywords={[t("profiles.createFromCurrent")]}
-                  onSelect={() => {
-                    setOpen(false);
-                    setIsCreateOpen(true);
-                  }}
-                >
-                  <Plus className="mr-2 h-4 w-4 shrink-0" />
-                  {t("profiles.createFromCurrent")}
-                </CommandItem>
-                {currentId && (
-                  <CommandItem
-                    value="__clear__"
-                    keywords={[t("profiles.none")]}
-                    onSelect={() => {
-                      setOpen(false);
-                      clearMutation.mutate(scope);
-                    }}
-                  >
-                    <X className="mr-2 h-4 w-4 shrink-0" />
-                    {t("profiles.none")}
-                  </CommandItem>
-                )}
-                {profiles.length > 0 && (
-                  <CommandItem
-                    value="__manage__"
-                    keywords={[t("profiles.manage")]}
-                    onSelect={() => {
-                      setOpen(false);
-                      setIsManageOpen(true);
-                    }}
-                  >
-                    <FolderCog className="mr-2 h-4 w-4 shrink-0" />
-                    {t("profiles.manage")}
-                  </CommandItem>
-                )}
-              </CommandGroup>
-            </CommandList>
-          </Command>
+          {/* cmdk is a separate chunk, loaded on first open (CCS-094). */}
+          <Suspense fallback={<div className="h-24" />}>
+            <ProfileSwitcherMenu
+              profiles={profiles}
+              currentId={currentId}
+              scope={scope}
+              providerName={(id) => providersData?.providers?.[id]?.name ?? id}
+              onApply={handleApply}
+              onCreate={() => {
+                setOpen(false);
+                setIsCreateOpen(true);
+              }}
+              onClear={() => {
+                setOpen(false);
+                clearMutation.mutate(scope);
+              }}
+              onManage={() => {
+                setOpen(false);
+                setIsManageOpen(true);
+              }}
+            />
+          </Suspense>
         </PopoverContent>
       </Popover>
 
@@ -273,40 +206,5 @@ export function ProfileSwitcher({ activeApp }: ProfileSwitcherProps) {
         onClose={() => setIsManageOpen(false)}
       />
     </>
-  );
-}
-
-/** "→ Provider · 3 MCP": what applying the profile switches to (FE-PROV-40). */
-function ProfileScopePreview({
-  preview,
-  providerName,
-}: {
-  preview: ReturnType<typeof scopePreview>;
-  providerName: (id: string) => string;
-}) {
-  const { t } = useTranslation();
-  const parts: string[] = [];
-  if (preview.providerId) parts.push(providerName(preview.providerId));
-  if (preview.mcpCount !== null) {
-    parts.push(
-      t("profiles.previewMcp", {
-        defaultValue: "{{count}} MCP",
-        count: preview.mcpCount,
-      }),
-    );
-  }
-  if (parts.length === 0) return null;
-  const text = parts.join(" · ");
-  return (
-    <span
-      className="ml-auto shrink-0 truncate pl-2 text-xs text-muted-foreground"
-      title={t("profiles.previewTitle", {
-        defaultValue: "Applying activates: {{summary}}",
-        summary: text,
-      })}
-      data-testid="profile-scope-preview"
-    >
-      → {text}
-    </span>
   );
 }

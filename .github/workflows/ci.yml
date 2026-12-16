@@ -227,7 +227,10 @@ jobs:
         run: pnpm build:renderer
 
       # Size report of the shipped JS/CSS in the job summary, failing only
-      # when a budget in scripts/bundle-report.mjs is exceeded (PERF-29, PERF-30).
+      # when a budget in scripts/bundle-report.mjs is exceeded (PERF-29, PERF-30):
+      # the entry may grow at most 5% over its checked-in baseline, must not
+      # contain the lazily loaded dialogs or cmdk, and the ja/zh/zh-TW locales
+      # must stay separate chunks (CCS-094).
       - name: Renderer bundle size report
         run: node scripts/bundle-report.mjs --summary "$GITHUB_STEP_SUMMARY" --json reports/bundle-size.json
 

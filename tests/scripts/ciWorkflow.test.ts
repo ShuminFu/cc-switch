@@ -133,3 +133,15 @@ describe("src-tauri/deny.toml", () => {
     expect(zip).toContain('"deflate"');
   });
 });
+
+describe("renderer bundle budget (CCS-094)", () => {
+  it("runs the bundle report as a failing step after the renderer build", () => {
+    const frontend = job("frontend");
+    const report = step(frontend, "Renderer bundle size report");
+    expect(report).toContain("node scripts/bundle-report.mjs");
+    expect(report).not.toContain("continue-on-error");
+    expect(frontend.indexOf("- name: Build renderer bundle")).toBeLessThan(
+      frontend.indexOf("- name: Renderer bundle size report"),
+    );
+  });
+});

@@ -118,7 +118,7 @@ function ExtraShortcut() {
 }
 
 describe("KeyboardShortcutsDialog", () => {
-  it("opens with ? and lists the registered shortcuts", () => {
+  it("opens with ? and lists the registered shortcuts", async () => {
     render(
       <>
         <ExtraShortcut />
@@ -127,7 +127,8 @@ describe("KeyboardShortcutsDialog", () => {
     );
     expect(screen.queryByText("Keyboard shortcuts")).not.toBeInTheDocument();
     fireEvent.keyDown(window, { key: "?", shiftKey: true });
-    expect(screen.getByText("Keyboard shortcuts")).toBeInTheDocument();
+    // The list is a lazy chunk loaded on the first "?" (CCS-094).
+    expect(await screen.findByText("Keyboard shortcuts")).toBeInTheDocument();
     expect(screen.getByText("Open the command palette")).toBeInTheDocument();
     expect(screen.getByText("Show keyboard shortcuts")).toBeInTheDocument();
   });
