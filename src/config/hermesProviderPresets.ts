@@ -5,6 +5,7 @@
 import type { ProviderCategory } from "../types";
 import type { PresetTheme, TemplateValueConfig } from "./claudeProviderPresets";
 import { registerPresetCatalog } from "./presetCatalog";
+import { AIGOCODE, CUBENCE, PACKYCODE, vendorPresetIdentity } from "./vendors";
 
 /**
  * Marker field and source values that `hermes_config.rs::get_providers`
@@ -172,12 +173,10 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     },
   },
   {
-    name: "PackyCode",
-    websiteUrl: "https://www.packyapi.ai",
-    apiKeyUrl: "https://www.packyapi.ai/register?aff=cc-switch",
+    ...vendorPresetIdentity(PACKYCODE),
     settingsConfig: {
-      name: "packycode",
-      base_url: "https://www.packyapi.ai",
+      name: PACKYCODE.id,
+      base_url: PACKYCODE.rootBaseUrl,
       api_key: "",
       api_mode: "anthropic_messages",
       models: [
@@ -186,12 +185,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
         { id: "claude-haiku-4-5-20251001", name: "Claude Haiku 4.5" },
       ],
     },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "packycode",
-    icon: "packycode",
     suggestedDefaults: {
-      model: { default: "claude-opus-5", provider: "packycode" },
+      model: { default: "claude-opus-5", provider: PACKYCODE.id },
     },
   },
   {
@@ -332,12 +327,10 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     },
   },
   {
-    name: "AIGoCode",
-    websiteUrl: "https://aigocode.app",
-    apiKeyUrl: "https://aigocode.app/invite/CC-SWITCH",
+    ...vendorPresetIdentity(AIGOCODE),
     settingsConfig: {
-      name: "aigocode",
-      base_url: "https://api.aigocode.app",
+      name: AIGOCODE.id,
+      base_url: AIGOCODE.rootBaseUrl,
       api_key: "",
       api_mode: "anthropic_messages",
       models: [
@@ -346,13 +339,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
         { id: "claude-haiku-4-5-20251001", name: "Claude Haiku 4.5" },
       ],
     },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "aigocode",
-    icon: "aigocode",
-    iconColor: "#5B7FFF",
     suggestedDefaults: {
-      model: { default: "claude-opus-5", provider: "aigocode" },
+      model: { default: "claude-opus-5", provider: AIGOCODE.id },
     },
   },
   {
@@ -986,12 +974,10 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     },
   },
   {
-    name: "Cubence",
-    websiteUrl: "https://cubence.com",
-    apiKeyUrl: "https://cubence.com/signup?code=CCSWITCH&source=ccs",
+    ...vendorPresetIdentity(CUBENCE),
     settingsConfig: {
-      name: "cubence",
-      base_url: "https://api.cubence.com",
+      name: CUBENCE.id,
+      base_url: CUBENCE.rootBaseUrl,
       api_key: "",
       api_mode: "anthropic_messages",
       models: [
@@ -1000,13 +986,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
         { id: "claude-haiku-4-5-20251001", name: "Claude Haiku 4.5" },
       ],
     },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "cubence",
-    icon: "cubence",
-    iconColor: "#000000",
     suggestedDefaults: {
-      model: { default: "claude-opus-5", provider: "cubence" },
+      model: { default: "claude-opus-5", provider: CUBENCE.id },
     },
   },
   {

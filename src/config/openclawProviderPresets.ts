@@ -9,6 +9,7 @@ import type {
 } from "../types";
 import type { PresetTheme, TemplateValueConfig } from "./claudeProviderPresets";
 import { registerPresetCatalog } from "./presetCatalog";
+import { AIGOCODE, CUBENCE, PACKYCODE, vendorPresetIdentity } from "./vendors";
 
 /** Suggested default model configuration for a preset */
 export interface OpenClawSuggestedDefaults {
@@ -188,11 +189,9 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
   },
 
   {
-    name: "PackyCode",
-    websiteUrl: "https://www.packyapi.ai",
-    apiKeyUrl: "https://www.packyapi.ai/register?aff=cc-switch",
+    ...vendorPresetIdentity(PACKYCODE),
     settingsConfig: {
-      baseUrl: "https://www.packyapi.ai",
+      baseUrl: PACKYCODE.rootBaseUrl,
       apiKey: "",
       api: "anthropic-messages",
       models: [
@@ -210,10 +209,6 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "packycode",
-    icon: "packycode",
     templateValues: {
       apiKey: {
         label: "API Key",
@@ -478,11 +473,9 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
     },
   },
   {
-    name: "AIGoCode",
-    websiteUrl: "https://aigocode.app",
-    apiKeyUrl: "https://aigocode.app/invite/CC-SWITCH",
+    ...vendorPresetIdentity(AIGOCODE),
     settingsConfig: {
-      baseUrl: "https://api.aigocode.app",
+      baseUrl: AIGOCODE.rootBaseUrl,
       apiKey: "",
       api: "anthropic-messages",
       models: [
@@ -500,11 +493,6 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "aigocode",
-    icon: "aigocode",
-    iconColor: "#5B7FFF",
     templateValues: {
       apiKey: {
         label: "API Key",
@@ -1497,11 +1485,9 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
     },
   },
   {
-    name: "Cubence",
-    websiteUrl: "https://cubence.com",
-    apiKeyUrl: "https://cubence.com/signup?code=CCSWITCH&source=ccs",
+    ...vendorPresetIdentity(CUBENCE),
     settingsConfig: {
-      baseUrl: "https://api.cubence.com",
+      baseUrl: CUBENCE.rootBaseUrl,
       apiKey: "",
       api: "anthropic-messages",
       models: [
@@ -1519,11 +1505,6 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "cubence",
-    icon: "cubence",
-    iconColor: "#000000",
     templateValues: {
       apiKey: {
         label: "API Key",

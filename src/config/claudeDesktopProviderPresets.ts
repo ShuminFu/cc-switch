@@ -11,6 +11,13 @@
 import type { ProviderCategory } from "../types";
 import type { PresetTheme } from "./claudeProviderPresets";
 import { registerPresetCatalog } from "./presetCatalog";
+import {
+  AIGOCODE,
+  CUBENCE,
+  PACKYCODE,
+  vendorEndpoints,
+  vendorPresetIdentity,
+} from "./vendors";
 
 export type ClaudeDesktopApiFormat =
   | "anthropic"
@@ -185,23 +192,12 @@ export const claudeDesktopProviderPresets: ClaudeDesktopProviderPreset[] = [
     iconColor: "#6366F1",
   },
   {
-    name: "PackyCode",
-    websiteUrl: "https://www.packyapi.ai",
-    apiKeyUrl: "https://www.packyapi.ai/register?aff=cc-switch",
-    category: "third_party",
-    baseUrl: "https://www.packyapi.ai",
+    ...vendorPresetIdentity(PACKYCODE),
+    baseUrl: PACKYCODE.rootBaseUrl,
     mode: "direct",
     apiFormat: "anthropic",
     modelRoutes: passthroughRoutes(),
-    endpointCandidates: [
-      "https://www.packyapi.ai",
-      "https://cf.api.fan",
-      "https://slb-v1.api.fan",
-      "https://www.packyapi.com",
-    ],
-    isPartner: true,
-    partnerPromotionKey: "packycode",
-    icon: "packycode",
+    endpointCandidates: vendorEndpoints(PACKYCODE.rootEndpoints),
   },
   {
     name: "ZetaAPI",
@@ -305,19 +301,12 @@ export const claudeDesktopProviderPresets: ClaudeDesktopProviderPreset[] = [
     icon: "shengsuanyun",
   },
   {
-    name: "AIGoCode",
-    websiteUrl: "https://aigocode.app",
-    apiKeyUrl: "https://aigocode.app/invite/CC-SWITCH",
-    category: "third_party",
-    baseUrl: "https://api.aigocode.app",
+    ...vendorPresetIdentity(AIGOCODE),
+    baseUrl: AIGOCODE.rootBaseUrl,
     mode: "direct",
     apiFormat: "anthropic",
     modelRoutes: passthroughRoutes(),
-    endpointCandidates: ["https://api.aigocode.app"],
-    isPartner: true,
-    partnerPromotionKey: "aigocode",
-    icon: "aigocode",
-    iconColor: "#5B7FFF",
+    endpointCandidates: vendorEndpoints(AIGOCODE.rootEndpoints),
   },
   {
     name: "Qiniu",
@@ -737,24 +726,12 @@ export const claudeDesktopProviderPresets: ClaudeDesktopProviderPreset[] = [
     iconColor: "#000000",
   },
   {
-    name: "Cubence",
-    websiteUrl: "https://cubence.com",
-    apiKeyUrl: "https://cubence.com/signup?code=CCSWITCH&source=ccs",
-    category: "third_party",
-    baseUrl: "https://api.cubence.com",
+    ...vendorPresetIdentity(CUBENCE),
+    baseUrl: CUBENCE.rootBaseUrl,
     mode: "direct",
     apiFormat: "anthropic",
     modelRoutes: passthroughRoutes(),
-    endpointCandidates: [
-      "https://api.cubence.com",
-      "https://api-cf.cubence.com",
-      "https://api-dmit.cubence.com",
-      "https://api-bwg.cubence.com",
-    ],
-    isPartner: true,
-    partnerPromotionKey: "cubence",
-    icon: "cubence",
-    iconColor: "#000000",
+    endpointCandidates: vendorEndpoints(CUBENCE.rootEndpoints),
   },
   {
     name: "CrazyRouter",

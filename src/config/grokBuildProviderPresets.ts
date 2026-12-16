@@ -25,6 +25,13 @@ import type { ProviderCategory } from "../types";
 import type { CodexApiFormat } from "../types";
 import { GROK_BUILD_DEFAULT_MODEL } from "../utils/grokBuildConfig";
 import { registerPresetCatalog } from "./presetCatalog";
+import {
+  AIGOCODE,
+  CUBENCE,
+  PACKYCODE,
+  vendorEndpoints,
+  vendorPresetIdentity,
+} from "./vendors";
 
 export interface GrokBuildProviderPreset {
   name: string;
@@ -82,21 +89,10 @@ requires_openai_auth = true`;
 export const grokBuildProviderPresets: GrokBuildProviderPreset[] = [
   // ===== 赞助商预设：文件顺序 = 应用内展示顺序，与 README 赞助商表对齐 =====
   {
-    name: "PackyCode",
-    websiteUrl: "https://www.packyapi.ai",
-    apiKeyUrl: "https://www.packyapi.ai/register?aff=cc-switch",
+    ...vendorPresetIdentity(PACKYCODE),
     auth: grokAuth(),
-    config: grokPresetConfig("PackyCode", "https://www.packyapi.ai/v1"),
-    endpointCandidates: [
-      "https://www.packyapi.ai/v1",
-      "https://cf.api.fan/v1",
-      "https://slb-v1.api.fan/v1",
-      "https://www.packyapi.com/v1",
-    ],
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "packycode",
-    icon: "packycode",
+    config: grokPresetConfig(PACKYCODE.name, PACKYCODE.versionedBaseUrl),
+    endpointCandidates: vendorEndpoints(PACKYCODE.versionedEndpoints),
   },
   {
     name: "ZetaAPI",
@@ -194,17 +190,10 @@ export const grokBuildProviderPresets: GrokBuildProviderPreset[] = [
     icon: "shengsuanyun",
   },
   {
-    name: "AIGoCode",
-    websiteUrl: "https://aigocode.app",
-    apiKeyUrl: "https://aigocode.app/invite/CC-SWITCH",
+    ...vendorPresetIdentity(AIGOCODE),
     auth: grokAuth(),
-    config: grokPresetConfig("AIGoCode", "https://api.aigocode.app"),
-    endpointCandidates: ["https://api.aigocode.app"],
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "aigocode",
-    icon: "aigocode",
-    iconColor: "#5B7FFF",
+    config: grokPresetConfig(AIGOCODE.name, AIGOCODE.versionedBaseUrl),
+    endpointCandidates: vendorEndpoints(AIGOCODE.versionedEndpoints),
   },
   {
     name: "Qiniu",
@@ -437,22 +426,10 @@ export const grokBuildProviderPresets: GrokBuildProviderPreset[] = [
     iconColor: "#000000",
   },
   {
-    name: "Cubence",
-    websiteUrl: "https://cubence.com",
-    apiKeyUrl: "https://cubence.com/signup?code=CCSWITCH&source=ccs",
+    ...vendorPresetIdentity(CUBENCE),
     auth: grokAuth(),
-    config: grokPresetConfig("Cubence", "https://api.cubence.com/v1"),
-    endpointCandidates: [
-      "https://api.cubence.com/v1",
-      "https://api-cf.cubence.com/v1",
-      "https://api-dmit.cubence.com/v1",
-      "https://api-bwg.cubence.com/v1",
-    ],
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "cubence",
-    icon: "cubence",
-    iconColor: "#000000",
+    config: grokPresetConfig(CUBENCE.name, CUBENCE.versionedBaseUrl),
+    endpointCandidates: vendorEndpoints(CUBENCE.versionedEndpoints),
   },
   {
     name: "CrazyRouter",

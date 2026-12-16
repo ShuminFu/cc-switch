@@ -11,6 +11,7 @@ import {
   type PiThinkingLevelMap,
 } from "./piThinkingProfiles";
 import { registerPresetCatalog } from "./presetCatalog";
+import { AIGOCODE, CUBENCE, PACKYCODE, vendorPresetIdentity } from "./vendors";
 
 export type PiApiFormat =
   | "openai-completions"
@@ -154,13 +155,11 @@ const piProviderPresetDefinitions: PiProviderPreset[] = [
     iconColor: "#6366F1",
   },
   {
-    name: "PackyCode",
+    ...vendorPresetIdentity(PACKYCODE),
     providerKey: "cc-switch-packy-code",
-    websiteUrl: "https://www.packyapi.ai",
-    apiKeyUrl: "https://www.packyapi.ai/register?aff=cc-switch",
     settingsConfig: {
-      name: "PackyCode",
-      baseUrl: "https://www.packyapi.ai",
+      name: PACKYCODE.name,
+      baseUrl: PACKYCODE.rootBaseUrl,
       api: "anthropic-messages",
       apiKey: "",
       models: [
@@ -172,10 +171,6 @@ const piProviderPresetDefinitions: PiProviderPreset[] = [
         }),
       ],
     },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "packycode",
-    icon: "packycode",
   },
   {
     name: "ZetaAPI",
@@ -319,13 +314,11 @@ const piProviderPresetDefinitions: PiProviderPreset[] = [
     icon: "shengsuanyun",
   },
   {
-    name: "AIGoCode",
+    ...vendorPresetIdentity(AIGOCODE),
     providerKey: "cc-switch-aigo-code",
-    websiteUrl: "https://aigocode.app",
-    apiKeyUrl: "https://aigocode.app/invite/CC-SWITCH",
     settingsConfig: {
-      name: "AIGoCode",
-      baseUrl: "https://api.aigocode.app",
+      name: AIGOCODE.name,
+      baseUrl: AIGOCODE.rootBaseUrl,
       api: "anthropic-messages",
       apiKey: "",
       models: [
@@ -337,11 +330,6 @@ const piProviderPresetDefinitions: PiProviderPreset[] = [
         }),
       ],
     },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "aigocode",
-    icon: "aigocode",
-    iconColor: "#5B7FFF",
   },
   {
     name: "Qiniu",
@@ -805,13 +793,11 @@ const piProviderPresetDefinitions: PiProviderPreset[] = [
     iconColor: "#000000",
   },
   {
-    name: "Cubence",
+    ...vendorPresetIdentity(CUBENCE),
     providerKey: "cc-switch-cubence",
-    websiteUrl: "https://cubence.com",
-    apiKeyUrl: "https://cubence.com/signup?code=CCSWITCH&source=ccs",
     settingsConfig: {
-      name: "Cubence",
-      baseUrl: "https://api.cubence.com",
+      name: CUBENCE.name,
+      baseUrl: CUBENCE.rootBaseUrl,
       api: "anthropic-messages",
       apiKey: "",
       models: [
@@ -823,11 +809,6 @@ const piProviderPresetDefinitions: PiProviderPreset[] = [
         }),
       ],
     },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "cubence",
-    icon: "cubence",
-    iconColor: "#000000",
   },
   {
     name: "CrazyRouter",

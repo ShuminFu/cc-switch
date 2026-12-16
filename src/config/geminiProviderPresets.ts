@@ -1,5 +1,12 @@
 import type { ProviderCategory } from "@/types";
 import { registerPresetCatalog } from "./presetCatalog";
+import {
+  AIGOCODE,
+  CUBENCE,
+  PACKYCODE,
+  vendorEndpoints,
+  vendorPresetIdentity,
+} from "./vendors";
 
 /**
  * Gemini 预设供应商的视觉主题配置
@@ -54,28 +61,17 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
   },
   // ===== 赞助商预设：文件顺序 = 应用内展示顺序，与 README 赞助商表对齐 =====
   {
-    name: "PackyCode",
-    websiteUrl: "https://www.packyapi.ai",
-    apiKeyUrl: "https://www.packyapi.ai/register?aff=cc-switch",
+    ...vendorPresetIdentity(PACKYCODE),
     settingsConfig: {
       env: {
-        GOOGLE_GEMINI_BASE_URL: "https://www.packyapi.ai",
+        GOOGLE_GEMINI_BASE_URL: PACKYCODE.rootBaseUrl,
         GEMINI_MODEL: "gemini-3.6-flash",
       },
     },
-    baseURL: "https://www.packyapi.ai",
+    baseURL: PACKYCODE.rootBaseUrl,
     model: "gemini-3.6-flash",
-    description: "PackyCode",
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "packycode",
-    endpointCandidates: [
-      "https://www.packyapi.ai",
-      "https://cf.api.fan",
-      "https://slb-v1.api.fan",
-      "https://www.packyapi.com",
-    ],
-    icon: "packycode",
+    description: PACKYCODE.name,
+    endpointCandidates: vendorEndpoints(PACKYCODE.rootEndpoints),
   },
   {
     name: "APINebula",
@@ -137,24 +133,17 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     icon: "shengsuanyun",
   },
   {
-    name: "AIGoCode",
-    websiteUrl: "https://aigocode.app",
-    apiKeyUrl: "https://aigocode.app/invite/CC-SWITCH",
+    ...vendorPresetIdentity(AIGOCODE),
     settingsConfig: {
       env: {
-        GOOGLE_GEMINI_BASE_URL: "https://api.aigocode.app",
+        GOOGLE_GEMINI_BASE_URL: AIGOCODE.rootBaseUrl,
         GEMINI_MODEL: "gemini-3.6-flash",
       },
     },
-    baseURL: "https://api.aigocode.app",
+    baseURL: AIGOCODE.rootBaseUrl,
     model: "gemini-3.6-flash",
-    description: "AIGoCode",
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "aigocode",
-    endpointCandidates: ["https://api.aigocode.app"],
-    icon: "aigocode",
-    iconColor: "#5B7FFF",
+    description: AIGOCODE.name,
+    endpointCandidates: vendorEndpoints(AIGOCODE.rootEndpoints),
   },
   {
     name: "Qiniu",
@@ -367,29 +356,17 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     iconColor: "#000000",
   },
   {
-    name: "Cubence",
-    websiteUrl: "https://cubence.com",
-    apiKeyUrl: "https://cubence.com/signup?code=CCSWITCH&source=ccs",
+    ...vendorPresetIdentity(CUBENCE),
     settingsConfig: {
       env: {
-        GOOGLE_GEMINI_BASE_URL: "https://api.cubence.com",
+        GOOGLE_GEMINI_BASE_URL: CUBENCE.rootBaseUrl,
         GEMINI_MODEL: "gemini-3.6-flash",
       },
     },
-    baseURL: "https://api.cubence.com",
+    baseURL: CUBENCE.rootBaseUrl,
     model: "gemini-3.6-flash",
-    description: "Cubence",
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "cubence",
-    endpointCandidates: [
-      "https://api.cubence.com/v1",
-      "https://api-cf.cubence.com/v1",
-      "https://api-dmit.cubence.com/v1",
-      "https://api-bwg.cubence.com/v1",
-    ],
-    icon: "cubence",
-    iconColor: "#000000",
+    description: CUBENCE.name,
+    endpointCandidates: vendorEndpoints(CUBENCE.versionedEndpoints),
   },
   {
     name: "CrazyRouter",

@@ -3,6 +3,13 @@
  */
 import type { ProviderCategory } from "../types";
 import { registerPresetCatalog } from "./presetCatalog";
+import {
+  AIGOCODE,
+  CUBENCE,
+  PACKYCODE,
+  vendorEndpoints,
+  vendorPresetIdentity,
+} from "./vendors";
 
 export interface TemplateValueConfig {
   label: string;
@@ -136,26 +143,15 @@ export const providerPresets: ProviderPreset[] = [
     iconColor: "#6366F1",
   },
   {
-    name: "PackyCode",
-    websiteUrl: "https://www.packyapi.ai",
-    apiKeyUrl: "https://www.packyapi.ai/register?aff=cc-switch",
+    ...vendorPresetIdentity(PACKYCODE),
     settingsConfig: {
       env: {
-        ANTHROPIC_BASE_URL: "https://www.packyapi.ai",
+        ANTHROPIC_BASE_URL: PACKYCODE.rootBaseUrl,
         ANTHROPIC_AUTH_TOKEN: "",
       },
     },
     // 请求地址候选（用于地址管理/测速）
-    endpointCandidates: [
-      "https://www.packyapi.ai",
-      "https://cf.api.fan",
-      "https://slb-v1.api.fan",
-      "https://www.packyapi.com",
-    ],
-    category: "third_party",
-    isPartner: true, // 合作伙伴
-    partnerPromotionKey: "packycode", // 促销信息 i18n key
-    icon: "packycode",
+    endpointCandidates: vendorEndpoints(PACKYCODE.rootEndpoints),
   },
   {
     name: "ZetaAPI",
@@ -275,22 +271,15 @@ export const providerPresets: ProviderPreset[] = [
     icon: "shengsuanyun",
   },
   {
-    name: "AIGoCode",
-    websiteUrl: "https://aigocode.app",
-    apiKeyUrl: "https://aigocode.app/invite/CC-SWITCH",
+    ...vendorPresetIdentity(AIGOCODE),
     settingsConfig: {
       env: {
-        ANTHROPIC_BASE_URL: "https://api.aigocode.app",
+        ANTHROPIC_BASE_URL: AIGOCODE.rootBaseUrl,
         ANTHROPIC_AUTH_TOKEN: "",
       },
     },
     // 请求地址候选（用于地址管理/测速）
-    endpointCandidates: ["https://api.aigocode.app"],
-    category: "third_party",
-    isPartner: true, // 合作伙伴
-    partnerPromotionKey: "aigocode", // 促销信息 i18n key
-    icon: "aigocode",
-    iconColor: "#5B7FFF",
+    endpointCandidates: vendorEndpoints(AIGOCODE.rootEndpoints),
   },
   {
     name: "Qiniu",
@@ -757,26 +746,14 @@ export const providerPresets: ProviderPreset[] = [
     iconColor: "#000000",
   },
   {
-    name: "Cubence",
-    websiteUrl: "https://cubence.com",
-    apiKeyUrl: "https://cubence.com/signup?code=CCSWITCH&source=ccs",
+    ...vendorPresetIdentity(CUBENCE),
     settingsConfig: {
       env: {
-        ANTHROPIC_BASE_URL: "https://api.cubence.com",
+        ANTHROPIC_BASE_URL: CUBENCE.rootBaseUrl,
         ANTHROPIC_AUTH_TOKEN: "",
       },
     },
-    endpointCandidates: [
-      "https://api.cubence.com",
-      "https://api-cf.cubence.com",
-      "https://api-dmit.cubence.com",
-      "https://api-bwg.cubence.com",
-    ],
-    category: "third_party",
-    isPartner: true, // 合作伙伴
-    partnerPromotionKey: "cubence", // 促销信息 i18n key
-    icon: "cubence",
-    iconColor: "#000000",
+    endpointCandidates: vendorEndpoints(CUBENCE.rootEndpoints),
   },
   {
     name: "CrazyRouter",

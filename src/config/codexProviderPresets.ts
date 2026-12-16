@@ -10,6 +10,13 @@ import type {
 } from "../types";
 import type { PresetTheme } from "./claudeProviderPresets";
 import { registerPresetCatalog } from "./presetCatalog";
+import {
+  AIGOCODE,
+  CUBENCE,
+  PACKYCODE,
+  vendorEndpoints,
+  vendorPresetIdentity,
+} from "./vendors";
 
 export interface CodexProviderPreset {
   name: string;
@@ -274,25 +281,14 @@ export const codexProviderPresets: CodexProviderPreset[] = [
     iconColor: "#6366F1",
   },
   {
-    name: "PackyCode",
-    websiteUrl: "https://www.packyapi.ai",
-    apiKeyUrl: "https://www.packyapi.ai/register?aff=cc-switch",
-    category: "third_party",
+    ...vendorPresetIdentity(PACKYCODE),
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
-      "packycode",
-      "https://www.packyapi.ai/v1",
+      PACKYCODE.id,
+      PACKYCODE.versionedBaseUrl,
       "gpt-5.6-sol",
     ),
-    endpointCandidates: [
-      "https://www.packyapi.ai/v1",
-      "https://cf.api.fan/v1",
-      "https://slb-v1.api.fan/v1",
-      "https://www.packyapi.com/v1",
-    ],
-    isPartner: true, // 合作伙伴
-    partnerPromotionKey: "packycode", // 促销信息 i18n key
-    icon: "packycode",
+    endpointCandidates: vendorEndpoints(PACKYCODE.versionedEndpoints),
   },
   {
     name: "ZetaAPI",
@@ -417,21 +413,14 @@ requires_openai_auth = true`,
     icon: "shengsuanyun",
   },
   {
-    name: "AIGoCode",
-    websiteUrl: "https://aigocode.app",
-    apiKeyUrl: "https://aigocode.app/invite/CC-SWITCH",
-    category: "third_party",
+    ...vendorPresetIdentity(AIGOCODE),
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
-      "aigocode",
-      "https://api.aigocode.app",
+      AIGOCODE.id,
+      AIGOCODE.versionedBaseUrl,
       "gpt-5.6-sol",
     ),
-    endpointCandidates: ["https://api.aigocode.app"],
-    isPartner: true, // 合作伙伴
-    partnerPromotionKey: "aigocode", // 促销信息 i18n key
-    icon: "aigocode",
-    iconColor: "#5B7FFF",
+    endpointCandidates: vendorEndpoints(AIGOCODE.versionedEndpoints),
   },
   {
     name: "Qiniu",
@@ -989,26 +978,14 @@ requires_openai_auth = true`,
     iconColor: "#000000",
   },
   {
-    name: "Cubence",
-    websiteUrl: "https://cubence.com",
-    apiKeyUrl: "https://cubence.com/signup?code=CCSWITCH&source=ccs",
+    ...vendorPresetIdentity(CUBENCE),
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
-      "cubence",
-      "https://api.cubence.com/v1",
+      CUBENCE.id,
+      CUBENCE.versionedBaseUrl,
       "gpt-5.6-sol",
     ),
-    endpointCandidates: [
-      "https://api.cubence.com/v1",
-      "https://api-cf.cubence.com/v1",
-      "https://api-dmit.cubence.com/v1",
-      "https://api-bwg.cubence.com/v1",
-    ],
-    category: "third_party",
-    isPartner: true, // 合作伙伴
-    partnerPromotionKey: "cubence", // 促销信息 i18n key
-    icon: "cubence",
-    iconColor: "#000000",
+    endpointCandidates: vendorEndpoints(CUBENCE.versionedEndpoints),
   },
   {
     name: "CrazyRouter",

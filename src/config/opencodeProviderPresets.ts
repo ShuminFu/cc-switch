@@ -1,6 +1,7 @@
 import type { ProviderCategory, OpenCodeProviderConfig } from "../types";
 import type { PresetTheme, TemplateValueConfig } from "./claudeProviderPresets";
 import { registerPresetCatalog } from "./presetCatalog";
+import { AIGOCODE, CUBENCE, PACKYCODE, vendorPresetIdentity } from "./vendors";
 
 export interface OpenCodeProviderPreset {
   name: string;
@@ -367,14 +368,12 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
   },
 
   {
-    name: "PackyCode",
-    websiteUrl: "https://www.packyapi.ai",
-    apiKeyUrl: "https://www.packyapi.ai/register?aff=cc-switch",
+    ...vendorPresetIdentity(PACKYCODE),
     settingsConfig: {
       npm: "@ai-sdk/anthropic",
-      name: "PackyCode",
+      name: PACKYCODE.name,
       options: {
-        baseURL: "https://www.packyapi.ai/v1",
+        baseURL: PACKYCODE.versionedBaseUrl,
         apiKey: "",
         setCacheKey: true,
       },
@@ -383,10 +382,6 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "claude-opus-5": { name: "Claude Opus 5" },
       },
     },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "packycode",
-    icon: "packycode",
     templateValues: {
       apiKey: {
         label: "API Key",
@@ -571,14 +566,12 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
     },
   },
   {
-    name: "AIGoCode",
-    websiteUrl: "https://aigocode.app",
-    apiKeyUrl: "https://aigocode.app/invite/CC-SWITCH",
+    ...vendorPresetIdentity(AIGOCODE),
     settingsConfig: {
       npm: "@ai-sdk/anthropic",
-      name: "AIGoCode",
+      name: AIGOCODE.name,
       options: {
-        baseURL: "https://api.aigocode.app",
+        baseURL: AIGOCODE.versionedBaseUrl,
         apiKey: "",
         setCacheKey: true,
       },
@@ -587,11 +580,6 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "claude-opus-5": { name: "Claude Opus 5" },
       },
     },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "aigocode",
-    icon: "aigocode",
-    iconColor: "#5B7FFF",
     templateValues: {
       apiKey: {
         label: "API Key",
@@ -1206,14 +1194,12 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
     },
   },
   {
-    name: "Cubence",
-    websiteUrl: "https://cubence.com",
-    apiKeyUrl: "https://cubence.com/signup?code=CCSWITCH&source=ccs",
+    ...vendorPresetIdentity(CUBENCE),
     settingsConfig: {
       npm: "@ai-sdk/anthropic",
-      name: "Cubence",
+      name: CUBENCE.name,
       options: {
-        baseURL: "https://api.cubence.com/v1",
+        baseURL: CUBENCE.versionedBaseUrl,
         apiKey: "",
         setCacheKey: true,
       },
@@ -1222,11 +1208,6 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "claude-opus-5": { name: "Claude Opus 5" },
       },
     },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "cubence",
-    icon: "cubence",
-    iconColor: "#000000",
     templateValues: {
       apiKey: {
         label: "API Key",
