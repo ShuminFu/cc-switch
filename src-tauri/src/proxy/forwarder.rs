@@ -2074,6 +2074,74 @@ mod tests {
         assert!(matches!(owned, Cow::Owned(_)));
     }
 
+    /// Review B26 (CCS-093 AC4): the whole single-provider, no-optimizer
+    /// path (forward_with_retry -> attempt_provider -> forward ->
+    /// map_request_body -> transform -> send) deep-copies a 5 MB body at most
+    /// once. Counted with the test allocator: a clone of the body allocates
+    /// its large string's exact length; serialization buffers do not.
+    #[tokio::test]
+    async fn single_provider_path_clones_a_5mb_body_at_most_once() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        // The upstream reads the bytes without parsing them, so it allocates
+        // no string of the watched size itself.
+        let app = axum::Router::new()
+            .fallback(|body: axum::body::Bytes| async move {
+                assert!(!body.is_empty());
+                (
+                    StatusCode::OK,
+                    [(http::header::CONTENT_TYPE, "application/json")],
+                    json!({
+                        "id": "msg_1",
+                        "type": "message",
+                        "role": "assistant",
+                        "model": "claude-test",
+                        "content": [{"type": "text", "text": "ok"}],
+                        "usage": {"input_tokens": 1, "output_tokens": 1}
+                    })
+                    .to_string(),
+                )
+            })
+            .layer(axum::extract::DefaultBodyLimit::disable());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let forwarder = test_forwarder(Duration::from_secs(10), Duration::from_secs(10));
+        // Odd length: no buffer that merely grows reaches exactly this size.
+        let len = 5 * 1024 * 1024 + 3;
+        let body = json!({
+            "model": "claude-test",
+            "max_tokens": 16,
+            "messages": [{ "role": "user", "content": "x".repeat(len) }],
+        });
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+
+        let watch = crate::test_alloc::ExactSizeAllocations::watch(len);
+        let result = forwarder
+            .forward_with_retry(
+                &AppType::Claude,
+                http::Method::POST,
+                "/v1/messages",
+                &body,
+                headers,
+                Extensions::new(),
+                vec![claude_provider("p1", &format!("http://{addr}"))],
+            )
+            .await;
+        let clones = watch.count();
+        drop(watch);
+        if let Err(err) = &result {
+            panic!("the request must succeed: {}", err.error);
+        }
+        assert!(clones <= 1, "{clones} deep clones of the 5 MB body");
+    }
+
     #[test]
     fn single_provider_retryable_log_uses_single_provider_code() {
         let error = ProxyError::UpstreamError {

@@ -47,6 +47,8 @@ mod session_manager;
 mod settings;
 mod store;
 #[cfg(test)]
+mod test_alloc;
+#[cfg(test)]
 mod test_support;
 
 mod tray;
