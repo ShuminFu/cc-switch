@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run the shipped `ccs` binary (CCS-100) through a short end-to-end check on a
-# throwaway data directory: it starts, reports the expected version, lists
+# throwaway database (`--config-dir`): it starts, reports the expected version, lists
 # providers, exports and re-imports a SQL backup, and `doctor` is green
 # afterwards. release.yml runs it on every platform against the binary that
 # goes into the release assets (and, on Linux, the one the .deb installs).
@@ -30,10 +30,28 @@ native() {
 data="$(native "$work/data")"
 backup="$(native "$work/backup.sql")"
 
-# Keep the run off the runner's real home where the platform honors HOME.
+# Keep the run off the runner's real home. Only the database location is
+# guaranteed isolated on every platform (via --config-dir). HOME/USERPROFILE
+# move the home directory on Linux and macOS, but on Windows the app resolves
+# home through the known-folder API and ignores both, so the tool config
+# directories that honor an environment variable are pointed at $work too.
+# Anything else `import` syncs (tools without such a variable) may still touch
+# the Windows runner's real profile; on the empty database used here the sync
+# has nothing to write.
 export HOME="$work/home"
 export USERPROFILE
 USERPROFILE="$(native "$work/home")"
+mkdir -p "$work/home/.claude" "$work/home/.codex" "$work/home/.hermes" \
+  "$work/home/.config/opencode" "$work/home/.pi/agent"
+export CLAUDE_CONFIG_DIR CODEX_HOME GEMINI_CLI_HOME HERMES_HOME \
+  OPENCODE_CONFIG_DIR PI_CODING_AGENT_DIR XDG_CONFIG_HOME
+CLAUDE_CONFIG_DIR="$(native "$work/home/.claude")"
+CODEX_HOME="$(native "$work/home/.codex")"
+GEMINI_CLI_HOME="$(native "$work/home")"
+HERMES_HOME="$(native "$work/home/.hermes")"
+OPENCODE_CONFIG_DIR="$(native "$work/home/.config/opencode")"
+PI_CODING_AGENT_DIR="$(native "$work/home/.pi/agent")"
+XDG_CONFIG_HOME="$(native "$work/home/.config")"
 
 run() {
   echo "+ ccs $*" >&2
