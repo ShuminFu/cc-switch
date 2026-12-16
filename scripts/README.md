@@ -14,7 +14,8 @@ dependencies beyond `node_modules` (Node scripts) or a POSIX shell.
 | `gen-bindings.mjs` | `pnpm gen:bindings` | Regenerates `src/lib/bindings.ts` from the Rust command signatures |
 | `install-linux-deps.sh` | `scripts/install-linux-deps.sh [--bundle]` | Installs the Debian/Ubuntu packages needed to build (and with `--bundle`, to package) the app; shared by CI, the release workflow and the devcontainer |
 | `ci/notarize-macos.sh` | release workflow | Notarizes and staples a macOS `.app` or `.dmg` (API key preferred, Apple ID fallback); retries only submission errors |
-| `ci/smoke-deb.sh` | release workflow | Installs a built `.deb` on the runner and checks binary, linked libraries and desktop entry |
+| `ci/smoke-deb.sh` | release workflow | Installs a built `.deb` on the runner and checks binary, linked libraries, the `ccs` CLI and desktop entry |
+| `ci/smoke-ccs.sh` | release workflow | Runs a shipped `ccs` binary end to end (version, list, export/import, doctor, proxy status) on a throwaway data directory |
 
 Other package scripts that do not live here: `pnpm deadcode` (unused files and exports, via
 `knip`) and `pnpm bundle:visualize` (treemap of the renderer bundle in

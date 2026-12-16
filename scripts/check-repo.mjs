@@ -40,6 +40,12 @@ export const RELEASE_ASSET_SUFFIXES = [
   "Linux-arm64.AppImage",
   "Linux-arm64.deb",
   "Linux-arm64.rpm",
+  // The ccs CLI on its own (CCS-100).
+  "macOS-ccs.zip",
+  "Windows-ccs.zip",
+  "Windows-arm64-ccs.zip",
+  "Linux-x86_64-ccs.tar.gz",
+  "Linux-arm64-ccs.tar.gz",
 ];
 
 const README_FILES = [
@@ -184,6 +190,9 @@ function checkAssetNames(files, errors) {
     "Linux-x86_64.AppImage": "-Linux-${ARCH}.AppImage",
     "Linux-x86_64.deb": "-Linux-${ARCH}.deb",
     "Linux-x86_64.rpm": "-Linux-${ARCH}.rpm",
+    "macOS-ccs.zip": "-macOS-ccs.zip",
+    "Windows-ccs.zip": "-Windows$assetSuffix-ccs.zip",
+    "Linux-x86_64-ccs.tar.gz": "-Linux-${ARCH}-ccs.tar.gz",
   };
   for (const [suffix, fragment] of Object.entries(fragments)) {
     if (!release.includes(fragment)) {

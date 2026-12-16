@@ -599,12 +599,38 @@ jobs:
             echo "macOS updater artifact copied: $NEW_TAR_GZ"
           fi
 
-          # 2) Collect .app as zip
+          # 2) ccs CLI (CCS-100). `tauri build` builds every [[bin]] of the
+          #    crate, lipos it for the universal target and signs it inside
+          #    Contents/MacOS. Ship it there and as a standalone zip.
+          CCS_PATH="$APP_PATH/Contents/MacOS/ccs"
+          if [ ! -x "$CCS_PATH" ]; then
+            echo "❌ The .app does not contain Contents/MacOS/ccs" >&2
+            ls -la "$APP_PATH/Contents/MacOS" >&2
+            exit 1
+          fi
+          lipo -archs "$CCS_PATH"
+          for arch in arm64 x86_64; do
+            if ! lipo -archs "$CCS_PATH" | tr ' ' '\n' | grep -qx "$arch"; then
+              echo "❌ Contents/MacOS/ccs is not universal (missing $arch)" >&2
+              exit 1
+            fi
+          done
+          expected=""
+          case "$VERSION" in v[0-9]*) expected="${VERSION#v}" ;; esac
+          bash scripts/ci/smoke-ccs.sh "$CCS_PATH" "$expected"
+          CCS_STAGE="$RUNNER_TEMP/ccs-stage"
+          rm -rf "$CCS_STAGE" && mkdir -p "$CCS_STAGE"
+          ditto "$CCS_PATH" "$CCS_STAGE/ccs"
+          ditto -c -k "$CCS_STAGE" "release-assets/CC-Switch-${VERSION}-macOS-ccs.zip"
+          rm -rf "$CCS_STAGE"
+          echo "macOS ccs zip ready: CC-Switch-${VERSION}-macOS-ccs.zip"
+
+          # 3) Collect .app as zip
           NEW_ZIP="CC-Switch-${VERSION}-macOS.zip"
           ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "release-assets/$NEW_ZIP"
           echo "macOS zip ready: $NEW_ZIP"
 
-          # 3) Create styled DMG with create-dmg (Tauri's built-in DMG styling doesn't work on CI)
+          # 4) Create styled DMG with create-dmg (Tauri's built-in DMG styling doesn't work on CI)
           #    Pinned to a reviewed upstream commit instead of an unpinned `brew install`.
           CREATE_DMG_DIR="$RUNNER_TEMP/create-dmg"
           CREATE_DMG_REF="v1.2.2"
@@ -694,6 +720,9 @@ jobs:
           echo "=== Verifying .app: $APP_PATH ==="
           codesign --verify --deep --strict --verbose=2 "$APP_PATH"
           echo "✅ codesign verification passed"
+          # The ccs CLI inside the bundle (CCS-100) carries the same signature.
+          codesign --verify --strict --verbose=2 "$APP_PATH/Contents/MacOS/ccs"
+          echo "✅ ccs codesign verification passed"
           spctl -a -t exec -vv "$APP_PATH"
           echo "✅ spctl assessment passed"
           xcrun stapler validate "$APP_PATH"
@@ -760,7 +789,20 @@ jobs:
             throw "Updater signature not found for $($msi.Name)"
           }
 
-          # Portable build: zip of the executable only (not used by the updater)
+          # ccs CLI (CCS-100): `tauri build` builds every [[bin]] of the crate,
+          # signs it with the app (when a certificate is configured) and
+          # installs it next to cc-switch.exe from the MSI. Also shipped in the
+          # portable zip and as a standalone zip.
+          $ccsPath = Join-Path $targetRoot 'ccs.exe'
+          if (-not (Test-Path $ccsPath)) {
+            throw "ccs.exe not found at $ccsPath"
+          }
+          Assert-Authenticode $ccsPath
+          $ccsZip = "release-assets/CC-Switch-$VERSION-Windows$assetSuffix-ccs.zip"
+          Compress-Archive -Path $ccsPath -DestinationPath $ccsZip -Force
+          Write-Host "Windows ccs zip created: $ccsZip"
+
+          # Portable build: zip of the executables only (not used by the updater)
           $exeCandidates = if ($isArm64) {
             @('src-tauri/target/aarch64-pc-windows-msvc/release/cc-switch.exe')
           } else {
@@ -775,6 +817,7 @@ jobs:
             $portableDir = 'release-assets/CC-Switch-Portable'
             New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
             Copy-Item $exePath $portableDir
+            Copy-Item $ccsPath $portableDir
             $portableIniPath = Join-Path $portableDir 'portable.ini'
             $portableContent = if ($isArm64) {
               @(
@@ -831,6 +874,16 @@ jobs:
           else
             echo "No .deb found (optional)"
           fi
+          # ccs CLI (CCS-100): `tauri build` builds every [[bin]] of the crate
+          # and installs it as /usr/bin/ccs from the .deb and .rpm. Also a
+          # standalone tarball for servers (it still links WebKitGTK/GTK, see
+          # docs/cli.md).
+          if [ ! -x src-tauri/target/release/ccs ]; then
+            echo "❌ src-tauri/target/release/ccs was not built" >&2
+            exit 1
+          fi
+          tar -C src-tauri/target/release -czf "release-assets/CC-Switch-${VERSION}-Linux-${ARCH}-ccs.tar.gz" ccs
+          echo "ccs tarball created: CC-Switch-${VERSION}-Linux-${ARCH}-ccs.tar.gz"
           # Extra .rpm (Fedora/RHEL/openSUSE, not used by the updater)
           RPM=$(find src-tauri/target/release/bundle -name "*.rpm" | head -1 || true)
           if [ -n "$RPM" ]; then
@@ -850,6 +903,36 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/ci/smoke-deb.sh "release-assets/CC-Switch-${ASSET_VERSION}-Linux-${ARCH}.deb"
+
+      # The ccs CLI end to end on the standalone tarball (the .deb's
+      # /usr/bin/ccs is checked by smoke-deb.sh) (CCS-100).
+      - name: Smoke-test ccs (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch || 'x86_64' }}
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d)"
+          tar -C "$dir" -xzf "release-assets/CC-Switch-${ASSET_VERSION}-Linux-${ARCH}-ccs.tar.gz"
+          expected=""
+          case "$ASSET_VERSION" in v[0-9]*) expected="${ASSET_VERSION#v}" ;; esac
+          bash scripts/ci/smoke-ccs.sh "$dir/ccs" "$expected"
+
+      - name: Smoke-test ccs (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          WINDOWS_RELEASE_ARCH: ${{ matrix.arch || 'x86_64' }}
+        run: |
+          set -euo pipefail
+          suffix=""
+          [ "$WINDOWS_RELEASE_ARCH" = "arm64" ] && suffix="-arm64"
+          dir="$(mktemp -d)"
+          unzip -q "release-assets/CC-Switch-${ASSET_VERSION}-Windows${suffix}-ccs.zip" -d "$dir"
+          expected=""
+          case "$ASSET_VERSION" in v[0-9]*) expected="${ASSET_VERSION#v}" ;; esac
+          bash scripts/ci/smoke-ccs.sh "$dir/ccs.exe" "$expected"
 
       # Which tool versions produced this build, for reproducibility (CI-47).
       # CCS-095: the separate debug files of this build, as one release asset

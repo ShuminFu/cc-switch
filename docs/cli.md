@@ -19,8 +19,30 @@ cargo build --release --bin cc-switch  # desktop app (also provides --headless)
 ```
 
 `ccs` is a separate `[[bin]]` in `src-tauri/Cargo.toml`; `default-run` stays
-`cc-switch`, so `cargo run` and `tauri dev/build` keep launching the desktop
-app. Installers do not ship `ccs` yet; copy the binary onto your `PATH`.
+`cc-switch`, so `cargo run` and `tauri dev` keep launching the desktop app.
+`tauri build` builds every `[[bin]]` of the crate and bundles it next to the
+app.
+
+## Installing
+
+Release builds ship `ccs` (CCS-100):
+
+| Package | Where `ccs` is |
+| --- | --- |
+| `.deb` / `.rpm` | `/usr/bin/ccs` (on your `PATH`) |
+| macOS `.dmg` / `.zip` | `CC Switch.app/Contents/MacOS/ccs` (universal, signed with the app); link it onto your `PATH`, e.g. `ln -s "/Applications/CC Switch.app/Contents/MacOS/ccs" /usr/local/bin/ccs` |
+| Windows `.msi` | `ccs.exe` next to `cc-switch.exe` in the install directory (signed with the app when the release is signed); add that directory to `PATH` |
+| Windows portable `.zip` | `ccs.exe` next to `cc-switch.exe` |
+| `CC-Switch-<version>-<platform>-ccs.*` | the binary alone, for servers and scripts |
+
+The AppImage does not expose `ccs`; use the standalone Linux tarball instead.
+
+On Linux, `ccs` is still linked from the same library as the desktop app, so
+it needs the WebKitGTK/GTK shared libraries (`libwebkit2gtk-4.1`, `libgtk-3`)
+even on a headless server. A WebKit-free build needs the core-crate split that
+is still open (CCS-100 carry-forward); the CLI code already reaches the app
+only through services, database and config, never through Tauri
+(`tests/architecture.rs`).
 
 ## Commands
 

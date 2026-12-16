@@ -15,6 +15,7 @@ draft, then move it under the new version heading when releasing (see
 
 ### Added
 
+- **The `ccs` command-line companion ships with the app** (CCS-100): the `.deb` and `.rpm` install `/usr/bin/ccs`, the macOS app carries a signed universal `ccs` in `Contents/MacOS`, the Windows MSI and portable zip put `ccs.exe` next to `cc-switch.exe`, and each release also has the binary alone (`CC-Switch-<version>-<platform>-ccs.*`). On Linux it still needs the WebKitGTK/GTK libraries. See [docs/cli.md](docs/cli.md#installing).
 - **Export sync credentials to settings.json**: Settings > Sync can write the WebDAV password, S3 secret and sync passphrase back into `settings.json` (until the next restart) before switching to a build without keychain support. The sync panel also explains, once, which settings stay on each device. See [docs/release/behaviour-changes.md](docs/release/behaviour-changes.md).
 
 ### Changed

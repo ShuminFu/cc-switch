@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Install a freshly built .deb on the build runner and check it is usable
 # without a display: the binary is installed and executable, every shared
-# library it links resolves, and a desktop entry is installed (a missing
+# library it links resolves, the ccs CLI is installed and passes
+# smoke-ccs.sh (CCS-100), and a desktop entry is installed (a missing
 # ccswitch:// MimeType is reported as a warning) (release.yml "Smoke-test .deb").
 #
 #   scripts/ci/smoke-deb.sh release-assets/CC-Switch-v3.17.0-Linux-x86_64.deb
@@ -33,6 +34,19 @@ if ldd "$bin" | grep -q "not found"; then
   exit 1
 fi
 ldd "$bin" | grep -E "webkit|gtk|soup" || true
+
+echo "=== ccs CLI ==="
+ccs="$(dpkg -L "$pkg" | grep -E '/bin/ccs$' | head -n1 || true)"
+if [ -z "$ccs" ] || [ ! -x "$ccs" ]; then
+  echo "::error::$pkg does not install an executable ccs binary" >&2
+  exit 1
+fi
+if ldd "$ccs" | grep -q "not found"; then
+  echo "::error::$ccs links libraries the package does not depend on:" >&2
+  ldd "$ccs" | grep "not found" >&2
+  exit 1
+fi
+bash "$(dirname "$0")/smoke-ccs.sh" "$ccs"
 
 echo "=== Desktop entry ==="
 desktop="$(dpkg -L "$pkg" | grep -E '/applications/.*\.desktop$' | head -n1 || true)"

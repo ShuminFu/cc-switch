@@ -39,6 +39,14 @@ describe("scripts/check-repo.mjs", () => {
     ).toEqual([true, true, true, true, false, false]);
   });
 
+  it("knows the standalone ccs assets (CCS-100)", () => {
+    expect(
+      evalWith(
+        `["macOS-ccs.zip", "Windows-arm64-ccs.zip", "Linux-*-ccs.tar.gz", "Linux-ccs.tar.gz"].map(m.isKnownAssetSuffix)`,
+      ),
+    ).toEqual([true, true, true, false]);
+  });
+
   it("extracts asset names from docs in every placeholder style", () => {
     expect(
       evalWith(
