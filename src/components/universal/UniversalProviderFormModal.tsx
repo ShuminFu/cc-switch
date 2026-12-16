@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useDarkMode } from "@/hooks/useDarkMode";
 import { useTranslation } from "react-i18next";
 import { Eye, EyeOff, RefreshCw } from "lucide-react";
@@ -45,6 +45,10 @@ export function UniversalProviderFormModal({
 }: UniversalProviderFormModalProps) {
   const isDarkMode = useDarkMode();
   const { t } = useTranslation();
+  // The reset effect reads `t` through a ref: `t` changes identity on a
+  // language switch, and that must not wipe what the user has typed.
+  const tRef = useRef(t);
+  tRef.current = t;
   const isEditMode = !!editingProvider;
 
   // 表单状态
@@ -93,7 +97,7 @@ export function UniversalProviderFormModal({
       // 新建模式：使用传入的预设或默认选择第一个预设
       const defaultPreset = initialPreset || universalProviderPresets[0];
       setSelectedPreset(defaultPreset);
-      setName(getPresetDisplayName(defaultPreset, t));
+      setName(getPresetDisplayName(defaultPreset, tRef.current));
       setBaseUrl("");
       setApiKey("");
       setWebsiteUrl(defaultPreset.websiteUrl || "");
@@ -103,7 +107,7 @@ export function UniversalProviderFormModal({
       setGeminiEnabled(defaultPreset.defaultApps.gemini);
       setModels(deepClone(defaultPreset.defaultModels));
     }
-  }, [editingProvider, initialPreset, isOpen, t]);
+  }, [editingProvider, initialPreset, isOpen]);
 
   // 选择预设
   const handlePresetSelect = useCallback(
