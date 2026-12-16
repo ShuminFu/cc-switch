@@ -1661,6 +1661,40 @@ pub(crate) fn write_gemini_live(provider: &Provider) -> Result<(), AppError> {
 }
 
 /// Remove an additive-mode provider from the app's live configuration.
+/// The bytes of an app's live files before a write (review B20 / Must #2):
+/// a failed DB save after a live write restores exactly what was there,
+/// including hand edits, instead of rebuilding the entry from the DB row.
+pub(crate) struct LiveFilesSnapshot(Vec<(std::path::PathBuf, Option<Vec<u8>>)>);
+
+impl LiveFilesSnapshot {
+    pub(crate) fn capture(app_type: &AppType) -> Result<Self, AppError> {
+        let mut files = Vec::new();
+        for path in crate::adapters::adapter_for(app_type).live_paths() {
+            let bytes = match std::fs::read(&path) {
+                Ok(bytes) => Some(bytes),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+                Err(err) => return Err(AppError::io(&path, err)),
+            };
+            files.push((path, bytes));
+        }
+        Ok(Self(files))
+    }
+
+    pub(crate) fn restore(&self) -> Result<(), AppError> {
+        for (path, bytes) in &self.0 {
+            match bytes {
+                Some(bytes) => crate::config::atomic_write_secret(path, bytes)?,
+                None => match std::fs::remove_file(path) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(AppError::io(path, err)),
+                },
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn remove_provider_from_live(
     app_type: &AppType,
     provider_id: &str,

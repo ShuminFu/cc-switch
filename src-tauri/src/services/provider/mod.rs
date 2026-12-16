@@ -2697,6 +2697,53 @@ requires_openai_auth = true
         });
     }
 
+    /// Review B20 / Must #2: when the DB save fails after the additive live
+    /// write, the live file gets its own previous bytes back: a hand edit of
+    /// the entry survives, and an entry that was in live without a DB row is
+    /// not replaced by the failed add.
+    #[test]
+    #[serial]
+    fn failed_db_save_restores_the_additive_live_file_bytes() {
+        with_test_home(|state, _| {
+            ProviderService::add(state, AppType::OpenCode, opencode_provider("oc"), true).unwrap();
+            let path = crate::opencode_config::get_opencode_config_path();
+            let mut live: Value =
+                serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            live["provider"]["oc"]["options"]["headers"] = json!({ "X-Hand": "edit" });
+            live["provider"]["ghost"] = opencode_provider("ghost").settings_config;
+            live["provider"]["ghost"]["options"]["baseURL"] = json!("https://hand.example/v1");
+            let hand_edited = format!("{}\n", serde_json::to_string_pretty(&live).unwrap());
+            fs::write(&path, &hand_edited).unwrap();
+            {
+                let conn = state.db.conn.lock().unwrap();
+                conn.execute_batch(
+                    "CREATE TRIGGER reject_edited_insert BEFORE INSERT ON providers
+                     WHEN NEW.app_type = 'opencode' AND NEW.name = 'Edited'
+                     BEGIN SELECT RAISE(ABORT, 'forced provider failure'); END;
+                     CREATE TRIGGER reject_edited_update BEFORE UPDATE ON providers
+                     WHEN NEW.app_type = 'opencode' AND NEW.name = 'Edited'
+                     BEGIN SELECT RAISE(ABORT, 'forced provider failure'); END;",
+                )
+                .unwrap();
+            }
+
+            let mut edited = state
+                .db
+                .get_provider_by_id("oc", "opencode")
+                .unwrap()
+                .unwrap();
+            edited.name = "Edited".into();
+            ProviderService::update(state, AppType::OpenCode, None, edited)
+                .expect_err("DB save fails");
+            assert_eq!(fs::read_to_string(&path).unwrap(), hand_edited, "update");
+
+            let mut ghost = opencode_provider("ghost");
+            ghost.name = "Edited".into();
+            ProviderService::add(state, AppType::OpenCode, ghost, true).expect_err("DB save fails");
+            assert_eq!(fs::read_to_string(&path).unwrap(), hand_edited, "add");
+        });
+    }
+
     /// CCS-081: the startup import is read-only. With both variant files and
     /// a pinned legacy plugin spec, opencode.json and both .jsonc files stay
     /// byte-identical and the variant opencode.json lists becomes current.
@@ -5403,20 +5450,11 @@ impl ProviderService {
             }
             // CCS-082 / B7a-21: live first, so a refused live write leaves
             // no DB row behind; a failed DB save undoes the live write.
-            let previous = state
-                .db
-                .get_provider_by_id(&provider.id, app_type.as_str())?;
-            let was_in_live = Self::check_live_config_exists(&app_type, &provider.id, Some(false))?;
+            // Review B20: the rollback restores the live file's own bytes.
+            let live_snapshot = live::LiveFilesSnapshot::capture(&app_type)?;
             write_live_with_common_config_for_state(state, &app_type, &provider)?;
             if let Err(err) = state.db.save_provider(app_type.as_str(), &provider) {
-                let rollback = match previous.as_ref() {
-                    Some(previous) if was_in_live => {
-                        write_live_with_common_config_for_state(state, &app_type, previous)
-                    }
-                    _ if !was_in_live => remove_provider_from_live(&app_type, &provider.id),
-                    _ => Ok(()),
-                };
-                if let Err(rollback_err) = rollback {
+                if let Err(rollback_err) = live_snapshot.restore() {
                     log::warn!(
                         "Failed to undo the live write of '{}' after a DB error: {rollback_err}",
                         provider.id
@@ -5614,18 +5652,15 @@ impl ProviderService {
             }
             // CCS-082 / I3-08: write live before the DB, so a refused live
             // write leaves the stored provider unchanged; a failed DB save
-            // puts the previous live entry back.
+            // puts the live file's previous bytes back (review B20).
+            let live_snapshot = live::LiveFilesSnapshot::capture(&app_type)?;
             write_live_with_common_config_for_state(state, &app_type, &provider)?;
             if let Err(err) = state.db.save_provider(app_type.as_str(), &provider) {
-                if let Some(previous) = existing_provider.as_ref() {
-                    if let Err(rollback_err) =
-                        write_live_with_common_config_for_state(state, &app_type, previous)
-                    {
-                        log::warn!(
-                            "Failed to restore the live entry of '{}' after a DB error: {rollback_err}",
-                            provider.id
-                        );
-                    }
+                if let Err(rollback_err) = live_snapshot.restore() {
+                    log::warn!(
+                        "Failed to restore the live entry of '{}' after a DB error: {rollback_err}",
+                        provider.id
+                    );
                 }
                 return Err(err);
             }
