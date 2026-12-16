@@ -458,6 +458,14 @@ export const useSwitchProviderMutation = (appId: AppId) => {
       );
     },
     onSettled: async () => {
+      // CCS-088: while another switch of this app is queued, its optimistic
+      // value is in the cache; refetching now would flash this switch's
+      // provider back until the queued one finishes. The last switch to
+      // settle refetches for all of them.
+      const pendingSwitches = queryClient.isMutating({
+        mutationKey: mutationKeys.switchProvider(appId),
+      });
+      if (pendingSwitches > 1) return;
       // CCS-070: refetch after a failed switch too, so a rolled-back (or
       // skipped) optimistic value never outlives the request.
       await invalidateProviderCaches(queryClient, appId, "switch");

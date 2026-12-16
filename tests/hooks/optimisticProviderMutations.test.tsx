@@ -6,45 +6,40 @@ import {
   useDeleteProviderMutation,
   useSwitchProviderMutation,
 } from "@/lib/query/mutations";
+import { useProvidersQuery } from "@/lib/query/queries";
 import { queryKeys } from "@/lib/query/keys";
-import type { Provider } from "@/types";
+import { mockInvoke } from "../msw/invokeRecorder";
+import {
+  getCurrentProviderId,
+  getProviders,
+  setCurrentProviderId,
+} from "../msw/state";
 
-const api = vi.hoisted(() => ({
-  switch: vi.fn(),
-  delete: vi.fn(),
-  add: vi.fn(),
-  updateTrayMenu: vi.fn(async () => true),
-}));
+// CCS-088 / P7-14: these run against a real QueryClient, the real
+// `@/lib/api` wrappers and the MSW-backed invoke bridge. Nothing stubs
+// invalidateQueries, so every refetch reads the backend state and can
+// overwrite (or fail to overwrite) the optimistic cache like in the app.
+
 const toastMocks = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
 }));
-
-vi.mock("@/lib/api", () => ({
-  providersApi: api,
-  sessionsApi: {},
-  settingsApi: {},
-}));
 vi.mock("sonner", () => ({ toast: toastMocks }));
 
-const a: Provider = {
-  id: "a",
-  name: "A",
-  settingsConfig: { env: { X: "1" } },
-  sortIndex: 0,
-  meta: { apiFormat: "anthropic" },
-};
-const b: Provider = { id: "b", name: "B", settingsConfig: {}, sortIndex: 1 };
+/** A promise the test resolves or rejects by hand. */
+function deferred() {
+  let resolve!: () => void;
+  let reject!: (reason: string) => void;
+  const promise = new Promise<void>((res, rej) => {
+    resolve = res;
+    reject = (reason) => rej(new Error(reason));
+  });
+  return { promise, resolve, reject };
+}
 
 function setup() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  });
-  // Keep the seeded cache: no queryFn is registered for it in this test.
-  vi.spyOn(queryClient, "invalidateQueries").mockResolvedValue();
-  queryClient.setQueryData(queryKeys.providers.byApp("claude"), {
-    providers: { a, b },
-    currentProviderId: "a",
   });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
@@ -52,159 +47,225 @@ function setup() {
   return { queryClient, wrapper };
 }
 
-const cache = (qc: QueryClient) =>
+/** Mount the providers query (a real observer) plus mutations of one app. */
+async function renderProviders() {
+  const { queryClient, wrapper } = setup();
+  // Two switch instances, like the page and the command palette.
+  const view = renderHook(
+    () => ({
+      query: useProvidersQuery("claude"),
+      switches: [
+        useSwitchProviderMutation("claude"),
+        useSwitchProviderMutation("claude"),
+      ],
+      remove: useDeleteProviderMutation("claude"),
+    }),
+    { wrapper },
+  );
+  await waitFor(() => expect(view.result.current.query.isSuccess).toBe(true));
+  return { queryClient, view };
+}
+
+const cached = (qc: QueryClient) =>
   qc.getQueryData<{
-    providers: Record<string, Provider>;
+    providers: Record<string, unknown>;
     currentProviderId: string;
   }>(queryKeys.providers.byApp("claude"));
 
-// FE-ARCH-18 / FE-ARCH-17
-describe("optimistic provider mutations", () => {
+describe("optimistic provider mutations (real QueryClient + MSW)", () => {
   beforeEach(() => {
-    Object.values(api).forEach((fn) => fn.mockReset());
-    api.updateTrayMenu.mockResolvedValue(true);
     toastMocks.success.mockReset();
     toastMocks.error.mockReset();
   });
 
-  it("switch highlights the target immediately and rolls back on failure", async () => {
-    let reject!: (e: unknown) => void;
-    api.switch.mockImplementation(() => new Promise((_, r) => (reject = r)));
-    const { queryClient, wrapper } = setup();
-    const { result } = renderHook(() => useSwitchProviderMutation("claude"), {
-      wrapper,
+  it("switch highlights at once, then a failure rolls back to the backend state", async () => {
+    const gate = deferred();
+    const { callsTo } = mockInvoke({
+      switch_provider: async () => {
+        await gate.promise;
+        return { warnings: [] };
+      },
+      get_providers: (args) => getProviders(args.app as "claude"),
     });
+    const { queryClient, view } = await renderProviders();
+    expect(cached(queryClient)?.currentProviderId).toBe("claude-1");
+    const readsBefore = callsTo("get_providers").length;
 
     act(() => {
-      result.current.mutate("b");
+      view.result.current.switches[0].mutate("claude-2");
     });
     await waitFor(() =>
-      expect(cache(queryClient)?.currentProviderId).toBe("b"),
+      expect(cached(queryClient)?.currentProviderId).toBe("claude-2"),
     );
 
     await act(async () => {
-      reject("port in use");
+      gate.reject("port in use");
     });
+    await waitFor(() => expect(toastMocks.error).toHaveBeenCalledTimes(1));
+    // Rolled back, and the onSettled refetch confirms the backend's value.
     await waitFor(() =>
-      expect(cache(queryClient)?.currentProviderId).toBe("a"),
+      expect(cached(queryClient)?.currentProviderId).toBe("claude-1"),
     );
-    expect(toastMocks.error).toHaveBeenCalledTimes(1);
+    expect(getCurrentProviderId("claude")).toBe("claude-1");
+    expect(callsTo("switch_provider")).toHaveLength(1);
+    // CCS-070: the failed switch still refetches.
+    await waitFor(() =>
+      expect(callsTo("get_providers").length).toBeGreaterThan(readsBefore),
+    );
   });
 
-  it("runs two overlapping switches of one app one after another (CCS-070)", async () => {
-    const resolvers: Array<(v: unknown) => void> = [];
-    api.switch.mockImplementation(
-      () => new Promise((resolve) => resolvers.push(resolve)),
+  it("a refetch already in flight does not overwrite the optimistic switch", async () => {
+    const slowRead = deferred();
+    let holdNextRead = false;
+    mockInvoke({
+      get_current_provider: async (args) => {
+        // Read the backend state now, answer later: a stale response.
+        const value = getCurrentProviderId(args.app as "claude");
+        if (holdNextRead) {
+          holdNextRead = false;
+          await slowRead.promise;
+        }
+        return value;
+      },
+    });
+    const { queryClient, view } = await renderProviders();
+
+    // A background refetch starts and will answer with the old provider.
+    holdNextRead = true;
+    act(() => {
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.providers.byApp("claude"),
+      });
+    });
+    await waitFor(() => expect(holdNextRead).toBe(false));
+    await act(async () => {
+      await view.result.current.switches[0].mutateAsync("claude-2");
+    });
+    await act(async () => {
+      slowRead.resolve();
+    });
+
+    await waitFor(() =>
+      expect(view.result.current.query.isFetching).toBe(false),
     );
-    const { wrapper } = setup();
-    const first = renderHook(() => useSwitchProviderMutation("claude"), {
-      wrapper,
+    expect(getCurrentProviderId("claude")).toBe("claude-2");
+    expect(cached(queryClient)?.currentProviderId).toBe("claude-2");
+  });
+
+  it("overlapping switches run in order and the cache ends on the last one (P7-03)", async () => {
+    const gates = [deferred(), deferred()];
+    const { callsTo } = mockInvoke({
+      switch_provider: async (args) => {
+        const index = callsTo("switch_provider").length - 1;
+        await gates[index].promise;
+        setCurrentProviderId("claude", args.id as string);
+        return { warnings: [] };
+      },
     });
-    const second = renderHook(() => useSwitchProviderMutation("claude"), {
-      wrapper,
-    });
+    const { queryClient, view } = await renderProviders();
 
     act(() => {
-      first.result.current.mutate("b");
-      second.result.current.mutate("a");
+      view.result.current.switches[0].mutate("claude-2");
+      view.result.current.switches[1].mutate("claude-1");
     });
-    await waitFor(() => expect(api.switch).toHaveBeenCalledTimes(1));
-    expect(api.switch).toHaveBeenLastCalledWith("b", "claude");
+    await waitFor(() => expect(callsTo("switch_provider")).toHaveLength(1));
+    expect(callsTo("switch_provider")[0].args.id).toBe("claude-2");
 
     await act(async () => {
-      resolvers[0]({ warnings: [] });
+      gates[0].resolve();
     });
-    await waitFor(() => expect(api.switch).toHaveBeenCalledTimes(2));
-    expect(api.switch).toHaveBeenLastCalledWith("a", "claude");
-    await act(async () => {
-      resolvers[1]({ warnings: [] });
-    });
-  });
-
-  it("refetches the providers cache after a failed switch (CCS-070)", async () => {
-    api.switch.mockRejectedValue("port in use");
-    const { queryClient, wrapper } = setup();
-    const { result } = renderHook(() => useSwitchProviderMutation("claude"), {
-      wrapper,
-    });
+    // The second switch starts only after the first one finished.
+    await waitFor(() => expect(callsTo("switch_provider")).toHaveLength(2));
+    expect(callsTo("switch_provider")[1].args.id).toBe("claude-1");
+    // The first switch's refetch must not flip the highlight back to B.
+    expect(cached(queryClient)?.currentProviderId).toBe("claude-1");
 
     await act(async () => {
-      await result.current.mutateAsync("b").catch(() => undefined);
-    });
-    expect(queryClient.invalidateQueries).toHaveBeenCalledWith({
-      queryKey: queryKeys.providers.byApp("claude"),
-    });
-  });
-
-  it("does not roll back under a queued switch of the same app (CCS-070)", async () => {
-    const rejects: Array<(e: unknown) => void> = [];
-    api.switch.mockImplementation(
-      () => new Promise((_, reject) => rejects.push(reject)),
-    );
-    const { queryClient, wrapper } = setup();
-    const first = renderHook(() => useSwitchProviderMutation("claude"), {
-      wrapper,
-    });
-    const second = renderHook(() => useSwitchProviderMutation("claude"), {
-      wrapper,
-    });
-    queryClient.setQueryData(queryKeys.providers.byApp("claude"), {
-      providers: { a, b, c: { ...b, id: "c", name: "C" } },
-      currentProviderId: "a",
-    });
-
-    act(() => {
-      first.result.current.mutate("b");
-      second.result.current.mutate("c");
+      gates[1].resolve();
     });
     await waitFor(() =>
-      expect(cache(queryClient)?.currentProviderId).toBe("c"),
+      expect(view.result.current.switches[1].isSuccess).toBe(true),
     );
-    // B fails while C is still queued: C stays highlighted.
-    await act(async () => {
-      rejects[0]("b failed");
+    await waitFor(() =>
+      expect(view.result.current.query.isFetching).toBe(false),
+    );
+    expect(getCurrentProviderId("claude")).toBe("claude-1");
+    expect(cached(queryClient)?.currentProviderId).toBe("claude-1");
+    expect(toastMocks.error).not.toHaveBeenCalled();
+  });
+
+  it("a failure under a queued switch does not roll back under it (CCS-070)", async () => {
+    const gates = [deferred(), deferred()];
+    const { callsTo } = mockInvoke({
+      switch_provider: async () => {
+        const index = callsTo("switch_provider").length - 1;
+        await gates[index].promise;
+        return { warnings: [] };
+      },
     });
-    await waitFor(() => expect(api.switch).toHaveBeenCalledTimes(2));
-    expect(cache(queryClient)?.currentProviderId).toBe("c");
-    // C fails too: the last one rolls back to what it saw.
+    const { queryClient, view } = await renderProviders();
+
+    act(() => {
+      view.result.current.switches[0].mutate("claude-2");
+      view.result.current.switches[1].mutate("claude-1");
+    });
+    await waitFor(() => expect(callsTo("switch_provider")).toHaveLength(1));
+    // B fails while A is still queued: A stays highlighted.
     await act(async () => {
-      rejects[1]("c failed");
+      gates[0].reject("b failed");
+    });
+    await waitFor(() => expect(callsTo("switch_provider")).toHaveLength(2));
+    expect(cached(queryClient)?.currentProviderId).toBe("claude-1");
+    // A fails too: the last one rolls back and refetches the backend state.
+    await act(async () => {
+      gates[1].reject("a failed");
     });
     await waitFor(() => expect(toastMocks.error).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(view.result.current.query.isFetching).toBe(false),
+    );
+    expect(cached(queryClient)?.currentProviderId).toBe(
+      getCurrentProviderId("claude"),
+    );
   });
 
-  it("delete removes the card at once and restores it on failure", async () => {
-    api.delete.mockRejectedValue("locked");
-    const { queryClient, wrapper } = setup();
-    const { result } = renderHook(() => useDeleteProviderMutation("claude"), {
-      wrapper,
-    });
-    await act(async () => {
-      await result.current.mutateAsync("b").catch(() => undefined);
-    });
-    expect(cache(queryClient)?.providers.b).toEqual(b);
-    expect(toastMocks.error).toHaveBeenCalledTimes(1);
-  });
+  it("delete removes the card at once and Undo restores the identical provider", async () => {
+    const before = getProviders("claude")["claude-2"];
+    const { queryClient, view } = await renderProviders();
 
-  it("Undo after delete re-adds the identical provider", async () => {
-    api.delete.mockResolvedValue(undefined);
-    api.add.mockResolvedValue(true);
-    const { queryClient, wrapper } = setup();
-    const { result } = renderHook(() => useDeleteProviderMutation("claude"), {
-      wrapper,
-    });
     await act(async () => {
-      await result.current.mutateAsync("a");
+      await view.result.current.remove.mutateAsync("claude-2");
     });
-    expect(cache(queryClient)?.providers.a).toBeUndefined();
+    await waitFor(() =>
+      expect(cached(queryClient)?.providers["claude-2"]).toBeUndefined(),
+    );
+    expect(getProviders("claude")["claude-2"]).toBeUndefined();
 
     const [, options] = toastMocks.success.mock.calls.at(-1) ?? [];
-    expect(options?.action?.label).toBeTruthy();
+    expect(options?.action?.label).toBe("Undo");
     await act(async () => {
       options.action.onClick();
-      await Promise.resolve();
     });
-    await waitFor(() => expect(api.add).toHaveBeenCalledTimes(1));
-    expect(api.add).toHaveBeenCalledWith(a, "claude", false);
+    await waitFor(() =>
+      expect(cached(queryClient)?.providers["claude-2"]).toEqual(before),
+    );
+    expect(getProviders("claude")["claude-2"]).toEqual(before);
+  });
+
+  it("a failed delete puts the card back", async () => {
+    mockInvoke({
+      delete_provider: () => {
+        throw new Error("locked");
+      },
+    });
+    const { queryClient, view } = await renderProviders();
+    await act(async () => {
+      await view.result.current.remove
+        .mutateAsync("claude-2")
+        .catch(() => undefined);
+    });
+    await waitFor(() => expect(toastMocks.error).toHaveBeenCalledTimes(1));
+    expect(cached(queryClient)?.providers["claude-2"]).toBeDefined();
+    expect(getProviders("claude")["claude-2"]).toBeDefined();
   });
 });
