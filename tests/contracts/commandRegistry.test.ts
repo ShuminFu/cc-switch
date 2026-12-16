@@ -169,3 +169,167 @@ describe("Tauri command registry contract", () => {
     expect(bypass.sort()).toEqual([]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// CCS-099: one inventory of Rust commands. Every `#[tauri::command]` must be
+// registered, typed through tauri-specta or on the untyped allowlist, and
+// have a frontend caller or an entry on the uncalled allowlist. Both
+// allowlists may only shrink (stale entries fail). Refresh after burning
+// entries down:
+//   COMMAND_ALLOWLIST_WRITE=1 pnpm vitest run tests/contracts/commandRegistry.test.ts
+
+interface RustCommand {
+  name: string;
+  file: string;
+  typed: boolean;
+}
+
+function listRustFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...listRustFiles(full));
+    else if (entry.name.endsWith(".rs")) out.push(full);
+  }
+  return out;
+}
+
+/** `#[tauri::command]` functions with whether `#[specta::specta]` is among their attributes. */
+function readRustCommands(): RustCommand[] {
+  const commands: RustCommand[] = [];
+  for (const file of listRustFiles(path.join(ROOT, "src-tauri/src"))) {
+    const text = fs.readFileSync(file, "utf8");
+    // A run of attributes (and doc comments) followed by the fn signature.
+    const re =
+      /((?:[ \t]*(?:#\[|\/\/\/)[^\n]*\r?\n)+)[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)/g;
+    for (const match of text.matchAll(re)) {
+      const attrs = match[1];
+      if (!/#\[tauri::command\b/.test(attrs)) continue;
+      commands.push({
+        name: match[2],
+        file: path.relative(ROOT, file).split(path.sep).join("/"),
+        typed: /#\[specta::specta\]/.test(attrs),
+      });
+    }
+  }
+  return commands;
+}
+
+function readBuilderCommands(): Set<string> {
+  const text = fs.readFileSync(
+    path.join(ROOT, "src-tauri/src/commands/bindings.rs"),
+    "utf8",
+  );
+  const start = text.indexOf("collect_commands![");
+  expect(start, "collect_commands! not found").toBeGreaterThan(-1);
+  const body = text.slice(start, text.indexOf("]", start));
+  return new Set([...body.matchAll(/super::(\w+)/g)].map((match) => match[1]));
+}
+
+const UNTYPED_ALLOWLIST = path.join(
+  __dirname,
+  "untypedCommands.allowlist.json",
+);
+const UNCALLED_ALLOWLIST = path.join(
+  __dirname,
+  "uncalledCommands.allowlist.json",
+);
+const WRITE_ALLOWLISTS = process.env.COMMAND_ALLOWLIST_WRITE === "1";
+
+function readAllowlist(file: string): string[] {
+  return JSON.parse(fs.readFileSync(file, "utf8")) as string[];
+}
+
+/** Command name -> why it has no frontend caller. */
+function readReasons(file: string): Record<string, string> {
+  return fs.existsSync(file)
+    ? (JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, string>)
+    : {};
+}
+
+describe("Rust command inventory (CCS-099)", () => {
+  const rustCommands = readRustCommands();
+  const byName = new Map(rustCommands.map((c) => [c.name, c]));
+  const registered = readRegisteredCommands();
+  const builder = readBuilderCommands();
+  const invoked = readInvokedCommands();
+
+  const untyped = rustCommands
+    .filter((c) => !c.typed)
+    .map((c) => c.name)
+    .sort();
+  const uncalled = [...registered].filter((name) => !invoked.has(name)).sort();
+  if (WRITE_ALLOWLISTS) {
+    fs.writeFileSync(
+      UNTYPED_ALLOWLIST,
+      `${JSON.stringify(untyped, null, 2)}\n`,
+    );
+    // Keep the reasons of entries that are still uncalled; new ones get a
+    // placeholder the "explained" check rejects until someone fills it in.
+    const reasons = readReasons(UNCALLED_ALLOWLIST);
+    const next = Object.fromEntries(
+      uncalled.map((name) => [name, reasons[name] ?? ""]),
+    );
+    fs.writeFileSync(UNCALLED_ALLOWLIST, `${JSON.stringify(next, null, 2)}\n`);
+  }
+
+  it("finds the Rust commands", () => {
+    expect(rustCommands.length).toBeGreaterThan(300);
+    expect(byName.get("switch_provider")).toBeDefined();
+    expect(byName.get("patch_settings")?.typed).toBe(true);
+  });
+
+  it("every #[tauri::command] is registered in generate_handler!", () => {
+    const missing = rustCommands
+      .filter((c) => !registered.has(c.name))
+      .map((c) => `${c.name} (${c.file})`)
+      .sort();
+    expect(missing).toEqual([]);
+  });
+
+  it("every registered command is a #[tauri::command]", () => {
+    expect([...registered].filter((name) => !byName.has(name)).sort()).toEqual(
+      [],
+    );
+  });
+
+  it("typed commands and the specta builder list agree", () => {
+    const typedNotListed = rustCommands
+      .filter((c) => c.typed && !builder.has(c.name))
+      .map((c) => `${c.name} (${c.file})`);
+    const listedNotTyped = [...builder].filter(
+      (name) => !byName.get(name)?.typed,
+    );
+    expect({ typedNotListed, listedNotTyped }).toEqual({
+      typedNotListed: [],
+      listedNotTyped: [],
+    });
+  });
+
+  it("an untyped command is on the untyped allowlist, and the list only shrinks", () => {
+    const allowed = readAllowlist(UNTYPED_ALLOWLIST);
+    const allowedSet = new Set(allowed);
+    const typedCount = rustCommands.length - untyped.length;
+    // Typed coverage, for the CI log.
+    console.info(
+      `[CCS-099] typed IPC coverage: ${typedCount}/${rustCommands.length} (${Math.round((typedCount / rustCommands.length) * 100)}%)`,
+    );
+    expect({
+      newUntyped: untyped.filter((name) => !allowedSet.has(name)),
+      stale: allowed.filter((name) => byName.get(name)?.typed !== false),
+    }).toEqual({ newUntyped: [], stale: [] });
+  });
+
+  it("a registered command without a frontend caller is on the uncalled allowlist, and the list only shrinks", () => {
+    const reasons = readReasons(UNCALLED_ALLOWLIST);
+    const allowed = Object.keys(reasons);
+    const allowedSet = new Set(allowed);
+    expect({
+      newUncalled: uncalled.filter((name) => !allowedSet.has(name)),
+      stale: allowed.filter(
+        (name) => !registered.has(name) || invoked.has(name),
+      ),
+      unexplained: allowed.filter((name) => !reasons[name]?.trim()),
+    }).toEqual({ newUncalled: [], stale: [], unexplained: [] });
+  });
+});
