@@ -32,12 +32,8 @@ export function SessionDeleteDialog({
       isOpen={Boolean(deleteTargets)}
       title={
         deleteTargets && deleteTargets.length > 1
-          ? t("sessionManager.batchDeleteConfirmTitle", {
-              defaultValue: "批量删除会话",
-            })
-          : t("sessionManager.deleteConfirmTitle", {
-              defaultValue: "删除会话",
-            })
+          ? t("sessionManager.batchDeleteConfirmTitle")
+          : t("sessionManager.deleteConfirmTitle")
       }
       message={
         deleteTargets && deleteTargets.length > 1
@@ -66,14 +62,10 @@ export function SessionDeleteDialog({
       }
       confirmText={
         deleteTargets && deleteTargets.length > 1
-          ? t("sessionManager.batchDeleteConfirmAction", {
-              defaultValue: "删除所选会话",
-            })
-          : t("sessionManager.deleteConfirmAction", {
-              defaultValue: "删除会话",
-            })
+          ? t("sessionManager.batchDeleteConfirmAction")
+          : t("sessionManager.deleteConfirmAction")
       }
-      cancelText={t("common.cancel", { defaultValue: "取消" })}
+      cancelText={t("common.cancel")}
       variant="destructive"
       onConfirm={onConfirm}
       onCancel={() => {

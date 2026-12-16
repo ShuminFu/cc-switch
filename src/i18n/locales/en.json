@@ -1343,7 +1343,8 @@
     "justNow": "Just now",
     "minutesAgo": "{{count}} min ago",
     "hoursAgo": "{{count}} hr ago",
-    "daysAgo": "{{count}} days ago",
+    "daysAgo_one": "{{count}} day ago",
+    "daysAgo_other": "{{count}} days ago",
     "roleUser": "User",
     "roleSystem": "System",
     "roleTool": "Tool",
@@ -1473,7 +1474,13 @@
       "doubaoseed": "Volcengine Doubao",
       "openrouter": "OpenRouter",
       "deepseek": "DeepSeek",
-      "together": "Together AI"
+      "together": "Together AI",
+      "volcengineAgentPlan": "Volcengine Agent Plan",
+      "volcengineCodingPlan": "Volcengine Coding Plan",
+      "qwenPlatform": "Qwen AI Platform",
+      "qwenPlatformCodingPlan": "Qwen AI Platform Coding Plan",
+      "qwenPlatformTokenPlan": "Qwen AI Platform Token Plan",
+      "custom": "Custom"
     },
     "parameterConfig": "Parameter Config - {{name}} *",
     "mainModel": "Main Model (optional)",
@@ -2043,7 +2050,8 @@
     "justNow": "Just now",
     "minutesAgo": "{{count}} min ago",
     "hoursAgo": "{{count}} hr ago",
-    "daysAgo": "{{count}} day ago",
+    "daysAgo_one": "{{count}} day ago",
+    "daysAgo_other": "{{count}} days ago",
     "multiplePlans": "{{count}} plans",
     "expand": "Expand",
     "collapse": "Collapse",
@@ -3396,15 +3404,6 @@
       "errorRateHint": "Open circuit breaker when error rate exceeds this value",
       "minRequests": "Minimum Requests",
       "minRequestsHint": "Minimum requests before calculating error rate",
-      "explanationTitle": "How It Works",
-      "failureThresholdLabel": "Failure Threshold",
-      "failureThresholdExplain": "Circuit breaker opens after this many consecutive failures, making the provider temporarily unavailable",
-      "timeoutLabel": "Recovery Wait Time",
-      "timeoutExplain": "After circuit opens, wait this long before trying half-open state",
-      "successThresholdLabel": "Recovery Success Threshold",
-      "successThresholdExplain": "In half-open state, close circuit breaker after this many successes, making provider available again",
-      "errorRateLabel": "Error Rate Threshold",
-      "errorRateExplain": "Open circuit breaker when error rate exceeds this value, even if failure threshold not reached",
       "maxRetries": "Max Retries",
       "timeoutSettings": "Timeout Settings",
       "streamingFirstByte": "Streaming First Byte Timeout",
@@ -3552,7 +3551,12 @@
     "saveAndSyncError": "Failed to save and sync",
     "configJsonPreview": "Config JSON Preview",
     "configJsonPreviewHint": "The following configurations will be synced to each app (only the displayed fields will be overwritten, other custom settings will be preserved)",
-    "savedButSyncFailed": "Universal provider saved, but sync failed"
+    "savedButSyncFailed": "Universal provider saved, but sync failed",
+    "presets": {
+      "newapiDescription": "NewAPI is a self-hostable API gateway that supports Anthropic, OpenAI, Gemini and other protocols",
+      "customGateway": "Custom Gateway",
+      "customGatewayDescription": "An API gateway you configure yourself"
+    }
   },
   "omo": {
     "editProfile": "Edit OMO Config",
@@ -3726,20 +3730,6 @@
       "addFallback": "Add Fallback Model",
       "saved": "Default model configuration saved",
       "saveFailed": "Failed to save default model"
-    },
-    "modelCatalog": {
-      "title": "Model Catalog",
-      "description": "Configure model aliases and allowlist",
-      "modelId": "Model ID",
-      "modelIdPlaceholder": "e.g., deepseek/deepseek-chat",
-      "alias": "Alias",
-      "aliasPlaceholder": "e.g., DeepSeek",
-      "addEntry": "Add Model",
-      "removeEntry": "Remove",
-      "saved": "Model catalog saved",
-      "saveFailed": "Failed to save model catalog",
-      "empty": "No model catalog entries",
-      "emptyHint": "Add models to the catalog to configure aliases"
     },
     "suggestedDefaults": "Apply Suggested Defaults",
     "suggestedDefaultsHint": "Use this preset's recommended default model configuration"

@@ -541,9 +541,7 @@ export function ProviderList({
       >
         <div className="flex items-center gap-2 font-medium">
           <AlertTriangle className="h-4 w-4 shrink-0" />
-          {t("pi.current.readFailed", {
-            defaultValue: "无法读取 Pi 当前配置",
-          })}
+          {t("pi.current.readFailed")}
         </div>
         <p className="mt-1 text-xs leading-relaxed">
           {t("pi.current.stateUnavailableHint")}

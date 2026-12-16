@@ -66,7 +66,7 @@ export const ROUTES: Record<ViewId, RouteDefinition> = {
     Component: lazy(() => import("@/routes/AgentsRoute")),
   },
   universal: {
-    title: (t) => t("universalProvider.title", { defaultValue: "统一供应商" }),
+    title: (t) => t("universalProvider.title"),
     Component: lazy(() => import("@/routes/UniversalRoute")),
   },
   sessions: {

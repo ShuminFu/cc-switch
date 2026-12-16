@@ -27,20 +27,14 @@ export async function saveUniversalProvider(
     console.error("[UniversalProvider] Failed to save", error);
     toast.error(
       isEdit
-        ? t("universalProvider.saveError", {
-            defaultValue: "保存统一供应商失败",
-          })
-        : t("universalProvider.addFailed", {
-            defaultValue: "统一供应商添加失败",
-          }),
+        ? t("universalProvider.saveError")
+        : t("universalProvider.addFailed"),
     );
     return "saveFailed";
   }
 
   if (!sync) {
-    toast.success(
-      t("universalProvider.updated", { defaultValue: "统一供应商已更新" }),
-    );
+    toast.success(t("universalProvider.updated"));
     return "saved";
   }
 
@@ -50,24 +44,16 @@ export async function saveUniversalProvider(
     console.error("[UniversalProvider] Saved but sync failed", error);
     toast.warning(
       isEdit
-        ? t("universalProvider.savedButSyncFailed", {
-            defaultValue: "统一供应商已保存，但同步失败",
-          })
-        : t("universalProvider.addedButSyncFailed", {
-            defaultValue: "统一供应商已添加，但同步失败",
-          }),
+        ? t("universalProvider.savedButSyncFailed")
+        : t("universalProvider.addedButSyncFailed"),
     );
     return "syncFailed";
   }
 
   toast.success(
     isEdit
-      ? t("universalProvider.savedAndSynced", {
-          defaultValue: "已保存并同步到所有应用",
-        })
-      : t("universalProvider.addedAndSynced", {
-          defaultValue: "统一供应商已添加并同步",
-        }),
+      ? t("universalProvider.savedAndSynced")
+      : t("universalProvider.addedAndSynced"),
   );
   return "saved";
 }

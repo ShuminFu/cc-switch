@@ -257,9 +257,7 @@ export function useProviderActions(
           // 是否需路由由 providerType 权威决定，不看 apiFormat（后端亦无视，
           // 见 forwarder.rs）——避免 codex_oauth 被改成 anthropic / 旧数据缺省
           // apiFormat 时漏判。Claude 下的 Copilot 保留上面的专属文案。
-          proxyRequiredReason = t("notifications.proxyReasonManagedOAuth", {
-            defaultValue: "使用托管 OAuth 登录（令牌由本地路由注入）",
-          });
+          proxyRequiredReason = t("notifications.proxyReasonManagedOAuth");
         } else if (
           provider.meta?.apiFormat === "openai_chat" &&
           activeApp === "claude"
@@ -302,9 +300,7 @@ export function useProviderActions(
             defaultValue: "has full URL connection mode enabled",
           });
         } else {
-          proxyRequiredReason = t("notifications.proxyReasonRoutingRequired", {
-            defaultValue: "需要本地路由处理请求",
-          });
+          proxyRequiredReason = t("notifications.proxyReasonRoutingRequired");
         }
       }
 
@@ -526,11 +522,7 @@ export function useProviderActions(
         ? config.models.find((model) => model.id === modelId)
         : config.models[0];
       if (!selectedModel) {
-        toast.error(
-          t("notifications.openclawModelNotFound", {
-            defaultValue: "所选模型已不存在，请刷新后重试",
-          }),
-        );
+        toast.error(t("notifications.openclawModelNotFound"));
         return;
       }
 

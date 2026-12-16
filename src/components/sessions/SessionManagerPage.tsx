@@ -251,9 +251,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     () =>
       groupSessionsByProviderAndDirectory(
         filteredSessions,
-        t("sessionManager.unknownDirectory", {
-          defaultValue: "未知目录",
-        }),
+        t("sessionManager.unknownDirectory"),
       ),
     [filteredSessions, t],
   );
@@ -324,12 +322,8 @@ export function SessionManagerPage({ appId }: { appId: string }) {
 
   const listViewModeLabel =
     listViewMode === "grouped"
-      ? t("sessionManager.viewModeGrouped", {
-          defaultValue: "分类",
-        })
-      : t("sessionManager.viewModeFlat", {
-          defaultValue: "列表",
-        });
+      ? t("sessionManager.viewModeGrouped")
+      : t("sessionManager.viewModeFlat");
 
   const {
     data: messages = [],
@@ -466,10 +460,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
 
   const handleMessageCopy = useCallback(
     (content: string) => {
-      void handleCopy(
-        content,
-        t("sessionManager.messageCopied", { defaultValue: "已复制消息内容" }),
-      );
+      void handleCopy(content, t("sessionManager.messageCopied"));
     },
     [handleCopy, t],
   );
@@ -594,9 +585,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     } catch (error) {
       toast.error(
         extractErrorMessage(error) ||
-          t("sessionManager.batchDeleteRequestFailed", {
-            defaultValue: "批量删除失败，请稍后重试",
-          }),
+          t("sessionManager.batchDeleteRequestFailed"),
       );
     } finally {
       setIsBatchDeleting(false);
@@ -989,9 +978,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                           </Button>
                         </TooltipTrigger>
                         <TooltipContent>
-                          {t("sessionManager.exitBatchModeTooltip", {
-                            defaultValue: "退出批量管理",
-                          })}
+                          {t("sessionManager.exitBatchModeTooltip")}
                         </TooltipContent>
                       </Tooltip>
                     )}
@@ -1022,12 +1009,8 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                                 }
                                 aria-label={
                                   selectionMode
-                                    ? t("sessionManager.exitBatchModeTooltip", {
-                                        defaultValue: "退出批量管理",
-                                      })
-                                    : t("sessionManager.manageBatchTooltip", {
-                                        defaultValue: "批量管理",
-                                      })
+                                    ? t("sessionManager.exitBatchModeTooltip")
+                                    : t("sessionManager.manageBatchTooltip")
                                 }
                                 onClick={() => {
                                   if (selectionMode) {
@@ -1042,12 +1025,8 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                             </TooltipTrigger>
                             <TooltipContent>
                               {selectionMode
-                                ? t("sessionManager.exitBatchModeTooltip", {
-                                    defaultValue: "退出批量管理",
-                                  })
-                                : t("sessionManager.manageBatchTooltip", {
-                                    defaultValue: "批量管理",
-                                  })}
+                                ? t("sessionManager.exitBatchModeTooltip")
+                                : t("sessionManager.manageBatchTooltip")}
                             </TooltipContent>
                           </Tooltip>
                         )}
@@ -1069,9 +1048,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                                 )}
                               >
                                 <span className="sr-only">
-                                  {t("sessionManager.viewModeTooltip", {
-                                    defaultValue: "查看方式",
-                                  })}
+                                  {t("sessionManager.viewModeTooltip")}
                                 </span>
                                 {listViewMode === "grouped" ? (
                                   <ListTree className="size-3.5" />
@@ -1086,20 +1063,14 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                             <SelectItem value="flat">
                               <div className="flex items-center gap-2">
                                 <List className="size-3.5" />
-                                <span>
-                                  {t("sessionManager.viewModeFlat", {
-                                    defaultValue: "列表",
-                                  })}
-                                </span>
+                                <span>{t("sessionManager.viewModeFlat")}</span>
                               </div>
                             </SelectItem>
                             <SelectItem value="grouped">
                               <div className="flex items-center gap-2">
                                 <ListTree className="size-3.5" />
                                 <span>
-                                  {t("sessionManager.viewModeGrouped", {
-                                    defaultValue: "分类",
-                                  })}
+                                  {t("sessionManager.viewModeGrouped")}
                                 </span>
                               </div>
                             </SelectItem>
@@ -1124,9 +1095,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                               </Button>
                             </TooltipTrigger>
                             <TooltipContent>
-                              {t("sessionManager.collapseAllGroups", {
-                                defaultValue: "全部收起",
-                              })}
+                              {t("sessionManager.collapseAllGroups")}
                             </TooltipContent>
                           </Tooltip>
                         )}
@@ -1170,9 +1139,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                                 )}
                               >
                                 <span className="sr-only">
-                                  {t("sessionManager.providerFilterTooltip", {
-                                    defaultValue: "供应商筛选",
-                                  })}
+                                  {t("sessionManager.providerFilterTooltip")}
                                 </span>
                                 <ProviderIcon
                                   icon={
@@ -1327,9 +1294,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                             })}
                           </Badge>
                           <span className="truncate">
-                            {t("sessionManager.batchModeHint", {
-                              defaultValue: "勾选要删除的会话",
-                            })}
+                            {t("sessionManager.batchModeHint")}
                           </span>
                         </div>
                         <div className="grid gap-3 min-[520px]:grid-cols-[minmax(0,1fr)_auto] min-[520px]:items-center">
@@ -1342,12 +1307,8 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                                 onClick={handleToggleSelectAll}
                               >
                                 {allFilteredSelected
-                                  ? t("sessionManager.clearFilteredSelection", {
-                                      defaultValue: "取消全选",
-                                    })
-                                  : t("sessionManager.selectAllFiltered", {
-                                      defaultValue: "全选当前",
-                                    })}
+                                  ? t("sessionManager.clearFilteredSelection")
+                                  : t("sessionManager.selectAllFiltered")}
                               </Button>
                             )}
                             <Button
@@ -1356,9 +1317,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                               className="h-7 px-2.5 text-xs whitespace-nowrap"
                               onClick={() => setSelectedSessionKeys(new Set())}
                             >
-                              {t("sessionManager.clearSelection", {
-                                defaultValue: "清空已选",
-                              })}
+                              {t("sessionManager.clearSelection")}
                             </Button>
                           </div>
                           <Button
@@ -1374,12 +1333,8 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                             <Trash2 className="size-3.5" />
                             <span className="text-xs">
                               {isBatchDeleting
-                                ? t("sessionManager.batchDeleting", {
-                                    defaultValue: "删除中...",
-                                  })
-                                : t("sessionManager.deleteSelected", {
-                                    defaultValue: "批量删除",
-                                  })}
+                                ? t("sessionManager.batchDeleting")
+                                : t("sessionManager.deleteSelected")}
                             </span>
                           </Button>
                         </div>

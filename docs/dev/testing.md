@@ -36,7 +36,11 @@ pnpm check:rust     # creates dist/ if missing, cargo fmt --check, clippy (all t
 - Coverage: `pnpm test:coverage` writes `coverage/lcov.info` (V8). CI uploads it to Codecov
   (non-blocking) and publishes a JUnit summary.
 - `tests/contracts/` checks the IPC contract (every generated binding is registered in `lib.rs`).
-- `tests/i18n/` checks locale parity and key usage.
+- `tests/i18n/` checks locale parity (plural `_one`/`_other` variants folded), key usage, plural
+  forms, preset name keys and locale hygiene: `localeHygiene.test.ts` fails on a new Chinese
+  `defaultValue` and on a new unreferenced en.json key. Both start from allowlists
+  (`cjkDefaults.allowlist.json`, `orphanKeys.allowlist.json`) that may only shrink; refresh them
+  with `I18N_ALLOWLIST_WRITE=1 pnpm vitest run tests/i18n/localeHygiene.test.ts`.
 - `tests/scripts/` tests the repository scripts in `scripts/`.
 
 ## Backend (cargo test)

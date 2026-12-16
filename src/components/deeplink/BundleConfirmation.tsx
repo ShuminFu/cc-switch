@@ -90,7 +90,7 @@ function ProviderSummary({
         {item.usageApiKey && (
           <>
             <span className="text-muted-foreground">
-              {t("deeplink.usageApiKey", { defaultValue: "用量 API Key" })}
+              {t("deeplink.usageApiKey")}
             </span>
             <span className="col-span-2 font-mono text-xs">
               {maskSecret(item.usageApiKey)}
@@ -100,7 +100,7 @@ function ProviderSummary({
         {item.usageBaseUrl && (
           <>
             <span className="text-muted-foreground">
-              {t("deeplink.usageBaseUrl", { defaultValue: "用量查询地址" })}
+              {t("deeplink.usageBaseUrl")}
             </span>
             <span className="col-span-2 break-all font-mono text-xs">
               {item.usageBaseUrl}
@@ -110,9 +110,7 @@ function ProviderSummary({
         {item.usageAccessToken && (
           <>
             <span className="text-muted-foreground">
-              {t("deeplink.usageAccessToken", {
-                defaultValue: "用量访问令牌",
-              })}
+              {t("deeplink.usageAccessToken")}
             </span>
             <span className="col-span-2 font-mono text-xs">
               {maskSecret(item.usageAccessToken)}
@@ -122,7 +120,7 @@ function ProviderSummary({
         {item.usageUserId && (
           <>
             <span className="text-muted-foreground">
-              {t("deeplink.usageUserId", { defaultValue: "用量用户 ID" })}
+              {t("deeplink.usageUserId")}
             </span>
             <span className="col-span-2 break-all font-mono text-xs">
               {item.usageUserId}

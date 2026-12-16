@@ -200,24 +200,14 @@ export default function ProvidersPage() {
           error,
         );
       });
-      toast.success(
-        t("pi.provider.enabled", {
-          defaultValue: "已在 Pi 中启用",
-        }),
-        { closeButton: true },
-      );
+      toast.success(t("pi.provider.enabled"), { closeButton: true });
     } catch (error) {
       const detail = extractErrorMessage(error);
-      toast.error(
-        t("pi.provider.enableFailed", {
-          defaultValue: "无法在 Pi 中启用此供应商",
-        }),
-        {
-          description:
-            translatePiProviderMutationError(detail, t) || detail || undefined,
-          closeButton: true,
-        },
-      );
+      toast.error(t("pi.provider.enableFailed"), {
+        description:
+          translatePiProviderMutationError(detail, t) || detail || undefined,
+        closeButton: true,
+      });
     }
   };
 
@@ -245,7 +235,7 @@ export default function ProvidersPage() {
   const disableOmoSlimMutation = useDisableCurrentOmoSlim();
   const omoCallbacks = {
     onSuccess: () => {
-      toast.success(t("omo.disabled", { defaultValue: "OMO 已停用" }));
+      toast.success(t("omo.disabled"));
     },
     onError: (error: unknown) => {
       toast.error(
@@ -266,10 +256,7 @@ export default function ProvidersPage() {
       await settingsApi.openExternal(url);
     } catch (error) {
       const detail =
-        extractErrorMessage(error) ||
-        t("notifications.openLinkFailed", {
-          defaultValue: "链接打开失败",
-        });
+        extractErrorMessage(error) || t("notifications.openLinkFailed");
       toast.error(detail);
     }
   };
@@ -328,12 +315,8 @@ export default function ProvidersPage() {
         ]);
         toast.success(
           activeApp === "pi"
-            ? t("pi.provider.removed", {
-                defaultValue: "已从 Pi 移除",
-              })
-            : t("notifications.removeFromConfigSuccess", {
-                defaultValue: "已从配置移除",
-              }),
+            ? t("pi.provider.removed")
+            : t("notifications.removeFromConfigSuccess"),
           { closeButton: true },
         );
       } else {
@@ -385,18 +368,13 @@ export default function ProvidersPage() {
       await providersApi.openTerminal(provider.id, activeApp, {
         cwd: selectedDir,
       });
-      toast.success(
-        t("provider.terminalOpened", {
-          defaultValue: "终端已打开",
-        }),
-      );
+      toast.success(t("provider.terminalOpened"));
     } catch (error) {
       console.error("[App] Failed to open terminal", error);
       const errorMessage = extractErrorMessage(error);
       toast.error(
-        t("provider.terminalOpenFailed", {
-          defaultValue: "打开终端失败",
-        }) + (errorMessage ? `: ${errorMessage}` : ""),
+        t("provider.terminalOpenFailed") +
+          (errorMessage ? `: ${errorMessage}` : ""),
       );
     }
   };
@@ -437,8 +415,8 @@ export default function ProvidersPage() {
               variant="ghost"
               size="icon"
               onClick={() => navigate("settings", { tab: "usage" })}
-              title={t("usage.title", { defaultValue: "使用统计" })}
-              aria-label={t("usage.title", { defaultValue: "使用统计" })}
+              title={t("usage.title")}
+              aria-label={t("usage.title")}
               className="hover:bg-black/5 dark:hover:bg-white/5"
             >
               <BarChart2 className="w-4 h-4" />

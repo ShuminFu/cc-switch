@@ -566,6 +566,7 @@ const piProviderPresetDefinitions: PiProviderPreset[] = [
   },
   {
     name: "火山Agentplan",
+    nameKey: "providerForm.presets.volcengineAgentPlan",
     providerKey: "cc-switch-agentplan",
     websiteUrl:
       "https://www.volcengine.com/activity/codingplan?ac=MMAP8JTTCAQ2&rc=6J6FV5N2&utm_campaign=hw&utm_content=ccswitch&utm_medium=devrel_tool_web&utm_source=OWO&utm_term=ccswitch",
@@ -1024,6 +1025,7 @@ const piProviderPresetDefinitions: PiProviderPreset[] = [
   },
   {
     name: "千问AI平台",
+    nameKey: "providerForm.presets.qwenPlatform",
     providerKey: "cc-switch-qianwenai",
     websiteUrl: "https://platform.qianwenai.com/?utm_content=g_20000002971",
     apiKeyUrl:
@@ -1048,6 +1050,7 @@ const piProviderPresetDefinitions: PiProviderPreset[] = [
   },
   {
     name: "千问AI平台 Token Plan",
+    nameKey: "providerForm.presets.qwenPlatformTokenPlan",
     providerKey: "cc-switch-qianwenai-token-plan",
     websiteUrl:
       "https://platform.qianwenai.com/pricing/token-plan?utm_content=g_20000002977",

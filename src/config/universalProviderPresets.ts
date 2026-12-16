@@ -19,6 +19,8 @@ import { registerPresetCatalog } from "./presetCatalog";
 export interface UniversalProviderPreset {
   /** 预设名称 */
   name: string;
+  /** i18n key of the display name (CCS-086); `name` stays the stored default */
+  nameKey?: string;
   /** 供应商类型标识 */
   providerType: string;
   /** 默认启用的应用 */
@@ -33,6 +35,8 @@ export interface UniversalProviderPreset {
   iconColor?: string;
   /** 描述 */
   description?: string;
+  /** i18n key of the description (CCS-086) */
+  descriptionKey?: string;
   /** 是否为自定义模板（允许用户完全自定义） */
   isCustomTemplate?: boolean;
 }
@@ -74,9 +78,11 @@ export const universalProviderPresets: UniversalProviderPreset[] = [
     iconColor: "#00A67E",
     description:
       "NewAPI 是一个可自部署的 API 网关，支持 Anthropic、OpenAI、Gemini 等多种协议",
+    descriptionKey: "universalProvider.presets.newapiDescription",
   },
   {
     name: "自定义网关",
+    nameKey: "universalProvider.presets.customGateway",
     providerType: "custom_gateway",
     defaultApps: {
       claude: true,
@@ -87,6 +93,7 @@ export const universalProviderPresets: UniversalProviderPreset[] = [
     icon: "openai",
     iconColor: "#6366F1",
     description: "自定义配置的 API 网关",
+    descriptionKey: "universalProvider.presets.customGatewayDescription",
     isCustomTemplate: true,
   },
 ];
@@ -119,8 +126,23 @@ export function createUniversalProviderFromPreset(
 /**
  * 获取预设的显示名称（用于 UI）
  */
-export function getPresetDisplayName(preset: UniversalProviderPreset): string {
-  return preset.name;
+export function getPresetDisplayName(
+  preset: UniversalProviderPreset,
+  t: (key: string) => unknown,
+): string {
+  return preset.nameKey ? String(t(preset.nameKey)) : preset.name;
+}
+
+/**
+ * 获取预设的描述（用于 UI）
+ */
+export function getPresetDescription(
+  preset: UniversalProviderPreset,
+  t: (key: string) => unknown,
+): string | undefined {
+  return preset.descriptionKey
+    ? String(t(preset.descriptionKey))
+    : preset.description;
 }
 
 /**

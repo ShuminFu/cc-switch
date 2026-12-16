@@ -1473,7 +1473,13 @@
       "doubaoseed": "火山 豆包AI",
       "openrouter": "OpenRouter",
       "deepseek": "DeepSeek",
-      "together": "Together AI"
+      "together": "Together AI",
+      "volcengineAgentPlan": "火山 Agent Plan",
+      "volcengineCodingPlan": "火山 Coding Plan",
+      "qwenPlatform": "千问AI平台",
+      "qwenPlatformCodingPlan": "千问AI平台 Coding Plan",
+      "qwenPlatformTokenPlan": "千问AI平台 Token Plan",
+      "custom": "自定义"
     },
     "parameterConfig": "参数配置 - {{name}} *",
     "mainModel": "主模型 (可选)",
@@ -3396,15 +3402,6 @@
       "errorRateHint": "错误率超过此值时打开熔断器",
       "minRequests": "最小请求数",
       "minRequestsHint": "计算错误率前的最小请求数",
-      "explanationTitle": "工作原理",
-      "failureThresholdLabel": "失败阈值",
-      "failureThresholdExplain": "连续失败达到此次数时，熔断器打开，该供应商暂时不可用",
-      "timeoutLabel": "恢复等待时间",
-      "timeoutExplain": "熔断器打开后，等待此时间后尝试半开状态",
-      "successThresholdLabel": "恢复成功阈值",
-      "successThresholdExplain": "半开状态下，成功达到此次数时关闭熔断器，供应商恢复可用",
-      "errorRateLabel": "错误率阈值",
-      "errorRateExplain": "错误率超过此值时，即使未达到失败阈值也会打开熔断器",
       "maxRetries": "最大重试次数",
       "timeoutSettings": "超时配置",
       "streamingFirstByte": "流式首字节超时",
@@ -3552,7 +3549,12 @@
     "saveAndSyncError": "保存并同步失败",
     "configJsonPreview": "配置 JSON 预览",
     "configJsonPreviewHint": "以下是将要同步到各应用的配置内容（仅覆盖显示的字段，保留其他自定义配置）",
-    "savedButSyncFailed": "统一供应商已保存，但同步失败"
+    "savedButSyncFailed": "统一供应商已保存，但同步失败",
+    "presets": {
+      "newapiDescription": "NewAPI 是一个可自部署的 API 网关，支持 Anthropic、OpenAI、Gemini 等多种协议",
+      "customGateway": "自定义网关",
+      "customGatewayDescription": "自定义配置的 API 网关"
+    }
   },
   "omo": {
     "editProfile": "编辑 OMO 配置",
@@ -3726,20 +3728,6 @@
       "addFallback": "添加回退模型",
       "saved": "默认模型配置已保存",
       "saveFailed": "保存默认模型失败"
-    },
-    "modelCatalog": {
-      "title": "模型目录",
-      "description": "配置可用模型的别名和允许列表",
-      "modelId": "模型 ID",
-      "modelIdPlaceholder": "例如: deepseek/deepseek-chat",
-      "alias": "别名",
-      "aliasPlaceholder": "例如: DeepSeek",
-      "addEntry": "添加模型",
-      "removeEntry": "移除",
-      "saved": "模型目录已保存",
-      "saveFailed": "保存模型目录失败",
-      "empty": "暂无模型目录配置",
-      "emptyHint": "添加模型到目录以配置别名"
     },
     "suggestedDefaults": "应用建议默认配置",
     "suggestedDefaultsHint": "使用此预设推荐的默认模型配置"

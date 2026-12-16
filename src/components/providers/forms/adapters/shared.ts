@@ -261,44 +261,28 @@ export function checkManagedOAuthReadiness(
 ): string | null {
   const { copilot, codex, xai } = checks;
   if (copilot?.status.isStatusError) {
-    return t("copilot.statusLoadFailed", {
-      defaultValue: "无法加载 GitHub Copilot 账号状态，请重试。",
-    });
+    return t("copilot.statusLoadFailed");
   }
   if (copilot && !copilot.status.isStatusSuccess) {
-    return t("copilot.statusLoading", {
-      defaultValue: "正在加载 GitHub Copilot 账号状态，请稍后再试。",
-    });
+    return t("copilot.statusLoading");
   }
   if (copilot && !copilot.isAuthenticated) {
-    return t("copilot.loginRequired", {
-      defaultValue: "请先登录 GitHub Copilot",
-    });
+    return t("copilot.loginRequired");
   }
   if (checks.codexExplicitSelectionMissing) {
-    return t("codexOauth.explicitSelectionRequired", {
-      defaultValue: "请先选择登录方式",
-    });
+    return t("codexOauth.explicitSelectionRequired");
   }
   if (codex?.status.isStatusError) {
-    return t("codexOauth.statusLoadFailed", {
-      defaultValue: "无法加载 ChatGPT 账号状态，请重试。",
-    });
+    return t("codexOauth.statusLoadFailed");
   }
   if (codex && !codex.status.isStatusSuccess) {
-    return t("codexOauth.statusLoading", {
-      defaultValue: "正在加载 ChatGPT 账号状态，请稍后再试。",
-    });
+    return t("codexOauth.statusLoading");
   }
   if (codex && !codex.isAuthenticated) {
-    return t("codexOauth.loginRequired", {
-      defaultValue: "请先登录 ChatGPT 账号",
-    });
+    return t("codexOauth.loginRequired");
   }
   if (xai && !xai.isAuthenticated) {
-    return t("xaiOauth.loginRequired", {
-      defaultValue: "请先登录 xAI 账号",
-    });
+    return t("xaiOauth.loginRequired");
   }
 
   if (
@@ -308,9 +292,7 @@ export function checkManagedOAuthReadiness(
       (account) => account.id === copilot.selectedAccountId,
     )
   ) {
-    return t("managedAuth.selectedAccountUnavailable", {
-      defaultValue: "已绑定账号不存在，请重新选择账号",
-    });
+    return t("managedAuth.selectedAccountUnavailable");
   }
   if (codex) {
     const effectiveAccountId =

@@ -24,6 +24,7 @@ import type { HermesProviderPreset } from "@/config/hermesProviderPresets";
 import type { PiProviderPreset } from "@/config/piProviderPresets";
 import type { ProviderCategory } from "@/types";
 import {
+  getPresetDisplayName as getUniversalPresetDisplayName,
   universalProviderPresets,
   type UniversalProviderPreset,
 } from "@/config/universalProviderPresets";
@@ -595,7 +596,9 @@ export function ProviderPresetSelector({
                 size={14}
                 className="flex-shrink-0"
               />
-              <span className="truncate">{preset.name}</span>
+              <span className="truncate">
+                {getUniversalPresetDisplayName(preset, t)}
+              </span>
               <span className="absolute -top-1 -right-1 flex items-center gap-0.5 rounded-full bg-gradient-to-r from-indigo-500 to-purple-500 px-1.5 py-0.5 text-[10px] font-bold text-white shadow-md">
                 <Layers className="h-2.5 w-2.5" />
               </span>

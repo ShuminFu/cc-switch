@@ -1365,14 +1365,8 @@ export function PiProviderForm({
                     />
                     <p className="text-xs text-muted-foreground">
                       {isEdit
-                        ? t("opencode.providerKeyLockedHint", {
-                            defaultValue:
-                              "该供应商已添加到应用配置中，供应商标识不可修改",
-                          })
-                        : t("opencode.providerKeyHint", {
-                            defaultValue:
-                              "配置文件中的唯一标识符，只能使用小写字母、数字和连字符",
-                          })}
+                        ? t("opencode.providerKeyLockedHint")
+                        : t("opencode.providerKeyHint")}
                     </p>
                   </div>
                 ) : undefined
@@ -1380,9 +1374,7 @@ export function PiProviderForm({
             />
 
             <Field
-              label={t("opencode.npmPackage", {
-                defaultValue: "接口格式",
-              })}
+              label={t("opencode.npmPackage")}
               htmlFor="pi-provider-api-select"
             >
               <Select value={api} onValueChange={handleApiChange}>
@@ -1401,9 +1393,7 @@ export function PiProviderForm({
                 </SelectContent>
               </Select>
               <p className="text-xs text-muted-foreground">
-                {t("opencode.npmPackageHint", {
-                  defaultValue: "选择 AI 服务的 API 接口格式",
-                })}
+                {t("opencode.npmPackageHint")}
               </p>
             </Field>
 
@@ -1428,9 +1418,7 @@ export function PiProviderForm({
                 placeholder="https://api.example.com/v1"
               />
               <p className="text-xs text-muted-foreground">
-                {t("opencode.baseUrlHint", {
-                  defaultValue: "自定义 API 端点地址",
-                })}
+                {t("opencode.baseUrlHint")}
               </p>
             </div>
 
@@ -1460,9 +1448,7 @@ export function PiProviderForm({
               className="space-y-3 border-l border-border-default pl-3 outline-none"
             >
               <div className="flex items-center justify-between gap-3">
-                <FormLabel>
-                  {t("opencode.models", { defaultValue: "模型配置" })}
-                </FormLabel>
+                <FormLabel>{t("opencode.models")}</FormLabel>
                 <div className="flex gap-1">
                   <Button
                     type="button"
@@ -1495,9 +1481,7 @@ export function PiProviderForm({
 
               {models.length === 0 ? (
                 <p role="status" className="py-2 text-sm text-muted-foreground">
-                  {t("pi.form.noModels", {
-                    defaultValue: "暂无模型配置",
-                  })}
+                  {t("pi.form.noModels")}
                 </p>
               ) : (
                 <div className="space-y-2">
@@ -1544,9 +1528,7 @@ export function PiProviderForm({
                             variant="ghost"
                             size="icon"
                             onClick={() => toggleModelDetails(model.key)}
-                            aria-label={t("pi.form.toggleModelDetails", {
-                              defaultValue: "展开或收起模型详情",
-                            })}
+                            aria-label={t("pi.form.toggleModelDetails")}
                             className="h-9 w-9 shrink-0"
                           >
                             <ChevronRight
@@ -1962,9 +1944,7 @@ export function PiProviderForm({
               )}
 
               <p className="text-xs text-muted-foreground">
-                {t("opencode.modelsHint", {
-                  defaultValue: "配置可用的模型及其显示名称。",
-                })}
+                {t("opencode.modelsHint")}
               </p>
             </div>
           </fieldset>

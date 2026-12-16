@@ -184,9 +184,7 @@ export function PricingEditModal({
               onChange={(e) =>
                 setFormData({ ...formData, modelId: e.target.value })
               }
-              placeholder={t("usage.modelIdPlaceholder", {
-                defaultValue: "例如: claude-3-5-sonnet-20241022",
-              })}
+              placeholder={t("usage.modelIdPlaceholder")}
               aria-invalid={!!errors.modelId}
               required
             />
@@ -216,9 +214,7 @@ export function PricingEditModal({
             onChange={(e) =>
               setFormData({ ...formData, displayName: e.target.value })
             }
-            placeholder={t("usage.displayNamePlaceholder", {
-              defaultValue: "例如: Claude 3.5 Sonnet",
-            })}
+            placeholder={t("usage.displayNamePlaceholder")}
             required
           />
         </div>

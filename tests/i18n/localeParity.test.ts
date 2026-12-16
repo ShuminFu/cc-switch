@@ -6,21 +6,35 @@ import zhTW from "@/i18n/locales/zh-TW.json";
 
 type LocaleTree = { [key: string]: string | LocaleTree };
 
+// i18next plural variants (`daysAgo_one` / `daysAgo_other`) are folded into
+// their base key: English needs two forms where zh/ja need one (CCS-086).
+const PLURAL_SUFFIX = /_(zero|one|two|few|many|other)$/;
+
 const flatten = (tree: LocaleTree, prefix = ""): Map<string, string> => {
   const out = new Map<string, string>();
   for (const [key, value] of Object.entries(tree)) {
     const path = prefix ? `${prefix}.${key}` : key;
     if (value !== null && typeof value === "object") {
-      for (const [k, v] of flatten(value, path)) out.set(k, v);
+      for (const [k, v] of flatten(value, path)) {
+        out.set(k, out.has(k) ? `${out.get(k)} ${v}` : v);
+      }
     } else {
-      out.set(path, String(value));
+      const base = path.replace(PLURAL_SUFFIX, "");
+      out.set(
+        base,
+        out.has(base) ? `${out.get(base)} ${value}` : String(value),
+      );
     }
   }
   return out;
 };
 
 const placeholders = (text: string): string[] =>
-  Array.from(text.matchAll(/\{\{\s*([^}\s,]+)[^}]*\}\}/g), (m) => m[1]).sort();
+  [
+    ...new Set(
+      Array.from(text.matchAll(/\{\{\s*([^}\s,]+)[^}]*\}\}/g), (m) => m[1]),
+    ),
+  ].sort();
 
 const reference = flatten(en as LocaleTree);
 const others = {

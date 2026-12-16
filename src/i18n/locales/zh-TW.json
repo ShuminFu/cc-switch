@@ -1473,7 +1473,13 @@
       "doubaoseed": "火山 豆包AI",
       "openrouter": "OpenRouter",
       "deepseek": "DeepSeek",
-      "together": "Together AI"
+      "together": "Together AI",
+      "volcengineAgentPlan": "火山 Agent Plan",
+      "volcengineCodingPlan": "火山 Coding Plan",
+      "qwenPlatform": "千問AI平台",
+      "qwenPlatformCodingPlan": "千問AI平台 Coding Plan",
+      "qwenPlatformTokenPlan": "千問AI平台 Token Plan",
+      "custom": "自訂"
     },
     "parameterConfig": "參數設定 - {{name}} *",
     "mainModel": "主模型 (選填)",
@@ -3396,15 +3402,6 @@
       "errorRateHint": "錯誤率超過此值時打開斷路器",
       "minRequests": "最小請求數",
       "minRequestsHint": "計算錯誤率前的最小請求數",
-      "explanationTitle": "運作原理",
-      "failureThresholdLabel": "失敗閾值",
-      "failureThresholdExplain": "連續失敗達到此次數時，斷路器打開，該供應商暫時不可用",
-      "timeoutLabel": "恢復等待時間",
-      "timeoutExplain": "斷路器打開後，等待此時間後嘗試半開狀態",
-      "successThresholdLabel": "恢復成功閾值",
-      "successThresholdExplain": "半開狀態下，成功達到此次數時關閉斷路器，供應商恢復可用",
-      "errorRateLabel": "錯誤率閾值",
-      "errorRateExplain": "錯誤率超過此值時，即使未達到失敗閾值也會打開斷路器",
       "maxRetries": "最大重試次數",
       "timeoutSettings": "逾時設定",
       "streamingFirstByte": "串流首位元組逾時",
@@ -3552,7 +3549,12 @@
     "saveAndSyncError": "儲存並同步失敗",
     "configJsonPreview": "設定 JSON 預覽",
     "configJsonPreviewHint": "以下是將要同步至各應用程式的設定內容（僅覆寫顯示的欄位，保留其他自訂設定）",
-    "savedButSyncFailed": "通用供應商已儲存，但同步失敗"
+    "savedButSyncFailed": "通用供應商已儲存，但同步失敗",
+    "presets": {
+      "newapiDescription": "NewAPI 是一個可自行部署的 API 閘道，支援 Anthropic、OpenAI、Gemini 等多種協定",
+      "customGateway": "自訂閘道",
+      "customGatewayDescription": "自訂設定的 API 閘道"
+    }
   },
   "omo": {
     "editProfile": "編輯 OMO 設定",
@@ -3726,20 +3728,6 @@
       "addFallback": "新增備用模型",
       "saved": "預設模型設定已儲存",
       "saveFailed": "儲存預設模型失敗"
-    },
-    "modelCatalog": {
-      "title": "模型目錄",
-      "description": "設定可用模型的別名和允許清單",
-      "modelId": "模型 ID",
-      "modelIdPlaceholder": "例如: deepseek/deepseek-chat",
-      "alias": "別名",
-      "aliasPlaceholder": "例如: DeepSeek",
-      "addEntry": "新增模型",
-      "removeEntry": "移除",
-      "saved": "模型目錄已儲存",
-      "saveFailed": "儲存模型目錄失敗",
-      "empty": "暫無模型目錄設定",
-      "emptyHint": "新增模型至目錄以設定別名"
     },
     "suggestedDefaults": "套用建議預設設定",
     "suggestedDefaultsHint": "使用此預設推薦的預設模型設定"

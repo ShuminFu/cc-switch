@@ -205,9 +205,7 @@ export function useManagedAuth(
             setError(
               authProvider === "codex_oauth" &&
                 errorMessage === CODEX_OAUTH_DUPLICATE_ACCOUNT_ERROR
-                ? t("codexOauth.duplicateAccount", {
-                    defaultValue: "该 ChatGPT 账号已添加，请直接使用现有账号。",
-                  })
+                ? t("codexOauth.duplicateAccount")
                 : errorMessage,
             );
           }
@@ -269,11 +267,7 @@ export function useManagedAuth(
       setPollingState("idle");
       setDeviceCode(null);
       setError(null);
-      toast.success(
-        t("managedAuth.accountRemoved", {
-          defaultValue: "账号已移除",
-        }),
-      );
+      toast.success(t("managedAuth.accountRemoved"));
       await refetchStatus();
       await queryClient.invalidateQueries({ queryKey });
     },

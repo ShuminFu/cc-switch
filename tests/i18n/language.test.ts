@@ -49,6 +49,39 @@ describe("getInitialLanguage", () => {
   });
 });
 
+describe("getInitialLanguage with a preference list (CCS-086 / F5-13)", () => {
+  afterEach(() => {
+    window.localStorage.removeItem("language");
+    vi.restoreAllMocks();
+  });
+
+  it("scans every preferred language, first supported wins", () => {
+    expect(getInitialLanguage(["de-DE"])).toBe("en");
+    expect(getInitialLanguage(["de-DE", "ja-JP"])).toBe("ja");
+    expect(getInitialLanguage(["zh-HK"])).toBe("zh-TW");
+    expect(getInitialLanguage(["fr-FR", "zh-Hans-CN", "ja"])).toBe("zh");
+    expect(getInitialLanguage([])).toBe("en");
+  });
+
+  it("reads navigator.languages when nothing is stored", () => {
+    vi.spyOn(window.navigator, "language", "get").mockReturnValue("de-DE");
+    vi.spyOn(window.navigator, "languages", "get").mockReturnValue([
+      "de-DE",
+      "ja-JP",
+    ]);
+    expect(getInitialLanguage()).toBe("ja");
+  });
+
+  it("a stored preference still wins over navigator.languages", () => {
+    vi.spyOn(window.navigator, "languages", "get").mockReturnValue([
+      "de-DE",
+      "ja-JP",
+    ]);
+    window.localStorage.setItem("language", "zh-TW");
+    expect(getInitialLanguage()).toBe("zh-TW");
+  });
+});
+
 describe("syncDocumentLanguage", () => {
   it("keeps <html lang> in sync with the active i18n language", async () => {
     const instance = i18next.createInstance();

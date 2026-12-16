@@ -41,18 +41,40 @@ const readStoredLanguage = (): Language | undefined => {
   }
 };
 
-const readNavigatorLocale = (): string | undefined => {
-  if (typeof navigator === "undefined") return undefined;
-  return navigator.language ?? navigator.languages?.[0];
+const readNavigatorLocales = (): string[] => {
+  if (typeof navigator === "undefined") return [];
+  return [navigator.language, ...(navigator.languages ?? [])].filter(
+    (locale): locale is string => typeof locale === "string" && locale !== "",
+  );
+};
+
+/** Whether a locale maps to a supported language, rather than the fallback. */
+const isSupportedLocale = (locale: string): boolean => {
+  const lang = locale.toLowerCase();
+  return (
+    lang.startsWith("zh") || lang.startsWith("ja") || lang.startsWith("en")
+  );
+};
+
+/**
+ * 按用户偏好顺序扫描全部系统语言（CCS-086 / F5-13）：第一个受支持的语言胜出，
+ * 例如 `["de-DE", "ja-JP"]` → `ja`；都不受支持时回退到英文。
+ */
+export const pickLanguage = (locales: readonly string[]): Language => {
+  const supported = locales.find(isSupportedLocale);
+  return supported ? mapLocaleToLanguage(supported) : DEFAULT_LANGUAGE;
 };
 
 /**
  * 首次启动语言：优先本地存储的用户选择；否则按系统区域推断。
- * 传入 `locale` 时跳过本地存储，仅用于映射（便于测试）。
+ * 传入 `locale`（单个或偏好列表）时跳过本地存储，仅用于映射（便于测试）。
  */
-export const getInitialLanguage = (locale?: string): Language => {
-  if (locale !== undefined) return mapLocaleToLanguage(locale);
-  return readStoredLanguage() ?? mapLocaleToLanguage(readNavigatorLocale());
+export const getInitialLanguage = (
+  locale?: string | readonly string[],
+): Language => {
+  if (typeof locale === "string") return mapLocaleToLanguage(locale);
+  if (locale !== undefined) return pickLanguage(locale);
+  return readStoredLanguage() ?? pickLanguage(readNavigatorLocales());
 };
 
 /** 同步 `<html lang>`，便于读屏软件和字体选择识别当前语言。 */
