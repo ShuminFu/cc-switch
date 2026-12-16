@@ -520,8 +520,9 @@ export function useGeminiCommonConfig({
     parseSnippetEnv,
   ]);
 
-  // 从编辑器当前内容提取通用配置片段
-  const handleExtract = useCallback(async () => {
+  // 从编辑器当前内容提取通用配置片段。The result only fills the modal's
+  // draft; it is saved with the draft (CCS-085).
+  const handleExtract = useCallback(async (): Promise<string | undefined> => {
     setIsExtracting(true);
     setCommonConfigError("");
 
@@ -534,26 +535,23 @@ export function useGeminiCommonConfig({
 
       if (!extracted || extracted === "{}") {
         setCommonConfigError(t("geminiConfig.extractNoCommonConfig"));
-        return;
+        return undefined;
       }
 
       // 验证 JSON 格式
       const parsed = parseSnippetEnv(extracted);
       if (parsed.error) {
         setCommonConfigError(t("geminiConfig.extractedConfigInvalid"));
-        return;
+        return undefined;
       }
 
-      // 更新片段状态
-      setCommonConfigSnippetState(extracted);
-
-      // 保存到后端
-      await configApi.setCommonConfigSnippet("gemini", extracted);
+      return extracted;
     } catch (error) {
       console.error("提取 Gemini 通用配置失败:", error);
       setCommonConfigError(
         t("geminiConfig.extractFailed", { error: String(error) }),
       );
+      return undefined;
     } finally {
       setIsExtracting(false);
     }

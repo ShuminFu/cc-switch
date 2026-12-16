@@ -470,8 +470,9 @@ export function useCodexCommonConfig({
     setUseCommonConfig(hasCommon);
   }, [codexConfig, commonConfigSnippet, isLoading, parseCommonConfigSnippet]);
 
-  // 从编辑器当前内容提取通用配置片段
-  const handleExtract = useCallback(async () => {
+  // 从编辑器当前内容提取通用配置片段。The result only fills the modal's
+  // draft; it is saved with the draft (CCS-085).
+  const handleExtract = useCallback(async (): Promise<string | undefined> => {
     setIsExtracting(true);
     setCommonConfigError("");
 
@@ -484,19 +485,16 @@ export function useCodexCommonConfig({
 
       if (!extracted || !extracted.trim()) {
         setCommonConfigError(t("codexConfig.extractNoCommonConfig"));
-        return;
+        return undefined;
       }
 
-      // 更新片段状态
-      setCommonConfigSnippetState(extracted);
-
-      // 保存到后端
-      await configApi.setCommonConfigSnippet("codex", extracted);
+      return extracted;
     } catch (error) {
       console.error("提取 Codex 通用配置失败:", error);
       setCommonConfigError(
         t("codexConfig.extractFailed", { error: String(error) }),
       );
+      return undefined;
     } finally {
       setIsExtracting(false);
     }

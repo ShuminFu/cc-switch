@@ -39,7 +39,7 @@ interface CodexConfigEditorProps {
   /** Offered when the TOML only fails because of smart-quote delimiters. */
   onFixSmartQuotes?: () => void;
 
-  onExtract?: () => void;
+  onExtract?: () => Promise<string | undefined> | string | undefined | void;
 
   isExtracting?: boolean;
 }

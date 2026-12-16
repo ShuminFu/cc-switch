@@ -17,7 +17,7 @@ interface GeminiConfigEditorProps {
   commonConfigError: string;
   envError: string;
   configError: string;
-  onExtract?: () => void;
+  onExtract?: () => Promise<string | undefined> | string | undefined | void;
   isExtracting?: boolean;
 }
 
