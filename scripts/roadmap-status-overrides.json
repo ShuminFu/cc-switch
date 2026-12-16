@@ -19,7 +19,7 @@
   },
   "TEST-12": {
     "status": "PARTIAL",
-    "note": "files mocking @/lib/api: 30 -> 25 in wave 5; the rest (SettingsDialog, useSettings, useProviderActions, ...) still mock it"
+    "note": "files mocking @/lib/api: 30 -> 25 in wave 5 -> 23 (CCS-088: optimisticProviderMutations runs on MSW; 36 counting submodules); an ESLint rule blocks new ones (legacy list in eslint.config.js); the rest (SettingsDialog, useSettings, useProviderActions, ...) still mock it"
   },
   "TEST-28": {
     "status": "PARTIAL",

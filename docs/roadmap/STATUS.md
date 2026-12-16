@@ -757,7 +757,7 @@ merging; do not edit this table by hand.
 | TEST-09 | P2 | testing | Global mutable statics force 123 `#[serial]` tests and 130 env-var mutations | DONE | 881ba23 |  |
 | TEST-10 | P2 | testing | Non-deterministic time/ids with no injection point (and a real `sleep(1s)` in a test) | DONE | 94d559a |  |
 | TEST-11 | P2 | testing | DAO layer mostly untested; two DAOs never touched by any test | DONE | d2b9048 |  |
-| TEST-12 | P2 | testing | Frontend tests over-mock internal modules and assert weakly | PARTIAL | 23ff920, c56b35f | files mocking @/lib/api: 30 -> 25 in wave 5; the rest (SettingsDialog, useSettings, useProviderActions, ...) still mock it |
+| TEST-12 | P2 | testing | Frontend tests over-mock internal modules and assert weakly | PARTIAL | 23ff920, c56b35f | files mocking @/lib/api: 30 -> 25 in wave 5 -> 23 (CCS-088: optimisticProviderMutations runs on MSW; 36 counting submodules); an ESLint rule blocks new ones (legacy list in eslint.config.js); the rest (SettingsDialog, useSettings, useProviderActions, ...) still mock it |
 | TEST-13 | P2 | testing | i18n is initialised with empty resources, so key regressions are invisible | DONE | 559fbc7, b29095d |  |
 | TEST-14 | P2 | testing | Tauri window/plugin APIs are not mocked; App tests log TypeErrors | DONE | 25a32d9 |  |
 | TEST-15 | P2 | testing | SSE/JSONL parsers lack fuzz/property coverage for arbitrary chunking and malformed input | DONE | c63d88a |  |

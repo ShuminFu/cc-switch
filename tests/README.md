@@ -49,7 +49,8 @@ Mock **only at the IPC boundary**, plus toasts and timers.
   snapshots from the Rust serializer (`UPDATE_CONTRACTS=1` to regenerate).
 - Do not `vi.mock("@/lib/api")`, sibling hooks or shadcn primitives in new
   tests; render the real thing against MSW with `createTestQueryClient()`
-  (`tests/utils/testQueryClient.ts`).
+  (`tests/utils/testQueryClient.ts`). ESLint rejects `vi.mock("@/lib/api")`
+  (and its submodules) outside the legacy list in `eslint.config.js`.
 - Test data: use the factories in `tests/factories/` (`makeProvider`,
   `makeSettings`, `makeMcpServer`, `makeSession`). Timestamps derive from
   `FIXED_NOW`, never `Date.now()`.
