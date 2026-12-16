@@ -270,4 +270,44 @@ describe("optimistic provider mutations (real QueryClient + MSW)", () => {
     expect(cached(queryClient)?.providers["claude-2"]).toBeDefined();
     expect(getProviders("claude")["claude-2"]).toBeDefined();
   });
+
+  it("a failed delete puts the card back even while switches are queued (review B23)", async () => {
+    const gate = deferred();
+    let holdRefetch = false;
+    const refetchGate = deferred();
+    mockInvoke({
+      switch_provider: async () => {
+        await gate.promise;
+        return { warnings: [] };
+      },
+      delete_provider: () => {
+        throw new Error("locked");
+      },
+      get_providers: async (args: Record<string, unknown>) => {
+        if (holdRefetch) await refetchGate.promise;
+        return getProviders(args.app as "claude");
+      },
+    });
+    const { queryClient, view } = await renderProviders();
+
+    act(() => {
+      view.result.current.switches[0].mutate("claude-2");
+      view.result.current.switches[1].mutate("claude-1");
+    });
+    // The rollback must not wait for a refetch.
+    holdRefetch = true;
+    await act(async () => {
+      await view.result.current.remove
+        .mutateAsync("claude-2")
+        .catch(() => undefined);
+    });
+    await waitFor(() => expect(toastMocks.error).toHaveBeenCalledTimes(1));
+    expect(cached(queryClient)?.providers["claude-2"]).toBeDefined();
+
+    holdRefetch = false;
+    await act(async () => {
+      refetchGate.resolve();
+      gate.resolve();
+    });
+  });
 });

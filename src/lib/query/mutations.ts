@@ -350,14 +350,7 @@ export const useDeleteProviderMutation = (appId: AppId) => {
       );
     },
     onError: (error: unknown, _providerId, context) => {
-      // Roll back only when no other switch of this app is queued: a later
-      // switch snapshotted this one's optimistic value, and rolling back
-      // under it would highlight a provider the backend is not on. The
-      // refetch in onSettled brings the cache back to the backend's state.
-      const pendingSwitches = queryClient.isMutating({
-        mutationKey: mutationKeys.switchProvider(appId),
-      });
-      if (context?.previous && pendingSwitches <= 1) {
+      if (context?.previous) {
         queryClient.setQueryData(cacheKey, context.previous);
       }
       void queryClient.invalidateQueries({ queryKey: cacheKey });
