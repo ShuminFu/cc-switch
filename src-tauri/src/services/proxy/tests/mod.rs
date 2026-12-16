@@ -5,13 +5,6 @@ use serial_test::serial;
 use std::env;
 use tempfile::TempDir;
 
-thread_local! {
-    /// Failure injection for `write_claude_live` (root ignores file modes, so a
-    /// read-only settings file cannot be used to make only the write fail).
-    pub(super) static FAIL_CLAUDE_LIVE_WRITE: std::cell::Cell<bool> =
-        const { std::cell::Cell::new(false) };
-}
-
 struct TempHome {
     _dir: TempDir,
     original_home: Option<String>,

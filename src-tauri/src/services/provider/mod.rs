@@ -1980,6 +1980,101 @@ command = "legacy-cmd"
         );
     }
 
+    /// Review B20: when the takeover backup was updated but the live sync then
+    /// fails, update() keeps the previous DB row, so the backup must be put
+    /// back too; otherwise a later proxy stop restores a provider the DB
+    /// never saved.
+    #[allow(clippy::disallowed_methods)] // CCS-037: test fixture seeds a live file
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[serial]
+    async fn failed_takeover_live_sync_restores_the_previous_backup() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        let state = AppState::new(db.clone());
+
+        let original = Provider::with_id(
+            "p1".into(),
+            "Claude A".into(),
+            json!({
+                "env": {
+                    "ANTHROPIC_API_KEY": "token-a",
+                    "ANTHROPIC_BASE_URL": "https://api.a.example"
+                }
+            }),
+            None,
+        );
+        db.save_provider("claude", &original)
+            .expect("save provider");
+        db.set_current_provider("claude", "p1")
+            .expect("set current");
+        crate::settings::set_current_provider(&AppType::Claude, Some("p1"))
+            .expect("set local current");
+        db.update_proxy_config(ProxyConfig {
+            live_takeover_active: true,
+            listen_port: 0,
+            ..Default::default()
+        })
+        .await
+        .expect("update proxy config");
+        {
+            let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+            config.enabled = true;
+            db.update_proxy_config_for_app(config).await.unwrap();
+        }
+        write_json_file(
+            &get_claude_settings_path(),
+            &json!({
+                "env": {
+                    "ANTHROPIC_BASE_URL": "http://127.0.0.1:15721",
+                    "ANTHROPIC_API_KEY": "PROXY_MANAGED"
+                }
+            }),
+        )
+        .expect("seed taken-over live file");
+        db.save_live_backup(
+            "claude",
+            &serde_json::to_string(&original.settings_config).unwrap(),
+        )
+        .await
+        .expect("seed backup");
+        state.proxy_service.start().await.expect("start proxy");
+        let backup_before = db.get_live_backup("claude").await.unwrap().unwrap();
+
+        let updated = Provider::with_id(
+            "p1".into(),
+            "Claude A".into(),
+            json!({
+                "env": {
+                    "ANTHROPIC_API_KEY": "token-new",
+                    "ANTHROPIC_BASE_URL": "https://api.new.example"
+                }
+            }),
+            None,
+        );
+        crate::services::proxy::FAIL_CLAUDE_LIVE_WRITE.with(|fail| fail.set(true));
+        let result = ProviderService::update(&state, AppType::Claude, None, updated);
+        crate::services::proxy::FAIL_CLAUDE_LIVE_WRITE.with(|fail| fail.set(false));
+        assert!(result.is_err(), "the injected live write failure surfaces");
+
+        let stored = db.get_provider_by_id("p1", "claude").unwrap().unwrap();
+        assert_eq!(stored.settings_config, original.settings_config);
+        let backup_after = db.get_live_backup("claude").await.unwrap().unwrap();
+        assert_eq!(backup_after.original_config, backup_before.original_config);
+
+        state
+            .proxy_service
+            .stop_with_restore()
+            .await
+            .expect("stop with restore");
+        let live: Value = read_json_file(&get_claude_settings_path()).expect("read live");
+        assert_ne!(
+            live["env"]["ANTHROPIC_BASE_URL"], "https://api.new.example",
+            "the restored live file must not carry the unsaved provider"
+        );
+    }
+
     #[tokio::test]
     #[serial]
     async fn update_current_codex_provider_refreshes_and_clears_catalog_during_takeover() {

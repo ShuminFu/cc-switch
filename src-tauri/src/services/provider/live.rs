@@ -1304,10 +1304,13 @@ pub(crate) fn sync_live_for_provider_respecting_takeover(
     // Takeover owns live: update the restore source, and refresh proxy-safe
     // projections while the proxy is running. The previous backup is what the
     // live file was projected from; it tells client edits apart (CCS-052).
-    let previous_backup = block_on_async(state.db.get_live_backup(app_type.as_str()))
+    let previous_backup_raw = block_on_async(state.db.get_live_backup(app_type.as_str()))
         .ok()
         .flatten()
-        .and_then(|backup| serde_json::from_str::<Value>(&backup.original_config).ok());
+        .map(|backup| backup.original_config);
+    let previous_backup = previous_backup_raw
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
     block_on_async(
         state
             .proxy_service
@@ -1319,11 +1322,44 @@ pub(crate) fn sync_live_for_provider_respecting_takeover(
         return Ok(LiveSyncOutcome::BackupOnly);
     }
 
+    if let Err(err) = sync_taken_over_live(
+        state,
+        app_type,
+        provider,
+        live_taken_over,
+        previous_backup.as_ref(),
+    ) {
+        // Review B20: the caller keeps the previous provider when this fails,
+        // so the restore source must not already hold the new one; otherwise
+        // stopping the proxy would restore a provider the DB never saved.
+        if let Some(raw) = previous_backup_raw.as_deref() {
+            if let Err(restore_err) = state.db.save_live_backup_sync(app_type.as_str(), raw) {
+                log::warn!(
+                    "恢复 {} Live 备份失败（live 同步失败后）: {restore_err}",
+                    app_type.as_str()
+                );
+            }
+        }
+        return Err(err);
+    }
+
+    Ok(LiveSyncOutcome::BackupOnly)
+}
+
+/// The proxy-safe live refresh of [`sync_live_for_provider_respecting_takeover`]
+/// while the proxy runs.
+fn sync_taken_over_live(
+    state: &AppState,
+    app_type: &AppType,
+    provider: &Provider,
+    live_taken_over: bool,
+    previous_backup: Option<&Value>,
+) -> Result<(), AppError> {
     match app_type {
         AppType::Claude => block_on_async(
             state
                 .proxy_service
-                .sync_claude_live_from_provider_keeping_edits(provider, previous_backup.as_ref()),
+                .sync_claude_live_from_provider_keeping_edits(provider, previous_backup),
         )
         .map_err(|e| AppError::Message(format!("同步 Claude Live 配置失败: {e}")))?,
         AppType::Codex if live_taken_over => block_on_async(
@@ -1340,8 +1376,7 @@ pub(crate) fn sync_live_for_provider_respecting_takeover(
         .map_err(|e| AppError::Message(format!("同步 Grok Build Live 配置失败: {e}")))?,
         _ => {}
     }
-
-    Ok(LiveSyncOutcome::BackupOnly)
+    Ok(())
 }
 
 fn sync_current_provider_for_app_respecting_takeover(

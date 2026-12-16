@@ -397,6 +397,14 @@ impl Drop for CodexAuthFileTransaction {
 }
 
 #[cfg(test)]
+thread_local! {
+    /// Failure injection for `write_claude_live` (root ignores file modes, so a
+    /// read-only settings file cannot be used to make only the write fail).
+    pub(crate) static FAIL_CLAUDE_LIVE_WRITE: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
 pub(super) type BeforeServerStoredHook = Box<dyn Fn(&Database)>;
 
 #[cfg(test)]

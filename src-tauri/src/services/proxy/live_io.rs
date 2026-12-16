@@ -42,7 +42,7 @@ impl ProxyService {
 
     pub(super) fn write_claude_live(&self, config: &Value) -> Result<(), TakeoverError> {
         #[cfg(test)]
-        if tests::FAIL_CLAUDE_LIVE_WRITE.with(|fail| fail.get()) {
+        if super::FAIL_CLAUDE_LIVE_WRITE.with(|fail| fail.get()) {
             return Err(TakeoverError::new(
                 TakeoverErrorKind::LiveWrite,
                 "写入 Claude 配置失败: injected test failure",
