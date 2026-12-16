@@ -1660,7 +1660,6 @@ pub(crate) fn write_gemini_live(provider: &Provider) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Remove an additive-mode provider from the app's live configuration.
 /// The bytes of an app's live files before a write (review B20 / Must #2):
 /// a failed DB save after a live write restores exactly what was there,
 /// including hand edits, instead of rebuilding the entry from the DB row.
@@ -1695,6 +1694,7 @@ impl LiveFilesSnapshot {
     }
 }
 
+/// Remove an additive-mode provider from the app's live configuration.
 pub(crate) fn remove_provider_from_live(
     app_type: &AppType,
     provider_id: &str,
